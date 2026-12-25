@@ -699,13 +699,20 @@ class TestTheFoldDoesNotOVERreach:
         )
         assert _card(_page(eng, "aryna-sabalenka")[0])["win_probability"] == pytest.approx(0.61)
 
-    def test_a_swapped_twin_is_refused(self):
+    def test_a_swapped_twin_is_turned_round(self):
         """🔴 A reading is a HOME win probability whose meaning comes from its own
-        row's names. Fold a twin that disagrees about which player is home and the
-        card prints one player's number under the other's — 0.61 where 0.39 was
-        true, with nothing on the card to reveal it."""
+        row's names. The twin lists the same two players the other way round, so its
+        0.61 is Rybakina's and this card's number is 0.39 (#16534; until then the twin
+        was refused). Printed as it stands it would be 0.61 where 0.39 is true, with
+        nothing on the card to reveal it."""
         eng = _standard_page(twin_sources=TWIN_ONLY_SOURCE,
                              twin_home="Rybakina", twin_away="Sabalenka")
+        assert _card(_page(eng, "aryna-sabalenka")[0])["win_probability"] == pytest.approx(0.39)
+
+    def test_a_swapped_twin_with_one_name_proven_is_refused(self):
+        """Both names must say so. One is a guess, and a guess can be backwards."""
+        eng = _standard_page(twin_sources=TWIN_ONLY_SOURCE,
+                             twin_home="Rybakina", twin_away="A. Sabalenka")
         assert _card(_page(eng, "aryna-sabalenka")[0])["win_probability"] is None
 
     def test_an_untagged_lookalike_is_not_folded(self):

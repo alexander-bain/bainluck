@@ -10,6 +10,7 @@ import { staggerItem } from "@/lib/animations";
 import { cn } from "@/lib/utils";
 import { espnHeadshotUrl, sportKeyToEspnHeadshotSport, getWikipediaImage } from "@/lib/images";
 import { useEntityImage } from "@/lib/entityImage";
+import { withReaderZone } from "@/lib/readerClock";
 
 interface StatLine {
   id: number;
@@ -147,7 +148,7 @@ export default function PlayerStatCard({
     const d = new Date(eventTime);
     const now = new Date();
     const isToday = d.toDateString() === now.toDateString();
-    const time = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    const time = withReaderZone(d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }), d);
     return isToday ? time : `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
   })() : null;
   const stat = getStatInfo(statCategory);

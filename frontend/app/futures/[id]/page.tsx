@@ -25,6 +25,7 @@ import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPa
 import type { FuturesOutcome } from "@/lib/types";
 import { NoRecentProbabilityOutcomes } from "@/components/futures/NoRecentProbabilityOutcomes";
 import { ParentLadderNotice } from "@/components/futures/ParentLadderNotice";
+import { RelatedBoardLine } from "@/components/futures/RelatedBoardLine";
 import {
   marketEventKey,
   eventPath,
@@ -142,7 +143,9 @@ import { independentOutcomesNote } from "@/lib/outcomeExclusivity";
 import {
   boardResultCertainty,
   isResultUnknown,
+  isVoided,
   settledChartCaption,
+  VOIDED_CHART_CAPTION,
   withSettledResultCertainty,
 } from "@/lib/settledResultDisplay";
 
@@ -656,26 +659,36 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     return market.outcomes;
   }, [market?.outcomes, market?.status, market?.market_type, market?.mutually_exclusive]);
 
+  // #15366: "Last move" is offered only when some row in the table can print one,
+  // shown or behind "Show more". If a refresh takes the last move away while the
+  // reader is sorting by it, the table falls back to probability.
+  const canSortByMove = normalizedOutcomes.some((o) =>
+    outcomeRowPrintsMove(o, market?.status === "resolved"),
+  );
+  const moveSortGone = sortField === "change" && !canSortByMove;
+  const activeSortField: SortField = moveSortGone ? "probability" : sortField;
+  const activeSortDirection: SortDirection = moveSortGone ? "desc" : sortDirection;
+
   const sortedOutcomes = useMemo(() => {
     if (normalizedOutcomes.length === 0) return [];
     const resolved = market?.status === "resolved";
     if (
       !userChoseSort &&
       !resolved &&
-      sortField === "probability" &&
-      sortDirection === "desc" &&
+      activeSortField === "probability" &&
+      activeSortDirection === "desc" &&
       numericalScaleOrderIndices(normalizedOutcomes, { marketType: market?.market_type }) !== null
     ) {
       return orderByNumericalScale(normalizedOutcomes, { marketType: market?.market_type });
     }
     return sortFuturesOutcomes(
       normalizedOutcomes,
-      sortField,
-      sortDirection,
+      activeSortField,
+      activeSortDirection,
       resolved,
       tieRanks,
     );
-  }, [normalizedOutcomes, market?.status, market?.market_type, tieRanks, sortField, sortDirection, userChoseSort]);
+  }, [normalizedOutcomes, market?.status, market?.market_type, tieRanks, activeSortField, activeSortDirection, userChoseSort]);
 
   // #2831: a two-outcome market prints both sides of one question, so the pair is
   // decided ONCE — here, over `market.outcomes` — and looked up per row by id.
@@ -876,14 +889,20 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   }, [market, leader, leadOutcome, atlasSelectedOutcome]);
 
   const atlasChartCohort = useMemo(() => {
-    if (!atlasEnabled || (atlasBodyKind !== "field" && atlasBodyKind !== "qualifier")) {
+    // #15378 Fault 4: with no option still in play priced, the only rows left are
+    // out. They have no line, and the chart card says there is no recent probability.
+    if (
+      !atlasEnabled ||
+      openFieldNoLivePrices ||
+      (atlasBodyKind !== "field" && atlasBodyKind !== "qualifier")
+    ) {
       return [];
     }
     const chartOutcomes = pricedOutcomes.filter(
       (outcome) => currentOutcomeBound(outcome, market?.status === "resolved") === null,
     );
     return buildAtlasFieldCohort(chartOutcomes, atlasSelectedOutcomeId, 3);
-  }, [atlasEnabled, atlasBodyKind, pricedOutcomes, atlasSelectedOutcomeId, market?.status]);
+  }, [atlasEnabled, openFieldNoLivePrices, atlasBodyKind, pricedOutcomes, atlasSelectedOutcomeId, market?.status]);
 
   const atlasColorSlotsRef = useRef<Record<string, number>>({});
   const atlasOutcomeColors = useMemo(() => {
@@ -1024,8 +1043,9 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
 
   const toggleSort = (field: SortField) => {
     setUserChoseSort(true);
-    if (sortField === field) {
-      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
+    if (activeSortField === field) {
+      setSortField(field);
+      setSortDirection(activeSortDirection === "asc" ? "desc" : "asc");
     } else {
       setSortField(field);
       setSortDirection(field === "name" ? "asc" : "desc");
@@ -1135,7 +1155,9 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // #7545's empty state, for the current rung's empty answer — or, #7547, for a
   // held empty rung while the picked one loads, so tapping "Try a longer range"
   // no longer removes the card (and its chips) for the length of the request.
-  const trendEmptyShown = historyOutcomes.length === 0 && !historyIsForeign && !historyMalformed
+  // #13916: a market with no options has nothing to chart, so it draws no chart card.
+  const hasNoOptions = market.outcomes.length === 0;
+  const trendEmptyShown = !hasNoOptions && historyOutcomes.length === 0 && !historyIsForeign && !historyMalformed
     && (heldRangeNote != null || (!historyLoading && !historyError));
   const historyTimedOut = (historyError as { status?: number } | undefined)?.status === 504;
   // #8135 / #10074: the Probability Trend card's ONE cadence sentence. Printed by the
@@ -1295,6 +1317,8 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // keeps every definite row and says so in the caption. A field whose rows all
   // definitely LOST is not unknown (an independent field may have no winner).
   const resultCertainty = boardResultCertainty(market.outcomes, isResolved);
+  // #12656 — a void is the venue's word about the whole market, so every row has it.
+  const marketVoided = isResolved && market.outcomes.length > 0 && market.outcomes.every(isVoided);
   // #883 Step F1: on a settled one-leg market where the single supplied side
   // explicitly lost (`outcomeRowVerdict === "lost"`), lead with "✗ Lost" and that
   // side's name under `?atlas=1`. Multi-outcome fields with no graded winner keep
@@ -1357,7 +1381,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // decides all three suppressions and the sentence, so a future edit cannot
   // teach the chips and the caption two different answers to the same question.
   // The disclosure also serves as the empty state when it holds the whole field.
-  const noPricesNote = noPricedOutcomesNote(pricedOutcomes.length);
+  const noPricesNote = noPricedOutcomesNote(pricedOutcomes.length, market.outcomes.length);
   const suppressAllOutcomesFurniture = Boolean(noPricesNote) || openFieldNoLivePrices;
   const atlasListedOutcomes = atlasOwnsOutcomes && !isResolved ? pricedOutcomes : market.outcomes;
 
@@ -1492,8 +1516,9 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         resolvedWon={gradedChampion !== null}
         resolvedLost={settledSingleLostOutcome !== null}
         resultUnknown={resultCertainty === "all"}
+        voided={marketVoided}
         atlas={atlasEnabled}
-        showMissingProbability={!openFieldNoLivePrices && (pricedOutcomes.length > 0 || foldedOutcomes.length === 0)}
+        showMissingProbability={!hasNoOptions && !openFieldNoLivePrices && (pricedOutcomes.length > 0 || foldedOutcomes.length === 0)}
         openingProbability={atlasOpeningProbability}
         renderedOpening={atlasRenderedOpening}
         scheduledResolutionLabel={atlasScheduledResolution}
@@ -1696,7 +1721,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           that did arrive says so inside that card, next to its chips. */}
       {/* #14341: hold the Probability Trend card slot while initial /history
           loads so the settled chart does not shift outcomes & related-by-tag down. */}
-      {historyLoading && !historyError && !trendCardShown && !trendEmptyShown && (
+      {historyLoading && !historyError && !trendCardShown && !trendEmptyShown && !hasNoOptions && (
         <div
           data-testid="futures-trend-loading"
           aria-busy="true"
@@ -1709,7 +1734,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           <div className="h-[290px] w-full animate-pulse rounded-lg bg-surface-elevated" />
         </div>
       )}
-      {((historyError && !historyTimedOut) || historyMalformed) && !historyLoading && !trendCardShown && !trendEmptyShown && (() => {
+      {((historyError && !historyTimedOut) || historyMalformed) && !historyLoading && !trendCardShown && !trendEmptyShown && !hasNoOptions && (() => {
         const histDesc = historyError
           ? describeLoadFailure(
               historyError as { status?: number; message?: string } | null | undefined,
@@ -1934,7 +1959,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
               {/* #698 — and from the same effective verdicts as the rows: a board
                   with no stated result says so instead of a bare "Settled.". */}
               <span data-testid="futures-settled-caption">
-                {settledChartCaption(
+                {marketVoided ? VOIDED_CHART_CAPTION : settledChartCaption(
                   resultCertainty,
                   gradedChampion ? boardOutcomeLabel(gradedChampion.name, market?.name) : null,
                 )}
@@ -2236,26 +2261,28 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           <SortButton
             label="Probability"
             field="probability"
-            currentField={sortField}
-            direction={sortDirection}
+            currentField={activeSortField}
+            direction={activeSortDirection}
             onClick={() => toggleSort("probability")}
           />
-          <SortButton
-            // UX-P233: was "24h Change". It sorts `probability_change_24h`, which
-            // CAL-P159 proved is a per-write delta that freezes — every row on
-            // 109441 is dated 2026-08-28. A control that names a window the data
-            // does not have is the same false claim as the badge beside it.
-            label="Last move"
-            field="change"
-            currentField={sortField}
-            direction={sortDirection}
-            onClick={() => toggleSort("change")}
-          />
+          {canSortByMove && (
+            <SortButton
+              // UX-P233: was "24h Change". It sorts `probability_change_24h`, which
+              // CAL-P159 proved is a per-write delta that freezes — every row on
+              // 109441 is dated 2026-08-28. A control that names a window the data
+              // does not have is the same false claim as the badge beside it.
+              label="Last move"
+              field="change"
+              currentField={activeSortField}
+              direction={activeSortDirection}
+              onClick={() => toggleSort("change")}
+            />
+          )}
           <SortButton
             label="Name"
             field="name"
-            currentField={sortField}
-            direction={sortDirection}
+            currentField={activeSortField}
+            direction={activeSortDirection}
             onClick={() => toggleSort("name")}
           />
         </div>
@@ -2313,6 +2340,8 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         />
       </div>
       )}
+
+      <RelatedBoardLine board={market.related_board} />
 
       {/* #14341 + #883 Step F4: late-arriving auxiliary sections sit AFTER All Outcomes
           (headline -> journey -> body -> all outcomes -> related games/markets -> attribution)

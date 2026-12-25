@@ -1006,7 +1006,7 @@ async def _merge_duplicate_events_impl(dry_run: bool = True):
                 # was the ONLY thing standing between that and a deleted game,
                 # and it lives in one caller's query string, not in the rule.
                 try:
-                    await assert_absorbable_now(
+                    sides_swapped = await assert_absorbable_now(
                         session,
                         keep_id=keep_id,
                         orphan_id=orphan_id,
@@ -1025,6 +1025,15 @@ async def _merge_duplicate_events_impl(dry_run: bool = True):
                         "merge_duplicate_events refused a pair at delete time: %s", exc
                     )
                     continue
+
+                # #1798: the pair may match with home and away the other way round.
+                # Its club ids then belong to the opposite sides of the keeper; copied
+                # straight they linked each club to its opponent, two at a time.
+                if sides_swapped:
+                    absorb["home_team_id"], absorb["away_team_id"] = (
+                        absorb.get("away_team_id"),
+                        absorb.get("home_team_id"),
+                    )
 
                 # #7191: ONE BAD PAIR MUST NOT WIPE THE PASS (gotcha #42).
                 #

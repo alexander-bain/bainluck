@@ -958,7 +958,8 @@ export interface LiveOddsResponse {
 // Futures/Outrights types
 /** #698 — `app/utils/settlement_display.py`; `basis` names stored evidence, never a venue conclusion. */
 export interface SettlementDisplay {
-  verdict: "won" | "lost" | "unknown";
+  /** `void` (#12656): the venue settled the whole market and named no winner. */
+  verdict: "won" | "lost" | "unknown" | "void";
   basis: string;
 }
 
@@ -1346,6 +1347,10 @@ export interface FuturesMarketDetailResponse extends FuturesMarket {
   /** #14658: on a single-date container_member, its parent `field` ladder
    *  (same `group_id`). Absent when none or not a single-date member. */
   parent_ladder?: { id: number; name: string } | null;
+  /** #15292: another venue's open next-team board for the same player, which
+   *  Search folded under one row. `closes` is that board's own closing date.
+   *  Absent when there is none. */
+  related_board?: { id: number; closes: string | null };
   /** #9387/#10224 — the EFFECTIVE representation, present only when the caller
    *  opted in. Absent ⇒ source (old server, or a caller that did not ask). */
   representation?: FuturesRepresentation;
@@ -1835,6 +1840,12 @@ export interface FeedEventData {
    * see `finishedEventMaxAgeHours` for why it must never read as the long one.
    */
   discover_marquee_final?: boolean | null;
+  /**
+   * #14727 (267: A) — `true` on a game from a league few people follow, stamped
+   * by `/api/feed?mode=sports` for the whole-list view only. Present-only: absent
+   * means "draw it like any game", which is what every other request serves.
+   */
+  sports_all_tucked?: boolean;
   status: EventStatus;
   home_score: number | null;
   away_score: number | null;
@@ -1982,6 +1993,8 @@ export interface FeedFuturesOutcome {
    * probability order. Optional only for a payload from a pre-#2088 backend.
    */
   rendered_percent?: number | null;
+  /** #11920 / #12581: the sources the server says this number came from. */
+  source_mark?: SourceMark;
 }
 
 export interface FeedFuturesData {
@@ -2566,6 +2579,21 @@ export interface FeedResponse {
   ranker_version?: string;
 }
 
+/**
+ * #14515 — one calendar day of games in the reader's own time zone, from
+ * `GET /api/feed/sports-day`. Read `truncated` before saying "that's all".
+ */
+export interface SportsDayResponse {
+  day: string;
+  day_kind: "past" | "today" | "future";
+  timezone: string;
+  total: number;
+  /** The server cut the day short: more games were played than it sent. */
+  truncated?: boolean;
+  /** Games only, biggest first. */
+  items: FeedItem[];
+}
+
 // Related events on futures detail pages
 export interface RelatedEventLinkedTeam {
   side: "home" | "away";
@@ -2841,6 +2869,8 @@ export interface GolfTournamentDetailResponse {
     venue: string | null;
     location: string | null;
     schedule_status: string | null;
+    /** #9212 — see `FeedTournamentData.champion`. */
+    champion?: string | null;
     commence_time: string | null;
     resolution_date: string | null;
   };
@@ -3635,6 +3665,9 @@ export interface EventConceptResponse {
     slug: string;
     name: string | null;
     domain?: string | null;
+    // #12430: the edition this page IS ("The Oscars 2027"). Null on a standing page
+    // ("The Masters"), absent on an envelope cached before the field existed.
+    edition?: CompetitionEdition | null;
     next_edition?: CompetitionEdition | null;
     last_edition?: CompetitionEdition | null;
   } | null;

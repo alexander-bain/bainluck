@@ -263,7 +263,7 @@ describe("Decision 386: A (#12221) — /grade/containers-v2", () => {
     const escaped = bannedTerms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     const pat = new RegExp(`\\b(?:${escaped.join("|")})\\b`, "gi");
     const targets = [
-      "app/admin/containers-kit-preview/page.tsx",
+      "app/admin/_views/ContainersView.tsx",
       "app/grade/containers-v2/page.tsx",
       "app/grade/containers-v2/layout.tsx",
       "components/collections/KitContainerPageView.tsx",
@@ -286,7 +286,7 @@ describe("Decision 386: A (#12221) — /grade/containers-v2", () => {
   test("Admin preview and grading headers surface plain-English partial coverage notices when coverage reads fail", () => {
     const frontendRoot = path.resolve(__dirname, "../..");
     const previewSrc = fs.readFileSync(
-      path.join(frontendRoot, "app/admin/containers-kit-preview/page.tsx"),
+      path.join(frontendRoot, "app/admin/_views/ContainersView.tsx"),
       "utf-8",
     );
     const gradeSrc = fs.readFileSync(

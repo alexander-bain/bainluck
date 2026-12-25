@@ -22,10 +22,22 @@ export const MAX_FIX_NOTE_INPUT_LENGTH = 150;
 export const MAX_OPTIONAL_NOTE_INPUT_LENGTH =
   FIX_NOTE_MAX_LENGTH - LONGEST_TAG_PREFIX_LEN - MAX_FIX_NOTE_INPUT_LENGTH - 1; // 140
 
+const KNOWN_TAG_PREFIX_RE = new RegExp(
+  `^(?:${FIX_REASON_OPTIONS.map((r) => r.tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\s*`,
+);
+
+function stripLeadingFixTags(raw: string): string {
+  let out = raw.trim();
+  while (KNOWN_TAG_PREFIX_RE.test(out)) {
+    out = out.replace(KNOWN_TAG_PREFIX_RE, "").trim();
+  }
+  return out;
+}
+
 /**
  * Combine optional reason tag, Fix field text, and optional card note in exact
  * order: `[tag, fixText, optionalNote]`, preserving everything typed within
- * the 300-character server limit.
+ * the 300-character server limit and avoiding duplicate or stacked reason tags.
  */
 export function formatFixReasonNote(
   reasonTag: string | null | undefined,
@@ -33,10 +45,10 @@ export function formatFixReasonNote(
   optionalText?: string | null | undefined,
 ): string {
   const cleanTag = (reasonTag ?? "").trim();
-  const cleanFix = (fixText ?? "").trim();
-  const cleanOptional = (optionalText ?? "").trim();
+  const cleanFix = stripLeadingFixTags(fixText ?? "");
+  const cleanOptional = stripLeadingFixTags(optionalText ?? "");
   const parts: string[] = [];
-  if (cleanTag && !cleanFix.startsWith(cleanTag)) {
+  if (cleanTag) {
     parts.push(cleanTag);
   }
   if (cleanFix) parts.push(cleanFix);

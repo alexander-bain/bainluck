@@ -207,6 +207,20 @@ func formatCountdown(from date: Date, now: Date = Date()) -> String? {
     }
 }
 
+/// The zone every printed clock time ends with (#12628, #14669): `"PT"` for
+/// `America/Los_Angeles`, else the zone's own short name (`"EST"`, `"GMT"`), so a
+/// reader anywhere can tell whose clock it is.
+nonisolated func clockZoneLabel(for date: Date, in timeZone: TimeZone = .autoupdatingCurrent) -> String {
+    if timeZone.identifier == "America/Los_Angeles" {
+        return "PT"
+    }
+    let abbr = timeZone.abbreviation(for: date) ?? timeZone.identifier
+    if abbr == "GMT+0" || abbr == "GMT-0" {
+        return "GMT"
+    }
+    return abbr
+}
+
 /// Convert an American moneyline to implied probability from 0.0 to 1.0.
 func moneylineToProbability(_ ml: Int) -> Double {
     if ml > 0 {

@@ -160,7 +160,7 @@ describe("#2882 — the rail's unpriced card says so", () => {
   test("ARM 1: an unpriced game renders the sentence and prints no number", () => {
     // THE BUG. Before the fix this rail printed two `-` chips and an empty bar.
     const html = rail([unpricedGame()]);
-    expect(html).toContain("No price yet");
+    expect(html).toContain("No probability yet");
     expect(printedPercents(html)).toEqual([]);
   });
 
@@ -176,7 +176,7 @@ describe("#2882 — the rail's unpriced card says so", () => {
   test("ARM 2 (CONTROL): a PRICED game on the same rail is untouched", () => {
     // Without this, a change that suppressed every chip would pass ARM 1.
     const html = rail([pricedGame()]);
-    expect(html).not.toContain("No price yet");
+    expect(html).not.toContain("No probability yet");
     expect(printedPercents(html)).toEqual([62, 38]);
   });
 
@@ -186,7 +186,7 @@ describe("#2882 — the rail's unpriced card says so", () => {
     // one sentence.
     const html = rail([pricedGame(), unpricedGame()]);
     expect(printedPercents(html)).toEqual([62, 38]);
-    expect(text(html).match(/No price yet/g)).toHaveLength(1);
+    expect(text(html).match(/No probability yet/g)).toHaveLength(1);
   });
 });
 
@@ -215,7 +215,7 @@ describe("#2882 — the scope bounds", () => {
     const html = card({
       current_odds: { ...PRICED_ODDS, away_probability: null },
     } as unknown as Partial<Event>);
-    expect(html).not.toContain("No price yet");
+    expect(html).not.toContain("No probability yet");
     expect(printedPercents(html)).toContain(62);
   });
 
@@ -228,7 +228,7 @@ describe("#2882 — the scope bounds", () => {
       home_score: 2,
       away_score: 1,
     } as unknown as Partial<Event>);
-    expect(html).not.toContain("No price yet");
+    expect(html).not.toContain("No probability yet");
   });
 
   test("ARM 8 (CONTROL): an unreported card with no price says nothing extra", () => {
@@ -237,7 +237,7 @@ describe("#2882 — the scope bounds", () => {
     // Its "no result reported" summary is likewise the whole statement.
     const agedOut = new Date(Date.now() - 7 * 3600_000).toISOString();
     const html = card({ commence_time: agedOut } as unknown as Partial<Event>);
-    expect(html).not.toContain("No price yet");
+    expect(html).not.toContain("No probability yet");
   });
 });
 

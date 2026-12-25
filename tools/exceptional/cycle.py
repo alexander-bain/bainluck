@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import format_trial as formats
 import nightly as n
 import owner_rank as r
 from single_screen import read_rules, screened
@@ -33,8 +34,158 @@ def fingerprint(obj: Any) -> str:
     return r.fingerprint(n.canonical(obj))
 
 
+def _presentation_tokens(key: str, title: str, subject: str, event: str) -> set[str]:
+    """Compare displayed identities even for nominations with no model features."""
+    tokens = {
+        "key:" + key,
+        "title:" + r.normalized(title),
+        "visible:" + r.normalized(r._visible_text(title)),
+        "subject:" + r._subject_key(subject),
+    }
+    if event:
+        tokens.add("family:" + event)
+    return tokens
+
+
+def _verified(value: object) -> bool:
+    return r._subject_key(value) not in {"", "unknown", "unverified", "n/a", "none"}
+
+
+class _DeckHistory(dict):
+    """Only previous_cycles can add this to the packet. JSON cannot supply it."""
+
+
+def _verify_deck(deck: dict, trial: dict) -> dict:
+    """Replay the dealer's full day, including unanswered cards."""
+    offers, members = deck["offers"], deck["members"]
+    n.require(
+        isinstance(deck["filename"], str)
+        and deck["filename"].strip()
+        and isinstance(offers, list)
+        and len(offers) == fun_choices.COUNT
+        and isinstance(members, list),
+        "Incomplete lineup day",
+    )
+    day = trial["day"]
+    opens = datetime.fromisoformat(day).replace(tzinfo=PT)
+    frozen = n.instant(trial["frozen_at"])
+    n.require(
+        all(
+            row["receipt"]["day"] == day
+            and frozen <= n.instant(row["receipt"]["captured"]) < opens
+            for row in offers
+        ),
+        "Lineup receipt outside the freeze",
+    )
+    catalog = {}
+    for item in members:
+        n.require(
+            isinstance(item, dict)
+            and set(item) - {"family"} == {"key", "title", "subject", "topic"},
+            "Invalid presentation member",
+        )
+        k, title = item["key"], item["title"]
+        n.require(practice_key(k) and k not in catalog, "Invalid presentation ID")
+        event = item.get("family", "")
+        n.require(
+            isinstance(title, str)
+            and r.normalized(r._visible_text(title))
+            and isinstance(item["topic"], str)
+            and _verified(item["subject"])
+            and isinstance(event, str)
+            and (not event or (event.strip() == event and _verified(event))),
+            "Missing presentation identity",
+        )
+        catalog[k] = fun_choices.Market(k, title, item["topic"], "")
+    evidence = formats._verify_offers(offers, catalog, opens)
+    groups, _ = formats._validate(evidence, answered=False)
+    repeats = [row["repeat_of"] for row in evidence if row["repeat_of"] is not None]
+    n.require(len(repeats) == len(set(repeats)) == fun_choices.REPEATS, "Wrong swaps")
+    n.require(
+        {k for group in groups.values() for k in group["members"]} == catalog.keys(),
+        "Incomplete or extra presentation members",
+    )
+    return dict(offers=evidence, members=members)
+
+
+def _locked_deck(folder: Path, frozen: dict) -> dict | None:
+    """Require the sidecar and the independent cycle commitment together."""
+    source = folder / "lineups.json"
+    if "lineups" not in frozen:
+        n.require(not source.exists(), "Unpinned lineup day")
+        return None
+    n.require(source.is_file(), "Missing lineup day")
+    deck = n.read(source)
+    n.require(
+        isinstance(deck, dict)
+        and set(deck) == {"cycle", "offers", "members", "filename"}
+        and deck.pop("cycle") == fingerprint(frozen)
+        and fingerprint(deck) == frozen["lineups"],
+        "Changed lineup day",
+    )
+    try:
+        return _verify_deck(deck, frozen["trial"])
+    except (TypeError, KeyError, AttributeError) as exc:
+        raise ValueError("Malformed lineup day") from exc
+
+
+def _presentation_history(doc: dict, now: datetime, prior: dict) -> set[str]:
+    """Learn only from known individual markets. Block every presentation member."""
+    n.require("presentation_history" not in doc, "Use the locked lineup days")
+    if "_decks" not in doc:
+        return set()
+    decks = doc["_decks"]
+    n.require(isinstance(decks, _DeckHistory), "Unverified lineup history")
+    offers, tokens = {}, set()
+    for day, deck in decks.items():
+        for offer in deck["offers"]:
+            key = offer["item_key"]
+            n.require(key not in offers, "Repeated offer")
+            offers[key] = (day, offer)
+            if offer["kind"] == "market":
+                n.require(
+                    set(offer["left_keys"] + offer["right_keys"]) <= prior.keys(),
+                    "Comparison outside training",
+                )
+        for item in deck["members"]:
+            tokens.update(
+                _presentation_tokens(
+                    item["key"], item["title"], item["subject"], item.get("family", "")
+                )
+            )
+    export = doc["comparisons"]
+    n.require(isinstance(export, dict) and isinstance(export.get("rows"), list))
+    try:
+        rows = formats._rows(export)
+        _, checks = formats._validate(rows, answered=True)
+    except (TypeError, KeyError, AttributeError) as exc:
+        raise ValueError("Malformed comparison history") from exc
+    if "consistency" in export:
+        n.require(
+            n.canonical(export["consistency"]) == n.canonical(checks),
+            "Changed reversal counts",
+        )
+    for row in rows:
+        at = n.instant(row["time"])
+        n.require(at < now, "Late comparison")
+        day = at.astimezone(PT).date().isoformat()
+        key = row["item_key"]
+        if day in decks or key in offers:
+            n.require(
+                offers.get(key) == (day, formats._evidence([row])[0]),
+                "Comparison differs from locked offer",
+            )
+        else:
+            n.require(
+                set(row["left_keys"] + row["right_keys"]) <= prior.keys(),
+                "Comparison outside training",
+            )
+    return tokens
+
+
 def catalog(doc: dict, now: datetime, prior: dict) -> tuple[dict, dict]:
     """Join a proposal to an independent, timed snapshot of actually open records."""
+    exposures = _presentation_history(doc, now, prior)
     active = {}
     for record in doc["open_records"]:
         k = record["key"]
@@ -91,6 +242,15 @@ def catalog(doc: dict, now: datetime, prior: dict) -> tuple[dict, dict]:
         )
         verified[k] = row
         used_ids.add(row["market_id"])
+    if exposures:
+        for k, row in list(verified.items()):
+            # A thematic finder family is not a verified underlying event.
+            event = doc["features"].get(k, {}).get("event", "")
+            subject = row["subject"]
+            if not _verified(subject) or exposures & _presentation_tokens(
+                k, row["title"], subject, event
+            ):
+                del verified[k]
     audit, _ = inventory(
         {**packet, "markets": list(verified.values()), "selected_order": []},
         assign=False,
@@ -227,11 +387,21 @@ def prepare(
             remaining = [next(ordered) if k in positions else k for k in remaining]
         queues[source] = remaining
     draw = allocate(queues, audit["history"], doc["snapshot"]["slots"], day)
+    comparisons = doc["comparisons"]
+    if "_decks" in doc:
+        # catalog checked every answer and reversal before the draw. Keep the
+        # complete export for the dealer and the private input fingerprint.
+        rows = [
+            row
+            for row in comparisons["rows"]
+            if set(row["left_keys"] + row["right_keys"]) <= training.keys()
+        ]
+        comparisons = dict(count=len(rows), rows=rows)
     packet = dict(
         day=day,
         training=doc["training"],
         answers=answers,
-        comparisons=doc["comparisons"],
+        comparisons=comparisons,
         variant=incumbent["variant"],
         candidates=[asdict(m) for m in candidates.values()],
     )
@@ -275,6 +445,9 @@ def prepare(
         inputs=fingerprint(doc),
         training_next=[asdict(candidates[k]) for k in active],
     )
+    if "_decks" in doc:
+        rows = doc["comparisons"]["rows"]
+        frozen["comparison_history"] = dict(count=len(rows), prefix=fingerprint(rows))
     return frozen, ids, pairs
 
 
@@ -368,7 +541,12 @@ def previous_cycles(root: Path, doc: dict, reference: Path | None) -> tuple[dict
     """Accumulate earlier votes once. An unfinished run confers no credit."""
     used = set()
     batches = {doc["batch_id"]}
+    n.require("_decks" not in doc, "Unverified lineup history")
     previous = sorted(root.glob("*/cycle.json"))
+    n.require(
+        {p.parent for p in root.glob("*/lineups.json")} <= {p.parent for p in previous},
+        "Lineup day missing its cycle",
+    )
     if not previous:
         n.require(reference, "First cycle needs a development reference")
         return n.read(reference), used
@@ -382,6 +560,12 @@ def previous_cycles(root: Path, doc: dict, reference: Path | None) -> tuple[dict
             and old["batch_id"] not in batches,
             "Wrong owner or reused set",
         )
+        if history := old.get("comparison_history"):
+            n.require(
+                fingerprint(doc["comparisons"]["rows"][: history["count"]])
+                == history["prefix"],
+                "Missing or changed comparison history",
+            )
         n.require(old["baseline"] == (model is None), "Missing first review")
         batches.add(old["batch_id"])
         n.require(folder.name == old["trial"]["day"], "Changed date")
@@ -406,6 +590,8 @@ def previous_cycles(root: Path, doc: dict, reference: Path | None) -> tuple[dict
             and result["selected"] == fingerprint(model),
             "Unverified earlier cycle",
         )
+        if deck := _locked_deck(folder, old):
+            doc.setdefault("_decks", _DeckHistory())[folder.name] = deck
         expected = old["trial"]["candidate" if result["promote"] else "incumbent"]
         n.require(model == expected, "Wrong selected model")
         rows = [
@@ -496,6 +682,7 @@ def main() -> None:
             and fingerprint(n.read(root / "pairs.json")) == frozen["staged"],
             "Changed handoff",
         )
+        _locked_deck(root, frozen)
         report, model, feedback = score(frozen, n.read(args.input), args.pin, now)
         n.lock(root / "selected.json", model)
         n.lock(root / "history.json", feedback)

@@ -868,7 +868,7 @@ async def fix_date_mismatches(
     that got linked to the wrong event. Unlinking (event_id = NULL) lets
     Phase 1 re-match them to the correct event on the next run.
 
-    Pass ?dry_run=false&secret=ADMIN_TOKEN to execute.
+    Pass ?dry_run=false to execute, with the admin token in the Authorization header.
     """
     _check_admin_secret(secret, request=request)
 
@@ -1215,7 +1215,7 @@ async def cleanup_oscillation(
 ):
     """Delete contaminated stat_model/espn snapshots and fix ESPN ID collisions.
 
-    Pass ?dry_run=false&secret=ADMIN_TOKEN to execute.
+    Pass ?dry_run=false to execute, with the admin token in the Authorization header.
     Default is dry_run=true (report only).
     """
     _check_admin_secret(secret, request=request)

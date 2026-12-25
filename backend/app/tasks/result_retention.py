@@ -170,6 +170,9 @@ RESULT_CONSUMER_TASKS: frozenset[str] = frozenset(
         # so admin/preview refreshes return a task_id whose status remains pollable.
         "app.tasks.refresh_kit_v1_real_sets_preview",
         "app.tasks.refresh_league",
+        # #13609: dispatched by `routes/playoffs.py` behind a read of an aging grid copy.
+        # Nobody polls it; declared so the route-scan guard matches.
+        "app.tasks.refresh_playoff_grid",
         # LAT-P138: dispatched by `routes/prop_families.py` after it serves the
         # 24h mirror, the same shape as the three above.
         "app.tasks.refresh_prop_families",

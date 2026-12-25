@@ -10,6 +10,7 @@ import { renderedComplementPercents, renderedDuelPercents } from "@/lib/rendered
 import { teamShortNames } from "@/lib/teamShortName";
 import { resolveMatchupTeamColors, teamTextColor } from "@/lib/teamColors";
 import type { ActiveChartPoint, ScoringPlay } from "@/lib/types";
+import { withReaderZone } from "@/lib/readerClock";
 
 interface GamePlayCardProps {
   activePoint: ActiveChartPoint | null;
@@ -109,7 +110,7 @@ function playMomentIfNotThisPoint(
   const own = trustedLiveClock(formatPeriod(play.period, sportKey), play.clock, sportKey);
   const moment = [own.period, own.gameClock].filter(Boolean).join(" ");
   if (moment) return moment;
-  return Number.isFinite(playMs) ? format(playMs, "h:mm a") : "";
+  return Number.isFinite(playMs) ? withReaderZone(format(playMs, "h:mm a"), new Date(playMs)) : "";
 }
 
 /**
@@ -310,8 +311,8 @@ export default function GamePlayCard({
       // A previous day's reading needs its date, even when its clock minute
       // matches the selected point. Compare in the reader's local timezone,
       // just as the point time above is rendered.
-      if (!sameDay) stateAsOf = format(observedAt, "MMM d, h:mm a");
-      else if (observed !== timeOfDay) stateAsOf = observed;
+      if (!sameDay) stateAsOf = withReaderZone(format(observedAt, "MMM d, h:mm a"), observedAt);
+      else if (observed !== timeOfDay) stateAsOf = withReaderZone(observed, observedAt);
     } catch {
       stateAsOf = "";
     }
@@ -330,7 +331,7 @@ export default function GamePlayCard({
             )}
             {timeOfDay && (
               <span className="text-[10px] text-text-muted px-2 tabular-nums">
-                {timeOfDay}
+                {withReaderZone(timeOfDay, parseISO(point.timestamp))}
               </span>
             )}
             {stateAsOf && (

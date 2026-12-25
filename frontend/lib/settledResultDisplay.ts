@@ -46,6 +46,12 @@ import type { SettlementDisplay } from "@/lib/types";
  * value is not changed and the payload object is never mutated.
  */
 
+/** 175: A, the owner's words, wherever a result would be. */
+export const VOIDED_LABEL = "Voided · neither side won";
+/** Under a voided market's chart: the lines are what was recorded before the void. */
+export const VOIDED_CHART_CAPTION = `${VOIDED_LABEL}; chart shows recorded probabilities.`;
+const RESULT_UNKNOWN_LABEL = "Result unknown";
+
 const TARGETED_SOURCES: ReadonlySet<string> = new Set(["polymarket"]);
 const RETRACTED_SOURCE = "ungradeable_result";
 export const CLIENT_FALLBACK_BASIS = "client_rollout_fallback";
@@ -91,8 +97,8 @@ export function effectiveSettlement(
 
 /**
  * The payload with every targeted row's effective settlement attached and
- * every `unknown` row's client copy of `is_winner` withheld. Returns the SAME
- * object when nothing changes, so untouched markets keep their identity.
+ * every `unknown` or `void` row's client copy of `is_winner` withheld. Returns
+ * the SAME object when nothing changes, so untouched markets keep their identity.
  */
 export function withSettledResultCertainty<R extends SettledRow, M extends SettledMarket<R>>(
   market: M,
@@ -108,7 +114,7 @@ export function withSettledResultCertainty<R extends SettledRow, M extends Settl
   const outcomes = market.outcomes.map((row) => {
     const effective = effectiveSettlement(row, market);
     if (effective === null) return row;
-    const withheld = effective.verdict === "unknown" && row.is_winner !== null;
+    const withheld = statesNoResult(effective) && row.is_winner !== null;
     if (row.settlement_display === effective && !withheld) return row;
     changed = true;
     return {
@@ -120,12 +126,27 @@ export function withSettledResultCertainty<R extends SettledRow, M extends Settl
   return changed ? { ...market, outcomes } : market;
 }
 
-/** Does this row print "Result unknown" instead of a result? */
+/** `unknown` and `void` are the two answers that crown nobody and beat nobody. */
+function statesNoResult(display: SettlementDisplay | null | undefined): boolean {
+  return display?.verdict === "unknown" || display?.verdict === "void";
+}
+
+/** Does this row print {@link noResultLabel} instead of a result? */
 export function isResultUnknown(
   row: { settlement_display?: SettlementDisplay | null },
   isResolved: boolean,
 ): boolean {
-  return isResolved && row.settlement_display?.verdict === "unknown";
+  return isResolved && statesNoResult(row.settlement_display);
+}
+
+/** Did the venue void this row's market? (#12656) */
+export function isVoided(row: { settlement_display?: SettlementDisplay | null }): boolean {
+  return row.settlement_display?.verdict === "void";
+}
+
+/** What stands where a result would be: the ruled words for a void, else "Result unknown". */
+export function noResultLabel(voided: boolean): string {
+  return voided ? VOIDED_LABEL : RESULT_UNKNOWN_LABEL;
 }
 
 /**
@@ -149,7 +170,7 @@ export function settledChartCaption(
   certainty: "all" | "some" | null,
   championLabel: string | null,
 ): string {
-  if (certainty === "all") return "Result unknown; chart shows recorded prices.";
+  if (certainty === "all") return "Result unknown; chart shows recorded probabilities.";
   const settled = championLabel ? `Settled — ${championLabel} won.` : "Settled.";
   return certainty === "some" ? `${settled} Some results unknown.` : settled;
 }

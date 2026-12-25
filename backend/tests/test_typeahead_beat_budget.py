@@ -1322,9 +1322,12 @@ def test_the_background_queue_carries_105_beats_and_45_are_fall_through():
     # #14083 (Call 447): `score-fun-night` (08:20 UTC on `background`, once daily)
     # added explicitly; census over assembled `beat_schedule` printed
     # explicit 129, implicit 37, total 166.
-    assert explicit == 129, f"explicitly-routed background beats moved: {explicit}"
+    # #1912: `clob-never-graded-forward` (02:41, 08:41, 14:41 & 20:41 UTC on
+    # `background`) added explicitly; census over assembled `beat_schedule`
+    # printed explicit 130, implicit 37, total 167.
+    assert explicit == 130, f"explicitly-routed background beats moved: {explicit}"
     assert implicit == 37, f"default-queue fall-through moved: {implicit}"
-    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 166
+    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 167
 
     # ruling 110's two movers are OFF this queue and ON heavy — asserted here
     # too, so a silent revert cannot restore the count without being noticed.

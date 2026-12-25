@@ -89,6 +89,7 @@ import time
 from typing import Any, Callable, Iterable
 from urllib.parse import urlsplit
 
+from app.log_redaction import REDACTED, redact_credentials
 from app.utils import sentry_budget
 
 logger = logging.getLogger(__name__)
@@ -828,10 +829,10 @@ class SentryVolumeFilter:
         self, event: dict[str, Any], hint: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
         try:
-            return self._decide(event, hint)
+            event = self._decide(event, hint)
         except Exception:  # never let the filter break error reporting
             logger.exception("sentry_filter failed open")
-            return event
+        return _redact_sign_in(event)
 
     def _decide(
         self, event: dict[str, Any], hint: dict[str, Any] | None
@@ -919,6 +920,98 @@ def build_before_send() -> Callable[[dict, dict | None], dict | None]:
     """Construct the filter. One instance per process (state is per-process)."""
     install_logger_ignores()
     return SentryVolumeFilter()
+
+
+# =============================================================================
+# #12454 — credentials in span and breadcrumb URLs
+#
+# The SDK's HTTP integrations store each outbound request's query string
+# unsanitized, on the span and on the breadcrumb. ``before_send`` above never
+# sees a transaction, so these are separate hooks on both ``init`` calls.
+# =============================================================================
+
+_URL_DATA_KEYS = ("url", "url.full", "http.url")
+_QUERY_DATA_KEYS = ("http.query", "url.query")
+
+
+def _redact_url_data(data: Any) -> None:
+    """Redacts, in place, the URL fields of one span's or breadcrumb's data."""
+    if not isinstance(data, dict):
+        return
+    for key in _URL_DATA_KEYS:
+        if isinstance(data.get(key), str):
+            data[key] = redact_credentials(data[key])
+    for key in _QUERY_DATA_KEYS:
+        if isinstance(data.get(key), str):
+            # A bare query has no "?", which the pattern needs before a name.
+            data[key] = redact_credentials("?" + data[key])[1:]
+
+
+def redact_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any]:
+    """``before_breadcrumb``: breadcrumbs ride on errors and transactions alike."""
+    _redact_url_data(crumb.get("data"))
+    return crumb
+
+
+def redact_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any]:
+    """``before_send_transaction``: redacts every span's URLs, then all its text."""
+    for span in event.get("spans") or []:
+        if isinstance(span.get("description"), str):
+            span["description"] = redact_credentials(span["description"])
+        _redact_url_data(span.get("data"))
+    return _redact_sign_in(event)
+
+
+# =============================================================================
+# What a person signs in with
+#
+# Request bodies and local values hold Google's and Apple's tokens, the Apple
+# code, and the caller's own token on every signed-in page. The SDK's scrubber
+# goes by exact key names and misses them, so both ``init`` calls collect
+# neither. What is left is text: a log line that names an account, a database
+# error that quotes the account's row, and the rate limiter's Redis key.
+# =============================================================================
+
+#: What marks each kind in a string, and the pattern that takes it out. A trace
+#: has thousands of strings and almost none has a mark, so looking for the mark
+#: first is what keeps this cheap.
+_SIGN_IN_TEXT = {
+    mark: re.compile(pattern)
+    for mark, pattern in {
+        # PostgreSQL's DETAIL and SQLAlchemy's parameters quote the row they
+        # refused. The statement between them holds only placeholders.
+        "users": r"DETAIL:[\s\S]*?(?=\n\[SQL:|$)|\[parameters:[\s\S]*",
+        # An ID token or a session token. The first part is bounded so that a
+        # long run of letters cannot make this slow.
+        "eyJ": r"eyJ[\w-]{1,500}\.[\w-]+\.[\w-]+",
+        # An email, and the same email written in a web address.
+        "@": r"(?<![\w.+-])[\w.+-]+@[\w-]+\.[\w.-]+",
+        "%40": r"(?<![\w.+%-])[\w.+%-]+%40[\w-]+\.[\w.-]+",
+        "uid=": r"(?<=\buid=)[^\s,]+",
+        "apple_sub=": r"(?<=\bapple_sub=)[^\s,]+",
+        "Created Firebase user: ": r"(?<=Created Firebase user: )\S+",
+        # The limiter's key ends in the caller's account id or network address.
+        "rl:": r"(?<=\brl:)[^\s']+",
+    }.items()
+}
+
+
+def _redact_sign_in(node: Any) -> Any:
+    """``node`` with every string in it redacted. Containers change in place."""
+    if isinstance(node, str):
+        for mark, pattern in _SIGN_IN_TEXT.items():
+            if mark in node:
+                node = pattern.sub(REDACTED, node)
+        return node
+    if isinstance(node, dict):
+        if "formatted" in node:
+            # A log line's values once more, without the names that mark them.
+            node.pop("params", None)
+        for key, value in node.items():
+            node[key] = _redact_sign_in(value)
+    elif isinstance(node, list):
+        node[:] = [_redact_sign_in(value) for value in node]
+    return node
 
 
 # =============================================================================

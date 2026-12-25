@@ -259,13 +259,13 @@ def test_shared_scoring_parity_fixture():
 @pytest.mark.parametrize(
     ("raw", "allowed"),
     [
-        ("Alex", True),
+        ("Casey", True),
         ("Ann 2", True),
         ("José", True),
         ("Zoë", True),
         ("Søren", True),
         ("Daphné", True),
-        ("Alex B.", True),
+        ("Casey Q.", True),
         ("Matt Watson", True),
         ("Scott Watts", True),
         ("Christopher", True),
@@ -290,11 +290,11 @@ def test_shared_scoring_parity_fixture():
         ("J.R.", True),
         ("Yıldız", True),
         ("İbrahim", True),
-        ("Alex!", False),
+        ("Casey!", False),
         ("bad_name", False),
         ("---", False),
         ("...", False),
-        ("🔥Alex", False),
+        ("🔥Casey", False),
         ("ƒuck", False),
         ("ƒ", False),
         ("ꜰᴜᴄᴋ", False),
@@ -354,7 +354,7 @@ async def test_refused_nickname_returns_422_with_reader_reason(public_board_env)
     pack = today_res.json()["pack"]
     answers = [full_guess(c) for c in pack["cards"]]
 
-    for bad_name in ("Alex!", "bad_name", "f u c k", "sh1t"):
+    for bad_name in ("Casey!", "bad_name", "f u c k", "sh1t"):
         res = await client.post(
             "/api/guess/groups/famcode0001/entries",
             json={
@@ -576,7 +576,7 @@ async def test_public_board_before_playing_has_no_entry_id_cards_or_answers_467a
     pack = today_res.json()["pack"]
     best = [full_guess(c) for c in pack["cards"]]
 
-    for idx, nick in enumerate(("Daphné", "Alex B.")):
+    for idx, nick in enumerate(("Daphné", "Casey Q.")):
         answers = list(best)
         answers[14] = max(0, min(100, best[14] - idx * 5))
         res = await client.post(
@@ -598,9 +598,9 @@ async def test_public_board_before_playing_has_no_entry_id_cards_or_answers_467a
     assert payload["me"] is None
     assert payload["total_count"] == 2
     assert len(payload["entries"]) == 2
-    assert [e["nickname"] for e in payload["entries"]] != ["Daphné", "Alex B."]
+    assert [e["nickname"] for e in payload["entries"]] != ["Daphné", "Casey Q."]
     assert "Daphné" not in json.dumps(payload)
-    assert "Alex B." not in json.dumps(payload)
+    assert "Casey Q." not in json.dumps(payload)
 
     expected_entry_keys = {
         "rank",
@@ -636,7 +636,7 @@ async def test_public_board_dedups_same_name_and_answers_while_preserving_distin
     res1 = await client.post(
         "/api/guess/groups/dedup1111/entries",
         headers={"x-forwarded-for": "10.2.0.1"},
-        json={"day": "2026-11-28", "nickname": "Alex", "answers": best, "step_times": [10, 12, 14]},
+        json={"day": "2026-11-28", "nickname": "Casey", "answers": best, "step_times": [10, 12, 14]},
     )
     assert res1.status_code == 201, res1.text
     id1 = res1.json()["entry_id"]
@@ -644,7 +644,7 @@ async def test_public_board_dedups_same_name_and_answers_while_preserving_distin
     res2 = await client.post(
         "/api/guess/groups/dedup2222/entries",
         headers={"x-forwarded-for": "10.2.0.2"},
-        json={"day": "2026-11-28", "nickname": "alex", "answers": best, "step_times": [10, 12, 14]},
+        json={"day": "2026-11-28", "nickname": "casey", "answers": best, "step_times": [10, 12, 14]},
     )
     assert res2.status_code == 201, res2.text
     id2 = res2.json()["entry_id"]
@@ -663,7 +663,7 @@ async def test_public_board_dedups_same_name_and_answers_while_preserving_distin
     res4 = await client.post(
         "/api/guess/groups/dedup4444/entries",
         headers={"x-forwarded-for": "10.2.0.4"},
-        json={"day": "2026-11-28", "nickname": "Alex", "answers": alt, "step_times": [11, 13, 15]},
+        json={"day": "2026-11-28", "nickname": "Casey", "answers": alt, "step_times": [11, 13, 15]},
     )
     assert res4.status_code == 201, res4.text
 
@@ -677,7 +677,7 @@ async def test_public_board_dedups_same_name_and_answers_while_preserving_distin
         res4.json()["entry_id"],
     ]
     assert len({e["nickname"] for e in board["entries"]}) == 3
-    assert "Alex" not in json.dumps(board)
+    assert "Casey" not in json.dumps(board)
     assert "Sam" not in json.dumps(board)
     assert board["me"]["entry_id"] == id1
 
@@ -886,6 +886,64 @@ async def test_public_board_dedups_same_game_across_names_keeping_earliest_15561
     assert body["me"] is not None
     assert body["me"]["entry_id"] == id1
     assert db_sess.query(GuessGroupEntry).filter(GuessGroupEntry.day_pt == date.fromisoformat(day)).count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alias_first", [True, False], ids=["alias-first", "canonical-first"])
+async def test_typed_public_board_shared_rank_keeps_names_request_local_16138(
+    public_board_env, monkeypatch, alias_first,
+):
+    client, _, _, _, _, _ = public_board_env
+    today = (await client.get("/api/guess/today")).json()
+    day = today["day"]
+    monkeypatch.setattr(gd_mod, "TYPED_NAMES_SWITCH_DAY", date.fromisoformat(day))
+    answers = [full_guess(card) for card in today["pack"]["cards"]]
+
+    async def submit(group, name, seconds):
+        response = await client.post(
+            f"/api/guess/groups/{group}/entries",
+            json={"day": day, "nickname": name, "answers": answers, "step_times": [4, 5, seconds]},
+        )
+        assert response.status_code == 201
+        return response.json()["entry_id"]
+
+    first = await submit("crew111111", "FirstName", 6)
+    alias = await submit("crew222222", "SecondName", 6)
+    other = await submit("crew333333", "GameThree", 7)
+
+    async def board(entry_id=None, **options):
+        params = {"day": day, "typed_names": True, **options}
+        if entry_id is not None:
+            params["entry_id"] = entry_id
+        response = await client.get("/api/guess/board", params=params)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "private, no-store"
+        assert "_typed_nickname" not in response.text
+        assert "_entry_id_aliases" not in response.text
+        return response.json()
+
+    # Both request orders must be safe on a cold snapshot and on the same cached page.
+    order = (alias, first) if alias_first else (first, alias)
+    neutral = f"Player {first % 10000:04d}"
+    for requested in (*order, *order):
+        body = await board(requested)
+        assert body["player_count"] == body["total_count"] == 2
+        shared, distinct = body["entries"]
+        assert body["me"] == shared
+        assert shared["entry_id"] == first
+        assert shared["rank"] == distinct["rank"] == 1
+        assert shared["nickname"] == (neutral if requested == alias else "FirstName")
+        assert (distinct["entry_id"], distinct["nickname"]) == (other, "GameThree")
+
+    off_page = await board(alias, page=2, page_size=1)
+    assert off_page["entries"] == [distinct]
+    assert off_page["me"] == {**shared, "nickname": neutral}
+    assert (await board(other))["me"] == distinct
+    assert (await board())["entries"][0]["nickname"] == "FirstName"
+    assert (await board(other + 1000))["me"] is None
+    assigned = await board(alias, typed_names=False)
+    assert assigned["me"] == (await board(first, typed_names=False))["me"]
+    assert assigned["me"]["nickname"] not in {neutral, "FirstName", "SecondName"}
 
 
 @pytest.mark.asyncio

@@ -74,6 +74,25 @@ VENUE_CLUB_SPELLINGS: dict[str, str] = {
     "Penn State Lady Lions": "Penn State Nittany Lions",
     # #13142: Polymarket "Connecticut Huskies" (15357396) vs Odds API "UConn Huskies" (15358738).
     "Connecticut Huskies": "UConn Huskies",
+    # #13142: two women's pairs served twice on 2026-12-05 (15357391 / 15358909
+    # and 15357395 / 15359028).
+    "Florida Int'l Golden Panthers": "Florida International Panthers",
+    "Massachusetts-Lowell River Hawks": "UMass Lowell River Hawks",
+    # #15983: Men's college basketball spelling — ESPN "UT Martin Skyhawks"
+    # vs Odds API "Tenn-Martin Skyhawks" (event 15362825).
+    "UT Martin Skyhawks": "Tenn-Martin Skyhawks",
+    # #15983: the other college spellings the nightly schedule check already read as one
+    # school (`schedule_sentinel._COLLEGE_NAME_FOLDS`), plus two seen since. ESPN prints
+    # one side, the sportsbook feed the other.
+    "UAlbany Great Danes": "Albany Great Danes",
+    "Cal State Bakersfield Roadrunners": "Bakersfield Roadrunners",
+    "CSU Fullerton Titans": "Cal State Fullerton Titans",
+    "CSU Northridge Matadors": "Cal State Northridge Matadors",
+    "Long Island University Sharks": "LIU Sharks",
+    "IUPUI Jaguars": "IU Indianapolis Jaguars",
+    "Grand Canyon Antelopes": "Grand Canyon Lopes",
+    "Cal Baptist Lancers": "California Baptist Lancers",
+    "N Colorado Bears": "Northern Colorado Bears",
     # #13594: UEFA Europa League / Conference League club spellings (>=2 words each side)
     # split across Odds API, Polymarket, Kalshi, and ESPN. Single-word club names live
     # in LEAGUE_CLUB_SPELLINGS below (#8100 TestTheTable).
@@ -90,6 +109,33 @@ VENUE_CLUB_SPELLINGS: dict[str, str] = {
     "HNK Hajduk Split": "Hajduk Split",
     "Omonia Nicosia": "Omonoia FC",
 }
+
+#: The colleges above whose two names share too few words for the event registry's name
+#: check, so ESPN's game was stored beside the row with the prices (#15983). The registry
+#: asks for these, and nothing that repairs a row does: a repair needs ESPN's own
+#: evidence, not our list (#10599). The other listed colleges already pass that check.
+_REGISTRY_COLLEGES = ("GW Revolutionaries", "IUPUI Jaguars", "Long Island University Sharks")
+_OTHER_COLLEGE_NAME: dict[str, str] = {
+    name.lower(): other
+    for listed in _REGISTRY_COLLEGES
+    for name, other in (
+        (listed, VENUE_CLUB_SPELLINGS[listed]),
+        (VENUE_CLUB_SPELLINGS[listed], listed),
+    )
+}
+
+
+def other_college_names(home: str, away: str) -> list[tuple[str, str]]:
+    """The same two teams with a listed college written its other way (#15983).
+
+    Whole names, nickname included. Empty for every other pair of teams.
+    """
+    ways = []
+    for name in (home, away):
+        other = _OTHER_COLLEGE_NAME.get(" ".join((name or "").lower().split()))
+        ways.append((name, other) if other else (name,))
+    return [(h, a) for h in ways[0] for a in ways[1]][1:]
+
 
 #: Sport-scoped whole-name spellings where one side is a single city or club
 #: word (e.g. EuroLeague "Barcelona" vs "FC Barcelona Bàsquet"). Scoped by
@@ -119,6 +165,7 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
     },
     "soccer_uefa_champs_league": {
         "Internazionale": "Inter Milan",
+        "Inter": "Inter Milan",
         "Olympique de Marseille": "Marseille",
         "Ferencvarosi": "Ferencváros TC",
         "AS Monaco": "Monaco",
@@ -126,6 +173,9 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
     },
     "soccer_italy_serie_a": {
         "Internazionale": "Inter Milan",
+        # #12275: Kalshi's "Cagliari vs Inter" (15298708) beside the schedule's
+        # "Cagliari v Internazionale" (15291115), Aug 30 2026, 0-1.
+        "Inter": "Inter Milan",
     },
     "soccer_uefa_europa_league": {
         "AZ": "AZ Alkmaar",
@@ -166,13 +216,69 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
 }
 
 
+#: One school, written with and without its nickname by two feeds that also spell
+#: the school two ways. #13142: `Fort Wayne Mastodons` (the sportsbook feed) and
+#: `Purdue Fort Wayne` (ESPN and Kalshi). SCHOOL names, the nickname already cut,
+#: read by the college pass of ``event_twin_fold`` and by nothing else. A whole name
+#: is listed where its nickname is not one ESPN uses (`UMKC Kangaroos`).
+#:
+#: Every entry is a spelling production has served (the 2026-09-03 name corpus, or a
+#: pair named on #13142), and the right-hand side is the sportsbook feed's or the
+#: shorter one. Schools whose names only LOOK alike are never here: Miami (OH),
+#: Southern Indiana and North Carolina Central are their own schools.
+COLLEGE_SCHOOL_SPELLINGS: dict[str, str] = {
+    "Army West Point": "Army",
+    "Boston Terriers": "Boston University",
+    "Boston Univ.": "Boston University",
+    "Cal Baptist": "California Baptist",
+    "Cal State Bakersfield": "Bakersfield",
+    "CSU Fullerton": "Cal State Fullerton",
+    "CSU Northridge": "Cal State Northridge",
+    "Central Connecticut State": "Central Connecticut",
+    "FDU": "Fairleigh Dickinson",
+    "FIU": "Florida International",
+    "Fort Wayne": "Purdue Fort Wayne",
+    "Grand Canyon Antelopes": "Grand Canyon",
+    "IU Indy": "IU Indianapolis",
+    "IUPUI": "IU Indianapolis",
+    "Louisiana-Lafayette": "Louisiana",
+    "Louisiana-Monroe": "UL Monroe",
+    "Loyola (MD)": "Loyola Maryland",
+    "Massachusetts": "UMass",
+    "Merrimack College": "Merrimack",
+    "Miami (FL)": "Miami",
+    "Miss Valley State": "Mississippi Valley State",
+    "Miss Valley State Delta": "Mississippi Valley State",
+    "N Colorado": "Northern Colorado",
+    "Nicholls State": "Nicholls",
+    "Pennsylvania": "Penn",
+    "Pitt": "Pittsburgh",
+    "Prairie View A&M": "Prairie View",
+    "Queens (NC)": "Queens University",
+    "SE Louisiana": "Southeastern Louisiana",
+    "Seattle U": "Seattle",
+    "South Carolina Upstate": "USC Upstate",
+    "Southeast Missouri": "Southeast Missouri State",
+    "Southern University": "Southern",
+    "St. Thomas (MN)": "St. Thomas",
+    "Tennessee-Martin": "Tenn-Martin",
+    "Texas A&M-CC": "Texas A&M-Corpus Christi",
+    "UMKC": "Kansas City",
+    "UMKC Kangaroos": "Kansas City",
+    "UTRGV": "UT Rio Grande Valley",
+    "University at Albany": "Albany",
+}
+
+
 def venue_spellings_of(
     stored_name: object, *, sport_key: str | None = None
 ) -> frozenset[str]:
     """The lower-cased venue spellings of a club stored as ``stored_name``.
 
     For the exact-name resolvers, which compare ``lower()`` strings. Empty when
-    the table names no spelling for it.
+    the table names no spelling for it. Two spellings of one club reach each other
+    (#12275): a club stored as "Internazionale" answers to "Inter" as well as to
+    "Inter Milan", the name both entries point at.
     """
     if not isinstance(stored_name, str) or not stored_name.strip():
         return frozenset()
@@ -183,10 +289,12 @@ def venue_spellings_of(
         if stored.lower() == ours
     }
     if sport_key:
-        league_map = LEAGUE_CLUB_SPELLINGS.get(sport_key, {})
-        for left, right in league_map.items():
-            if left.lower() == ours:
-                spellings.add(right.lower())
-            elif right.lower() == ours:
-                spellings.add(left.lower())
-    return frozenset(spellings)
+        league_map = {
+            left.lower(): right.lower()
+            for left, right in LEAGUE_CLUB_SPELLINGS.get(sport_key, {}).items()
+        }
+        club = league_map.get(ours, ours)
+        spellings |= {left for left, right in league_map.items() if right == club}
+        if ours in league_map:
+            spellings.add(club)
+    return frozenset(spellings - {ours})

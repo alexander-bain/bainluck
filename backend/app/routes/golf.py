@@ -30,8 +30,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models import FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
+from app.routes.admin_utils import _check_admin_secret
 from app.services import get_db
 from app.utils import golf_tournament_cache
+from app.utils.datagolf_ids import (  # #13985
+    EDITION_DATE_MATCH_WINDOW,
+    parse_datagolf_id,
+    pick_edition,
+)
 from app.utils.golf_blended_timeline import (
     GOLF_TIMELINE_BUILD_BUDGET_S,
     GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
@@ -921,7 +927,10 @@ _NON_WINNER_MARKET_RE = re.compile(
     r"\bcompete\s+(?:in|at)\b|"  # "Golfers to compete in/at The Masters"
     r"\bplay\s+(?:in|at)\b|"     # "Will Tiger Woods play in/at..."
     r"\bparticipat|"             # "participate in"
-    r"\binvitational\b|"         # "Augusta National Invitational" (Kalshi participation market)
+    # Kalshi's participation market, by its full name. The bare word also refused
+    # every tournament called "... Invitational", which then had no winner market
+    # left and so no card (#16504).
+    r"\baugusta\s+national\s+invitational\b|"
     r"\bmake\s+(?:the\s+)?cut\b|" # "Make Cut" / "Make the Cut" placement markets
     r"\bmade\s+(?:the\s+)?cut\b|" # "Made Cut" / "Made the Cut" (past tense)
     r"\bTop\s+\d+\b|"            # "Top 5/10/20 Finishers"
@@ -3545,9 +3554,9 @@ def _pregame_cutoff(tourn: dict, tourn_markets: list, redis_client) -> tuple[dat
     seen: list[datetime] = []
     if redis_client is not None:
         for market in tourn_markets:
-            parts = (getattr(market, "external_id", None) or "").split(":")
-            if len(parts) == 4 and parts[0] == "datagolf" and all(parts):
-                moment = read_first_play(redis_client, parts[1], parts[2])
+            parsed = parse_datagolf_id(getattr(market, "external_id", None))
+            if parsed is not None:
+                moment = read_first_play(redis_client, parsed.tour, parsed.event_id)
                 if moment is not None:
                     seen.append(moment)
     if seen:
@@ -3838,6 +3847,17 @@ def _build_one_tournament(tourn_key: str, tourn_markets: list, prob_24h_ago: dic
     return entry
 
 
+def _strip_internal_category_flags(payload: dict) -> dict:
+    """Remove internal-only routing flags before serializing GET /api/golf."""
+    for tournament in payload.get("tournaments") or ():
+        if isinstance(tournament, dict):
+            tournament.pop("_authoritative_field_applied", None)
+    current_event = payload.get("current_event")
+    if isinstance(current_event, dict):
+        current_event.pop("_authoritative_field_applied", None)
+    return payload
+
+
 @router.get("")
 async def get_golf_cached(
     db: AsyncSession = Depends(get_db),
@@ -3864,7 +3884,7 @@ async def get_golf_cached(
         cached = await rc.get(GOLF_CATEGORY_CACHE_KEY)
         await rc.aclose()
         if cached:
-            payload = _json.loads(cached)
+            payload = _strip_internal_category_flags(_json.loads(cached))
             # No re-registration on a hit: the writer registered these bytes, and a
             # receipt recomputed from the served payload resolves against them.
             stamp_card_payload(payload)
@@ -3872,7 +3892,7 @@ async def get_golf_cached(
     except Exception:
         pass
 
-    payload = await get_golf(db)
+    payload = _strip_internal_category_flags(await get_golf(db))
 
     # Cache-miss rebuild. These bytes were never written to the card key, so
     # nothing else will ever register them — but they are about to be served, and
@@ -4488,6 +4508,13 @@ def _assemble_completed_winner_field(
       * restrict to the authoritative DataGolf field so speculative Kalshi-only
         names for players who never entered (the Tiger-Woods class) drop out.
     """
+    return _assemble_completed_winner_field_with_membership(tournament_markets)[:4]
+
+
+def _assemble_completed_winner_field_with_membership(
+    tournament_markets: list,
+) -> tuple[list[dict], list[int], list[str], list[str], bool]:
+    """Like ``_assemble_completed_winner_field`` plus the pre-drop >=20 round-filter decision."""
     market_ids: list[int] = []
     market_names: list[str] = []
     market_sources: list[str] = []
@@ -4498,8 +4525,10 @@ def _assemble_completed_winner_field(
         if src not in market_sources:
             market_sources.append(src)
 
-    def _collect(winner_only: bool) -> dict[str, dict]:
+    def _collect(winner_only: bool) -> tuple[dict[str, dict], set[str], set[str]]:
         gmap: dict[str, dict] = {}
+        dg_pre_drop_names: set[str] = set()
+        pre_drop_names: set[str] = set()
         for market in tournament_markets:
             src = market.source or "sportsbook"
             # #1625: a market naming a non-golf domain never contributes a golfer,
@@ -4509,6 +4538,15 @@ def _assemble_completed_winner_field(
                 continue
             if winner_only and _tournament_market_type(market.name or "")[0] != "winner":
                 continue
+            # #11656: When DataGolf drops a prior-field or withdrawn golfer, the poll
+            # sets current_probability=None while preserving opening/calibration lines
+            # (tasks/datagolf.py). If this market still carries active current prices,
+            # those None rows are absent from the final field and must not fall back to
+            # stale openings/closings or enter dg_field. Legacy all-None settled markets
+            # keep the existing opening/calibration fallback.
+            dg_drop_unpriced = src == "datagolf" and any(
+                o.current_probability is not None for o in market.outcomes
+            )
             for outcome in market.outcomes:
                 if not outcome.name:
                     continue
@@ -4522,6 +4560,18 @@ def _assemble_completed_winner_field(
                 prob = _settled_outcome_signal(outcome)
                 if not winner_only and prob is None:
                     continue  # legacy fallback keeps the old "has a price" guard
+                pre_drop_names.add(name)
+                if src == "datagolf" and prob is not None:
+                    dg_pre_drop_names.add(name)
+                if (
+                    dg_drop_unpriced
+                    and outcome.current_probability is None
+                    and futures_outcome_source_mark(
+                        market, outcome, {}, served_settled=True
+                    )["state"]
+                    != "settled"
+                ):
+                    continue
                 if name not in gmap:
                     gmap[name] = {
                         "name": name,
@@ -4542,13 +4592,13 @@ def _assemble_completed_winner_field(
                 if outcome.is_winner:
                     gmap[name]["won"] = True
                     gmap[name]["is_winner"] = True
-        return gmap
+        return gmap, dg_pre_drop_names, pre_drop_names
 
-    golfer_map = _collect(winner_only=True)
+    golfer_map, dg_pre_drop_names, pre_drop_names = _collect(winner_only=True)
     # Never regress to an empty field: an odd tournament with only placement
     # markets still open falls back to the legacy all-market behavior.
     if not golfer_map:
-        golfer_map = _collect(winner_only=False)
+        golfer_map, dg_pre_drop_names, pre_drop_names = _collect(winner_only=False)
 
     # Restrict to the authoritative DataGolf field when present (mirrors the live
     # invitee filter).
@@ -4561,8 +4611,20 @@ def _assemble_completed_winner_field(
     # a membership failure. A champion outside the field means the field or the
     # linkage is wrong, and crowning them hides exactly that.
     dg_field = {k for k, v in golfer_map.items() if "datagolf" in v.get("sources", {})}
-    if len(dg_field) >= 20:
+    authoritative_dg_applied = bool(
+        dg_field and (len(dg_field) >= 20 or len(dg_pre_drop_names) >= 20)
+    )
+    if authoritative_dg_applied:
         golfer_map = {k: v for k, v in golfer_map.items() if k in dg_field}
+    # Preserve the pre-drop round-market membership cutoff (golf.py:5788) across
+    # both DataGolf-only (19+1 -> 19) and combined-roster (18+1+1 -> 19) drops.
+    pre_drop_roster_names = (
+        dg_pre_drop_names if len(dg_pre_drop_names) >= 20 else pre_drop_names
+    )
+    pre_drop_field_keys = {
+        k for k in (_match_key(n) for n in pre_drop_roster_names) if k
+    }
+    round_field_filter_applied = len(pre_drop_field_keys) >= 20
 
     # Champion(s) first, then pre-settlement probability desc, then name — a
     # longshot winner is crowned above the field's higher-priced favorites. The
@@ -4590,7 +4652,7 @@ def _assemble_completed_winner_field(
 
     for i, g in enumerate(golfers):
         g["rank"] = i + 1
-    return golfers, market_ids, market_names, market_sources
+    return golfers, market_ids, market_names, market_sources, round_field_filter_applied
 
 
 _FINISHED_WINNER_PROBE_SQL = text(
@@ -4841,6 +4903,35 @@ def _market_matches_golf_edition(market: FuturesMarket, start: date, end: date) 
     return close is not None and start <= close <= end + _GOLF_WINNER_CLOSE_GRACE
 
 
+def _one_edition(markets: list, start_date: Any = None) -> list:
+    """The markets of ONE year, for a finished page whose winner is not graded yet (#13985).
+
+    The page finds its markets by the tournament's name, which is the same every year.
+    Once the tournament has come back, that name also brings last year's field and last
+    year's champion, and pooled together they crowned the old winner on the new page.
+    A DataGolf row begins on the tournament's first day, so those rows say which years
+    are here: keep the one the schedule names, else (nothing stored for it yet) the
+    latest. With one year stored, which is every tournament until it comes back,
+    nothing is dropped.
+    """
+    first_days = sorted(
+        parse_golf_window_dt(m.commence_time)[0]
+        for m in markets
+        if m.source == "datagolf" and m.commence_time
+    )
+    if not first_days or first_days[-1] - first_days[0] <= EDITION_DATE_MATCH_WINDOW:
+        return markets
+    for first_day in (parse_golf_window_dt(start_date)[0], first_days[-1]):
+        kept = first_day and [
+            m
+            for m in markets
+            if pick_edition([(first_day, True)], m.commence_time, m.resolution_date)
+        ]
+        if kept:
+            return kept
+    return markets
+
+
 def _build_graded_tournament(
     key: str, markets: list[FuturesMarket], schedule: dict
 ) -> dict | None:
@@ -4879,7 +4970,13 @@ def _build_graded_tournament(
             -pair[0].id,
         ),
     )
-    golfers, market_ids, names, sources = _assemble_completed_winner_field([market])
+    (
+        golfers,
+        market_ids,
+        names,
+        sources,
+        authoritative_field_applied,
+    ) = _assemble_completed_winner_field_with_membership([market])
     outcomes_by_name = {outcome.name.strip(): outcome for outcome in market.outcomes}
     outcomes_by_name[winner.name.strip()] = winner
     for golfer in golfers:
@@ -4903,6 +5000,7 @@ def _build_graded_tournament(
         "market_sources": sources,
         "golfers": golfers[:_MAX_GOLFERS],
         "_all_golfers": golfers,
+        "_authoritative_field_applied": authoritative_field_applied,
         "prop_markets": [],
         "h2h_matchups": [],
         "settled_winner_sibling_ids": [
@@ -5080,8 +5178,14 @@ async def _build_completed_tournament(
     # Build the settled WINNER FIELD (#225 Items 1 & 2). Pure assembly extracted to
     # _assemble_completed_winner_field so the champion-crown + field-purge logic is
     # unit-tested independently of the DB.
-    golfers, market_ids, market_names, market_sources = _assemble_completed_winner_field(
-        tournament_markets
+    (
+        golfers,
+        market_ids,
+        market_names,
+        market_sources,
+        authoritative_field_applied,
+    ) = _assemble_completed_winner_field_with_membership(
+        _one_edition(tournament_markets, start_date)
     )
 
     graded_start = start_date
@@ -5145,6 +5249,7 @@ async def _build_completed_tournament(
         # et al., who never entered) surfaces on completed rounds.
         "market_sources": market_sources,
         "_all_golfers": golfers,
+        "_authoritative_field_applied": authoritative_field_applied,
     }
 
 
@@ -5740,7 +5845,13 @@ async def get_golf_tournament(
         field_keys: set[str] = set()
         if has_authoritative_field:
             field_keys = {k for k in (_match_key(g.get("name", "")) for g in golfers) if k}
-        apply_field_filter = has_authoritative_field and len(field_keys) >= 20
+        apply_field_filter = has_authoritative_field and bool(
+            field_keys
+            and (
+                len(field_keys) >= 20
+                or tournament.get("_authoritative_field_applied") is True
+            )
+        )
 
         rt_ids = list(round_market_kinds.keys())
         rt_out_result = await db.execute(
@@ -7556,8 +7667,14 @@ async def _resolve_timeline_tournament_fast(
                 ("reconcile_winner", len(comp_markets), (time.perf_counter() - t_rec) * 1000.0)
             )
 
-        golfers, market_ids_c, market_names_c, market_sources_c = _assemble_completed_winner_field(
-            comp_markets
+        (
+            golfers,
+            market_ids_c,
+            market_names_c,
+            market_sources_c,
+            authoritative_field_applied,
+        ) = _assemble_completed_winner_field_with_membership(
+            _one_edition(comp_markets, start_date)
         )
 
         graded_start = start_date
@@ -7625,6 +7742,7 @@ async def _resolve_timeline_tournament_fast(
                 "market_names": market_names_c,
                 "market_sources": market_sources_c,
                 "_all_golfers": golfers,
+                "_authoritative_field_applied": authoritative_field_applied,
             },
             True,
         )
@@ -8972,15 +9090,16 @@ _LEADERBOARD_CACHE_TTL = 120  # 2 minutes
 
 
 @router.get("/leaderboard/debug")
-async def get_golf_leaderboard_debug():
-    """Debug: return raw DataGolf in-play response to diagnose field names."""
+async def get_golf_leaderboard_debug(request: Request):
+    """Debug: raw DataGolf in-play response, to diagnose field names. Requires admin auth."""
+    _check_admin_secret(request=request)
     from app.services.datagolf_api import DataGolfAPIService, redact_api_key
     service = DataGolfAPIService()
     try:
         data = await service._get("preds/in-play", {"tour": "pga"})
     except Exception as e:
-        # #10114: a PUBLIC route. httpx error text carries the ?key= URL, so the
-        # detail goes to the log (redacted) and the caller gets a fixed string.
+        # #10114: httpx error text carries the ?key= URL, so the detail goes to
+        # the log (redacted) and the caller gets a fixed string.
         logger.warning("golf leaderboard debug: DataGolf error: %s", redact_api_key(e))
         return {"error": "datagolf_request_failed"}
     finally:

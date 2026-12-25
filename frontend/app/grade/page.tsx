@@ -13,14 +13,15 @@
  * stored, inert (no taps, no swipes, no interaction events).
  */
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState, type ComponentProps } from "react";
 import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
-import UnifiedLabelPage from "@/app/grade/label/page";
-import DiscoverCard from "@/components/DiscoverCard";
+import FriendsRound, { RoundLoading } from "@/components/grade/FriendsRound";
+import type DiscoverCardView from "@/components/DiscoverCard";
 import { useRetryNotice } from "@/lib/ranking/useRetryNotice";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
@@ -50,6 +51,11 @@ import {
   normalizeMorningError,
 } from "@/lib/ranking/pairSession";
 
+// Only the older screens need these two, and they are most of the page's weight. A
+// friend on a phone never downloads them.
+const UnifiedLabelPage = dynamic(() => import("@/app/grade/label/page"));
+const DiscoverCard = dynamic<ComponentProps<typeof DiscoverCardView>>(() => import("@/components/DiscoverCard"));
+
 const GRADER_KEY = "bainluck_grader_name";
 const KID_KEY = "bainluck_grader_kid";
 
@@ -65,7 +71,7 @@ export default function GradePage() {
     return () => setDiscoverLearningGate(null);
   }, []);
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<RoundLoading />}>
       <GradeEntryRouter />
     </Suspense>
   );
@@ -78,21 +84,49 @@ function GradeEntryRouter() {
     setWindowSearch(window.location.search);
   }, [searchParams]);
   const combinedSearch = searchParams?.toString() || windowSearch;
-  // Call 373 item 2: `/grade` with nothing after it opens the labeling inbox;
-  // explicit morning-deck links (`?morning=1`, `?slate=...`, `?set=...`) keep
-  // opening the morning card grade screen below.
+  const params = new URLSearchParams(combinedSearch);
+  // Explicit morning-deck links (`?morning=1`, `?slate=...`, `?set=...`) keep
+  // opening the morning card grade screen; `?classic=1` opens the legacy
+  // labeling inbox. `/grade` itself is the friends-and-family round (#16556).
+  // Taste Arena, with private sets and helpers' pay, is at `/grade/arena`.
   const showMorningRoutine = Boolean(
     slateFromSearch(combinedSearch) ||
       setFromSearch(combinedSearch) ||
-      new URLSearchParams(combinedSearch).get("morning") === "1",
+      params.get("morning") === "1",
   );
-  if (!showMorningRoutine) {
-    return <UnifiedLabelPage />;
+  if (showMorningRoutine) {
+    return (
+      <AdminAuthProvider>
+        <TasteArenaEntryPill />
+        <GradeSession />
+      </AdminAuthProvider>
+    );
   }
+  if (params.get("classic") === "1") {
+    return (
+      <>
+        <TasteArenaEntryPill />
+        <UnifiedLabelPage />
+      </>
+    );
+  }
+  return <FriendsRound />;
+}
+
+function TasteArenaEntryPill() {
   return (
-    <AdminAuthProvider>
-      <GradeSession />
-    </AdminAuthProvider>
+    <div className="bg-surface-deep px-4 pt-3">
+      <div className="mx-auto flex max-w-md justify-center">
+        <Link
+          href="/grade/arena"
+          className="inline-flex items-center gap-2 rounded-full border border-accent-brand/40 bg-surface-card px-3.5 py-1.5 text-xs font-semibold text-text-primary shadow-card transition-colors hover:border-accent-brand hover:bg-accent-brand/10"
+        >
+          <span>🍀</span>
+          <span>Try Taste Arena — play &amp; judge duels with Clover</span>
+          <span className="text-accent-brand">→</span>
+        </Link>
+      </div>
+    </div>
   );
 }
 
@@ -377,7 +411,9 @@ function GradeSession() {
 
 function Shell({ children, tally }: { children: React.ReactNode; tally?: string }) {
   return (
-    <div className="min-h-screen bg-surface-deep px-4 py-6">
+    // Room under the last button for the cookie banner, so a new grader can
+    // scroll the grade buttons clear of it (#12593).
+    <div className="min-h-screen bg-surface-deep px-4 pt-6 pb-[calc(1.5rem+var(--consent-banner-height,0px))]">
       <div className="mx-auto max-w-md">
         {children}
         {tally && <p className="mt-6 text-center text-sm text-text-muted">{tally}</p>}

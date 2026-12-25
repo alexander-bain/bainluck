@@ -1281,7 +1281,7 @@ nonisolated enum EventAtlasTennisCards11666 {
                     result: result,
                     detail: NBALadderCard9483.Detail(
                         label: label,
-                        marketName: mName.isEmpty ? "Match O/U \(NBALadderCard9483.number(line))" : mName,
+                        marketName: mName.isEmpty ? "At least \(NBALadderCard9483.number(line.rounded(.down) + 1)) games" : mName,
                         source: source,
                         sourceCount: deduped.count,
                         quoted: nowVal ?? (currentPhase == .before ? chance : nil),
@@ -1439,7 +1439,7 @@ nonisolated enum EventAtlasTennisCards11666 {
         let observedText = SourceAge.preciseStamp(leg.observedAt ?? leg.pregameObservedAt)
         let sourceLabel: String?
         if leg.source == nil && leg.sourceCount > 1 {
-            sourceLabel = "\(leg.sourceCount) sources, not blended"
+            sourceLabel = "\(leg.sourceCount) sources, not combined"
         } else {
             sourceLabel = EventAtlasHeadline11666.sourceAttribution(
                 source: leg.source,
@@ -1490,7 +1490,7 @@ nonisolated enum EventAtlasTennisCards11666 {
         let resolvedSource = outcome.source ?? card.source
         let sourceLabel: String?
         if outcome.source == nil && outcome.sourceCount > 1 {
-            sourceLabel = "\(outcome.sourceCount) sources, not blended"
+            sourceLabel = "\(outcome.sourceCount) sources, not combined"
         } else {
             sourceLabel = EventAtlasHeadline11666.sourceAttribution(
                 source: resolvedSource,

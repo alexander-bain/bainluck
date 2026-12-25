@@ -14,6 +14,7 @@ struct ShowdownLinkRoundView15350: View {
     @State private var showShareSheet = false
     private let ratingDay: String
     private let onStartNewRound: (() -> Void)?
+    private let onShareOpened: ((String) -> Void)?
 
     init(
         viewModel: ShowdownLinkRoundViewModel15350? = nil,
@@ -23,7 +24,8 @@ struct ShowdownLinkRoundView15350: View {
         service: any ShowdownLinkRoundServiceProtocol15350 = APIClient.shared,
         cardRatingController: DailyGameCardRatingController15018? = nil,
         ratingDay: String? = nil,
-        onStartNewRound: (() -> Void)? = nil
+        onStartNewRound: (() -> Void)? = nil,
+        onShareOpened: ((String) -> Void)? = nil
     ) {
         let initialVM = viewModel ?? ShowdownLinkRoundViewModel15350(
             roundCode: roundCode,
@@ -37,6 +39,7 @@ struct ShowdownLinkRoundView15350: View {
         )
         self.ratingDay = ratingDay ?? DailyGameBadge625A.pacificDayString()
         self.onStartNewRound = onStartNewRound
+        self.onShareOpened = onShareOpened
     }
 
     var body: some View {
@@ -661,6 +664,7 @@ struct ShowdownLinkRoundView15350: View {
             itemName: nil,
             sourceSection: "showdown"
         )
+        onShareOpened?(ShowdownLinkCopy15350.shareMessage(roundCode: vm.roundCode, sharePath: vm.sharePath))
         showShareSheet = true
     }
 

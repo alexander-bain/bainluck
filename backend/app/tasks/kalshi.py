@@ -50,6 +50,7 @@ from app.utils.kalshi_occurrence_start import (  # noqa: E402  # CERT-3342/3344 
     kalshi_derivative_series_excess,
     kalshi_occurrence_hour_is_recoverable,
 )
+from app.utils.datagolf_ids import pick_edition  # #13985
 from app.utils.price_change_stamp import price_changed_at_value  # #2024
 from app.utils.futures_rank import rerank_market_field_stmt  # #6598
 from app.utils.settled_price import (  # noqa: E402  # #5246
@@ -693,6 +694,17 @@ def _is_withdrawn_leg(status: Optional[str]) -> bool:
     one. It is an anomaly, not a lifecycle stage.
     """
     return (status or "").strip().lower() == _KALSHI_WITHDRAWN_STATUS
+
+
+def _event_offers_nothing(markets) -> bool:
+    """Does the venue list legs for this event and offer none of them? (#13916)
+
+    "US GDP growth in Q4 2026?" was listed eight months early with six legs, all
+    ``inactive``. An event with NO legs answers False: that is an unread payload,
+    not a withdrawn one (gotcha #53).
+    """
+    legs = [getattr(m, "status", None) for m in markets or ()]
+    return bool(legs) and all(_is_withdrawn_leg(status) for status in legs)
 
 
 def _kalshi_category_to_internal(kalshi_category: Optional[str]) -> str:
@@ -2149,6 +2161,8 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
         "unpriced_outcomes_recorded": 0,
         # #9173: legs the venue withdrew (#4356), neither priced nor created.
         "withdrawn_legs_skipped": 0,
+        # #13916: new events with no offered leg, left uncreated until one opens.
+        "events_with_nothing_offered_skipped": 0,
         "errors": [],
         "by_category": {},
         "crypto_skipped": 0,
@@ -2471,6 +2485,21 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                     if not event.markets:
                         continue
 
+                    # #13916: every leg is listed but none is offered, so there
+                    # is no option to show. The parent used to be written "open"
+                    # here and every leg skipped below, which left a market page
+                    # with nothing on it. The poll that first sees a leg open
+                    # creates the market. A row we already hold keeps its status:
+                    # an event offering nothing is no reason to call it open.
+                    nothing_offered = _event_offers_nothing(event.markets)
+                    if (
+                        nothing_offered
+                        and event_ticker is None
+                        and event.event_ticker not in existing_tickers
+                    ):
+                        stats["events_with_nothing_offered_skipped"] += 1
+                        continue
+
                     # Determine category and sport classification
                     category = _kalshi_category_to_internal(event.category)
                     # #5637: one cached read per UNMAPPED series, so a club
@@ -2759,6 +2788,9 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                         "volume_updated_at": func.now(),
                         "is_editorial_recall": _editorial,
                     }
+                    if nothing_offered:
+                        update_set.pop("status")
+                        update_set.pop("settled_at")
                     # A sport tag is written ONCE, by evidence, or not at all
                     # (#1888, Alex ruling 2026-08-15 — "honest-empty").
                     #
@@ -3871,6 +3903,10 @@ async def _fix_golf_commence_times(
       2. DataGolf live schedule — covers current-season tournaments (API call
          but cached in-process for 1 hour by _get_golf_schedule).
       3. Heuristic fallback — close_time - 4.5 days (approximate).
+
+    #13985: the name is the same every year, so tiers 1 and 2 only date a market from
+    the year its own stored date falls in (`pick_edition`). A market whose tournament
+    they know from other years only is left alone.
     """
     from datetime import timedelta
 
@@ -3885,8 +3921,8 @@ async def _fix_golf_commence_times(
     # ── Tier 1: Build lookup from DataGolf markets already in the DB ────────
     # DataGolf markets have correct commence_time set from the schedule's
     # start_date (see datagolf.py lines 135-140). We only need "win" markets
-    # (one per tournament) to avoid duplicates.
-    dg_commence_by_key: dict[str, datetime] = {}
+    # (one per tournament and year) to avoid duplicates.
+    dg_starts_by_key: dict[str, list[tuple[datetime, datetime]]] = {}
 
     async with get_task_session() as session:
         # Bind the LIKE pattern — a literal ':win' inside text() is parsed as a
@@ -3903,15 +3939,13 @@ async def _fix_golf_commence_times(
         for row in dg_result.fetchall():
             key = _normalize_tournament(row.name)
             if key != "other" and row.commence_time:
-                # Keep the most recent commence_time per key (handles
-                # tournaments that appear in multiple seasons).
-                existing = dg_commence_by_key.get(key)
-                if existing is None or row.commence_time > existing:
-                    dg_commence_by_key[key] = row.commence_time
+                dg_starts_by_key.setdefault(key, []).append(
+                    (row.commence_time, row.commence_time)
+                )
 
     logger.info(
         "Golf commence_time fix: %d DataGolf tournament keys loaded from DB",
-        len(dg_commence_by_key),
+        len(dg_starts_by_key),
     )
 
     # ── Tier 2: DataGolf live schedule (current season, cached) ─────────────
@@ -3943,7 +3977,7 @@ async def _fix_golf_commence_times(
             "Golf commence_time fix: %d resolved Kalshi golf markets, "
             "%d DataGolf DB keys, schedule=%s",
             len(markets),
-            len(dg_commence_by_key),
+            len(dg_starts_by_key),
             "available" if schedule else "UNAVAILABLE",
         )
 
@@ -3953,7 +3987,8 @@ async def _fix_golf_commence_times(
         # Two breakdowns, and the difference between them is the whole point of
         # #3956. `source_counts` counts every market a tier was RESOLVED for —
         # which is all of them, since the query requires a non-NULL
-        # commence_time and Tier 3 therefore always catches. `fixed_source_counts`
+        # commence_time and Tier 3 therefore always catches (all but the ones left
+        # alone because only another year is known, #13985). `fixed_source_counts`
         # counts only the markets that then cross the >1h threshold and are
         # actually reported as fixed.
         #
@@ -3993,8 +4028,11 @@ async def _fix_golf_commence_times(
 
                 # Tier 1: DataGolf DB commence_time (most accurate — actual
                 # tournament start date stored during polling).
-                if tourn_key != "other" and tourn_key in dg_commence_by_key:
-                    dg_ct = dg_commence_by_key[tourn_key]
+                dg_ct = pick_edition(
+                    dg_starts_by_key.get(tourn_key, ()), m.commence_time
+                )
+                other_year = dg_ct is None and tourn_key in dg_starts_by_key
+                if dg_ct is not None:
                     # DataGolf commence_time is midnight UTC on Round 1.
                     # Back up 18h to the eve of Round 1 (same convention
                     # as the old schedule path).
@@ -4026,11 +4064,15 @@ async def _fix_golf_commence_times(
                         # `DateTime(timezone=True)` and therefore aware. The
                         # `>1h` comparison then raises TypeError — and it is
                         # OUTSIDE this `except`, so this `except` never sees it.
-                        target_dt = _as_utc(
+                        start = _as_utc(
                             datetime.fromisoformat(schedule_by_key[tourn_key])
-                        ) - timedelta(hours=18)
-                        tier = "schedule"
-                        source_counts[tier] += 1
+                        )
+                        if pick_edition([(start, start)], m.commence_time):
+                            target_dt = start - timedelta(hours=18)
+                            tier = "schedule"
+                            source_counts[tier] += 1
+                        else:
+                            other_year = True
                     except (ValueError, TypeError):
                         # Unparseable schedule date: leave `target_dt` None and
                         # fall through to Tier 3's heuristic, which is the whole
@@ -4039,6 +4081,9 @@ async def _fix_golf_commence_times(
                         # just on a lower tier, and the receipt already says so
                         # by counting it under `heuristic`.
                         pass
+
+                if target_dt is None and other_year:
+                    continue
 
                 # Tier 3: Heuristic fallback — close_time - 4.5 days
                 if target_dt is None and m.commence_time:
@@ -4175,6 +4220,10 @@ async def _fix_golf_round_leader_dates() -> int:
     Deliberately separate from ``_fix_golf_commence_times`` (which targets the
     tournament start / eve-of-Round-1 for closing-line capture — the WRONG date
     for a round-specific market).
+
+    #13985: Kalshi lists a round market before DataGolf's row for this year exists, so
+    the newest start under the name can be LAST year's. A market is dated only from the
+    year its own date falls in, and otherwise keeps the date it has.
     """
     from datetime import timedelta
 
@@ -4184,7 +4233,7 @@ async def _fix_golf_round_leader_dates() -> int:
         # Tournament-start lookup from DataGolf "…:win" markets (commence_time is
         # midnight UTC on Round 1). Bind the LIKE pattern — a literal ':win' inside
         # text() is parsed as a bind parameter (asyncpg :param gotcha).
-        start_by_key: dict[str, datetime] = {}
+        starts_by_key: dict[str, list[tuple[datetime, datetime]]] = {}
         dg_result = await session.execute(
             text(
                 "SELECT name, commence_time FROM futures_markets "
@@ -4196,11 +4245,12 @@ async def _fix_golf_round_leader_dates() -> int:
         for row in dg_result.fetchall():
             key = _normalize_tournament(row.name)
             if key != "other" and row.commence_time:
-                existing = start_by_key.get(key)
-                if existing is None or row.commence_time > existing:
-                    start_by_key[key] = row.commence_time
+                starts_by_key.setdefault(key, []).append(
+                    (row.commence_time, row.commence_time)
+                )
 
         # Fall back to the live DataGolf schedule for tournaments not yet in the DB.
+        # After the stored starts, so a year held in both is dated from the DB.
         try:
             from app.routes.golf import _get_golf_schedule
 
@@ -4210,11 +4260,12 @@ async def _fix_golf_round_leader_dates() -> int:
         if schedule:
             for s in schedule:
                 key, start_date = s.get("key"), s.get("start_date")
-                if key and start_date and key not in start_by_key:
+                if key and key != "other" and start_date:
                     try:
-                        start_by_key[key] = datetime.fromisoformat(start_date)
+                        start = _as_utc(datetime.fromisoformat(start_date))
                     except (ValueError, TypeError):
-                        pass
+                        continue
+                    starts_by_key.setdefault(key, []).append((start, start))
 
         # OPEN golf markets; round-market filtering happens in Python to avoid a
         # POSIX regex in text() (the '[:space:]' class trips the :param scanner).
@@ -4238,15 +4289,12 @@ async def _fix_golf_round_leader_dates() -> int:
             # to the same tournament as the DataGolf winner market.
             base_name = _GOLF_ROUND_STRIP_RE.sub("", m.name or "").strip()
             key = _normalize_tournament(base_name, schedule) if base_name else "other"
-            start = start_by_key.get(key) if key != "other" else None
+            start = pick_edition(starts_by_key.get(key, ()), m.commence_time)
             if not start:
                 continue
             # DataGolf start is midnight UTC on Round 1; round N is +(N-1) days.
             target_dt = start + timedelta(days=rnd - 1)
-            if (
-                m.commence_time is None
-                or abs((m.commence_time - target_dt).total_seconds()) > 86400
-            ):
+            if abs((m.commence_time - target_dt).total_seconds()) > 86400:
                 await session.execute(
                     text(
                         "UPDATE futures_markets SET commence_time = :ct WHERE id = :id"
@@ -6876,6 +6924,31 @@ async def _backfill_trade_history(limit: int = 100, deadline: float | None = Non
     return stats
 
 
+def _previous_price_stamp(mkt: dict, now: datetime) -> datetime | None:
+    """When a settled market's ``previous_price_dollars`` is drawn (#12512).
+
+    That price is read after trading ended, so it is stamped at the venue's
+    close (else settlement) time, never ``open_time``. None means skip the row:
+    a time still ahead of ``now`` is not a close, and clamping it to ``now``
+    would add a new row on every run.
+    """
+    from dateutil.parser import parse as dt_parse
+
+    for key in ("close_time", "settlement_ts"):
+        raw = mkt.get(key)
+        if not raw:
+            continue
+        try:
+            stamp = dt_parse(raw)
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        if stamp <= now:
+            return stamp
+    return None
+
+
 async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | None = None):
     """Backfill previous_price snapshots for ALL settled Kalshi series.
 
@@ -6976,10 +7049,7 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                 len(series_list), _cur or "<start>",
             )
 
-            from dateutil.parser import parse as _dt_parse
             import time as _time
-
-            from app.utils.latest_observation import clamp_capture_stamp
 
             _start = _time.monotonic()
 
@@ -7034,7 +7104,6 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                             ticker = mkt.get("ticker", "")
                             result_val = mkt.get("result")
                             prev_str = mkt.get("previous_price_dollars")
-                            open_time_str = mkt.get("open_time")
                             vol = float(mkt.get("volume_fp") or 0)
 
                             # Phase A: resolve is_winner
@@ -7081,19 +7150,11 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                                 continue
                             if prev_p <= 0 or prev_p >= 1:
                                 continue
-                            try:
-                                snap_t = (
-                                    _dt_parse(open_time_str) if open_time_str else None
-                                )
-                            except Exception:
-                                snap_t = None
+                            snap_t = _previous_price_stamp(
+                                mkt, datetime.now(timezone.utc)
+                            )
                             if not snap_t:
                                 continue
-                            # #5511: clamped AFTER the skip so an absent
-                            # open_time still skips rather than becoming "now".
-                            snap_t = clamp_capture_stamp(
-                                snap_t, datetime.now(timezone.utc)
-                            )
 
                             res = await session.execute(
                                 text("""
@@ -7940,13 +8001,13 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                         # Settled markets have previous_price_dollars — the last
                         # real trade price before settlement. Much better than
                         # opening (extreme placeholder) or last_price (settlement).
-                        # Timestamp at open_time so it sorts before game start.
+                        # #12512: stamped at the close, not open_time, which drew
+                        # a post-close price before the market had traded.
                         prev_inserts = []
                         for event_data in events:
                             for mkt in event_data.get("markets") or []:
                                 ticker = mkt.get("ticker", "")
                                 prev_str = mkt.get("previous_price_dollars")
-                                open_time_str = mkt.get("open_time")
                                 vol = float(mkt.get("volume_fp") or 0)
                                 if not ticker or not prev_str or vol <= 0:
                                     continue
@@ -7956,32 +8017,21 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                     continue
                                 if prev_p <= 0 or prev_p >= 1:
                                     continue
-                                prev_inserts.append((ticker, prev_p, open_time_str))
+                                prev_inserts.append((ticker, prev_p, mkt))
 
                         if prev_inserts:
-                            from dateutil.parser import parse as _dt_parse
-
-                            from app.utils.latest_observation import (
-                                clamp_capture_stamp,
-                            )
-
                             # #969: batch the prev-price inserts into ONE
                             # unnest-joined INSERT...SELECT instead of one INSERT
                             # per ticker (the second sequential loop that, with
                             # Phase 2 above, ran the page to ~847s). Parse
-                            # timestamps first; skip rows with no usable open_time.
+                            # timestamps first; skip rows with no usable close.
                             _pv_tickers, _pv_probs, _pv_prices, _pv_ts = [], [], [], []
-                            for ticker, prev_p, ot_str in prev_inserts:
-                                try:
-                                    snap_t = _dt_parse(ot_str) if ot_str else None
-                                except Exception:
-                                    snap_t = None
+                            for ticker, prev_p, mkt in prev_inserts:
+                                snap_t = _previous_price_stamp(
+                                    mkt, datetime.now(timezone.utc)
+                                )
                                 if not snap_t:
                                     continue
-                                # #5511: clamped AFTER the skip, as above.
-                                snap_t = clamp_capture_stamp(
-                                    snap_t, datetime.now(timezone.utc)
-                                )
                                 _pv_tickers.append(ticker)
                                 _pv_probs.append(round(prev_p, 6))
                                 _pv_prices.append(round(prev_p, 4))

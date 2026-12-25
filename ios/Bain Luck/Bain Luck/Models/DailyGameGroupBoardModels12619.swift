@@ -52,6 +52,7 @@ nonisolated struct DailyGameGroupBoardEntry12619: Decodable, Sendable, Identifia
 nonisolated struct DailyGameGroupBoardResponse12619: Decodable, Sendable, Equatable {
     let day: String
     let editionCode: String
+    let packVersion: String?
     let groupCode: String
     let entries: [DailyGameGroupBoardEntry12619]
     let entryId: Int?
@@ -60,6 +61,7 @@ nonisolated struct DailyGameGroupBoardResponse12619: Decodable, Sendable, Equata
     enum CodingKeys: String, CodingKey {
         case day
         case editionCode = "edition_code"
+        case packVersion = "pack_version"
         case groupCode = "group_code"
         case entries
         case entryId = "entry_id"
@@ -72,10 +74,12 @@ nonisolated struct DailyGameGroupBoardResponse12619: Decodable, Sendable, Equata
         groupCode: String,
         entries: [DailyGameGroupBoardEntry12619],
         entryId: Int? = nil,
-        entryKey: String? = nil
+        entryKey: String? = nil,
+        packVersion: String? = nil
     ) {
         self.day = day
         self.editionCode = editionCode
+        self.packVersion = packVersion
         self.groupCode = groupCode
         self.entries = entries
         self.entryId = entryId
@@ -100,19 +104,28 @@ nonisolated struct DailyGameGroupEntrySubmission12619: Encodable, Sendable, Equa
     let nickname: String
     let answers: [Int?]
     let stepTimes: [Int]
+    let packVersion: String?
 
     enum CodingKeys: String, CodingKey {
         case day
         case nickname
         case answers
         case stepTimes = "step_times"
+        case packVersion = "pack_version"
     }
 
-    init(day: String? = nil, nickname: String, answers: [Int?], stepTimes: [Int] = []) {
+    init(
+        day: String? = nil,
+        nickname: String,
+        answers: [Int?],
+        stepTimes: [Int] = [],
+        packVersion: String? = nil
+    ) {
         self.day = day
         self.nickname = nickname
         self.answers = answers
         self.stepTimes = stepTimes
+        self.packVersion = packVersion
     }
 }
 

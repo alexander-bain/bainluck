@@ -1,6 +1,7 @@
 import { ImageResponse } from "next/og";
 import { UnfurlCard, accentFor } from "@/components/og/UnfurlCard";
 import { buildCollectionShareDescription, collectionHasGames } from "@/lib/collectionShareCopy";
+import { collectionShareRows } from "@/lib/collectionShareRows";
 import { fetchCollection } from "@/lib/collections";
 import { unfurlImageOptions } from "@/lib/unfurlImageCache";
 
@@ -15,10 +16,13 @@ export default async function Image({ params }: { params: Promise<{ slug: string
   let subtitle: string | null = null;
   let verdict = "This collection is temporarily unavailable.";
   let category: string | null = null;
+  // The set's first rows and the time they were read; a sentence only when there are none (#13103).
+  let shared: ReturnType<typeof collectionShareRows> = { rows: [], note: null };
   try {
     const hub = await fetchCollection(slug, AbortSignal.timeout(2500));
     title = hub.title ?? title;
     if (hub.state === "published") {
+      shared = collectionShareRows(hub);
       subtitle = hub.edition;
       category = hub.edition?.startsWith("NFL") ? "football" : collectionHasGames(hub) ? "baseball" : null;
       if (collectionHasGames(hub)) {
@@ -32,6 +36,8 @@ export default async function Image({ params }: { params: Promise<{ slug: string
       }
     } else verdict = hub.note ?? verdict;
   } catch { /* an unavailable read makes no claim about existence */ }
+  // Three rows fill the picture: the edition line gives its room to them, so the date stands apart below.
+  const words = shared.rows.length > 0 ? { subtitle: null, verdict: null } : { subtitle, verdict };
   // Membership, publication and edition copy can change without a deploy.
-  return new ImageResponse(<UnfurlCard eyebrow="Collection" title={title} subtitle={subtitle} rows={[]} verdict={verdict} accent={accentFor(category)} />, unfurlImageOptions(size, "moving"));
+  return new ImageResponse(<UnfurlCard eyebrow="Collection" title={title} {...shared} {...words} accent={accentFor(category)} />, unfurlImageOptions(size, "moving"));
 }

@@ -451,6 +451,8 @@ _PRICE_SCREEN_READERS = [
     ("utils.field_leaders", "_load_field_leaders_from_db", "project_dated_trade_market"),
     ("utils.register_closest", "produce_register_closest", "project_dated_trade_market"),
     ("utils.yardstick_pair", "_load_markets_from_db", "project_dated_trade_market"),
+    ("services.friends_round_service", "price_cards", "_site_card"),
+    ("services.friends_round_service", "_site_card", "_format_futures_for_search"),
     ("services.midterms_collection", "load_midterms_cards", "project_dated_trade_market"),
     ("services.paired_metric_register", "load_live_paired_metric_sets", "project_dated_trade_market"),
     ("utils.event_awards", "AwardsEventAdapter.build_event", "project_dated_trade_market"),

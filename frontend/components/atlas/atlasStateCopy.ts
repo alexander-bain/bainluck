@@ -1,6 +1,7 @@
 'use client';
 
 import { formatDeclaredOrInstantDate, isDeclaredCalendarDay } from '@/lib/gameTimeLabel';
+import { withReaderZone } from '@/lib/readerClock';
 
 /**
  * Shared state wording and formatting helpers for the event-page and futures-page
@@ -29,26 +30,34 @@ export const ATLAS_STATE_COPY = {
   independentChancesLabel: 'Independent chances · do not add to 100',
 } as const;
 
-export function resolveAtlasOptIn(
-  searchParams?:
-    | { get?: (key: string) => string | null }
-    | URLSearchParams
-    | string
-    | null,
-): boolean {
-  if (!searchParams) return false;
+type AtlasSearchParams =
+  | { get?: (key: string) => string | null }
+  | URLSearchParams
+  | string
+  | null;
+
+function readAtlasParam(searchParams?: AtlasSearchParams): string | null {
+  if (!searchParams) return null;
   if (typeof searchParams === 'string') {
     const params = new URLSearchParams(
       searchParams.startsWith('?') ? searchParams.slice(1) : searchParams,
     );
-    const val = params.get('atlas');
-    return val === '1' || val === 'true';
+    return params.get('atlas');
   }
-  if (typeof searchParams.get === 'function') {
-    const val = searchParams.get('atlas');
-    return val === '1' || val === 'true';
-  }
-  return false;
+  if (typeof searchParams.get === 'function') return searchParams.get('atlas');
+  return null;
+}
+
+/** `?atlas=1`: this reader asked for the redesign. */
+export function resolveAtlasOptIn(searchParams?: AtlasSearchParams): boolean {
+  const val = readAtlasParam(searchParams);
+  return val === '1' || val === 'true';
+}
+
+/** `?atlas=0`: this reader asked for the older page, where the redesign is the default. */
+export function resolveAtlasOptOut(searchParams?: AtlasSearchParams): boolean {
+  const val = readAtlasParam(searchParams);
+  return val === '0' || val === 'false';
 }
 
 function parseIsoForPT(iso: string | null | undefined): Date | null {
@@ -178,31 +187,16 @@ export function formatAtlasTimestampLocal(
   const date = parseIsoForPT(trimmed);
   if (!date) return null;
   const includeSeconds = options?.includeSeconds ?? false;
-  const resolvedTz =
-    options?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const tzOpt = options?.timeZone ? { timeZone: options.timeZone } : {};
-  if (resolvedTz === 'America/Los_Angeles') {
-    const formatted = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/Los_Angeles',
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-      ...(includeSeconds ? { second: '2-digit' } : {}),
-    }).format(date);
-    return `${formatted} PT`;
-  }
-  return new Intl.DateTimeFormat('en-US', {
-    ...tzOpt,
+  const formatted = new Intl.DateTimeFormat('en-US', {
+    ...(options?.timeZone ? { timeZone: options.timeZone } : {}),
     month: 'short',
     day: 'numeric',
     year: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
     ...(includeSeconds ? { second: '2-digit' } : {}),
-    timeZoneName: 'short',
   }).format(date);
+  return withReaderZone(formatted, date, options?.timeZone);
 }
 
 /**

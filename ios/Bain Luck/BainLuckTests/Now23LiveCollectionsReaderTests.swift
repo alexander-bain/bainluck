@@ -267,6 +267,84 @@ final class Now23LiveCollectionsReaderTests: XCTestCase {
         )
     }
 
+    func testInvalidRenderedPercentOverridesIgnoreExtremesAndRetainValidProbability() throws {
+        XCTAssertNil(LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(nil))
+        XCTAssertNil(LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(.nan))
+        XCTAssertNil(LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(.infinity))
+        XCTAssertNil(LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(-.infinity))
+        XCTAssertNil(LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(1e20))
+        XCTAssertNil(LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(-1e20))
+        XCTAssertNil(LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(150))
+        XCTAssertNil(LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(-5))
+        XCTAssertEqual(LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(0), 0)
+        XCTAssertEqual(LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(50), 50)
+        XCTAssertEqual(LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(100), 100)
+
+        let payload: [String: Any] = [
+            "kit_page_version": 1,
+            "status": "live",
+            "count": 1,
+            "collections": [
+                [
+                    "kit_page_version": 1,
+                    "state": "live",
+                    "kind": "question_kind",
+                    "slug": "harbor-schedule-outlook",
+                    "title": "Harbor Schedule",
+                    "members": [
+                        ["id": 9101, "name": "Cedar Line extreme high", "probability": 0.5, "rendered_percent": 1e20],
+                        ["id": 9102, "name": "Cedar Line extreme low", "probability": 0.5, "rendered_percent": -1e20],
+                        ["id": 9103, "name": "Cedar Line above hundred", "probability": 0.5, "rendered_percent": 150],
+                        ["id": 9104, "name": "Cedar Line below zero", "probability": 0.5, "rendered_percent": -5],
+                        [
+                            "id": 9105,
+                            "name": "Birch Dock outcome extreme high",
+                            "outcome_id": 501,
+                            "outcomes": [
+                                ["id": 501, "name": "Yes", "probability": 0.5, "rendered_percent": 1e20],
+                                ["id": 502, "name": "No", "probability": 0.5, "rendered_percent": 50],
+                            ],
+                        ],
+                        [
+                            "id": 9106,
+                            "name": "Birch Dock outcome extreme low",
+                            "outcome_id": 601,
+                            "outcomes": [
+                                ["id": 601, "name": "Yes", "probability": 0.5, "rendered_percent": -1e20],
+                                ["id": 602, "name": "No", "probability": 0.5, "rendered_percent": 50],
+                            ],
+                        ],
+                        ["id": 9107, "name": "Maple Pier zero control", "probability": 0.0, "rendered_percent": 0],
+                        ["id": 9108, "name": "Maple Pier fifty control", "probability": 0.5, "rendered_percent": 50],
+                        ["id": 9109, "name": "Maple Pier hundred control", "probability": 1.0, "rendered_percent": 100],
+                        ["id": 9110, "name": "Alder Quay missing probability", "rendered_percent": 1e20],
+                    ],
+                ],
+            ],
+        ]
+
+        let envelope = try Self.decodeWithAPIClientDecoder(
+            LiveSetsEnvelope16165.self,
+            jsonObject: payload
+        )
+        let collection = try XCTUnwrap(envelope.findCollection(matchingSlug: "harbor-schedule-outlook"))
+        XCTAssertEqual(
+            collection.members,
+            [
+                LiveCollectionMember16165(id: 9101, name: "Cedar Line extreme high", priceLabel: "50%"),
+                LiveCollectionMember16165(id: 9102, name: "Cedar Line extreme low", priceLabel: "50%"),
+                LiveCollectionMember16165(id: 9103, name: "Cedar Line above hundred", priceLabel: "50%"),
+                LiveCollectionMember16165(id: 9104, name: "Cedar Line below zero", priceLabel: "50%"),
+                LiveCollectionMember16165(id: 9105, name: "Birch Dock outcome extreme high", priceLabel: "50%"),
+                LiveCollectionMember16165(id: 9106, name: "Birch Dock outcome extreme low", priceLabel: "50%"),
+                LiveCollectionMember16165(id: 9107, name: "Maple Pier zero control", priceLabel: "0%"),
+                LiveCollectionMember16165(id: 9108, name: "Maple Pier fifty control", priceLabel: "50%"),
+                LiveCollectionMember16165(id: 9109, name: "Maple Pier hundred control", priceLabel: "100%"),
+                LiveCollectionMember16165(id: 9110, name: "Alder Quay missing probability", priceLabel: "—"),
+            ]
+        )
+    }
+
     func testKitNumberMarkSanitizationInSectionsAndMembers() throws {
         let envelope = try Self.decodeWithAPIClientDecoder(
             LiveSetsEnvelope16165.self,

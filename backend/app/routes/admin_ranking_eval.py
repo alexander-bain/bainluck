@@ -67,6 +67,7 @@ from app.utils.all_grades_export import (
     DB_TO_SCREEN_GRADE as _DB_TO_SCREEN_GRADE,
     DB_TO_SIZE_PAIR_PICK as _DB_TO_SIZE_PAIR_PICK,
 )
+from app.utils.feed_reasons import _display_pct
 from app.utils.game_nuggets import reader_league_name
 from app.utils.ranking_grade_card import build_ranking_grade
 from app.utils.sport_keys import SPORT_PREFIX_TO_LLM_CATEGORY
@@ -91,6 +92,7 @@ from app.utils.daily_label_set import (
     parse_daily_triage_date,
     read_users_label_allowed_categories,
     slate_age_ok,
+    slate_captured_at,
     slate_day_str,
     today_daily_date_str,
 )
@@ -684,6 +686,20 @@ def first_grades(
     return list(first.values())
 
 
+def _row_is_check_snapshot(row) -> bool:
+    """Return True when a stored RankingGrade snapshot explicitly marks a check card."""
+    raw = getattr(row, "served_card_json", None)
+    if not raw:
+        return False
+    try:
+        card = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(card, dict):
+        return False
+    return card.get("is_check") is True or card.get("check_kind") in ("planted", "known_clean")
+
+
 def grades_for_label_scoring(
     rows,
     check_keys: Iterable[str] = (),
@@ -692,11 +708,18 @@ def grades_for_label_scoring(
 ) -> list[dict]:
     """Use first answer for hidden check cards and latest answer for real cards (#14562)."""
     chk_set = {str(k) for k in check_keys}
+    sorted_rows = sorted(rows, key=lambda r: (r.graded_at, r.id or 0))
+    snapshot_check_keys = {
+        (r.slate_id, str(r.grader or "").lower(), str(r.item_key or ""))
+        for r in sorted_rows
+        if _row_is_check_snapshot(r)
+    }
     selected: dict[tuple, dict] = {}
-    for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
+    for r in sorted_rows:
         key = (r.slate_id, r.grader, r.item_key)
+        snap_key = (r.slate_id, str(r.grader or "").lower(), str(r.item_key or ""))
         item_key = str(r.item_key or "")
-        is_chk = item_key in chk_set or item_key.startswith(("triage:", "chk-"))
+        is_chk = item_key in chk_set or snap_key in snapshot_check_keys or item_key.startswith("chk-")
         if is_chk and key in selected:
             continue
         selected[key] = _decode_grade_row(r, item_kinds_by_key=item_kinds_by_key)
@@ -1004,7 +1027,7 @@ def _build_proposed_card_preview(family: Mapping[str, Any]) -> dict[str, Any]:
         seen_labels.add(label.lower())
         is_valid_prob = isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(float(p))
         pct_val = int(math.floor(float(p) * 100.0 + 0.5)) if is_valid_prob else None
-        val = f"{pct_val}%" if pct_val is not None else "Unpriced (refused)"
+        val = f"{_display_pct(float(p), pct_val)}%" if pct_val is not None else "Unpriced (refused)"
         mid = int(m.get("id") or 0) or idx_m
         rows.append(
             {
@@ -1036,6 +1059,17 @@ def _build_proposed_card_preview(family: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _deck_percent_text(row: Mapping[str, Any]) -> str:
+    """The percent a deck row prints, through the reader-facing sentence formatter.
+
+    The deck holds open markets, so a row never prints `0%` or `100%` (#14703):
+    the owner grades the card a reader would see.
+    """
+    rendered = row.get("rendered_percent")
+    printed = int(rendered) if rendered is not None else None
+    return f"{_display_pct(float(row['probability']), printed)}%"
+
+
 def _card_entry_to_deck_item(
     card: Mapping[str, Any],
     *,
@@ -1050,7 +1084,7 @@ def _card_entry_to_deck_item(
     preview_rows = [
         {
             "label": str(r.get("label") or ""),
-            "value": f"{int(r.get('rendered_percent', math.floor(float(r['probability']) * 100.0 + 0.5)))}%",
+            "value": _deck_percent_text(r),
             "market_id": int(r.get("market_id") or 0),
             "probability": round(float(r["probability"]), 4),
             "rendered_percent": int(r.get("rendered_percent", math.floor(float(r["probability"]) * 100.0 + 0.5))),
@@ -1257,7 +1291,7 @@ def _build_sibling_exam_test_deck_items(
         preview_rows = [
             {
                 "label": str(r.get("label") or ""),
-                "value": f"{int(r.get('rendered_percent', round(float(r['probability']) * 100)))}%",
+                "value": _deck_percent_text(r),
                 "market_id": int(r.get("market_id") or 0),
                 "probability": round(float(r["probability"]), 4),
                 "rendered_percent": int(r.get("rendered_percent", round(float(r["probability"]) * 100))),
@@ -3428,39 +3462,105 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
                 if key in data and data[key] is not None:
                     d_out[key] = data[key]
         elif kind == "bundle":
-            for key in ("title", "category"):
+            for key in ("title", "category", "kind", "member_ids"):
                 if key in data and data[key] is not None:
                     d_out[key] = data[key]
+            _row_keep_keys = (
+                "market_id",
+                "outcome_id",
+                "label",
+                "probability",
+                "rendered_percent",
+                "unfloored_percent",
+                "secondary_probability",
+                "secondary_rendered_percent",
+                "secondary_source_mark",
+                "primary_bar_label",
+                "secondary_bar_label",
+            )
+            def _slim_rows(raw_list: Any) -> list[dict[str, Any]]:
+                if not isinstance(raw_list, list) or not raw_list:
+                    return []
+                return [
+                    {rk: row[rk] for rk in _row_keep_keys if rk in row}
+                    for row in raw_list
+                    if isinstance(row, dict)
+                ]
+            raw_roundup = data.get("roundup")
+            if isinstance(raw_roundup, dict):
+                s_roundup: dict[str, Any] = {}
+                slim_nested = _slim_rows(raw_roundup.get("rows"))
+                if slim_nested:
+                    s_roundup["rows"] = slim_nested
+                if raw_roundup.get("paired_metric_set") is not None:
+                    s_roundup["paired_metric_set"] = True
+                if s_roundup:
+                    d_out["roundup"] = s_roundup
+            slim_flat = _slim_rows(data.get("rows"))
+            if slim_flat:
+                d_out["rows"] = slim_flat
             members = data.get("items") or ()
             slim_members: list[dict[str, Any]] = []
-            found_cat = bool(cand.get("category") or data.get("category"))
-            for idx, member in enumerate(members):
+            for member in members:
                 if not isinstance(member, dict):
                     continue
                 md = member.get("data") or {}
                 if not isinstance(md, dict):
                     continue
-                if idx < 3 or (not found_cat and md.get("llm_sport_category")):
-                    s_md: dict[str, Any] = {
-                        key: md[key]
-                        for key in ("name", "llm_sport_category")
-                        if key in md and md[key] is not None
-                    }
-                    if idx < 3:
-                        mo = md.get("top_outcomes") or ()
-                        if isinstance(mo, list) and mo and isinstance(mo[0], dict):
-                            s_md["top_outcomes"] = [
-                                {
-                                    ok: mo[0][ok]
-                                    for ok in ("probability", "rendered_percent")
-                                    if ok in mo[0]
-                                }
-                            ]
-                    slim_members.append({"data": s_md})
-                    if md.get("llm_sport_category"):
-                        found_cat = True
-                    if idx >= 2 and found_cat:
-                        break
+                s_md: dict[str, Any] = {
+                    key: md[key]
+                    for key in ("id", "name", "llm_sport_category", "outcome_count")
+                    if key in md and md[key] is not None
+                }
+                mo = md.get("top_outcomes") or ()
+                if isinstance(mo, list) and mo:
+                    slim_outcomes = [
+                        {
+                            ok: outcome[ok]
+                            for ok in ("name", "label", "probability", "rendered_percent")
+                            if ok in outcome
+                        }
+                        for outcome in mo
+                        if isinstance(outcome, dict)
+                    ]
+                    if slim_outcomes:
+                        s_md["top_outcomes"] = slim_outcomes
+                dc = md.get("discover_card")
+                if isinstance(dc, dict):
+                    raw_pts = dc.get("threshold_points")
+                    if isinstance(raw_pts, list) and raw_pts:
+                        slim_pts = [
+                            {
+                                pk: pt[pk]
+                                for pk in ("label", "value", "probability", "source", "unit")
+                                if pk in pt
+                            }
+                            for pt in raw_pts
+                            if isinstance(pt, dict)
+                        ]
+                        if slim_pts:
+                            slim_dc: dict[str, Any] = {"threshold_points": slim_pts}
+                            if dc.get("suggested_format") is not None:
+                                slim_dc["suggested_format"] = dc["suggested_format"]
+                            if dc.get("threshold_points_truncated") is True:
+                                slim_dc["threshold_points_truncated"] = True
+                            dup_md = dc.get("duplicate_date_month_days")
+                            if isinstance(dup_md, list):
+                                slim_dc["duplicate_date_month_days"] = list(dup_md)
+                            dist_out = dc.get("distribution_outcomes")
+                            if isinstance(dist_out, list) and dist_out:
+                                slim_dist = [
+                                    {dk: d[dk] for dk in ("name", "label") if dk in d}
+                                    for d in dist_out
+                                    if isinstance(d, dict) and (d.get("name") is not None or d.get("label") is not None)
+                                ]
+                                if slim_dist:
+                                    slim_dc["distribution_outcomes"] = slim_dist
+                            s_md["discover_card"] = slim_dc
+                slim_member: dict[str, Any] = {"data": s_md}
+                if "type" in member and member["type"] is not None:
+                    slim_member["type"] = member["type"]
+                slim_members.append(slim_member)
             d_out["items"] = slim_members
         elif kind == "tournament":
             for key in ("name", "start_date", "commence_time"):
@@ -3692,19 +3792,37 @@ async def _load_owner_kept_triage_cards(
         SURFACE_TO_DB_MAP[SURFACE_LABEL_TRIAGE]["keep"],
         SURFACE_TO_DB_MAP[SURFACE_LABEL_TRIAGE]["great"],
     )
+    ranked_kept = (
+        select(
+            RankingGrade.item_key,
+            RankingGrade.grade,
+            RankingGrade.graded_at,
+            RankingGrade.id,
+            func.row_number()
+            .over(
+                partition_by=(RankingGrade.grader, RankingGrade.item_key),
+                order_by=(RankingGrade.graded_at.desc(), RankingGrade.id.desc()),
+            )
+            .label("recency"),
+        )
+        .where(
+            RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+            or_(
+                RankingGrade.slate_id == "label-triage-v1",
+                RankingGrade.slate_id.like(f"{DAILY_TRIAGE_PREFIX}%"),
+            ),
+            RankingGrade.expert.is_(True),
+        )
+        .subquery()
+    )
     kept_keys_rows = (
         await db.execute(
-            select(RankingGrade.item_key)
+            select(ranked_kept.c.item_key)
             .where(
-                RankingGrade.surface == SURFACE_LABEL_TRIAGE,
-                or_(
-                    RankingGrade.slate_id == "label-triage-v1",
-                    RankingGrade.slate_id.like(f"{DAILY_TRIAGE_PREFIX}%"),
-                ),
-                RankingGrade.expert.is_(True),
-                RankingGrade.grade.in_(keep_grades),
+                ranked_kept.c.recency == 1,
+                ranked_kept.c.grade.in_(keep_grades),
             )
-            .order_by(RankingGrade.graded_at.desc())
+            .order_by(ranked_kept.c.graded_at.desc(), ranked_kept.c.id.desc())
             .limit(120)
         )
     ).scalars().all()
@@ -3795,12 +3913,13 @@ async def _load_owner_kept_triage_cards(
 
     cand_by_key: dict[str, dict[str, Any]] = {}
     for slate in slates_ordered:
+        slate_ref_now = slate_captured_at(slate)
         for cand in slate.get("candidates") or ():
             if not isinstance(cand, dict):
                 continue
             ckey = str(cand.get("item_key") or "").strip()
             if ckey in seen_keys and ckey not in cand_by_key:
-                card_item = feed_candidate_to_triage_card(cand)
+                card_item = feed_candidate_to_triage_card(cand, reference_now=slate_ref_now)
                 if card_item is not None:
                     cand_by_key[ckey] = card_item
     result = [cand_by_key[k] for k in wanted_keys if k in cand_by_key]
@@ -4194,6 +4313,38 @@ async def import_private_drafts(
     return await drafts.import_batch(db, request)
 
 
+@router.post("/label/drafts/{batch_id}/archive")
+async def archive_private_drafts(
+    batch_id: str,
+    request: Request,
+    response: Response,
+    force: bool = Query(False),
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict:
+    """Owner-only archive for a superseded unanswered (or explicit force=true partial) 50-card draft batch."""
+    response.headers.update(drafts.PRIVATE)
+    return await drafts.archive_batch(db, _label_owner(request), batch_id, force=force)
+
+
+@router.post("/label/drafts/{batch_id}/seal-manifest")
+async def seal_private_draft_manifest(
+    batch_id: str,
+    body: drafts.SealManifestRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, Any]:
+    """Write-once sealed pre-offer manifest for a private draft wave (#16355)."""
+    from app.routes.admin_utils import account_access_level
+
+    if account_access_level(request) is not None:
+        drafts._require(_label_owner(request))
+    else:
+        _check_admin_secret(request=request, allow_account=False)
+    response.headers.update(drafts.PRIVATE)
+    return await drafts.seal_manifest(db, batch_id, body)
+
+
 @router.post("/label/guess-ideas")
 async def assign_guess_ideas(
     request: Request,
@@ -4256,6 +4407,7 @@ class UnifiedLabelAnswerIn(BaseModel):
     item_key: str = Field(..., min_length=1, max_length=120)
     answer: str = Field(..., min_length=1, max_length=32)
     note: str | None = Field(None, max_length=300)
+    revise: bool = False
 
 
 @router.post("/label/search-preview")
@@ -4491,9 +4643,11 @@ async def list_unified_label_batches(
         extra_specs.extend(await guess_ideas.specs(db, allowed_categories))
     access = account_access_level(request)
     if access == "owner":
-        if cu_inbox is True and fun_compare is True:
+        if cu_inbox is True:
             uid = _label_owner(request)
             extra_specs.extend(await drafts.listing(db, uid, completed))
+        if cu_inbox is True and fun_compare is True:
+            uid = _label_owner(request)
             try:
                 picks = await fresh_picks.load(db)
             except fresh_picks.Incomplete:
@@ -4738,11 +4892,15 @@ async def post_unified_label_answer(
 
     allowed_categories = await _caller_allowed_categories(db, request)
     if body.batch_id == fun_choices.BATCH:
+        if body.revise:
+            raise HTTPException(422, "Revising a previous answer is not supported for this set.")
         _label_owner(request)
         return await choice_service.submit(db, request, body)
     if body.comparison_omit is not None:
         raise HTTPException(422, "Only a group comparison accepts a marked member.")
     if body.batch_id.startswith(cu_inbox_types.PREFIX):
+        if body.revise:
+            raise HTTPException(422, "Revising a previous answer is not supported for this set.")
         return await cu_inbox_service.submit(db, request, body, allowed_categories)
     if body.played_reason is not None:
         raise HTTPException(422, "This assignment has no card rating.")
@@ -4796,20 +4954,80 @@ async def post_unified_label_answer(
         else bool(body.expert)
     )
 
-    grade = build_ranking_grade(
-        slate_id=body.batch_id,
-        surface=surface,
-        grader=grader,
-        expert=is_expert,
-        position=body.position,
-        item_key=body.item_key,
-        grade=encoded_grade,
-        note=(body.note or "").strip() or None,
-        served_card=item,
+    note = (body.note or "").strip() or None
+    credit: dict[str, Any] = {}
+    stored_answer = answer
+    stored_note = note
+    is_check_item = bool(
+        item.get("is_check") or item.get("check_kind") in ("planted", "known_clean")
     )
-    credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
-    db.add(grade)
-    await cu_inbox_service.commit_answer(db)
+    if body.revise and is_check_item:
+        raise HTTPException(status_code=422, detail="Check cards cannot be revised.")
+    existing_rows = (
+        await db.execute(
+            select(RankingGrade)
+            .where(
+                RankingGrade.surface == surface,
+                RankingGrade.slate_id == body.batch_id,
+                RankingGrade.grader == grader,
+                RankingGrade.item_key == body.item_key,
+            )
+            .order_by(RankingGrade.graded_at.desc(), RankingGrade.id.desc())
+        )
+    ).scalars().all()
+    if body.revise:
+        if not existing_rows:
+            raise HTTPException(status_code=409, detail="No previous grade to revise.")
+        latest = existing_rows[0]
+        if latest.grade != encoded_grade or latest.note != note:
+            first_row = existing_rows[-1]
+            preserved_card = (
+                first_row.served_card_json
+                if isinstance(first_row.served_card_json, dict)
+                else item
+            )
+            revised_grade = build_ranking_grade(
+                slate_id=body.batch_id,
+                surface=surface,
+                grader=grader,
+                expert=is_expert,
+                position=body.position,
+                item_key=body.item_key,
+                grade=encoded_grade,
+                note=note,
+                served_card=preserved_card,
+            )
+            db.add(revised_grade)
+            await cu_inbox_service.commit_answer(db)
+    elif existing_rows:
+        if is_check_item:
+            first_row = existing_rows[-1]
+            stored_answer = decode_label_grade(surface, first_row.grade, item_kind=item_kind)
+            stored_note = first_row.note
+            if first_row.grade == encoded_grade and first_row.note == note:
+                credit = await cu_inbox_service.ordinary_credit(db, request, body, item, first_row)
+        else:
+            latest = existing_rows[0]
+            if latest.grade == encoded_grade and latest.note == note:
+                stored_note = latest.note
+                credit = await cu_inbox_service.ordinary_credit(db, request, body, item, latest)
+            else:
+                raise HTTPException(status_code=409, detail="Card already graded.")
+    else:
+        grade = build_ranking_grade(
+            slate_id=body.batch_id,
+            surface=surface,
+            grader=grader,
+            expert=is_expert,
+            position=body.position,
+            item_key=body.item_key,
+            grade=encoded_grade,
+            note=note,
+            served_card=item,
+        )
+        credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
+        db.add(grade)
+        await cu_inbox_service.commit_answer(db)
 
     item_kinds = (
         {str(it["item_key"]): str(it.get("kind") or "") for it in mixed}
@@ -4852,7 +5070,8 @@ async def post_unified_label_answer(
         "surface": surface,
         "item_key": body.item_key,
         "position": body.position,
-        "answer": answer,
+        "answer": stored_answer,
+        "note": stored_note,
         "grader": grader,
         "expert": is_expert,
         "check_feedback": check_feedback,
@@ -5864,6 +6083,7 @@ async def export_unified_label_answers_with_keys(
     request: Request,
     grader: str | None = Query(None, max_length=120),
     batch_id: str | None = Query(None, max_length=120),
+    include_sealed_manifest: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     response: Response = None,
 ) -> dict[str, Any]:
@@ -5878,7 +6098,12 @@ async def export_unified_label_answers_with_keys(
     if response is not None:
         response.headers.update(drafts.PRIVATE)
     if isinstance(batch_id, str) and batch_id.startswith(drafts.PREFIX):
-        return await drafts.export(db, request, batch_id)
+        return await drafts.export(
+            db,
+            request,
+            batch_id,
+            include_sealed_manifest=include_sealed_manifest is True,
+        )
     stmt = select(RankingGrade).where(RankingGrade.surface.in_(LABEL_SURFACES))
     clean_grader = str(grader or "").strip() or None
     clean_batch = str(batch_id or "").strip() or None
@@ -5896,17 +6121,79 @@ async def export_unified_label_answers_with_keys(
     }
 
     exported: list[dict[str, Any]] = []
+    deduped_indices: dict[tuple[str, str, str, str], int] = {}
+    check_keys_by_batch_grader: dict[tuple[str, str], set[str]] = {}
+    export_slate_cache: dict[str, dict[str, Any] | None] = {}
+    export_owner_kept: list[dict[str, Any]] | None = None
+    snapshot_check_keys = {
+        (str(r.slate_id or ""), str(r.grader or "").lower(), str(r.item_key or ""))
+        for r in rows
+        if _row_is_check_snapshot(r)
+    }
     for r in rows:
         sid = str(r.slate_id or "")
         ikey = str(r.item_key or "")
+        row_grader = str(r.grader or "")
         bspec = get_batch_spec(sid) or {}
         if fun_reserved(sid, ikey):
             continue
+        ck_cache_key = (sid, row_grader.lower())
+        if ck_cache_key not in check_keys_by_batch_grader:
+            resolved_checks: set[str] = set()
+            if sid and r.surface != SURFACE_LABEL_OUTSIDE_100:
+                try:
+                    batch_items = get_mixed_batch_items(sid)
+                except KeyError:
+                    batch_items = []
+                resolved_checks.update(
+                    str(it["item_key"])
+                    for it in batch_items
+                    if it.get("item_key")
+                    and (it.get("is_check") or it.get("check_kind") in ("planted", "known_clean"))
+                )
+                if not resolved_checks and sid.startswith("label-triage-daily-"):
+                    try:
+                        if export_owner_kept is None:
+                            export_owner_kept = await _load_owner_kept_triage_cards(
+                                db, slate_cache=export_slate_cache
+                            )
+                        spec_exp, _ = await _resolve_label_batch_spec(
+                            db,
+                            sid,
+                            owner=False,
+                            request=request,
+                            clean_grader=row_grader,
+                            allowed_categories=None,
+                            owner_kept_cards=export_owner_kept,
+                            slate_cache=export_slate_cache,
+                        )
+                        resolved_checks.update(
+                            str(chk.get("item_key") or "")
+                            for chk in (
+                                *(spec_exp.get("planted_items") or ()),
+                                *(spec_exp.get("known_clean_items") or ()),
+                            )
+                            if chk.get("item_key")
+                        )
+                    except Exception as exc:
+                        # Unit tests with fake DB adapters or archived slates fall back to row snapshots.
+                        logging.getLogger(__name__).warning(
+                            "Could not load daily slate check keys for %s (%s); falling back to row snapshots.",
+                            sid,
+                            type(exc).__name__,
+                        )
+            check_keys_by_batch_grader[ck_cache_key] = resolved_checks
+        is_check_key = (
+            ikey in check_keys_by_batch_grader[ck_cache_key]
+            or (sid, row_grader.lower(), ikey) in snapshot_check_keys
+            or ikey.startswith("chk-")
+        )
         item_kind = (
             outside_item_kinds.get(ikey)
             if (r.surface == SURFACE_LABEL_OUTSIDE_100 or bspec.get("surface") == SURFACE_LABEL_OUTSIDE_100)
             else None
         )
+        graded_iso = drafts.to_utc_iso(r.graded_at)
         entry: dict[str, Any] = {
             "set": sid,
             "item_key": ikey,
@@ -5914,7 +6201,13 @@ async def export_unified_label_answers_with_keys(
             "note": str(r.note) if getattr(r, "note", None) else None,
             "time": r.graded_at.isoformat() if r.graded_at else None,
             "grader": str(r.grader or ""),
+            "answered_at": graded_iso,
+            "first_answered_at": graded_iso,
+            "first_shown_at": None,
+            "grader_hash": drafts.anonymized_grader_hash(r.grader),
         }
+        if include_sealed_manifest is True:
+            entry["provenance_verified"] = False
         # Only explicit, practice-filtered single-market reads need a wording check.
         if clean_batch == sid and (
             sid == FUN_BASELINE
@@ -5926,13 +6219,26 @@ async def export_unified_label_answers_with_keys(
         game_meta = _parse_game_card_answer_meta(sid, ikey)
         if game_meta is not None:
             entry.update(game_meta)
-        exported.append(entry)
+        dedupe_key = (str(r.surface or ""), sid, str(r.grader or "").lower(), ikey)
+        prev_idx = deduped_indices.get(dedupe_key)
+        if prev_idx is not None:
+            if not is_check_key:
+                prev_first = exported[prev_idx].get("first_answered_at")
+                if prev_first is not None:
+                    entry["first_answered_at"] = prev_first
+                exported[prev_idx] = entry
+        else:
+            deduped_indices[dedupe_key] = len(exported)
+            exported.append(entry)
 
-    return {
+    out: dict[str, Any] = {
         "grader": clean_grader,
         "batch_id": clean_batch,
         "count": len(exported),
         "rows": exported,
     }
+    if include_sealed_manifest is True:
+        out["sealed_manifests"] = {}
+    return out
 
 

@@ -42,6 +42,10 @@ from app.models.models import (
 )
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.guess_sheet_v3_pairings import validate_daily_versus_reveal
+from app.utils.live_taste_model import (
+    is_live_taste_scoring_enabled,
+    score_daily_card_taste,
+)
 from app.utils.market_staleness import is_title_implied_stale
 
 PT_TZ = ZoneInfo("America/Los_Angeles")
@@ -1678,6 +1682,26 @@ def build_daily_pack(
                 f"Expected 5 cards for {day_str} step '{step_key}', got {len(primaries)}."
             )
         spare_pools.append(list(spares.get(step_key) or []))
+        # Fewer than five usable cards can never fill a step. Say so before the search, which
+        # would first go through every order of the other steps' spares: hours, with a full
+        # stock (#16635).
+        usable = sum(
+            _resolve_with_step_fit(
+                tmpl,
+                market_details,
+                frozen_at,
+                day_seed=day_str,
+                step_key=step_key,
+                kept_in_step=(),
+                prev_global_card=None,
+            )
+            is not None
+            for tmpl in (*primaries, *spare_pools[-1])
+        )
+        if usable < 5:
+            raise GuessEditionUnavailableError(
+                f"Insufficient live playable cards for {day_str} step '{step_key}'."
+            )
         for primary_idx, tmpl in enumerate(primaries):
             slots.append((step_idx, step_key, primary_idx, tmpl))
 
@@ -1691,12 +1715,23 @@ def build_daily_pack(
     first_short_step: Optional[str] = None
     invariant_attempts = 0
     max_invariant_attempts = 64
+    # The orders of the spares grow without end when no set exists. About ten seconds' worth of
+    # them, a hundred times what a day needs, and the search says that there is none (#16635).
+    cards_looked_at = 0
+    max_cards_looked_at = 50_000
 
     def _finish_pack() -> Optional[tuple[dict[str, Any], list[dict[str, Any]]]]:
         nonlocal invariant_attempts, last_invariant_error
         if invariant_attempts >= max_invariant_attempts:
             return None
         invariant_attempts += 1
+        topics = list(schedule_day["topics"])
+        try:
+            _validate_pack_invariants({"cards": resolved_cards, "topics": topics}, day_str)
+        except GuessEditionUnavailableError as exc:
+            last_invariant_error = exc
+            return None
+        # The draws take nearly all the time of a try, so only a valid set gets them.
         candidate_pack: dict[str, Any] = {
             "id": day_str,
             "code": code,
@@ -1706,24 +1741,20 @@ def build_daily_pack(
             "coinTaps": _draw_coin_taps(list(resolved_cards), day_str),
             "coinSliders": _draw_coin_sliders(list(resolved_cards), day_str),
             "randomScoreCounts": _draw_random_games_curve(list(resolved_cards), day_str),
-            "topics": list(schedule_day["topics"]),
+            "topics": topics,
             "cards": list(resolved_cards),
         }
-        try:
-            _validate_pack_invariants(candidate_pack, day_str)
-        except GuessEditionUnavailableError as exc:
-            last_invariant_error = exc
-            return None
         return candidate_pack, [dict(p) for p in provenance]
 
     def _search(depth: int) -> Optional[tuple[dict[str, Any], list[dict[str, Any]]]]:
-        nonlocal first_short_step
+        nonlocal first_short_step, cards_looked_at
         if depth == len(slots):
             return _finish_pack()
-        if invariant_attempts >= max_invariant_attempts:
+        if invariant_attempts >= max_invariant_attempts or cards_looked_at >= max_cards_looked_at:
             return None
 
         step_idx, step_key, primary_idx, tmpl = slots[depth]
+        cards_looked_at += 1
         prev_card = resolved_cards[-1] if resolved_cards else None
         kept_step = kept_by_step[step_idx]
         primary_refusals: list[str] = []
@@ -1744,6 +1775,7 @@ def build_daily_pack(
             candidates.append((None, card, prov))
         else:
             swap_reason = primary_refusals[0] if primary_refusals else "step_fit_rejected"
+            cards_looked_at += len(spare_pools[step_idx])
             for s_idx, spare_tmpl in enumerate(spare_pools[step_idx]):
                 if s_idx in consumed_by_step[step_idx]:
                     continue
@@ -1858,6 +1890,8 @@ _SYNTH_STEP_KINDS: dict[str, tuple[str, ...]] = {
     "hard": ("chance", "chance", "chance", "chance", "chance"),
 }
 _BANK_NO_REPEAT_WINDOW_DAYS = 7
+#: How many spares of each step a stock day is tried with before all of them are read (#16635).
+_STOCK_SPARES_READ_FIRST: tuple[int, ...] = (6, 24)
 
 
 def _template_fingerprint(template: Mapping[str, Any]) -> str:
@@ -1936,6 +1970,62 @@ def _deterministic_rank(day_str: str, fp: str) -> str:
     return hashlib.sha256(f"{day_str}:{fp}".encode("utf-8")).hexdigest()
 
 
+def _daily_taste_bucket(tmpl: Mapping[str, Any]) -> int:
+    """Bucket templates into three natural taste tiers for Daily bank rotation.
+
+    Tier 0 (``>= 0.52``) preserves the broad-appeal pool (observed range
+    0.552..1.000), tier 1 (``0.35..0.52``) holds mild technical/craft cards,
+    and tier 2 (``< 0.35``) holds obscure stat/earnings-call mention props.
+    Placing discrete buckets ahead of ``_deterministic_rank`` keeps day-over-day
+    variety high and Easy <50/>50 balance intact while pushing obscure props
+    below broad-appeal storylines (without hard bans).
+    """
+    if not is_live_taste_scoring_enabled():
+        return 0
+    taste = score_daily_card_taste(tmpl)
+    if taste >= 0.52:
+        return 0
+    if taste >= 0.35:
+        return 1
+    return 2
+
+
+def _promote_best_easy_opener(
+    chosen: list[tuple[str, dict[str, Any]]],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Ensure Card #1 (slot 0) leads with the highest-taste ``side`` opener in Easy.
+
+    Swaps only among ``side`` slots that preserve the ``ours`` non-adjacency rule
+    and the ``(side, versus, side, versus, side)`` cadence.
+    """
+    if not is_live_taste_scoring_enabled():
+        return chosen
+    if len(chosen) < 3 or str(chosen[0][1].get("kind") or "") != "side":
+        return chosen
+    best_idx = 0
+    best_taste = score_daily_card_taste(chosen[0][1])
+    for idx in range(1, len(chosen)):
+        tmpl = chosen[idx][1]
+        if str(tmpl.get("kind") or "") != "side":
+            continue
+        trial = list(chosen)
+        trial[0], trial[idx] = trial[idx], trial[0]
+        if any(
+            bool(a[1].get("ours")) and bool(b[1].get("ours"))
+            for a, b in zip(trial, trial[1:])
+        ):
+            continue
+        cand_taste = score_daily_card_taste(tmpl)
+        if cand_taste > best_taste + 0.02:
+            best_taste = cand_taste
+            best_idx = idx
+    if best_idx == 0:
+        return chosen
+    reordered = list(chosen)
+    reordered[0], reordered[best_idx] = reordered[best_idx], reordered[0]
+    return reordered
+
+
 def _pick_step_primaries(
     day_str: str,
     step_key: str,
@@ -1972,7 +2062,7 @@ def _pick_step_primaries(
 
         min_topic_count = min(topic_counts.get(t, 0) for t in topics)
 
-        def _sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, int, int, str]:
+        def _sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, int, int, int, str]:
             fp, tmpl = item
             recent_penalty = 1 if fp in recent_fps else 0
             topic = str(tmpl.get("topic") or "")
@@ -1980,7 +2070,13 @@ def _pick_step_primaries(
             # Strongly favor topics below the 3-card floor, then keep topics balanced.
             under_floor = 0 if tc < 3 else 1
             spread_penalty = 0 if tc == min_topic_count else tc - min_topic_count
-            return (recent_penalty, under_floor, spread_penalty, _deterministic_rank(day_str, fp))
+            return (
+                recent_penalty,
+                under_floor,
+                spread_penalty,
+                _daily_taste_bucket(tmpl),
+                _deterministic_rank(day_str, fp),
+            )
 
         picked_fp, picked_tmpl = min(candidates, key=_sort_key)
         used_fps.add(picked_fp)
@@ -1989,6 +2085,8 @@ def _pick_step_primaries(
         if picked_topic in topic_counts:
             topic_counts[picked_topic] += 1
 
+    if step_key == "easy":
+        chosen = _promote_best_easy_opener(chosen)
     return chosen
 
 
@@ -2033,6 +2131,7 @@ def _fill_short_slots_from_bank(
             key=lambda item: (
                 0 if item[1].get("topic") in day_topics else 1,
                 1 if item[0] in recent_fps else 0,
+                _daily_taste_bucket(item[1]),
                 _deterministic_rank(day_str, item[0]),
             )
         )
@@ -2135,6 +2234,7 @@ def synthesize_daily_schedule_day(
         remaining.sort(
             key=lambda item: (
                 1 if item[0] in last_recent else 0,
+                _daily_taste_bucket(item[1]),
                 _deterministic_rank(day_str, item[0]),
             )
         )
@@ -2485,6 +2585,42 @@ def _repair_or_raise_auto_bank_pack(
         ) from repaired_exc
 
 
+async def _build_stock_pack(
+    db: AsyncSession,
+    day: date,
+    bank_entry: Mapping[str, Any],
+    market_details: Optional[Mapping[int, Mapping[str, Any]]],
+    now: datetime,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Build a stock day from as few market reads as it takes (#16635).
+
+    A stock day carries every card ever played as a spare: over 400 markets, one read each.
+    All of them first took 50 seconds, more than a web request may last. The first cards and
+    a few spares are nearly always enough; the rest is read only when no valid day comes out.
+    """
+    known: Mapping[int, Mapping[str, Any]] = market_details or {}
+    asked: set[int] = set()
+    for count in (*_STOCK_SPARES_READ_FIRST, None):
+        spares = {k: list(v or ())[:count] for k, v in (bank_entry.get("spares") or {}).items()}
+        entry = {**bank_entry, "spares": spares}
+        unread = [mid for mid in _schedule_market_ids(entry) if mid not in asked]
+        if market_details is None and unread:
+            asked.update(unread)
+            known = {**known, **await load_site_market_details(db, unread)}
+        try:
+            return build_daily_pack(day, entry, known, now)
+        except GuessEditionUnavailableError as exc:
+            refusal = exc
+        if count is None:
+            break
+        repaired = _repair_auto_bank_entry(day, entry, known, now)
+        try:
+            return build_daily_pack(day, repaired or entry, known, now)
+        except GuessEditionUnavailableError:
+            continue
+    return _repair_or_raise_auto_bank_pack(day, entry, known, now, refusal)
+
+
 async def _try_freeze_written_draft(
     db: AsyncSession,
     existing: GuessDailyEdition,
@@ -2724,21 +2860,18 @@ async def get_or_freeze_daily_edition(
     else:
         day_entry = raw_day_entry
 
-    market_ids = _schedule_market_ids(day_entry)
-    resolved_details = (
-        market_details
-        if market_details is not None
-        else await load_site_market_details(db, market_ids)
-    )
-
-    try:
-        pack, provenance = build_daily_pack(day, day_entry, resolved_details, now)
-    except GuessEditionUnavailableError as exc:
-        if is_auto_bank:
-            pack, provenance = _repair_or_raise_auto_bank_pack(
-                day, day_entry, resolved_details, now, exc
-            )
-        else:
+    if is_auto_bank:
+        pack, provenance = await _build_stock_pack(db, day, day_entry, market_details, now)
+    else:
+        market_ids = _schedule_market_ids(day_entry)
+        resolved_details = (
+            market_details
+            if market_details is not None
+            else await load_site_market_details(db, market_ids)
+        )
+        try:
+            pack, provenance = build_daily_pack(day, day_entry, resolved_details, now)
+        except GuessEditionUnavailableError as exc:
             fallback_used = True
             fallback_reason = f"scheduled_freeze_failed:{exc}"
             if existing is not None and kept_draft_entry is not None:
@@ -2832,21 +2965,12 @@ async def get_or_freeze_daily_edition(
                         day.isoformat(),
                     )
                     raise
-                bank_market_ids = _schedule_market_ids(bank_entry)
-                bank_details = (
-                    market_details
-                    if market_details is not None
-                    else await load_site_market_details(db, bank_market_ids)
-                )
                 try:
-                    pack, provenance = build_daily_pack(day, bank_entry, bank_details, now)
-                except GuessEditionUnavailableError as bank_exc:
-                    try:
-                        pack, provenance = _repair_or_raise_auto_bank_pack(
-                            day, bank_entry, bank_details, now, bank_exc
-                        )
-                    except GuessEditionUnscheduledError as unsched_exc:
-                        raise exc from unsched_exc
+                    pack, provenance = await _build_stock_pack(
+                        db, day, bank_entry, market_details, now
+                    )
+                except GuessEditionUnscheduledError as unsched_exc:
+                    raise exc from unsched_exc
                 logger.error(
                     "Guess scheduled day for %s PT failed freeze (%s); serving Call 116 stock fallback.",
                     day.isoformat(),
@@ -3047,15 +3171,18 @@ def assign_public_board_name(day_iso: str, entry_id: int, used_names: set[str]) 
 TYPED_NAMES_SWITCH_DAY = date(2026, 12, 15)
 
 
+def _public_board_placeholder(entry_id: int) -> str:
+    return f"Player {entry_id % 10000:04d}"
+
+
 async def build_public_board_snapshot(
     db: AsyncSession,
     edition: GuessDailyEdition,
 ) -> dict[str, Any]:
     """Build one PT day's public board snapshot across all visible finished games.
 
-    Strictly omits ``group_code`` and replaces every player's typed nickname
-    with a deterministic assigned name (#15330, 744: A) so reading the public
-    board can never reveal another player's typed name or group code.
+    Omit group codes. Cache the assigned name and keep the first entry's typed
+    name internal until the page is rendered for a particular request.
     """
     rows = (
         await db.scalars(
@@ -3087,7 +3214,9 @@ async def build_public_board_snapshot(
             continue
         seen_games[dedup_key] = row_id
         assigned_name = assign_public_board_name(day_iso, row_id, used_names)
-        typed_name = str(getattr(row, "nickname", None) or "").strip() or f"Player {row_id % 10000:04d}"
+        typed_name = (
+            str(getattr(row, "nickname", None) or "").strip() or _public_board_placeholder(row_id)
+        )
         entry_dict = {
             "entry_id": row_id,
             "nickname": assigned_name,
@@ -3148,20 +3277,27 @@ def slice_public_board_page(
     except ValueError:
         day_ok = False
     show_typed = bool(include_typed_names and day_ok)
+    target_id = entry_id
+    if entry_id is not None:
+        aliases = snapshot.get("_entry_id_aliases") or {}
+        target_id = int(aliases.get(str(entry_id), entry_id))
+    shared_id = target_id if target_id != entry_id else None
 
     def _public_row(item: Mapping[str, Any]) -> dict[str, Any]:
         out = dict(item)
         typed_val = out.pop("_typed_nickname", None)
-        if show_typed and isinstance(typed_val, str) and typed_val:
+        # Equal games share a rank. The first player's name may belong to
+        # someone else, so use the same neutral label on the page and in me.
+        if show_typed and shared_id is not None and item.get("entry_id") == shared_id:
+            out["nickname"] = _public_board_placeholder(shared_id)
+        elif show_typed and isinstance(typed_val, str) and typed_val:
             out["nickname"] = typed_val
         return out
 
     page_entries = [_public_row(item) for item in entries[start : start + safe_size]]
 
     me_entry = None
-    if entry_id is not None:
-        aliases = snapshot.get("_entry_id_aliases") or {}
-        target_id = int(aliases.get(str(int(entry_id)), int(entry_id)))
+    if target_id is not None:
         for item in entries:
             if int(item.get("entry_id") or -1) == target_id:
                 me_entry = _public_row(item)

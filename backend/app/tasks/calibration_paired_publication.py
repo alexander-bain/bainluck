@@ -705,6 +705,46 @@ async def _within_wall(make_coro, *, collect_s: float, cleanup_s: float, cut=lam
     raise _WallBudgetExceeded(f"collection exceeded {collect_s:.3f}s; session closed")
 
 
+async def _settled_fields(as_of, held):
+    """One independent read. Release the connection before scoring."""
+    from app.tasks.base import get_task_session
+    from app.utils.settled_calibration import SQL, parameters, summarize
+
+    async with get_task_session(statement_timeout_ms=2500) as db:
+        await db.execute(text("SET TRANSACTION READ ONLY"))
+        held["driver"] = await _driver_of(db)
+        data = (await db.execute(text(SQL), parameters(as_of))).mappings().all()
+    held.clear()
+    return await asyncio.to_thread(summarize, data, as_of)
+
+
+async def _with_settled_fields(block, as_of, remaining_s):
+    """Spend only leftover collection time. No generation means no attachment."""
+    generation = block.get("published_with_generated_at")
+    try:
+        if datetime.fromisoformat(generation).utcoffset() is None:
+            return block
+    except (TypeError, ValueError):
+        return block
+    held = {}
+    fields = None
+    if remaining_s >= MIN_COLLECT_S:
+        try:
+            fields = await _within_wall(
+                lambda: _settled_fields(as_of, held),
+                collect_s=min(4.0, remaining_s),
+                cleanup_s=CLEANUP_BUDGET_S,
+                cut=lambda: _cut(held.pop("driver", None)),
+            )
+        except Exception:
+            logger.exception("settled calibration unavailable")
+    if fields is None:
+        fields = {key: {"status": "unavailable"} for key in ("by_horizon", "blended_vs_sources")}
+    # Carry these counters with their generation through all cache tiers.
+    # The serving adapter unwraps this key without modifying the cached block.
+    return {**block, "settled_readout": fields}
+
+
 async def build_paired_accuracy(
     *,
     generated_at: Any = None,
@@ -759,7 +799,7 @@ async def build_paired_accuracy(
             raise _Incoherent(
                 f"legs returned {len(rows)} rows for {len(ids)} admitted candidates"
             )
-        return assemble(
+        block = assemble(
             events,
             admission,
             rows,
@@ -768,6 +808,7 @@ async def build_paired_accuracy(
             collection_ms=elapsed(),
             wall_budget_s=wall_s,
         )
+        return await _with_settled_fields(block, as_of, collect_s - (time.monotonic() - started))
     except Exception as error:  # noqa: BLE001 — typed absence; logged loudly below
         timed_out = isinstance(error, _WallBudgetExceeded) or _is_timeout(error)
         reason = REASON_TIMEOUT if timed_out else REASON_FAILED

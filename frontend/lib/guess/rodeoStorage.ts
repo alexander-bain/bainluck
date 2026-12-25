@@ -6,6 +6,7 @@
 // one must leave the game playable with nothing remembered.
 
 import { cleanRodeoCardSub, hasRodeoCardWords, RODEO_KEPT_PLAYS, RODEO_TOPICS, type RodeoCard, type RodeoPlay } from "./rodeo";
+import { hasEverFinishedAnyDaily } from "./storage";
 
 const RODEO_SLOT = "bainluck:guess:rodeo:v1";
 
@@ -140,6 +141,47 @@ export function saveShowdownSeen(ids: string[]): void {
     window.localStorage.setItem(SHOWDOWN_SEEN_SLOT, JSON.stringify(ids.slice(-SHOWDOWN_KEPT_SEEN)));
   } catch {
     // The game goes on without it.
+  }
+}
+
+/**
+ * Every card this device has been dealt in either game, Showdown's last. Ids
+ * only. Showdown's own page, the link page and a rematch all read this one
+ * list, so none of them deals a card another has just shown (#16428).
+ */
+export function loadCardsSeenHere(): string[] {
+  return [...loadRodeo().plays.map((play) => play.cardId), ...loadShowdownSeen()];
+}
+
+/** Put one Showdown card at the recent end of this device's list. */
+export function rememberShowdownCard(id: string): void {
+  saveShowdownSeen([...loadShowdownSeen().filter((previous) => previous !== id), id]);
+}
+
+// Which of the served cards were first in a past Daily, as the server marks
+// them. Ids only, replaced at every visit that gets the served cards.
+const FROM_DAILY_SLOT = "bainluck:guess:showdown-from-daily:v1";
+
+export function saveCardsFromDaily(ids: string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(FROM_DAILY_SLOT, JSON.stringify(ids));
+  } catch {
+    // The game goes on without it.
+  }
+}
+
+/**
+ * The cards the people on this device know from the Daily, numbers and all
+ * (#15481). None where no Daily was ever finished.
+ */
+export function loadCardsMetInDaily(): string[] {
+  if (typeof window === "undefined" || !hasEverFinishedAnyDaily()) return [];
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(FROM_DAILY_SLOT) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
   }
 }
 

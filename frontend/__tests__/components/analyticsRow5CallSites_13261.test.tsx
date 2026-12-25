@@ -184,6 +184,7 @@ describe("#13315 call-site telemetry — usePinnedIds and OnboardingPage", () =>
   afterEach(() => {
     act(() => root.unmount());
     document.body.removeChild(host as unknown as Node);
+    jest.useRealTimers();
   });
 
   afterAll(() => {
@@ -262,6 +263,12 @@ describe("#13315 call-site telemetry — usePinnedIds and OnboardingPage", () =>
   });
 
   async function selectAllFourOnboardingTeams() {
+    // #14722: the page waits a moment after each letter before it searches. That
+    // wait runs on this clock, not on the machine's, and each step then waits for
+    // its answer to be on the screen; a slow machine can no longer fail it.
+    jest.useFakeTimers({
+      doNotFake: ["Date", "hrtime", "nextTick", "performance", "queueMicrotask", "setImmediate", "clearImmediate"],
+    });
     mockAuthState.isAuthenticated = true;
     mockSearchTeamsByLocation.mockResolvedValue([
       { id: 1, name: "Boston Celtics", sport_key: "basketball_nba", logo_url: null, location: "Boston" },
@@ -286,7 +293,10 @@ describe("#13315 call-site telemetry — usePinnedIds and OnboardingPage", () =>
       await Promise.resolve();
     });
 
-    const changeInput = async (placeholderSub: string, val: string) => {
+    const onScreen = (text: string) =>
+      descendants(host).some((n) => String(n.textContent ?? "").includes(text));
+
+    const searchFor = async (placeholderSub: string, val: string, answer: string) => {
       const inp = descendants(host).find(
         (n) => n.tagName === "INPUT" && String(n.placeholder ?? "").includes(placeholderSub)
       );
@@ -294,10 +304,12 @@ describe("#13315 call-site telemetry — usePinnedIds and OnboardingPage", () =>
       await act(async () => {
         reactProps(inp).onChange({ target: { value: val } });
       });
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 350));
-        await Promise.resolve();
-      });
+      for (let step = 0; step < 100 && !onScreen(answer); step += 1) {
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(50);
+        });
+      }
+      if (!onScreen(answer)) throw new Error(`"${answer}" never came up after typing "${val}"`);
     };
 
     const clickButton = async (textSub: string) => {
@@ -312,18 +324,18 @@ describe("#13315 call-site telemetry — usePinnedIds and OnboardingPage", () =>
     };
 
     // Step 1: Location (local team auto-selected)
-    await changeInput("City or region", "Boston");
+    await searchFor("City or region", "Boston", "Boston Celtics");
     await clickButton("Continue");
 
     // Step 2: Follow team — tapping must NOT send follow_team yet!
-    await changeInput("Cowboys", "Cowboys");
+    await searchFor("Cowboys", "Cowboys", "Dallas Cowboys");
     await clickButton("Dallas Cowboys");
     expect(gtagEvents("follow_team")).toHaveLength(0);
     expect(mockContextTrack.mock.calls.filter((c) => c[0] === "follow_team")).toHaveLength(0);
     await clickButton("Continue");
 
     // Step 3: Alma mater (college filter accepts basketball_ncaab)
-    await changeInput("Duke", "Duke");
+    await searchFor("Duke", "Duke", "Duke Blue Devils");
     await clickButton("Duke Blue Devils");
     await clickButton("Continue");
 
@@ -331,7 +343,7 @@ describe("#13315 call-site telemetry — usePinnedIds and OnboardingPage", () =>
     await clickButton("Continue");
 
     // Step 5: Rivals
-    await changeInput("Yankees", "Yankees");
+    await searchFor("Yankees", "Yankees", "New York Yankees");
     await clickButton("New York Yankees");
     expect(gtagEvents("follow_team")).toHaveLength(0);
   }

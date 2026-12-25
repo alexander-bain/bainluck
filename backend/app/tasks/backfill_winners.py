@@ -13,11 +13,14 @@ Risk mitigations:
 """
 
 import asyncio
+import json
 import logging
 import math
 import re
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from decimal import Decimal
 from time import monotonic
 
 from sqlalchemy import select, update, text, func, or_
@@ -34,6 +37,7 @@ from app.utils.kalshi_empty_book import lone_ask_on_empty_book_sql
 from app.utils.polymarket_empty_book import empty_polymarket_book_sql  # #9083
 from app.utils.prediction_market_matching import (
     COMBAT_FIGHT_WINNER_PREFIXES,
+    OTHER_MATCH_WINNER_PREFIXES,
     TENNIS_MATCH_WINNER_PREFIXES,
 )
 from app.utils.resolution_authority import (
@@ -47,12 +51,23 @@ from app.utils.resolution_authority import (
 from app.utils.kalshi_fabricated_loss import RETRACTION_SOURCE
 from app.utils.kalshi_retention import PROVABLY_PURGED_AGE_DAYS
 from app.utils.box_score_capture import box_is_live_capture
+from app.utils.datagolf_ids import (  # #13985
+    DataGolfId,
+    datagolf_id,
+    parse_datagolf_id,
+    pick_edition,
+)
 from app.utils.price_change_stamp import price_changed_at_value
 from app.utils.soccer_three_way import (  # #1011
     SOCCER_THREE_WAY_CONTRACT,
     SOCCER_THREE_WAY_CONTRACT_KEY,
     SOCCER_THREE_WAY_PARAMS,
     is_soccer_key,
+)
+from app.utils.polymarket_settlement_scan import (  # #6564 / #11953
+    NO_RESULT_OPEN,
+    NO_RESULT_VOID,
+    venue_no_result_reason,
 )
 from app.utils.settled_price import (
     SETTLED_NO_PRICE,
@@ -427,8 +442,69 @@ def _fresh_settlement_budget(limit: int) -> tuple[int, int]:
     return fresh, limit - fresh
 
 
+#: #4057 — the half-hourly grader's short memory of events that had nothing new.
+#: Band 1 is "the newest 400 settled events with a leg still ungraded", for three
+#: days, so an event with a leg Kalshi never answers kept its place in every run:
+#: all 170 runs in a row hit the 400, one of them re-reading 9,080 unchanged
+#: outcomes to grade 182, while newer results waited behind them. An event that
+#: was read and gave nothing now rests, and its place goes to the next one.
+#: ``{event ticker: unix time it may be asked again}``, in one Redis key. Losing
+#: it costs one run of the old behaviour and never a grade.
+_FRESH_RESTING_KEY = "bainluck:kalshi_fresh_grades:resting"
+#: The venue has declared every market of the event (or no longer lists any):
+#: asking again soon cannot help.
+_FRESH_REST_FINAL_S = 3 * 3600
+#: A market of the event is still trading: miss one half-hourly run, no more.
+_FRESH_REST_OPEN_S = 50 * 60
+
+
+def _fresh_rest_seconds(markets: list[dict]) -> int | None:
+    """How long an event that gave nothing new rests; ``None`` is not at all.
+
+    ``closed`` is the state of a game that has just ended: trading is over and the
+    result is due any minute. ``all_terminal`` counts it as over (that is about our
+    status column, #1818), so it cannot be the test here: such an event would rest
+    for hours while a reader waits for the result. It is asked on every run.
+    """
+    states = {str(m.get("status") or "").lower() for m in markets}
+    if states <= kms.RESULT_CARRYING_STATUSES | {"settled"}:
+        return _FRESH_REST_FINAL_S
+    if "closed" in states:
+        return None
+    return _FRESH_REST_OPEN_S
+
+
+def _load_resting_events(rc, now: float) -> dict[str, float]:
+    """Events still resting at ``now``. Anything unreadable means nobody rests."""
+    try:
+        raw = rc.get(_FRESH_RESTING_KEY)
+        held = json.loads(raw) if raw else {}
+        return {t: float(u) for t, u in held.items() if float(u) > now}
+    except Exception as e:  # noqa: BLE001 — a lost memory must not stop grading
+        logger.warning("Kalshi winner backfill: resting events unreadable: %s", e)
+        return {}
+
+
+def _save_resting_events(
+    rc, resting: dict[str, float], quiet: dict[str, int], now: float
+) -> None:
+    """Add this run's quiet events (``ticker -> seconds to rest``) and store."""
+    merged = {**resting, **{t: now + rest for t, rest in quiet.items()}}
+    if not merged:
+        return
+    try:
+        rc.setex(_FRESH_RESTING_KEY, _FRESH_REST_FINAL_S, json.dumps(merged))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Kalshi winner backfill: resting events not saved: %s", e)
+
+
 async def _select_kalshi_settlement_tickers(
-    session, limit: int, cursor: str, *, include_tail: bool = True
+    session,
+    limit: int,
+    cursor: str,
+    *,
+    include_tail: bool = True,
+    resting: list[str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Pick this cycle's Kalshi event tickers: (just-settled band, tail band).
 
@@ -449,6 +525,10 @@ async def _select_kalshi_settlement_tickers(
     omnibus would have asked about — the same rows, sooner, never different rows.
     The tail statement is not merely discarded, it is NOT RUN: it is the expensive
     half (a 71k-ticker alphabetical walk) and the cheap half is the whole point.
+
+    `resting` (#4057) are events the half-hourly lane read lately to no effect.
+    They are left out BEFORE the limit, so the band is filled by the events behind
+    them. Only that lane passes any; membership and order are otherwise unchanged.
     """
     # #1853: band 7's slice comes out of the tail's, so this statement's LIMIT is
     # what the three-way split leaves it. Band 1's slice is unchanged.
@@ -583,6 +663,15 @@ async def _select_kalshi_settlement_tickers(
     # is where they lived before this band existed.
     fresh_tickers: list[str] = []
     if fresh_limit > 0:
+        not_resting = (
+            """
+                  AND NOT EXISTS (
+                      SELECT 1 FROM unnest(CAST(:resting AS text[])) AS r(ticker)
+                      WHERE r.ticker = fm.external_id
+                  )"""
+            if resting
+            else ""
+        )
         fresh_rows = await session.execute(
             text("""
                 SELECT fm.external_id
@@ -597,12 +686,16 @@ async def _select_kalshi_settlement_tickers(
                       WHERE fo.market_id = fm.id
                         AND COALESCE(fo.resolution_source, '') NOT IN """ + AUTHORITATIVE_SOURCES_SQL + """
                         AND COALESCE(fo.resolution_source, '') <> 'ungradeable_result'
-                  )
+                  )""" + not_resting + """
                 GROUP BY fm.external_id
                 ORDER BY MAX(LEAST(fm.settled_at, fm.resolution_date)) DESC
                 LIMIT :fresh_limit
             """),
-            {"fresh_limit": fresh_limit, "floor_days": _FRESH_SETTLEMENT_FLOOR_DAYS},
+            {
+                "fresh_limit": fresh_limit,
+                "floor_days": _FRESH_SETTLEMENT_FLOOR_DAYS,
+                **({"resting": list(resting)} if resting else {}),
+            },
         )
         fresh_tickers = [r[0] for r in fresh_rows.all()]
 
@@ -1527,6 +1620,10 @@ async def _backfill_kalshi_winners(
         "fresh_selected": 0,
         "fresh_graded": 0,
         "fresh_unchanged": 0,
+        # #4057: events left out of this run because they had nothing new lately,
+        # and events this run read to no effect, which rest from now on.
+        "fresh_resting": 0,
+        "fresh_quiet": 0,
         # #1853 band 7 — never-graded markets nearest the purge. Its own
         # receipt for band 1's reason: the shared counters cannot say whether
         # the markets about to become unprovable were the ones graded.
@@ -1584,6 +1681,12 @@ async def _backfill_kalshi_winners(
     else:
         _last_cursor = ""
 
+    # #4057: only the half-hourly lane rests anything; the 6-hourly pass still
+    # reads every event in the band, so nothing depends on this memory.
+    resting = _load_resting_events(_rc, time.time()) if fast_lane_only else {}
+    stats["fresh_resting"] = len(resting)
+    quiet: dict[str, int] = {}
+
     deadline = (
         asyncio.get_running_loop().time() + _FRESH_GRADER_BUDGET_S
         if fast_lane_only
@@ -1593,7 +1696,11 @@ async def _backfill_kalshi_winners(
     try:
         async with _settlement_budget(deadline), get_task_session() as session:
             fresh_tickers, tail_tickers = await _select_kalshi_settlement_tickers(
-                session, limit, _last_cursor, include_tail=not fast_lane_only
+                session,
+                limit,
+                _last_cursor,
+                include_tail=not fast_lane_only,
+                **({"resting": sorted(resting)} if resting else {}),
             )
             # #1853 — band 7. Its slice comes from the SAME split the selector above
             # applied, so the tail statement's LIMIT already left room for it.
@@ -1851,12 +1958,15 @@ async def _backfill_kalshi_winners(
                     "ungraded_price_withdrawn",
                 )
             }
+            # What this batch read to no effect; counted only once it commits.
+            batch_quiet: dict[str, int] = {}
             async with _settlement_budget(deadline), get_task_session() as session:
                 for event_ticker, event_data in results:
                     stats["tickers_queried"] += 1
 
                     if not event_data:
                         stats["api_miss"] += 1
+                        batch_quiet[event_ticker] = _FRESH_REST_FINAL_S
                         continue
 
                     stats["events_found"] += 1
@@ -2030,6 +2140,9 @@ async def _backfill_kalshi_winners(
                     event_all_terminal = bool(
                         kms.all_terminal(m.get("status") for m in nested)
                     )
+                    rest = _fresh_rest_seconds(nested)
+                    if rest is not None:
+                        batch_quiet[event_ticker] = rest
                     if not dry_run:
                         for grade_winner, raw_side_tickers in (
                             (True, yes_tickers),
@@ -2083,6 +2196,7 @@ async def _backfill_kalshi_winners(
                             )
                             changed = updated.rowcount or 0
                             if changed > 0:
+                                batch_quiet.pop(event_ticker, None)
                                 if grade_winner:
                                     stats["winners_set"] += changed
                                 else:
@@ -2236,6 +2350,21 @@ async def _backfill_kalshi_winners(
                                 FuturesMarket.source == "kalshi",
                                 FuturesMarket.external_id == event_ticker,
                                 FuturesMarket.status != "resolved",
+                                # #11334: "no longer offered" gives way to a result
+                                # and to nothing else. All legs closed with no side
+                                # named is why the listing was withdrawn; calling it
+                                # settled here undid that half an hour later.
+                                or_(
+                                    FuturesMarket.status != "withdrawn",
+                                    select(FuturesOutcome.id)
+                                    .where(
+                                        FuturesOutcome.market_id == FuturesMarket.id,
+                                        FuturesOutcome.resolution_source.isnot(None),
+                                        FuturesOutcome.resolution_source
+                                        != RETRACTION_SOURCE,
+                                    )
+                                    .exists(),
+                                ),
                             )
                             .values(
                                 status="resolved",
@@ -2256,6 +2385,7 @@ async def _backfill_kalshi_winners(
                     try:
                         await session.commit()
                         committed_batches += 1
+                        quiet.update(batch_quiet)
                     except Exception as commit_err:
                         failed_tickers.update(batch)
                         await session.rollback()
@@ -2297,6 +2427,11 @@ async def _backfill_kalshi_winners(
         stats.update(pre_commit_counts)
         await service.close()
 
+    if fast_lane_only and not dry_run:
+        quiet = {t: rest for t, rest in quiet.items() if t in fresh_set}
+        stats["fresh_quiet"] = len(quiet)
+        _save_resting_events(_rc, resting, quiet, time.time())
+
     if "terminal" not in stats:
         all_fetches_failed = stats["tickers_queried"] > 0 and (
             stats["api_errors"] >= stats["tickers_queried"]
@@ -2313,6 +2448,7 @@ async def _backfill_kalshi_winners(
         "Kalshi winner backfill: %d queried, %d found, %d api_miss, "
         "%d winners, %d losers, %d not_found, %d errors "
         "(just-settled band: %d selected, %d outcomes graded, %d unchanged; "
+        "%d events resting, %d more with nothing new; "
         "status-sync band: %d selected; "
         "%d market(s) flipped to resolved)",
         stats["tickers_queried"],
@@ -2325,6 +2461,8 @@ async def _backfill_kalshi_winners(
         stats["fresh_selected"],
         stats["fresh_graded"],
         stats["fresh_unchanged"],
+        stats["fresh_resting"],
+        stats["fresh_quiet"],
         # #7870 band 5: the selection count is the half that proves the band is
         # ARMED. `status_resolved` alone cannot — it reads 0 both when the band
         # asked about 50 rows the venue has not finished (correct, the common
@@ -2705,6 +2843,10 @@ async def _resolve_kalshi_golf_from_datagolf():
     - _normalize_tournament() for tournament matching
     - _match_key() for player name matching
     - _datagolf_check_placement() for position → is_winner
+
+    #13985: a tournament has the same name every year and this pass writes over any
+    grade it finds, so a market is only read against the leaderboard of the year its own
+    dates name. One with no such year is left as it is, graded or not.
     """
     from app.routes.golf import _normalize_tournament, _match_key
 
@@ -2712,6 +2854,8 @@ async def _resolve_kalshi_golf_from_datagolf():
         "matched_tournaments": 0,
         "resolved_outcomes": 0,
         "no_tournament_match": 0,
+        # #13985: the name matched, but only a leaderboard from another year.
+        "other_year_refused": 0,
         "no_player_match": 0,
         "skipped_type": 0,
         # #8132: a leg already graded by an authority this pass may not
@@ -2726,16 +2870,18 @@ async def _resolve_kalshi_golf_from_datagolf():
             # 1. Build tournament → leaderboard lookup from DataGolf
             dg_result = await session.execute(
                 text("""
-                    SELECT name, market_metadata
+                    SELECT name, commence_time, market_metadata
                     FROM futures_markets
                     WHERE source = 'datagolf'
                       AND status = 'resolved'
                       AND market_metadata IS NOT NULL
+                      AND commence_time IS NOT NULL
                       AND external_id LIKE :pattern
                 """),
                 {"pattern": "%:win"},
             )
-            tournament_leaderboards: dict[str, list] = {}
+            # name → [(first day, leaderboard)], one per year it was played
+            tournament_leaderboards: dict[str, list[tuple]] = {}
             for row in dg_result.all():
                 metadata = row.market_metadata or {}
                 leaderboard = metadata.get("leaderboard")
@@ -2743,7 +2889,9 @@ async def _resolve_kalshi_golf_from_datagolf():
                     continue
                 key = _normalize_tournament(row.name)
                 if key != "other":
-                    tournament_leaderboards[key] = leaderboard
+                    tournament_leaderboards.setdefault(key, []).append(
+                        (row.commence_time, leaderboard)
+                    )
 
             if not tournament_leaderboards:
                 logger.info("Golf cross-ref: no DataGolf tournaments with leaderboards")
@@ -2757,7 +2905,8 @@ async def _resolve_kalshi_golf_from_datagolf():
             # 2. Find stuck Kalshi golf markets (including ones with WRONG is_winner
             # from Pass 2's arbitrary pick — use max(current_prob) < 0.90 as signal)
             kalshi_result = await session.execute(text("""
-                    SELECT fm.id, fm.name, fm.external_id
+                    SELECT fm.id, fm.name, fm.external_id,
+                           fm.commence_time, fm.resolution_date
                     FROM futures_markets fm
                     WHERE fm.source = 'kalshi'
                       AND fm.status = 'resolved'
@@ -2775,11 +2924,17 @@ async def _resolve_kalshi_golf_from_datagolf():
                     stats["skipped_type"] += 1
                     continue
 
-                # Match tournament
+                # Match tournament, then the year of it
                 tournament_key = _normalize_tournament(row.name)
-                leaderboard = tournament_leaderboards.get(tournament_key)
-                if not leaderboard:
+                played = tournament_leaderboards.get(tournament_key)
+                if not played:
                     stats["no_tournament_match"] += 1
+                    continue
+                leaderboard = pick_edition(
+                    played, row.commence_time, row.resolution_date
+                )
+                if leaderboard is None:
+                    stats["other_year_refused"] += 1
                     continue
 
                 stats["matched_tournaments"] += 1
@@ -2865,11 +3020,12 @@ async def _resolve_kalshi_golf_from_datagolf():
 
     logger.info(
         "Golf cross-ref: %d tournaments matched, %d outcomes resolved, "
-        "%d no_tournament, %d no_player, %d skipped_type, "
+        "%d no_tournament, %d other_year_refused, %d no_player, %d skipped_type, "
         "%d protected_legs_refused, %d errors",
         stats["matched_tournaments"],
         stats["resolved_outcomes"],
         stats["no_tournament_match"],
+        stats["other_year_refused"],
         stats["no_player_match"],
         stats["skipped_type"],
         stats["protected_legs_refused"],
@@ -2898,9 +3054,10 @@ async def _resolve_golf_matchups_from_datagolf():
 
     Pipeline:
     1. Find unresolved Kalshi golf markets with H2H or 3-ball in the name
-    2. Group them by tournament using _normalize_tournament()
-    3. For each tournament, find the DataGolf event_id from existing DataGolf markets
-    4. One API call per tournament per book to get matchup data
+    2. Find each tournament's DataGolf event_ids from existing DataGolf markets
+    3. Group them by tournament, using _normalize_tournament(), and by the year their
+       own dates name (#13985: the name and the event_id are the same every year)
+    4. One API call per tournament per book to get that year's matchup data
     5. Match Kalshi outcomes to DataGolf matchup rows using _match_key()
     6. Resolve is_winner from bet_outcome_numeric
 
@@ -2930,7 +3087,8 @@ async def _resolve_golf_matchups_from_datagolf():
         # Step 1: Find unresolved Kalshi golf H2H and 3-ball markets
         async with get_task_session() as session:
             result = await session.execute(text("""
-                    SELECT fm.id, fm.name, fm.external_id, fm.event_id
+                    SELECT fm.id, fm.name, fm.external_id, fm.event_id,
+                           fm.commence_time, fm.resolution_date
                     FROM futures_markets fm
                     WHERE fm.source = 'kalshi'
                       AND fm.status = 'resolved'
@@ -2963,11 +3121,41 @@ async def _resolve_golf_matchups_from_datagolf():
             "Golf matchup resolution: %d unresolved H2H/3-ball markets", len(markets)
         )
 
-        # Step 2: Group markets by tournament
-        tournament_markets: dict[str, list] = {}
+        # Step 2: Build tournament_key → [(first day, (DataGolf id, year))] lookup
+        # from existing resolved DataGolf winner markets in our DB
+        async with get_task_session() as session:
+            dg_result = await session.execute(
+                text("""
+                    SELECT fm.name, fm.external_id, fm.commence_time
+                    FROM futures_markets fm
+                    WHERE fm.source = 'datagolf'
+                      AND fm.status = 'resolved'
+                      AND fm.commence_time IS NOT NULL
+                      AND fm.external_id LIKE :pattern
+                """),
+                {"pattern": "datagolf:%:%:win"},
+            )
+            dg_markets = dg_result.all()
+
+        tourn_to_dg: dict[str, list[tuple[datetime, tuple[DataGolfId, int]]]] = {}
+        for dg_row in dg_markets:
+            dg_tourn_key = _normalize_tournament(dg_row.name or "")
+            if dg_tourn_key == "other":
+                continue
+            dg_event = parse_datagolf_id(dg_row.external_id)
+            if dg_event is not None:
+                tourn_to_dg.setdefault(dg_tourn_key, []).append(
+                    (dg_row.commence_time, (dg_event, dg_row.commence_time.year))
+                )
+
+        # Step 3: Group markets by tournament and the year their own dates name
+        tournament_markets: dict[tuple, list] = {}
         for row in markets:
             tourn_key = _normalize_tournament(row.name or "")
-            tournament_markets.setdefault(tourn_key, []).append(row)
+            dg_info = pick_edition(
+                tourn_to_dg.get(tourn_key, ()), row.commence_time, row.resolution_date
+            )
+            tournament_markets.setdefault((tourn_key, dg_info), []).append(row)
 
         stats["tournaments_grouped"] = len(tournament_markets)
         logger.info(
@@ -2975,52 +3163,27 @@ async def _resolve_golf_matchups_from_datagolf():
             len(tournament_markets),
         )
 
-        # Step 3: Build tournament_key → DataGolf (tour, event_id) lookup
-        # from existing resolved DataGolf winner markets in our DB
-        async with get_task_session() as session:
-            dg_result = await session.execute(
-                text("""
-                    SELECT fm.name, fm.external_id
-                    FROM futures_markets fm
-                    WHERE fm.source = 'datagolf'
-                      AND fm.status = 'resolved'
-                      AND fm.external_id LIKE :pattern
-                """),
-                {"pattern": "datagolf:%:%:win"},
-            )
-            dg_markets = dg_result.all()
-
-        # Map tournament_key → (tour, event_id)
-        tourn_to_dg: dict[str, tuple[str, str]] = {}
-        for dg_row in dg_markets:
-            dg_tourn_key = _normalize_tournament(dg_row.name or "")
-            if dg_tourn_key == "other":
-                continue
-            # Parse external_id: "datagolf:pga:123:win"
-            parts = dg_row.external_id.split(":")
-            if len(parts) >= 4:
-                tourn_to_dg[dg_tourn_key] = (parts[1], parts[2])  # (tour, event_id)
-
         # Step 4: For each tournament, fetch matchup data and resolve
         service = DataGolfAPIService()
         try:
             books_to_try = ["pinnacle", "bet365", "fanduel", "betmgm"]
 
-            for tourn_key, tourn_market_rows in tournament_markets.items():
-                dg_info = tourn_to_dg.get(tourn_key)
+            for (_, dg_info), tourn_market_rows in tournament_markets.items():
                 if not dg_info:
                     stats["no_dg_event"] += len(tourn_market_rows)
                     continue
 
-                tour, event_id = dg_info
+                dg_event, year = dg_info
                 stats["tournaments_with_dg"] += 1
 
                 # Fetch matchup data — try multiple books until we get data
                 matchup_rows = None
                 for book in books_to_try:
                     raw_rows = await service.get_historical_matchups(
-                        tour=tour,
-                        event_id=event_id,
+                        tour=dg_event.tour,
+                        event_id=dg_event.event_id,
+                        # Unasked, DataGolf answers for a year of its own choosing.
+                        year=year,
                         book=book,
                     )
                     stats["api_calls"] += 1
@@ -3272,7 +3435,7 @@ async def _resolve_golf_matchups_from_datagolf():
                               AND fm.event_id IS NOT NULL
                             LIMIT 1
                         """),
-                        {"prefix": f"datagolf:{tour}:{event_id}:%"},
+                        {"prefix": f"{dg_event.prefix}%"},
                     )
                     event_row = event_result.first()
                     if event_row and event_row.event_id:
@@ -3569,8 +3732,13 @@ _SCORE_UNGRADEABLE_FAMILY_RE = re.compile(r"exactmatch$", re.IGNORECASE)
 #:     The exposure is the ~100 rows the venue has NOT settled, against gotcha
 #:     #35's 74-86 day purge — which is precisely the cert's point, and why the
 #:     repair is worth making even though nothing changes today.
+#:
+#: #2460 added a third frozenset to that vocabulary (cricket and darts). It is
+#: read here too, for the reason above; every member ends in `match`, so the
+#: suffix rule already graded them and this changes no verdict.
 _CANONICAL_WINNER_FAMILIES = frozenset(
     COMBAT_FIGHT_WINNER_PREFIXES | TENNIS_MATCH_WINNER_PREFIXES
+    | OTHER_MATCH_WINNER_PREFIXES
 )
 
 
@@ -5477,6 +5645,106 @@ async def _regrade_kalshi_total_inversions():
     return stats
 
 
+#: "Under 2.5" / "over 2.5 goals" — the word, not a name that starts with it.
+_UNDER_OVER_RE = re.compile(r"^(under|over)(?![a-z])", re.IGNORECASE)
+
+
+def _under_over_line(name: str | None) -> tuple[str, str] | None:
+    """``(side, line)`` for an Under/Over or No/Yes leg, else ``None``. Pure.
+
+    ``line`` is every number the name carries, in order, so "Under 2.5" and
+    "Over 2.5" share a line and "Over 3.5" does not. A name with no number is
+    its own line, and Yes/No never shares one with Under/Over.
+    """
+    if name in ("Yes", "No"):
+        return ("over" if name == "Yes" else "under"), "yes/no"
+    word = _UNDER_OVER_RE.match(name or "")
+    if not word:
+        return None
+    return word.group(1).lower(), " ".join(re.findall(r"[0-9]+(?:\.[0-9]+)?", name))
+
+
+def _unders_holding_their_overs_value(legs) -> list:
+    """The Under/No legs of ONE market that hold their OWN Over/Yes value. Pure.
+
+    A line counts only when the market has exactly one Under and one Over at
+    it. Such an Under is turned when its value is the Over's (within 0.02), it
+    is a real price away from even, and turning it brings the pair NEARER to
+    adding up to one. That last clause is what makes a second run a no-op for
+    every pair: a turned leg fails it by construction, near even included.
+    """
+    lines: dict[str, dict[str, list]] = {}
+    for leg in legs:
+        found = _under_over_line(leg.name)
+        if found:
+            side, line = found
+            lines.setdefault(line, {"under": [], "over": []})[side].append(leg)
+    turned = []
+    for sides in lines.values():
+        if len(sides["under"]) != 1 or len(sides["over"]) != 1:
+            continue
+        leg, over = sides["under"][0], sides["over"][0]
+        if leg.cp is None or over.cp is None:
+            continue
+        u, o = Decimal(str(leg.cp)), Decimal(str(over.cp))
+        if not Decimal("0.001") < u < Decimal("0.999"):
+            continue
+        if Decimal("0.49") <= u <= Decimal("0.51"):
+            continue
+        if abs(u - o) >= Decimal("0.02") or abs(u + o - 1) <= abs(u - o):
+            continue
+        turned.append(leg)
+    return turned
+
+
+#: Legs of every market where an Under/No sits on the value of an Over/Yes that
+#: carries the same numbers. Only narrows what is read; the rule above decides.
+_UNDER_SIGNFLIP_LEGS_SQL = """
+    SELECT fo.id, fo.market_id, fo.name, fo.calibration_probability AS cp
+    FROM futures_outcomes fo
+    WHERE (fo.name ILIKE 'under%' OR fo.name ILIKE 'over%'
+           OR fo.name IN ('Yes', 'No'))
+      AND fo.market_id IN (
+          SELECT u.market_id
+          FROM futures_outcomes u
+          JOIN futures_markets m ON m.id = u.market_id
+          WHERE m.source = 'polymarket'
+            AND (u.name ILIKE 'under%' OR u.name = 'No')
+            AND u.calibration_probability > 0.001
+            AND u.calibration_probability < 0.999
+            AND (u.calibration_probability < 0.49
+                 OR u.calibration_probability > 0.51)
+            AND EXISTS (
+                SELECT 1 FROM futures_outcomes o
+                WHERE o.market_id = u.market_id
+                  AND o.id <> u.id
+                  AND (o.name ILIKE 'over%' OR o.name = 'Yes')
+                  AND o.calibration_probability IS NOT NULL
+                  AND ABS(u.calibration_probability
+                          - o.calibration_probability) < 0.02
+                  AND regexp_replace(u.name, '[^0-9.]+', ' ', 'g')
+                      = regexp_replace(o.name, '[^0-9.]+', ' ', 'g')
+            )
+      )
+"""
+
+#: One leg, and only while it still holds the value the rule was read on.
+_UNDER_SIGNFLIP_TURN_SQL = """
+    UPDATE futures_outcomes
+    SET calibration_probability = 1.0 - calibration_probability,
+        opening_probability = CASE
+            WHEN opening_probability IS NOT NULL
+                 AND opening_probability > 0.001
+                 AND opening_probability < 0.999
+            THEN 1.0 - opening_probability
+            ELSE opening_probability
+        END,
+        last_updated = NOW()
+    WHERE id = :id
+      AND calibration_probability = :cp
+"""
+
+
 async def _regrade_polymarket_under_signflip():
     """#137 Item 1: fix the Polymarket "Under"/"No" sign-flip class.
 
@@ -5498,50 +5766,34 @@ async def _regrade_polymarket_under_signflip():
     cp vs opening). The Over/Yes sibling is already correct, so flipping only the
     Under/No side restores sum≈1.
 
-    Safe + idempotent: only touches rows whose cp still equals the over sibling's
-    (the bug state); after the flip cp no longer matches, so a re-run is a no-op.
-    Excludes the both-sides=1.0 class (handled by the opening-artifact repair) and
-    the tiny 0.49–0.51 band (near-50/50, ~0 impact, the only oscillation risk).
+    #16296 — an Under is compared with ITS OWN Over and no other. It used to be
+    compared with every Over in the market, so a market with lines at 70/30 and
+    30/70 was wrong after one run and right after the next: 175 or 177 stored
+    chances turned over on 23 of 25 runs, under a note here that said a re-run
+    was a no-op. The rule is `_unders_holding_their_overs_value`; a market such
+    a run left wrong is put right by the first run of it, and stays.
+    Excludes the both-sides=1.0 class (handled by the opening-artifact repair).
     """
-    stats = {"cp_flipped": 0, "errors": []}
+    stats = {"markets_read": 0, "cp_flipped": 0, "errors": []}
     try:
         async with get_task_session() as session:
-            result = await session.execute(text("""
-                UPDATE futures_outcomes u
-                SET calibration_probability = 1.0 - u.calibration_probability,
-                    opening_probability = CASE
-                        WHEN u.opening_probability IS NOT NULL
-                             AND u.opening_probability > 0.001
-                             AND u.opening_probability < 0.999
-                        THEN 1.0 - u.opening_probability
-                        ELSE u.opening_probability
-                    END,
-                    last_updated = NOW()
-                FROM futures_markets m
-                WHERE u.market_id = m.id
-                  AND m.source = 'polymarket'
-                  AND (u.name ILIKE 'under%' OR u.name = 'No')
-                  AND u.calibration_probability IS NOT NULL
-                  AND u.calibration_probability > 0.001
-                  AND u.calibration_probability < 0.999
-                  AND (u.calibration_probability < 0.49
-                       OR u.calibration_probability > 0.51)
-                  AND EXISTS (
-                      SELECT 1 FROM futures_outcomes o
-                      WHERE o.market_id = u.market_id
-                        AND o.id <> u.id
-                        AND (o.name ILIKE 'over%' OR o.name = 'Yes')
-                        AND o.calibration_probability IS NOT NULL
-                        AND ABS(u.calibration_probability
-                                - o.calibration_probability) < 0.02
-                  )
-            """))
+            by_market: dict[int, list] = {}
+            for leg in (await session.execute(text(_UNDER_SIGNFLIP_LEGS_SQL))).all():
+                by_market.setdefault(leg.market_id, []).append(leg)
+            stats["markets_read"] = len(by_market)
+            for legs in by_market.values():
+                for leg in _unders_holding_their_overs_value(legs):
+                    result = await session.execute(
+                        text(_UNDER_SIGNFLIP_TURN_SQL), {"id": leg.id, "cp": leg.cp}
+                    )
+                    stats["cp_flipped"] += result.rowcount
             await session.commit()
-            stats["cp_flipped"] = result.rowcount
         if stats["cp_flipped"]:
             logger.info(
-                "Polymarket Under sign-flip re-grade (#137): flipped %d outcomes",
+                "Polymarket Under sign-flip re-grade (#137): flipped %d outcomes "
+                "in %d markets read",
                 stats["cp_flipped"],
+                stats["markets_read"],
             )
     except Exception as e:
         stats["errors"].append(str(e))
@@ -7042,6 +7294,14 @@ async def _resolve_kalshi_period_props():
     return stats
 
 
+#: #13985: the DataGolf rows (`fm`) whose tournament was played in one calendar year.
+#: The same three dates, in the same order, as `tasks/datagolf.py::edition_rows`.
+_DATAGOLF_PLAYED_IN_SQL = """
+    COALESCE(fm.commence_time, fm.resolution_date, fm.created_at) >= :year_start
+    AND COALESCE(fm.commence_time, fm.resolution_date, fm.created_at) < :year_end
+"""
+
+
 async def _resolve_golf_from_historical_outrights():
     """Resolve DataGolf golf outcomes using historical outrights settlement data.
 
@@ -7052,7 +7312,9 @@ async def _resolve_golf_from_historical_outrights():
     This is MORE authoritative than leaderboard inference because it uses
     the sportsbook's own settlement — no position parsing or cut-line guessing.
 
-    Processes all tours (pga, euro, kft, liv, opp, alt) and years 2025-2026.
+    Processes all tours (pga, euro, kft, liv, opp, alt), this calendar year and last.
+    DataGolf reuses an event id every year, so each year's results only ever grade the
+    rows that began in that year (#13985).
     """
     import asyncio
     from app.services.datagolf_api import DataGolfAPIService
@@ -7090,7 +7352,8 @@ async def _resolve_golf_from_historical_outrights():
         make_cut_codes = ["make_cut", "mc"]
         # Books to try for make_cut (not all books carry all markets)
         books_to_try = ["pinnacle", "bet365", "fanduel", "betmgm"]
-        years = [2026, 2025]
+        this_year = datetime.now(timezone.utc).year
+        years = [this_year, this_year - 1]
 
         for tour in tours:
             # Get event list for this tour
@@ -7115,17 +7378,27 @@ async def _resolve_golf_from_historical_outrights():
                     continue
 
                 stats["events_checked"] += 1
+                year = int(cal_year)
+                played_in = {
+                    "year_start": datetime(year, 1, 1, tzinfo=timezone.utc),
+                    "year_end": datetime(year + 1, 1, 1, tzinfo=timezone.utc),
+                }
 
-                # Check if we have DB markets for this event
+                # Check if we have DB markets for this event in this year
                 async with get_task_session() as session:
                     db_check = await session.execute(
-                        text("""
-                            SELECT COUNT(*) FROM futures_markets
-                            WHERE source = 'datagolf'
-                              AND external_id LIKE :prefix
-                              AND status = 'resolved'
+                        text(f"""
+                            SELECT COUNT(*) FROM futures_markets fm
+                            WHERE fm.source = 'datagolf'
+                              AND (fm.external_id LIKE :plain OR fm.external_id LIKE :dated)
+                              AND {_DATAGOLF_PLAYED_IN_SQL}
+                              AND fm.status = 'resolved'
                         """),
-                        {"prefix": f"datagolf:{tour}:{event_id}:%"},
+                        {
+                            "plain": f"{datagolf_id(tour, event_id, '')}%",
+                            "dated": f"{datagolf_id(tour, event_id, '', year)}%",
+                            **played_in,
+                        },
                     )
                     if db_check.scalar() == 0:
                         stats["skipped_no_db_markets"] += 1
@@ -7144,7 +7417,7 @@ async def _resolve_golf_from_historical_outrights():
                             rows = await service.get_historical_outrights(
                                 tour=tour,
                                 event_id=event_id,
-                                year=int(cal_year) if cal_year else None,
+                                year=year,
                                 market=code,
                                 book=book,
                             )
@@ -7190,21 +7463,25 @@ async def _resolve_golf_from_historical_outrights():
                         continue
 
                     # Match against DB outcomes
-                    market_ext = f"datagolf:{tour}:{event_id}:{market_type}"
                     async with get_task_session() as session:
                         # Load all outcomes for this market at once
                         outcomes_result = await session.execute(
-                            text("""
+                            text(f"""
                                 SELECT fo.id, fo.external_id
                                 FROM futures_outcomes fo
                                 JOIN futures_markets fm ON fm.id = fo.market_id
                                 WHERE fm.source = 'datagolf'
-                                  AND fm.external_id = :ext
+                                  AND fm.external_id IN (:plain, :dated)
+                                  AND {_DATAGOLF_PLAYED_IN_SQL}
                                   AND fm.status = 'resolved'
                                   AND COALESCE(fo.resolution_source, '') NOT IN
                                       ('datagolf_settlement', 'api_settlement')
                             """),
-                            {"ext": market_ext},
+                            {
+                                "plain": datagolf_id(tour, event_id, market_type),
+                                "dated": datagolf_id(tour, event_id, market_type, year),
+                                **played_in,
+                            },
                         )
                         db_outcomes = outcomes_result.all()
 
@@ -7332,13 +7609,10 @@ async def _backfill_datagolf_leaderboards():
                 ext_id = row.external_id  # "datagolf:pga:123:win"
 
                 # Extract tour and event_id from external_id
-                parts = ext_id.split(":")
-                if len(parts) < 4:
+                dg_event = parse_datagolf_id(ext_id)
+                if dg_event is None:
                     stats["errors"].append(f"Bad external_id: {ext_id}")
                     continue
-
-                tour = parts[1]
-                event_id = parts[2]
 
                 # Try to determine the year from commence_time or metadata
                 # DataGolf events use calendar year
@@ -7358,8 +7632,8 @@ async def _backfill_datagolf_leaderboards():
 
                 # Fetch full historical results from DataGolf API
                 historical = await service.get_historical_results(
-                    tour=tour,
-                    event_id=event_id,
+                    tour=dg_event.tour,
+                    event_id=dg_event.event_id,
                     year=year,
                 )
 
@@ -7387,7 +7661,6 @@ async def _backfill_datagolf_leaderboards():
                     full_leaderboard.append(entry)
 
                 # Update ALL market types for this event (win, top_5, top_10, top_20, make_cut)
-                event_prefix = f"datagolf:{tour}:{event_id}:"
                 async with get_task_session() as session:
                     sibling_result = await session.execute(
                         text("""
@@ -7397,7 +7670,7 @@ async def _backfill_datagolf_leaderboards():
                               AND external_id LIKE :prefix
                               AND market_metadata IS NOT NULL
                         """),
-                        {"prefix": f"{event_prefix}%"},
+                        {"prefix": f"{dg_event.prefix}%"},
                     )
                     siblings = sibling_result.all()
 
@@ -7770,10 +8043,11 @@ async def _recover_datagolf_participation(limit: int = 150, deadline: float | No
                 # gotcha #36) must NOT abort the batch or wedge the cursor on the
                 # first bad market forever. Skip + advance.
                 try:
-                    parts = ext_id.split(":")
-                    if len(parts) < 4:
+                    # #13985: DataGolf's own event id. Asked about our dated "14-2021" it
+                    # would answer "no such event", which this pass writes down for good.
+                    dg_event = parse_datagolf_id(ext_id)
+                    if dg_event is None:
                         continue
-                    tour, event_id = parts[1], parts[2]
 
                     # #994: pace BEFORE every request. DataGolf caps at 45 req/min;
                     # the pacing MUST wrap error paths too — invalid-tour (400) and
@@ -7783,7 +8057,7 @@ async def _recover_datagolf_participation(limit: int = 150, deadline: float | No
                     # 40/min, under the cap).
                     await asyncio.sleep(1.5)
                     historical = await service.get_historical_results(
-                        tour=tour, event_id=event_id, year=row.yr,
+                        tour=dg_event.tour, event_id=dg_event.event_id, year=row.yr,
                     )
 
                     if not historical:
@@ -8877,6 +9151,9 @@ def _poly_api_run_receipt(stats: dict, last_max_id) -> dict:
         "deferred": stats.get("deferred", 0),
         "markets_checked": stats.get("markets_checked", 0),
         "winners_set": stats.get("winners_set", 0),
+        "voids_marked": stats.get("voids_marked", 0),
+        "grades_retracted": stats.get("grades_retracted", 0),
+        "no_result_reasons": dict(stats.get("no_result_reasons") or {}),
         "errors": len(stats.get("errors") or []),
         # 0 on a scheduled sweep. Present so a reader never mistakes a targeted
         # repair's deliberately-frozen cursor for a stalled sweep.
@@ -8954,6 +9231,13 @@ def _log_poly_api_run(stats: dict, last_max_id) -> None:
         # The verdict tally rides the same line as the count so a log reader
         # never has to ask why a run minted nothing (#6110).
         stats["champion_mint"],
+    )
+    logger.info(
+        "Polymarket API winner backfill: %d voided legs marked no result, "
+        "%d unbacked losses taken back, legs with no winner by reason %s",
+        stats.get("voids_marked", 0),
+        stats.get("grades_retracted", 0),
+        stats.get("no_result_reasons", {}),
     )
 
 
@@ -9083,6 +9367,97 @@ def _merge_head_into_page(head_rows, cursor_rows):
     return list(head_rows) + rest, {r.id for r in head_only}
 
 
+#: #6564 — how many voided legs one run may mark, and #11953 — how many stored
+#: losses one run may take back. Separate budgets for separate work (gotcha
+#: #34). What a full budget leaves is still selected by the next pass.
+_VOID_MARK_CAP = 2000
+_LOSS_RETRACT_CAP = 200
+
+#: #6564 — days a new no-result mark is still asked about. A result the venue
+#: states after it called the match off then replaces the mark (the grade writes
+#: below do not look at the old source). After that the void is final, and the
+#: rail stops reading it. Counted from the mark (`last_updated`, written with it;
+#: a second "called off" writes nothing), not from the market's own date: a
+#: market settled on its date alone can be called off weeks later.
+_VOID_RECHECK_DAYS = 3
+
+#: #11953 — a loss under the venue's name that the venue's numbers never backed:
+#: a paid-out loser holds 0, and this leg still holds a price in the middle.
+#: Only ever applied to a market with exactly ONE leg.
+_UNBACKED_LOSS_SQL = """fo.is_winner IS FALSE
+                      AND fo.resolution_source = 'api_settlement'
+                      AND fo.current_probability > 0.05
+                      AND fo.current_probability < 0.95"""
+
+#: A voided leg nobody has graded gets the codebase's existing no-result mark
+#: (`ungradeable_result`): it is outside the accuracy page, every reader already
+#: treats it as "no result", and after `_VOID_RECHECK_DAYS` this rail stops asking
+#: about it. A leg holding any grade is not touched.
+_VOID_MARK_SQL = """
+    UPDATE futures_outcomes fo
+    SET is_winner = NULL,
+        resolution_source = :mark,
+        last_updated = NOW()
+    WHERE fo.market_id = :mid
+      AND fo.external_id = ANY(:cids)
+      AND fo.resolution_source IS NULL
+      AND fo.is_winner IS NOT TRUE
+"""
+
+#: The one-leg loss, taken back. ``:mark`` is the no-result mark for a void and
+#: NULL for a leg the venue still has open: that one has no grade YET, so it
+#: must stay in this rail's selection until the venue settles it.
+_LOSS_RETRACT_SQL = f"""
+    UPDATE futures_outcomes fo
+    SET is_winner = NULL,
+        resolution_source = :mark,
+        last_updated = NOW()
+    WHERE fo.market_id = :mid
+      AND fo.external_id = ANY(:cids)
+      AND {_UNBACKED_LOSS_SQL}
+      AND NOT EXISTS (
+          SELECT 1 FROM futures_outcomes sib
+          WHERE sib.market_id = fo.market_id AND sib.id <> fo.id
+      )
+"""
+
+
+async def _record_no_winner(session, row, market, condition_id, stats) -> None:
+    """The venue named no winner for this leg: say why, and store what follows.
+
+    One rule for #6564 and #11953 (`venue_no_result_reason`). Only two answers
+    write anything: a void marks an ungraded leg and takes back a lone loss, and
+    a leg still open takes back a lone loss. A dispute, an unstated result, a
+    leftover price and an unreadable answer are counted and change nothing.
+    """
+    reason = venue_no_result_reason(market)
+    lone_loss = bool(getattr(row, "lone_loss", False))
+    if reason is None or (reason == NO_RESULT_OPEN and not lone_loss):
+        return
+    reasons = stats["no_result_reasons"]
+    reasons[reason] = reasons.get(reason, 0) + 1
+    if reason not in (NO_RESULT_VOID, NO_RESULT_OPEN):
+        return
+    void = reason == NO_RESULT_VOID
+    leg_ids = [f"{condition_id}{suffix}" for suffix in ("", "_side1", "_yes", "_no")]
+    if void and stats["voids_marked"] < _VOID_MARK_CAP:
+        marked = await session.execute(
+            text(_VOID_MARK_SQL),
+            {"mid": row.id, "cids": leg_ids, "mark": RETRACTION_SOURCE},
+        )
+        stats["voids_marked"] += marked.rowcount
+    if lone_loss and stats["grades_retracted"] < _LOSS_RETRACT_CAP:
+        taken = await session.execute(
+            text(_LOSS_RETRACT_SQL),
+            {
+                "mid": row.id,
+                "cids": leg_ids,
+                "mark": RETRACTION_SOURCE if void else None,
+            },
+        )
+        stats["grades_retracted"] += taken.rowcount
+
+
 def gamma_leg_settle_stmt(won: bool):
     """The negRisk-parent arm's settling UPDATE for one leg (#698).
 
@@ -9175,6 +9550,13 @@ async def _backfill_polymarket_winners_from_api(
         # (UMA not resolved, or a quote rather than exact 1/0). Left exactly as
         # stored: no grade, no price, no mint.
         "legs_closed_without_verified_result": 0,
+        # #6564. The same legs, by the venue's own reason: void, disputed,
+        # not_stated, price_only, unreadable (and open, for #11953's class).
+        "no_result_reasons": {},
+        "voids_marked": 0,
+        # #11953. One-leg losses taken back because the venue voided the market
+        # or has not settled it.
+        "grades_retracted": 0,
         "errors": [],
     }
 
@@ -9226,7 +9608,9 @@ async def _backfill_polymarket_winners_from_api(
         stuck = await session.execute(
             text(rf"""
                 SELECT fm.id, fm.external_id, fm.group_type,
-                       fm.market_metadata->>'polymarket_event_id' AS poly_event_id
+                       fm.market_metadata->>'polymarket_event_id' AS poly_event_id,
+                       (COUNT(fo.id) = 1 AND BOOL_OR({_UNBACKED_LOSS_SQL}))
+                           AS lone_loss
                 FROM futures_markets fm
                 JOIN futures_outcomes fo ON fo.market_id = fm.id
                 WHERE fm.source = 'polymarket'
@@ -9235,7 +9619,11 @@ async def _backfill_polymarket_winners_from_api(
                   {"AND fm.id = ANY(:target_ids)" if _targeted else ""}
                 GROUP BY fm.id, fm.mutually_exclusive, fm.resolution_date, fm.name
                 HAVING BOOL_OR(
+                    -- #6564: a voided leg carries the no-result mark. The venue has
+                    -- answered for it, so the mark alone is no reason to ask again
+                    -- (a new one is, for a few days, by the arm further down).
                     COALESCE(fo.resolution_source, '') NOT IN ('api_settlement', 'clean_resolution')
+                    AND COALESCE(fo.resolution_source, '') <> '{RETRACTION_SOURCE}'
                 )
                 -- Queue #167 Item 2 (#999): also re-settle mutually-exclusive
                 -- markets that clean_resolution crowned with >1 winner — a
@@ -9266,6 +9654,17 @@ async def _backfill_polymarket_winners_from_api(
                 -- winner row becomes `api_settlement`. Same 90d bound as above.
                 OR (BOOL_OR(fo.is_winner AND fo.resolution_source = 'clean_resolution')
                     AND fm.resolution_date > NOW() - INTERVAL '90 days')
+                -- #6564: a void stored lately is asked about again, so a result the
+                -- venue corrects in those days still lands. An older one is final.
+                OR BOOL_OR(fo.resolution_source = '{RETRACTION_SOURCE}'
+                           AND fo.last_updated
+                               > NOW() - INTERVAL '{_VOID_RECHECK_DAYS} days')
+                -- #11953: a one-leg market stored as a loss under the venue's name
+                -- while its price still sits in the middle. The first arm can never
+                -- see it (its only leg is `api_settlement`), so a void or an
+                -- unsettled match stayed a loss for ever. Asked once more: a real
+                -- payout keeps the grade and moves the price, which leaves this arm.
+                OR (COUNT(fo.id) = 1 AND BOOL_OR({_UNBACKED_LOSS_SQL}))
                 ORDER BY fm.id ASC
                 LIMIT :limit
             """),
@@ -9764,6 +10163,9 @@ async def _backfill_polymarket_winners_from_api(
                                 # every leg, so it grades as before.
                                 if not venue_has_closed_the_leg(m.get("closed")):
                                     stats["legs_open_at_venue"] += 1
+                                    await _record_no_winner(
+                                        session, row, m, m_cid, stats
+                                    )
                                     continue
 
                                 # #698 — GRADE ONLY A PAYOUT THE VENUE HAS
@@ -9787,6 +10189,9 @@ async def _backfill_polymarket_winners_from_api(
                                 leg_won = venue_terminal_leg_result(m)
                                 if leg_won is None:
                                     stats["legs_closed_without_verified_result"] += 1
+                                    await _record_no_winner(
+                                        session, row, m, m_cid, stats
+                                    )
                                     continue
 
                                 # Grade, source and terminal price in ONE
@@ -9913,26 +10318,36 @@ async def _backfill_polymarket_winners_from_api(
                         except (ValueError, TypeError):
                             prices = []
 
-                        if len(prices) < 2:
-                            stats["not_settled"] += 1
-                            continue
-
-                        if max(prices) < 0.90 or min(prices) > 0.10:
-                            stats["not_settled"] += 1
-                            continue
-
-                        # #11007: same rule as the negRisk branch above.
-                        if not venue_has_closed_the_leg(market_data.get("closed")):
-                            stats["legs_open_at_venue"] += 1
-                            continue
-
-                        # Determine winner from settlement prices
-                        yes_won = prices[0] >= 0.90
                         cid = (
                             market_data.get("conditionId")
                             or market_data.get("condition_id")
                             or condition_id
                         )
+
+                        if len(prices) < 2:
+                            stats["not_settled"] += 1
+                            await _record_no_winner(
+                                session, row, market_data, cid, stats
+                            )
+                            continue
+
+                        if max(prices) < 0.90 or min(prices) > 0.10:
+                            stats["not_settled"] += 1
+                            await _record_no_winner(
+                                session, row, market_data, cid, stats
+                            )
+                            continue
+
+                        # #11007: same rule as the negRisk branch above.
+                        if not venue_has_closed_the_leg(market_data.get("closed")):
+                            stats["legs_open_at_venue"] += 1
+                            await _record_no_winner(
+                                session, row, market_data, cid, stats
+                            )
+                            continue
+
+                        # Determine winner from settlement prices
+                        yes_won = prices[0] >= 0.90
 
                         # Sync settlement price to current_probability
                         await session.execute(
@@ -10251,7 +10666,10 @@ async def _resolve_winners_only(limit: int = 2000):
         espn_id_stats = await _backfill_espn_ids(limit=500)
         stats["espn_ids_matched"] = espn_id_stats.get("events_matched", 0)
 
-        box_stats = await _backfill_box_scores(limit=200, priority_calibration=True)
+        # #980: bounded, now that every place goes to a game ESPN is asked about.
+        box_stats = await _backfill_box_scores(
+            limit=200, priority_calibration=True, max_seconds=60
+        )
         stats["box_scores_fetched"] = box_stats.get("fetched", 0)
     except Exception as e:
         stats["espn_backfill_error"] = str(e)[:200]

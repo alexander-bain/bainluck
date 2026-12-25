@@ -472,6 +472,11 @@ FEED_PAGE_BASE_LAST_GOOD_SUFFIX = ":last_good"
 # ceiling so overnight or mid-game budget misses never serve an empty page
 # and never serve a stale live score.
 FEED_PAGE_BASE_LAST_GOOD_MAX_AGE_SECONDS = 21600
+#: #16613: the oldest spare of the page WITH the week's groupings that a reader gets.
+#: Past it the plain page's spare is served, as before. Shorter than the bound above,
+#: because a grouping the owner takes off Discover has to leave it within minutes and
+#: nobody filters a stored page for that. The pre-warm writes this spare every minute.
+FEED_MACHINERY_SPARE_MAX_AGE_SECONDS = 900
 
 #: #5105. Folded into BOTH cache keys when a build opted into opening seating
 #: (``discover_opening_seating.seat_opening``). A seated deck and an unseated
@@ -779,10 +784,15 @@ def base_has_started_scheduled_game(base: Any, *, now: float) -> bool:
     if not isinstance(items, list):
         return False
     for item in items:
-        if not isinstance(item, dict) or item.get("type") != "event":
+        if not isinstance(item, dict) or item.get("type") not in ("event", "bundle"):
             continue
         data = item.get("data")
         if not isinstance(data, dict):
+            continue
+        if item["type"] == "bundle":
+            # A grouping holds games of its own, and they start too (#16613).
+            if base_has_started_scheduled_game(data, now=now):
+                return True
             continue
         if str(data.get("status") or "").strip().lower() != "scheduled":
             continue
@@ -903,6 +913,34 @@ def base_from_last_good(
         filtered = {**base, "items": kept, "total": len(kept)}
         return filtered, origin
     return base, origin
+
+
+#: KEYS: the spare, the moment its page is from. ARGV: that moment, seconds to keep, the spare.
+#: The moment has a key of its own because the spare is compressed.
+KEEP_NEWER_SPARE_LUA = """
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  local held = tonumber(redis.call('GET', KEYS[2]) or '')
+  if held and held > tonumber(ARGV[1]) then return 0 end
+end
+redis.call('SETEX', KEYS[1], ARGV[2], ARGV[3])
+redis.call('SETEX', KEYS[2], ARGV[2], ARGV[1])
+return 1
+"""
+
+
+def keep_newer_spare(client: Any, base_key: str, spare_json: str, *, origin: float, ttl_s: int):
+    """Store the spare of the page with groupings, unless the one there is of a later page (#16613).
+
+    Two writers share it: the job, and a reader's own full build. Either can finish after the
+    other with an older page, and then one market in a grouping would go back to its old
+    chance. So the comparison and the write are one step on the Redis server. Returns what the
+    client returns: 1 or 0, or the awaitable of an async client.
+    """
+    key = feed_page_base_last_good_key(base_key)
+    wire = encode_base_last_good(spare_json)
+    return client.eval(
+        KEEP_NEWER_SPARE_LUA, 2, key, f"{key}:origin", repr(float(origin)), int(ttl_s), wire
+    )
 
 
 # --- D1 clause (a) / #4110: the edition token ----------------------------------

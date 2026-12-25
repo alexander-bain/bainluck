@@ -398,7 +398,7 @@ describe("#14655 approved failed-read UI rows (error != empty)", () => {
             market_name: "NBA Champion",
             outcome_name: "Celtics",
             probability: 0.25,
-            is_championship: true,
+            market_tier: 1,
           } as never,
         ]}
         teamColor="#008348"

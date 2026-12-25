@@ -59,9 +59,13 @@ function GapText({ gap }: { gap: Gap }) {
  */
 export default function GapList({ gaps }: { gaps: readonly Gap[] }) {
   return (
-    <ul className="space-y-3" data-testid="evals-gap-list">
+    <ul className="grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="evals-gap-list">
       {gaps.map((gap) => (
-        <li key={gap.id} data-gap-id={gap.id} className="flex gap-3">
+        <li
+          key={gap.id}
+          data-gap-id={gap.id}
+          className="flex gap-3 rounded-xl border border-surface-border bg-surface-card p-3.5"
+        >
           <span
             aria-hidden="true"
             className="mt-1.5 h-3.5 w-3.5 flex-none rounded-sm border border-text-muted"

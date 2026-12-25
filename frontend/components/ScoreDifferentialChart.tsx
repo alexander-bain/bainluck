@@ -18,6 +18,7 @@ import {
   makeEnsurePoint,
   fillMinuteGaps,
   carryForward,
+  zoneOnLastTick,
   CATEGORY_LABEL_FORMAT,
 } from "@/lib/chartTimeline";
 import { sourceLabel } from "@/lib/sourceColors";
@@ -37,6 +38,7 @@ import type {
   ESPNHistoryPoint,
 } from "@/lib/types";
 import type { PeriodBoundary } from "@/lib/periodMarkers";
+import { withReaderZone } from "@/lib/readerClock";
 import {
   collapseDuplicateTransitions,
   placePeriodLabels,
@@ -912,6 +914,9 @@ export default function ScoreDifferentialChart({
           e.value !== null
       );
 
+      const at = chartData.find((d) => d.time === label)?.timestamp;
+      const clockLabel = label && at ? withReaderZone(label, parseISO(at)) : label;
+
       const formatDiff = (val: number) => {
         if (val === 0) return "Even";
         const leader = val > 0 ? homeShort : awayShort;
@@ -920,7 +925,7 @@ export default function ScoreDifferentialChart({
 
       return (
         <div className="bg-surface-card p-3 rounded-lg shadow-lg border border-white/10 max-w-xs">
-          <p className="text-xs text-text-muted mb-2">{label}</p>
+          <p className="text-xs text-text-muted mb-2">{clockLabel}</p>
           {projectedEntry && (
             <p className="text-sm font-semibold text-emerald-600">
               Projected: {formatDiff(projectedEntry.value)}
@@ -1156,6 +1161,7 @@ export default function ScoreDifferentialChart({
               tick={{ fontSize: 12, fill: "#6B7280" }}
               tickLine={false}
               axisLine={{ stroke: "rgba(0,0,0,0.1)" }}
+              tickFormatter={zoneOnLastTick(chartData, sharedTicks)}
               {...(sharedTicks
                 ? { ticks: sharedTicks }
                 : { interval: chartData.length <= 10 ? 0 : "preserveStartEnd", minTickGap: 50 }

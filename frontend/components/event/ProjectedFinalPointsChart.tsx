@@ -21,6 +21,7 @@
 
 import { Fragment, useMemo } from "react";
 import { format } from "date-fns";
+import { withReaderZone } from "@/lib/readerClock";
 import { teamShortNames } from "@/lib/teamShortName";
 import {
   buildProjectedFinalPointsSeries,
@@ -79,7 +80,7 @@ const TOP = 16;
 const BOTTOM = 284;
 
 export function formatProjectionTime(t: number): string {
-  return format(new Date(t), "h:mm a");
+  return withReaderZone(format(new Date(t), "h:mm a"), new Date(t));
 }
 
 // #10547 / #9483 — the team-line pair now lives in `lib/teamLineStrokes.ts`, so the
@@ -220,7 +221,7 @@ export default function ProjectedFinalPointsChart({
   const multiDaySpan =
     format(new Date(full.start), "yyyy-MM-dd") !== format(new Date(full.end), "yyyy-MM-dd");
   const formatAxisTime = (t: number) =>
-    multiDaySpan ? format(new Date(t), "MMM d, h:mm a") : formatProjectionTime(t);
+    format(new Date(t), multiDaySpan ? "MMM d, h:mm a" : "h:mm a");
 
   return (
     <section
@@ -424,7 +425,7 @@ export default function ProjectedFinalPointsChart({
           </div>
           <div className="flex justify-between pl-6 text-xs text-text-secondary" aria-hidden="true">
             <span>{formatAxisTime(full.start)}</span>
-            <span>{formatAxisTime(full.end)}</span>
+            <span>{withReaderZone(formatAxisTime(full.end), new Date(full.end))}</span>
           </div>
 
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-secondary">

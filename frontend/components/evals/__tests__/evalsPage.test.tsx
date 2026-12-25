@@ -55,16 +55,16 @@ import Figure from "@/components/evals/Figure";
 import TestLibrary from "@/components/evals/TestLibrary";
 import TestsForTheTests from "@/components/evals/TestsForTheTests";
 import { BreakagesPicture } from "@/components/evals/Topics";
-import { PROGRAM_PLANNED_KEYS, PROGRAM_TOP_PLANNED_KEYS } from "@/components/evals/TopScreen";
+import { PROGRAM_PLANNED_KEYS } from "@/components/evals/TopScreen";
 import Watchers from "@/components/evals/Watchers";
 import { fetchCalibration } from "@/lib/api";
 import { compactOutcomeCount, proofCohortFigures } from "@/lib/calibrationProofFigures";
 import { ALL_COPY_BANS, SUPPLIER_PROSE_BANS, findBannedCopy } from "@/lib/copyBans";
-import { PROGRAM_TOP_COPY } from "@/lib/evals/copy";
 import { EVALS_COPY_RULES } from "@/lib/evals/copyRules";
 import { calibrationFixture, calibrationFixtureBuckets } from "@/lib/evals/fixtures/calibration";
 import { forwardRecordView } from "@/lib/evals/forwardRecord";
 import { GAPS, GAP_TARGETS, GAPS_REVIEWED_AT } from "@/lib/evals/gaps";
+import { PROGRAM_ROWS } from "@/lib/evals/programRows";
 import { loadReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { loadRuns } from "@/lib/evals/runs";
 import { familyView, loadScoreboard, type Scoreboard } from "@/lib/evals/scoreboard";
@@ -173,13 +173,14 @@ describe("/evals S1 renders the shell", () => {
     const sections = Array.from(page.querySelectorAll("[data-evals-section]")).map((s) =>
       s.getAttribute("data-evals-section")
     );
-    // The fresh picks and the gaps stay visible above the full record.
+    // The gaps stay visible above the full record; dense record tables sit inside the fold.
     expect(sections).toEqual([
-      "fun-picks",
       "gaps",
+      "fun-picks",
       "forward-record",
       "exam",
       "confusion",
+      "combinations-study",
       "market-understanding",
       "timeline",
       "tests-for-tests",
@@ -194,14 +195,33 @@ describe("/evals S1 renders the shell", () => {
     const page = await mountPage();
     const rows = Array.from(page.querySelectorAll("[data-gap-id]"));
     expect(rows.map((r) => r.getAttribute("data-gap-id"))).toEqual(GAPS.map((g) => g.id));
-    expect(rows).toHaveLength(11);
-    const allProgramPlanned = [...PROGRAM_TOP_PLANNED_KEYS, ...PROGRAM_PLANNED_KEYS] as const;
-    expect(allProgramPlanned).toHaveLength(7);
+    expect(rows).toHaveLength(7);
+    expect(PROGRAM_PLANNED_KEYS).toHaveLength(5);
     const expectedIds = Array.from(
-      new Set([...GAPS.map((g) => g.id), ...allProgramPlanned, "at-least-once"])
+      new Set([...GAPS.map((g) => g.id), ...PROGRAM_PLANNED_KEYS, "at-least-once"])
     ).sort();
     expect(Object.keys(GAP_TARGETS.gaps).sort()).toEqual(expectedIds);
     expect(page.querySelector('[data-gap-id="cu-entity-linking"]')?.textContent).toContain("#13897");
+    // The AI that reviews the feed waits for the judge that is checked against people's grades.
+    expect(page.querySelector('[data-gap-id="feed-reviewer"]')?.textContent).toContain("#13906");
+    const targets = Object.entries(GAP_TARGETS.gaps);
+    // No row prints a date that had already gone by when the list was reviewed.
+    expect(targets.filter(([, g]) => g.target !== null && g.target < GAPS_REVIEWED_AT)).toEqual([]);
+    expect(PROGRAM_ROWS.find((r) => r.id === "biggest-first")?.issue).toBe(12095);
+    // What has a dated reading now no longer reads as untested.
+    const gapWords = page.querySelector("#gaps")?.textContent ?? "";
+    for (const old of [
+      "by bad luck",
+      "scored against people's grades",
+      "study is not finished",
+      "has no dated result",
+    ]) {
+      expect(gapWords).not.toContain(old);
+    }
+    // Built but not published: the accuracy page has no such table until its next answer (#12517).
+    for (const [id, issue] of [["time-before-result", "#12517"], ["combined-probability", "#11850"]]) {
+      expect(page.querySelector(`[data-gap-id="${id}"]`)?.textContent).toContain(issue);
+    }
     for (const row of rows) {
       const id = row.getAttribute("data-gap-id")!;
       const entry = GAP_TARGETS.gaps[id];
@@ -220,38 +240,32 @@ describe("/evals S1 renders the shell", () => {
         expect(targetEl?.textContent).toContain("Not scheduled yet");
       }
     }
-    const expectedPlans: Record<(typeof allProgramPlanned)[number], string> = {
-      "pages-open-fast": PROGRAM_TOP_COPY.speedPlan,
-      "search-finds-it": PROGRAM_TOP_COPY.searchPlan,
-      "matching-audit": PROGRAM_TOP_COPY.plannedRows["matching-audit"].plan,
-      "biggest-first": PROGRAM_TOP_COPY.plannedRows["biggest-first"].plan,
-      "discover-mix": PROGRAM_TOP_COPY.plannedRows["discover-mix"].plan,
-      "numbers-fresh": PROGRAM_TOP_COPY.plannedRows["numbers-fresh"].plan,
-      "combined-probability": PROGRAM_TOP_COPY.plannedRows["combined-probability"].plan,
-    };
-    for (const id of allProgramPlanned) {
-      const entry = GAP_TARGETS.gaps[id];
-      expect(entry).toBeDefined();
-      const row = page.querySelector(`[data-evals-program-row="${id}"]`);
-      expect(row).not.toBeNull();
-      const planText = expectedPlans[id];
-      expect(planText.length).toBeGreaterThan(10);
-      expect(planText.endsWith(".")).toBe(false);
-      expect(row?.textContent).toContain(planText);
-      const link = row?.querySelector("a[data-evals-ref]");
-      expect(link?.getAttribute("href")).toBe(
-        `https://github.com/alexander-bain/bainluck/issues/${entry.issue}`
-      );
-      if (entry.target) {
-        const timeEl = row?.querySelector("time");
-        expect(timeEl?.getAttribute("dateTime")).toBe(entry.target);
-        expect(timeEl?.textContent).toBe(pacificDayLabel(`${entry.target}T12:00:00Z`));
-        expect(row?.textContent).toContain(`${planText} · Expected ${timeEl?.textContent} · #${entry.issue}`);
-      } else {
-        expect(row?.textContent).toContain("Not scheduled yet");
-        expect(row?.textContent).toContain(`${planText} · Not scheduled yet · #${entry.issue}`);
-      }
-    }
+    // Screen 1 shows no grey PLANNED boxes; it links calmly to #gaps instead.
+    const programTop = page.querySelector("[data-evals-program-top]");
+    expect(programTop?.querySelectorAll("[data-planned-item]")).toHaveLength(0);
+    expect(programTop?.querySelector('a[data-evals-gaps-link]')?.getAttribute("href")).toBe("#gaps");
+    const speedRow = programTop?.querySelector('[data-evals-program-row="pages-open-fast"]');
+    expect(speedRow?.textContent).toContain("3.6%");
+    expect(speedRow?.textContent).toContain("7,233");
+    expect(speedRow?.textContent).toContain("202,521");
+    expect(speedRow?.textContent).toContain("4.7%");
+    expect(speedRow?.textContent).toContain("clears the five-percent first-step bar");
+    expect(speedRow?.textContent).toContain("3.1%");
+    expect(speedRow?.textContent).toContain("0.7%");
+    expect(speedRow?.textContent).toContain("22.6%");
+    expect(speedRow?.textContent).toContain("still misses the five-percent bar");
+    expect(speedRow?.querySelector('[data-truth-chip][data-truth="last_run"]')).not.toBeNull();
+    const mixObs = programTop?.querySelector('[data-evals-observation="discover-mix"]');
+    expect(mixObs?.textContent).toContain("separate from blind grading");
+    expect(mixObs?.textContent).toContain("5 of 10");
+    const ageObs = programTop?.querySelector('[data-evals-observation="stored-age"]');
+    expect(ageObs?.textContent).toContain("stored clock, separate from source lag");
+    expect(ageObs?.textContent).toContain("2.0h");
+    expect(ageObs?.textContent).toContain("6.8d");
+    const cardQualityRow = programTop?.querySelector('[data-evals-program-row="card-quality"]');
+    expect(cardQualityRow?.textContent).toContain("98.1%");
+    expect(cardQualityRow?.textContent).toContain("98.6%");
+    expect(cardQualityRow?.querySelector('[data-truth-chip][data-truth="last_run"]')).not.toBeNull();
   });
 
   it("program top rows show live calibration, dated coverage and code checks (#14082)", async () => {
@@ -308,8 +322,8 @@ describe("/evals S1 renders the shell", () => {
     expect(chip?.getAttribute("data-truth")).toBe("reviewed");
     expect(chip?.textContent?.startsWith(`LAST REVIEWED · ${REVIEWED_LABEL}`)).toBe(true);
     expect(chip?.querySelector("[data-age-days]")?.textContent).toBe("today");
-    const planned = page.querySelector('[data-gap-id="ranking-grades"] [data-planned-item]');
-    expect(planned?.textContent).toMatch(/PLANNED\s*waiting on the ranking scorer #12100/);
+    const planned = page.querySelector('[data-gap-id="cu-scorecard-numbers"] [data-planned-item]');
+    expect(planned?.textContent).toMatch(/PLANNED\s*waiting on two-person labels on the sealed set #13900/);
   });
 
   it("the gaps' age turns amber after two weeks without a review, and not before", async () => {
@@ -332,11 +346,94 @@ describe("/evals S1 renders the shell", () => {
     const listed = Array.from(page.querySelectorAll("[data-source-id]")).map((s) =>
       s.getAttribute("data-source-id")
     );
-    const onPage = ["fun-picks", "exam", "confusion", "market-understanding", "timeline", "forward-record", "test-library", "tests-for-tests", "watchers", "gaps"];
+    const onPage = ["fun-picks", "exam", "confusion", "combinations-study", "market-understanding", "timeline", "forward-record", "test-library", "tests-for-tests", "watchers", "gaps"];
     expect(listed).toEqual(
       EVALS_SOURCES.filter((s) => s.usedBy.some((id) => onPage.includes(id))).map((s) => s.id)
     );
     expect(listed.length).toBe(EVALS_SOURCES.length);
+  });
+
+  it("every Wave 3, Wave 4, Wave 5, and Wave 6 figure attributes to its own wave readback comment, never another wave", async () => {
+    const page = await mountPage();
+    const w3Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-three] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-three"] [data-evals-figure]')),
+    ];
+    expect(w3Nodes.length).toBeGreaterThan(50);
+    for (const fig of w3Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7925935308");
+    }
+
+    const w4Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-four] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-four"] [data-evals-figure]')),
+    ];
+    expect(w4Nodes.length).toBeGreaterThan(50);
+    for (const fig of w4Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7926566975");
+    }
+
+    const w5Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-five] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-five"] [data-evals-figure]')),
+    ];
+    expect(w5Nodes.length).toBeGreaterThan(50);
+    for (const fig of w5Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927062938");
+    }
+
+    const w6FreshnessTable = page.querySelector('[data-testid="evals-wave-six-combos-freshness"]')!;
+    const w6SizeNodes = Array.from(w6FreshnessTable.querySelectorAll('[data-w6-cohort-size] [data-evals-figure]'));
+    expect(w6SizeNodes).toHaveLength(4);
+    for (const fig of w6SizeNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7928311647");
+    }
+    const w6OutcomeNodes = Array.from(w6FreshnessTable.querySelectorAll('[data-w6-cohort-outcome] [data-evals-figure]'));
+    expect(w6OutcomeNodes).toHaveLength(12);
+    for (const fig of w6OutcomeNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927740810");
+    }
+    const freshCtrlRow = w6FreshnessTable.querySelector('[data-w6-combo-cohort="control-fresh"]')!;
+    expect(freshCtrlRow.querySelector('[data-w6-cohort-size]')?.textContent?.trim()).toBe("0");
+    expect(freshCtrlRow.textContent).toContain("No observations");
+    expect(freshCtrlRow.textContent).not.toContain("0 of 10");
+    const archivedCtrlRow = w6FreshnessTable.querySelector('[data-w6-combo-cohort="control-archived"]')!;
+    expect(archivedCtrlRow.querySelector('[data-w6-cohort-size]')?.textContent?.trim()).toBe("10");
+    expect(archivedCtrlRow.textContent).toContain("0 of 10");
+    expect(archivedCtrlRow.textContent).not.toContain("10 of 10");
+
+    const w6Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-six] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-six"] [data-evals-figure]')),
+    ].filter((fig) => !fig.closest('[data-w6-cohort-size]'));
+    expect(w6Nodes.length).toBeGreaterThan(50);
+    for (const fig of w6Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927740810");
+    }
+
+    const w7bExactNodes = Array.from(
+      page.querySelectorAll('[data-w7b-exact-addendum] [data-evals-figure]')
+    );
+    expect(w7bExactNodes).toHaveLength(3);
+    for (const fig of w7bExactNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7933749571");
+    }
+
+    const w7bNodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-seven-b] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-seven-b"] [data-evals-figure]')),
+    ].filter((fig) => !fig.closest('[data-w7b-exact-addendum]'));
+    expect(w7bNodes.length).toBeGreaterThan(50);
+    for (const fig of w7bNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7932730929");
+    }
+
+    const trajectoryText = page.querySelector('[data-testid="evals-three-wave-summary"]')?.textContent ?? "";
+    expect(trajectoryText).toContain("0.717");
+    expect(trajectoryText).toContain("0.815");
+    expect(trajectoryText).toContain("0.928");
+    expect(trajectoryText).toContain("0.417");
+    expect(trajectoryText).toContain("0.936");
   });
 
   it("the words a render assembles pass the bans too", async () => {
@@ -786,6 +883,39 @@ describe("S4: the test library", () => {
   });
 });
 
+describe("the reviewer study's short sentences (#12515)", () => {
+  it("count only tries with a result, and say how many planned tries have none", async () => {
+    const page = await mountPage();
+    const words = (selector: string) => page.querySelector(selector)?.textContent?.replace(/\s+/g, " ").trim();
+    const top = '[data-evals-top-card="reviewer"]';
+    expect(words(`${top} [data-review-kind="mistakes"]`)).toBe(
+      "Caught the hidden mistake in 25 of 25 tries with a result"
+    );
+    expect(words(`${top} [data-review-kind="harmless"]`)).toBe(
+      "We hid 10 mistakes in real code changes, plus 5 harmless decoys. 7 of 45 planned tries were lost or never ran."
+    );
+    const picture = '[data-chapter-picture="reviewer"]';
+    expect(words(`${picture} [data-review-kind="mistakes"]`)).toBe(
+      "Caught the hidden mistake in 25 of 25 tries with a result. It let the harmless change through in 13 of 13 tries with a result."
+    );
+    expect(words(picture)).toContain("Every one had 3 tries planned. 7 of 45 planned tries were lost or never ran.");
+  });
+});
+
+describe("how often a test run fails by chance (#12518)", () => {
+  it("sits with the library, says what it counts, and claims no cause", async () => {
+    const page = await mountPage();
+    const box = page.querySelector('#test-library [data-testid="evals-chance-failures"]');
+    expect(box?.textContent?.replace(/\s+/g, " ")).toContain(
+      "In the seven days to Dec 22, 15 of 424 test runs on the main branch had a check fail and then pass on the same code: 3.5% of runs, with a likely range of 2.2–5.8%. 29 runs, or 6.8%, were run again."
+    );
+    expect(box?.textContent).toContain("it does not name the cause");
+    expect(box?.querySelector('[data-truth-chip][data-truth="last_run"] a')?.getAttribute("href")).toContain(
+      "/pull/16339#issuecomment-7956651422"
+    );
+  });
+});
+
 describe("S4: the tests for the tests", () => {
   const board = loadScoreboard() as Scoreboard;
   const study = loadReviewerStudy();
@@ -850,8 +980,16 @@ describe("S4: the tests for the tests", () => {
     expect(grid?.textContent).not.toMatch(/has not reviewed/);
     const full = page.querySelector('[data-testid="evals-reviewer-full-study"]');
     expect(full?.textContent?.replace(/\s+/g, " ")).toBe(
-      "The reviews started after these squares were recorded. The full study's first result came in at Nov 5, 11:48 PM PT, and each new result follows it on the same thread: results so far."
+      "The reviews ran after these squares were recorded. The full study's first result came in at Nov 5, 11:48 PM PT. See the first result."
     );
+    const end = page.querySelector('[data-testid="evals-reviewer-study-end"]');
+    expect(end?.textContent?.replace(/\s+/g, " ")).toBe(
+      "The study ended on Nov 7. In the tries with a result, the reviewer caught the planted bug in 25 of 25 and let the healthy change through in 13 of 13. Not every planned try got a result: 7 of 45 have none, 5 on planted bugs and 2 on healthy changes. 3 reviews were lost on the way and 4 never ran. The study used 5 healthy changes, fewer than #12515 asks for. See the final count."
+    );
+    expect(Array.from(end?.querySelectorAll("a") ?? []).map((a) => a.getAttribute("href"))).toEqual([
+      "https://github.com/alexander-bain/bainluck/issues/12515",
+      "https://github.com/alexander-bain/bainluck/issues/12235#issuecomment-6708298211",
+    ]);
     expect(full?.querySelector("time")?.getAttribute("dateTime")).toBe(study?.fullStudy?.firstResultAt);
     expect(full?.querySelector("a")?.getAttribute("href")).toBe(
       "https://github.com/alexander-bain/bainluck/pull/11951#issuecomment-6679966474"
@@ -865,7 +1003,7 @@ describe("S4: the tests for the tests", () => {
 
   it("the bug left out of the study links its issue", async () => {
     const page = await mountPage();
-    const link = page.querySelector('[data-testid="evals-reviewer"] a[data-evals-ref]');
+    const link = page.querySelector('[data-testid="evals-reviewer-dropped"] a[data-evals-ref]');
     expect(link?.getAttribute("href")).toBe(`https://github.com/alexander-bain/bainluck/issues/${study?.dropped?.issue}`);
   });
 

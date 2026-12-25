@@ -455,3 +455,11 @@ def test_freeze_week_dec_7_8_9_2026_clean_14091():
             if near:
                 hits[rel] = [str(d) for d in near[:3]]
         assert not hits, f"Freeze-week regression on {day}: {hits}"
+
+
+def test_the_guard_against_new_fixed_waits_holds():
+    """Not about dates. This file runs in every pull request's short check (412: D); a guard
+    that only reads the other tests is not picked there for a new test, so it starts here."""
+    from tests import test_no_new_fixed_waits_14722 as waits
+
+    waits.test_no_file_sleeps_and_then_asserts_more_often_than_it_did()

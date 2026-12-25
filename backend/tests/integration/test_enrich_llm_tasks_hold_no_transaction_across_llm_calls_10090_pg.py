@@ -71,6 +71,8 @@ once after it: nothing is written across a call, so it is unchanged.)
 import contextlib
 import json
 import os
+import random
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -565,6 +567,84 @@ async def test_cu_v2_preserves_metadata_changed_while_classifying(pg_engine, mon
     assert metadata[enrich_markets.DISCOVER_LLM_METADATA_KEY]["subject_ref"].startswith("unresolved:")
 
 
+#: (rank, name, chance) in the order the prompt must list them: rank, then id.
+#: Ranks 2, 5 and none are shared, and the tie at 5 falls across seats 8 and 9.
+#: Inside a tie neither the names nor the chances are sorted, so only id fits.
+TIED_OPTIONS = [
+    (1, "Option G", 0.30), (2, "Option L", 0.11), (2, "Option B", 0.14),
+    (4, "Option E", 0.10), (5, "Option J", 0.04), (5, "Option A", 0.07),
+    (5, "Option K", 0.02), (5, "Option D", 0.06), (5, "Option H", 0.08),
+    (5, "Option C", 0.03), (None, "Option I", 0.01), (None, "Option F", 0.05),
+]
+TIED_FIRST_ID = 1009100
+
+
+async def test_cu_v2_shows_the_model_the_same_eight_options_in_any_arrival_order(
+    pg_engine, monkeypatch
+):
+    """#13917: options that share a rank reach the prompt in option-id order.
+
+    The same rows are written in 100 different orders, so the server meets the
+    ties in a different physical order each time. The prompt must not notice.
+    """
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.tasks.enrich_markets import enrich_cu_v2_profiles
+
+    prompts = []
+    reply = _LLMStub(_cu_payload())
+
+    def record(kind, client, **kwargs):
+        prompts.append(kwargs["messages"][0]["content"].encode())
+        reply.calls = 0  # this test has no use for the second-call lock probe
+        return reply(kind, client, **kwargs)
+
+    _install(monkeypatch, record)
+    # One shared pool in place of a fresh engine per session, for 100 runs.
+    monkeypatch.setattr(
+        "app.tasks.enrich_markets.get_task_session",
+        async_sessionmaker(pg_engine, expire_on_commit=False),
+    )
+    options = [
+        {
+            "id": TIED_FIRST_ID + n, "m": M1, "x": f"{M1}-tied-{n}", "name": name,
+            "p": chance, "rank": rank,
+        }
+        for n, (rank, name, chance) in enumerate(TIED_OPTIONS)
+    ]
+    rng = random.Random(13917)
+    for _ in range(100):
+        rng.shuffle(options)
+        async with pg_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM futures_outcomes WHERE market_id = :m"), {"m": M1})
+            await conn.execute(
+                text(
+                    "INSERT INTO futures_outcomes "
+                    "(id, market_id, external_id, name, current_probability, rank) "
+                    "VALUES (:id, :m, :x, :name, :p, :rank)"
+                ),
+                options,
+            )
+            await conn.execute(
+                text("UPDATE futures_markets SET market_metadata = '{}'::jsonb WHERE id = :m"),
+                {"m": M1},
+            )
+        assert (await enrich_cu_v2_profiles(limit=1))["generated"] == 1
+
+    shown = [
+        [line[2:10] for line in prompt.decode().splitlines() if line.startswith("- Option ")]
+        for prompt in prompts
+    ]
+    wanted = [name for _, name, _ in TIED_OPTIONS[:8]]
+    wrong = [names for names in shown if names != wanted]
+    assert len(shown) == 100
+    assert not wrong, (
+        f"{len(wrong)} of 100 arrival orders changed what the model saw; "
+        f"{len({frozenset(names) for names in shown})} different sets of eight, e.g. {wrong[0]}"
+    )
+    assert len(set(prompts)) == 1, "the same market produced prompts that differ in some byte"
+
+
 async def test_cu_v2_a_failed_llm_call_rolls_back_only_its_own_market(pg_engine, monkeypatch):
     from app.tasks.enrich_markets import DISCOVER_LLM_METADATA_KEY, enrich_cu_v2_profiles
 
@@ -787,3 +867,282 @@ async def test_snippets_hold_nothing_while_they_wait_on_the_next_markets_llm_cal
     assert (len(calls), stats["processed"], stats["angles_found"], stats["errors"]) == (2, 2, 2, 0)
     rows = await _rows(pg_engine)
     assert all(rows[m]["market_metadata"]["snippet_v2"]["snippet_text"] == SNIPPET for m in MARKET_IDS)
+
+
+# ---------------------------------------------------------------------------
+# #16369: three more writers read tied options in option-id order (#13917)
+# ---------------------------------------------------------------------------
+
+#: (rank, name, chance) in the order each writer must read them: rank, then id.
+#: Three options share first place, and a later tie falls across seats eight and
+#: nine, which the Discover metadata writer cuts at. Inside a tie neither the
+#: names nor the chances are sorted, so only id fits.
+TIED_LEADERS = [
+    (1, "Option G", 0.21), (1, "Option K", 0.23), (1, "Option B", 0.19),
+    (4, "Option E", 0.11), (4, "Option J", 0.14), (4, "Option A", 0.12),
+    (7, "Option H", 0.04), (7, "Option D", 0.06), (7, "Option C", 0.05),
+    (None, "Option I", 0.02), (None, "Option F", 0.03),
+]
+ARRIVALS = 100
+#: Extra markets for the comparison writer, which needs eight cards.
+CARD_IDS = tuple(range(1009200, 1009206))
+
+
+@pytest.fixture
+async def arrivals(pg_engine, monkeypatch):
+    """Yield ``each``: rewrites one market's options in 100 orders, resetting it each time."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.tasks import enrich_markets
+
+    async def _no_wait(_seconds):
+        return None
+
+    # One shared pool, and no pause between calls, for 100 runs of a writer.
+    monkeypatch.setattr(
+        enrich_markets, "get_task_session", async_sessionmaker(pg_engine, expire_on_commit=False)
+    )
+    monkeypatch.setattr(enrich_markets, "asyncio", SimpleNamespace(sleep=_no_wait))
+    monkeypatch.setattr("app.services.llm._get_client", lambda: object())
+
+    async def each(metadata=None):
+        options = [
+            {
+                "id": TIED_FIRST_ID + n, "m": M1, "name": name, "p": chance, "rank": rank,
+            }
+            for n, (rank, name, chance) in enumerate(TIED_LEADERS)
+        ]
+        rng = random.Random(16369)
+        for _ in range(ARRIVALS):
+            rng.shuffle(options)
+            # The server may walk the heap or the (market_id, external_id) index,
+            # so the external ids follow the arrival order too. Without that, the
+            # index hands back id order and a missing tie-break goes unseen.
+            for seat, option in enumerate(options):
+                option["x"] = f"{M1}-tied-{seat:02}"
+            async with pg_engine.begin() as conn:
+                await conn.execute(
+                    text("DELETE FROM futures_outcomes WHERE market_id = :m"), {"m": M1}
+                )
+                await conn.execute(
+                    text(
+                        "INSERT INTO futures_outcomes "
+                        "(id, market_id, external_id, name, current_probability, rank) "
+                        "VALUES (:id, :m, :x, :name, :p, :rank)"
+                    ),
+                    options,
+                )
+                await conn.execute(
+                    text(
+                        "UPDATE futures_markets SET market_metadata = CAST(:md AS jsonb) "
+                        "WHERE id = :m"
+                    ),
+                    {"m": M1, "md": json.dumps(metadata or {})},
+                )
+            yield
+        async with pg_engine.connect() as conn:
+            stored = (await conn.execute(
+                text("SELECT rank FROM futures_outcomes WHERE market_id = :m ORDER BY id"), {"m": M1}
+            )).scalars().all()
+        assert stored == [rank for rank, _, _ in TIED_LEADERS], "a stored rank changed"
+
+    return each
+
+
+def _assert_every_arrival_reads(expected, results):
+    wrong = [result for result in results if result != expected]
+    assert len(results) == ARRIVALS
+    assert not wrong, (
+        f"{len(wrong)} of {ARRIVALS} arrival orders changed the result; "
+        f"{len(set(map(repr, results)))} different results, e.g. {wrong[0]!r} not {expected!r}"
+    )
+
+
+def _option_names(prompt):
+    return re.findall(r"Option [A-K]", prompt)
+
+
+async def test_hooks_are_about_the_leader_the_card_shows_in_any_arrival_order(
+    pg_engine, monkeypatch, arrivals
+):
+    """The hook writer and the cards must pick one leader, or the hook is hidden (#16369)."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    from app.models.models import FuturesMarket
+    from app.tasks import enrich_markets
+    from app.utils.hook_staleness import is_hook_stale
+    from app.utils.outcome_display import chance_order_key
+
+    # The hook queue only asks about a fixture that has not started, and the card
+    # ranks by chance, so the options at rank 1 share one here.
+    async with pg_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE events SET status = 'scheduled', commence_time = :c WHERE id = :i"),
+            {"c": datetime.now(timezone.utc) + timedelta(hours=3), "i": EVENT_ID},
+        )
+        await conn.execute(
+            text("UPDATE futures_markets SET llm_sport_category = 'politics' WHERE id = :m"),
+            {"m": M1},
+        )
+    prompts, leaders, hidden = [], [], []
+
+    def _chat(_kind, _client, **kwargs):
+        prompts.append(kwargs["messages"][0]["content"])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=HOOK))])
+
+    monkeypatch.setattr(enrich_markets, "complete_chat", _chat)
+
+    async for _ in arrivals():
+        async with pg_engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE futures_outcomes SET current_probability = 0.21 "
+                    "WHERE market_id = :m AND rank = 1"
+                ),
+                {"m": M1},
+            )
+            await conn.execute(
+                text("UPDATE futures_markets SET hook_description = NULL WHERE id = :m"), {"m": M1}
+            )
+        assert (await enrich_markets.enrich_market_hooks(limit=1))["generated"] == 1
+        async with enrich_markets.get_task_session() as session:
+            market = (await session.execute(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.id == M1)
+            )).scalar_one()
+        leaders.append(market.hook_leader_at_generation)
+        shown = sorted(market.outcomes, key=chance_order_key)[0]
+        hidden.append(is_hook_stale(
+            hook_description=market.hook_description,
+            hook_generated_at=market.hook_generated_at,
+            hook_leader_at_generation=market.hook_leader_at_generation,
+            current_leader_name=shown.name,
+            current_leader_probability=float(shown.current_probability),
+            market_metadata=market.market_metadata,
+        ))
+
+    _assert_every_arrival_reads("Option G", leaders)
+    _assert_every_arrival_reads(False, hidden)
+    _assert_every_arrival_reads(
+        [name for _, name, _ in TIED_LEADERS[:5]], [_option_names(prompt) for prompt in prompts]
+    )
+
+
+async def test_snippets_feature_the_same_tied_leader_in_any_arrival_order(
+    pg_engine, monkeypatch, arrivals
+):
+    from app.tasks import enrich_markets
+
+    async def _as_written(_market_name, raw_snippet, _angle_type):
+        return raw_snippet
+
+    monkeypatch.setattr(enrich_markets, "_llm_rephrase_snippet", _as_written)
+    monkeypatch.setattr(
+        "app.utils.snippet_angles.select_angle",
+        lambda ctx: SimpleNamespace(
+            angle_type="leader", template=f"{ctx.outcome_name} leads at {ctx.probability:.2f}"
+        ),
+    )
+    snippets = []
+
+    async for _ in arrivals():
+        assert (await enrich_markets.enrich_snippet_angles(limit=1))["angles_found"] == 1
+        rows = await _rows(pg_engine)
+        snippets.append(rows[M1]["market_metadata"]["snippet_v2"]["snippet_text"])
+
+    _assert_every_arrival_reads("Option G leads at 0.21", snippets)
+
+
+async def test_discover_metadata_shows_the_same_eight_options_in_any_arrival_order(
+    monkeypatch, arrivals
+):
+    from app.tasks import enrich_markets
+
+    async def _served(_session, _now):
+        return [M1]
+
+    prompts = []
+    reply = _LLMStub(_discover_payload())
+
+    def _record(kind, client, **kwargs):
+        prompts.append(kwargs["messages"][0]["content"])
+        reply.calls = 0  # this test has no use for the second-call lock probe
+        return reply(kind, client, **kwargs)
+
+    monkeypatch.setattr(enrich_markets, "_discover_served_market_ids", _served)
+    monkeypatch.setattr(enrich_markets, "complete_chat_detailed", _record)
+
+    async for _ in arrivals():
+        assert (await enrich_markets.enrich_discover_llm_metadata(limit=1))["generated"] == 1
+
+    _assert_every_arrival_reads(
+        [name for _, name, _ in TIED_LEADERS[:8]], [_option_names(prompt) for prompt in prompts]
+    )
+    assert len(set(prompts)) == 1, "the same market produced prompts that differ in some byte"
+
+
+async def test_comparison_pairs_use_the_same_tied_leader_in_any_arrival_order(
+    pg_engine, monkeypatch, arrivals
+):
+    from app.tasks import enrich_markets
+
+    profile = {
+        enrich_markets.DISCOVER_LLM_METADATA_KEY: {
+            **_discover_payload(), "schema_version": enrich_markets.DISCOVER_LLM_SCHEMA_VERSION,
+        }
+    }
+    saved = []
+
+    class _Redis:
+        async def setex(self, _key, _ttl, value):
+            saved.append(value)
+
+        async def aclose(self):
+            return None
+
+    prompts = []
+
+    def _chat(_kind, _client, **kwargs):
+        prompts.append(kwargs["messages"][0]["content"])
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"pairs": []})))]
+        )
+
+    monkeypatch.setattr("app.tasks.redis_state.get_async_redis_client", _Redis)
+    monkeypatch.setattr(enrich_markets, "complete_chat", _chat)
+    async with pg_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE futures_markets SET market_metadata = CAST(:md AS jsonb) WHERE id = :m"),
+            {"md": json.dumps(profile), "m": M2},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO futures_markets (id, source, external_id, name, category, "
+                "llm_sport_category, mutually_exclusive, status, volume_24h, market_metadata) "
+                "VALUES (:i, 'polymarket', :x, :n, 'game', 'football', true, 'open', :v, "
+                "CAST(:md AS jsonb))"
+            ),
+            [
+                {"i": i, "x": f"pm-16369-{i}", "n": f"Card {i}", "v": VOLUME - 10 - n,
+                 "md": json.dumps(profile)}
+                for n, i in enumerate(CARD_IDS)
+            ],
+        )
+    try:
+        async for _ in arrivals(profile):
+            result = await enrich_markets.generate_discover_comparison_candidates(limit=1)
+            assert result.get("errors") is None and result["candidate_cards"] >= 8
+    finally:
+        async with pg_engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM futures_markets WHERE id = ANY(:ids)"), {"ids": list(CARD_IDS)}
+            )
+
+    cards = [json.loads(prompt.split("Cards:\n", 1)[1]) for prompt in prompts]
+    _assert_every_arrival_reads(
+        21, [next(c["leader_probability"] for c in deck if c["id"] == M1) for deck in cards]
+    )
+    assert len(saved) == ARRIVALS
+    assert len(set(prompts)) == 1, "the same markets produced prompts that differ in some byte"

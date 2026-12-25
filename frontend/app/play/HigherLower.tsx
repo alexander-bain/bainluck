@@ -298,7 +298,7 @@ export default function HigherLower({
                 className="w-full py-5 rounded-2xl bg-accent-brand text-white font-black text-xl active:scale-95 transition-transform"
                 style={{ minHeight: 64 }}
               >
-                Next question →
+                Next card →
               </button>
             </div>
           )}

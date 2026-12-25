@@ -131,6 +131,6 @@ describe("#8313 — the line", () => {
 
   it("tells the reader in words, not an enum key", () => {
     expect(isBenignDrop("conflicting_legs")).toBe(false);
-    expect(PROP_DROP_REASON_LABEL.conflicting_legs).toBe("with conflicting prices");
+    expect(PROP_DROP_REASON_LABEL.conflicting_legs).toBe("with conflicting probabilities");
   });
 });

@@ -133,6 +133,10 @@ export function luckPool(answers: number[]): number[] {
 export const SHOWDOWN_CARD_RULE_LINE =
   "Closest guess wins each card. Most cards of ten wins (smaller total miss breaks ties).";
 
+/** Under every board once a card has been played. */
+export const SHOWDOWN_MISS_RULE_LINE =
+  "Smaller miss is better: closest wins each card (tied closest players each earn a card), and lower total miss breaks ties.";
+
 export const PURE_LUCK_SETUP_LINE =
   `${PURE_LUCK} plays too: a random whole number from 0 to 100 on every card, and it never sees the answer.`;
 
@@ -220,6 +224,36 @@ export function winnersByCards(seats: Seat[]): CardStanding[] {
 export function bestHumanByCards(seats: Seat[]): CardStanding[] {
   const humans = standingsByCards(seats).filter((r) => !r.isLuck && seats[r.seat].misses.length > 0);
   return topStandingsByCards(humans);
+}
+
+// The two notes on a finished round (#16138), word for word the app's
+// `finalTiebreakNote` and `sharedCardNote` in ShowdownCopy14973.swift.
+
+/**
+ * How a round people tied on cards was won, or null when total miss did not
+ * decide it: a clear win, an exact tie, or a win for Pure Luck, which has its
+ * own note.
+ */
+export function finalTiebreakNote(
+  standings: readonly CardStanding[],
+  winners: readonly CardStanding[],
+): string | null {
+  const top = winners[0];
+  if (!top || winners.some((w) => w.isLuck)) return null;
+  const beaten = standings.filter((r) => !r.isLuck && r.cardsWon === top.cardsWon && r.totalMiss > top.totalMiss);
+  if (beaten.length === 0) return null;
+  const names = (rows: readonly CardStanding[]) => rows.map((r) => r.name).join(" and ");
+  if (beaten.every((r) => r.totalMiss === beaten[0].totalMiss)) {
+    return `${names(winners)} won the tiebreak on total miss (${top.totalMiss} vs ${beaten[0].totalMiss} for ${names(beaten)}).`;
+  }
+  return `${names(winners)} won the tiebreak on lower total miss (${top.totalMiss}).`;
+}
+
+/** Why the cards won add up to more than were dealt, or null when they do not. */
+export function sharedCardNote(standings: readonly CardStanding[]): string | null {
+  const awarded = standings.reduce((sum, r) => sum + r.cardsWon, 0);
+  if (awarded <= SHOWDOWN_CARDS) return null;
+  return `Cards won add up to ${awarded} because tied closest guesses each earn a card.`;
 }
 
 function simulateWinChances(

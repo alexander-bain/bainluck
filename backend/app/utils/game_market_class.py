@@ -75,6 +75,19 @@ _BARE_MATCHUP_RE = re.compile(
     re.IGNORECASE,
 )
 
+# A bout's place on its card, which Polymarket writes behind every fight title:
+# "UFC 335: A vs. B (Lightweight, Early Prelims)" (#12561). It names the weight
+# and the part of the evening, so it is about the whole fight. Its comma kept the
+# title from being a bare matchup, and the winner market of all 82 UFC fights on
+# the six cards of Oct 31 to Dec 12 2026 was refused for it.
+#
+# The part of the card is REQUIRED: a bracket alone may say anything ("Miami
+# (OH)", "(BO3)", "(Round 5)"), and those titles keep the answer they had.
+_CARD_PLACE_RE = re.compile(
+    r"\s*\([^(),]+,\s*(?:(?:early\s+)?prelims?|(?:co-?\s?)?main(?:\s+(?:card|event))?)\)\s*$",
+    re.IGNORECASE,
+)
+
 # "Will (the) A beat/defeat/... B?" question form.
 _WILL_BEAT_RE = re.compile(
     r"^will\s+.+\s+(?:beat|defeat|top|upset|get past|win against|"
@@ -510,6 +523,34 @@ def _competition_prefix_tail(stripped: str) -> Optional[str]:
     return None
 
 
+def _title_without_its_labels(name: str) -> str:
+    """``name`` without a leading league tag and without its place on a fight card.
+
+    One function for both public readers below, so the title that is RECOGNIZED
+    as a fight's winner is the title that is then PARSED (#12561, CERT-2751).
+    """
+    return _CARD_PLACE_RE.sub("", _LEAGUE_TAG_RE.sub("", name)).strip()
+
+
+def _is_the_row_of_a_whole_fight(name: str, external_id: Optional[str]) -> bool:
+    """True for Polymarket's event-level row of a fight, never for its winner.
+
+    That row wears the winner market's own title and holds every side question of
+    the fight as an ANSWER: "A in Round 2", "A to win by KO/TKO?", "O/U 1.5
+    Rounds". Two readers ask this module about a title without looking at the
+    answers (the chart's price history and its backfill), and there "A in Round 2"
+    names fighter A, so its 12% would be drawn as A's chance to win.
+
+    The venue's id tells the two apart: the event is a number, a market is a
+    ``0x…`` condition hash. Nothing is lost by refusing the row. On all 82 fights
+    the venue made the winner and its side questions within the same minute, so
+    the winner always has a row of its own.
+    """
+    return bool(
+        external_id and external_id.isdecimal() and _CARD_PLACE_RE.search(name)
+    )
+
+
 def competition_prefix_tail(name: str) -> Optional[str]:
     """Public: the bare matchup behind a competition prefix, else None.
 
@@ -521,7 +562,7 @@ def competition_prefix_tail(name: str) -> Optional[str]:
     """
     if not name:
         return None
-    stripped = _LEAGUE_TAG_RE.sub("", name).strip()
+    stripped = _title_without_its_labels(name)
     if ":" not in stripped and " - " not in stripped:
         return None
     return _competition_prefix_tail(stripped)
@@ -533,13 +574,14 @@ def is_bare_matchup(name: str) -> bool:
     Recognizes the dominant real phrasing that carries no "winner"/"moneyline"
     word: "Celtics at Warriors", "Yankees vs. Red Sox", "MLB: Yankees at
     Dodgers", "Will the Yankees beat the Red Sox?", and — since #5660 — a bare
-    matchup behind a competition prefix ("US Open ATP: Zverev vs Shelton").
+    matchup behind a competition prefix ("US Open ATP: Zverev vs Shelton"), and —
+    since #12561 — a fight with its place on the card ("(Lightweight, Prelims)").
     Rejects titles with a sub-market qualifier ("... : Total Runs", "... -
     Player Props", "Set 1 Winner: Aboian vs Martin").
     """
     if not name:
         return False
-    stripped = _LEAGUE_TAG_RE.sub("", name).strip()
+    stripped = _title_without_its_labels(name)
     # A colon or a space-dash-space marks a sub-market qualifier — UNLESS the
     # colon is a competition prefix and the real matchup is behind it (#5660).
     if ":" in stripped or " - " in stripped:
@@ -703,7 +745,7 @@ def is_game_winner_market(
     if _WINNER_WORD_RE.search(name):
         return not _SEGMENT_SCOPED_WINNER_RE.search(name)
     if is_bare_matchup(name):
-        return True
+        return not _is_the_row_of_a_whole_fight(name, external_id)
     if external_id:
         t = external_id.lower()
         # Only trust the game/winner ticker signal for Kalshi-style tickers,

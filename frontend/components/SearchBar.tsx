@@ -24,6 +24,7 @@ import {
   teamFallbackIcon,
   isMovementWorthShowing,
   toPercent,
+  outcomePercent,
 } from "@/lib/searchSuggestionDisplay";
 
 interface SearchBarProps {
@@ -548,7 +549,7 @@ export default function SearchBar({
                     return (
                       <div className="text-xs text-text-secondary truncate" data-testid="search-answer">
                         <span className="text-text-primary font-medium">
-                          {leader.name} {toPercent(leader.probability)}%
+                          {leader.name} {outcomePercent(leader)}%
                         </span>
                         {isMovementWorthShowing(movement) && (
                           <span className={movement > 0 ? "text-accent-live" : "text-accent-danger"}>
@@ -557,7 +558,7 @@ export default function SearchBar({
                         )}
                         {second && (
                           <span className="text-text-muted">
-                            {" · "}{second.name} {toPercent(second.probability)}%
+                            {" · "}{second.name} {outcomePercent(second)}%
                           </span>
                         )}
                       </div>

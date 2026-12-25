@@ -34,7 +34,27 @@ export type LadderCount =
       middle: string;
       second: number;
       after: string;
+    }
+  | {
+      kind: "comparison";
+      before: string;
+      firstNumerator: number;
+      firstDenominator: number;
+      middle: string;
+      secondNumerator: number;
+      secondDenominator: number;
+      after: string;
     };
+
+export interface LadderAreaNote {
+  truth: FigureTruth;
+  items: readonly LadderCount[];
+  footnote?: string;
+  footnoteSource?: {
+    label: string;
+    href: string;
+  };
+}
 
 export interface LadderCell {
   status: LadderStatus;
@@ -48,6 +68,7 @@ export interface LadderCell {
 export interface LadderAreaRow {
   key: string;
   name: string;
+  note?: LadderAreaNote;
   steps: Record<LadderStepKey, LadderCell>;
 }
 
@@ -84,6 +105,15 @@ const FUN_ROUND2_DEC_17: FigureTruth = {
   source: {
     label: "Round two tally",
     href: "https://github.com/alexander-bain/bainluck/issues/14083#issuecomment-7807209293",
+  },
+};
+
+const COMBINATIONS_TRIALS_DEC_18: FigureTruth = {
+  kind: "last_run",
+  asOf: "2026-12-18",
+  source: {
+    label: "Two archived trials",
+    href: "https://github.com/alexander-bain/bainluck/issues/14083#issuecomment-7862190625",
   },
 };
 
@@ -160,21 +190,21 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     },
   },
   {
-    key: "fun-or-not",
-    name: "Fun or not",
+    key: "singles-found",
+    name: "Singles found",
     steps: {
       strongModel: {
         status: "not_started",
-        summary: "No model shortlist run yet; shortlist figures came from code rules.",
+        summary: "Not measured: no model finder run yet; round two singles came from code rules and random picks.",
         issueNumber: 14083,
-        waitsOn: "Strong model trial",
+        waitsOn: "Strong model finder trial",
       },
       humanGrades: {
         status: "under_way",
-        summary: "Round two practice totals posted without held-back items.",
+        summary: "Round two practice singles graded without held-back items.",
         count: {
           kind: "pair",
-          before: "Round two complete:",
+          before: "Round two singles complete:",
           first: 164,
           middle: "distinct practice items graded with",
           second: 125,
@@ -186,13 +216,101 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       },
       judgeAgreement: {
         status: "not_started",
-        summary: "No model judge has run yet.",
+        summary: "Not measured: no model judge has run yet.",
         issueNumber: 14083,
-        waitsOn: "Judge trial on round two",
+        waitsOn: "Judge trial on unseen singles",
       },
       cheaperModel: {
         status: "not_started",
-        summary: "No test run.",
+        summary: "Not measured: no test run.",
+        waitsOn: "Earlier steps",
+      },
+    },
+  },
+  {
+    key: "combinations-found",
+    name: "Combinations found",
+    note: {
+      truth: COMBINATIONS_TRIALS_DEC_18,
+      items: [
+        {
+          kind: "comparison",
+          before: "Archived-title checks: both machine readers would play",
+          firstNumerator: 18,
+          firstDenominator: 78,
+          middle: "matched pairs versus",
+          secondNumerator: 8,
+          secondDenominator: 78,
+          after: "shuffled.",
+        },
+        {
+          kind: "comparison",
+          before: "Both AI readers picked the pair as a standout; neither AI reader picked either part alone:",
+          firstNumerator: 2,
+          firstDenominator: 65,
+          middle: "versus",
+          secondNumerator: 0,
+          secondDenominator: 63,
+          after: "shuffled. Human appeal is unknown.",
+        },
+      ],
+      footnote: "Invented identity test measures link recovery only; human appeal stays unmeasured.",
+      footnoteSource: {
+        label: "Identity link check",
+        href: "https://github.com/alexander-bain/bainluck/issues/14083#issuecomment-7862548817",
+      },
+    },
+    steps: {
+      strongModel: {
+        status: "not_started",
+        summary: "Not measured: no strong model finder run yet; early archived-title checks used title clues only.",
+        issueNumber: 14083,
+        waitsOn: "Blind trial comparing combinations against their parts",
+      },
+      humanGrades: {
+        status: "not_started",
+        summary: "Not measured: pair appeal has no published person totals yet.",
+        issueNumber: 14083,
+        waitsOn: "Person grades on parts and whole combinations",
+      },
+      judgeAgreement: {
+        status: "not_started",
+        summary: "Not measured.",
+        issueNumber: 14083,
+        waitsOn: "Person grades on combinations",
+      },
+      cheaperModel: {
+        status: "not_started",
+        summary: "Not measured: no test run.",
+        waitsOn: "Earlier steps",
+      },
+    },
+  },
+  {
+    key: "ranking-same-pool",
+    name: "Ranking on the same pool",
+    steps: {
+      strongModel: {
+        status: "not_started",
+        summary: "Not measured: no model ranker run on a frozen pool yet.",
+        issueNumber: 14083,
+        waitsOn: "Blind ranker comparison on identical candidates",
+      },
+      humanGrades: {
+        status: "not_started",
+        summary: "Not measured: daily blind ranking totals are not published yet.",
+        issueNumber: 14083,
+        waitsOn: "Fresh blind grades on identical candidates",
+      },
+      judgeAgreement: {
+        status: "not_started",
+        summary: "Not measured.",
+        issueNumber: 14083,
+        waitsOn: "Fresh blind ranking grades",
+      },
+      cheaperModel: {
+        status: "not_started",
+        summary: "Not measured: no test run.",
         waitsOn: "Earlier steps",
       },
     },

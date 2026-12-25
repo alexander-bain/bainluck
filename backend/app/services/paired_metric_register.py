@@ -15,6 +15,12 @@ Unbending rules (#12577):
 3. Reader-facing surfaces ALWAYS hydrate live DB ``FuturesMarket`` / ``FuturesOutcome``
    rows (``allow_register_fallback=False``) — static register numbers are never
    served as live prices if a market is missing or withdrawn.
+4. A set with ``compares_shows`` (#13772) puts one award at two shows side by side:
+   a film's chance at the Golden Globes beside its chance at the Oscars. Neither
+   column is a nomination, so nothing in it says "nominated", and losing the first
+   show never says "eliminated" at the second. A film is listed only when it has
+   both numbers. The set names no film: it takes the films of ``entries_from`` and
+   looks each one up in the first show's own markets.
 """
 
 from __future__ import annotations
@@ -41,6 +47,25 @@ PAIRED_METRIC_REGISTER_PATH = (
     / "data"
     / "groupings"
     / "paired_metric_register.json"
+)
+
+#: What a film brings along when a second set takes it (#13772). Its numbers and the
+#: markets of its first column stay behind: they are about being nominated.
+_FILM_FIELDS = (
+    "subject_key",
+    "subject",
+    "detail",
+    "credit_source",
+    "art",
+    "stage_2_market_id",
+    "stage_2_outcome",
+)
+#: Where an entry holds a film's name. A venue may list it under its other title.
+_FILM_NAME_FIELDS = (
+    "subject",
+    "stage_2_outcome",
+    "stage_1_outcome",
+    "stage_1_polymarket_outcome",
 )
 
 SERVER_BLEND_AUTHORITY = "server:futures_source_merge.blend_with_verdict"
@@ -189,12 +214,31 @@ def hydrate_paired_metric_set(raw_set: Mapping[str, Any]) -> dict[str, Any]:
     return hydrated
 
 
+def read_paired_metric_register(register_path: Path | None = None) -> dict[str, Any]:
+    """The register file, each ``entries_from`` filled with that set's films (#13772)."""
+    target = register_path or PAIRED_METRIC_REGISTER_PATH
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    sets = raw.get("sets") or {}
+    for pset in sets.values():
+        lender = sets.get(pset.get("entries_from")) if isinstance(pset, dict) else None
+        if not isinstance(lender, Mapping):
+            continue
+        pset["entries"] = [
+            {
+                **{key: film[key] for key in _FILM_FIELDS if key in film},
+                "names": [film[key] for key in _FILM_NAME_FIELDS if film.get(key)],
+            }
+            for film in lender.get("entries") or ()
+            if isinstance(film, Mapping)
+        ]
+    return raw
+
+
 def load_paired_metric_register(
     register_path: Path | None = None,
 ) -> dict[str, Any]:
     """Load `paired_metric_register.json` and hydrate every set on the server."""
-    target = register_path or PAIRED_METRIC_REGISTER_PATH
-    raw = json.loads(target.read_text(encoding="utf-8"))
+    raw = read_paired_metric_register(register_path)
     out = copy.deepcopy(raw)
     out.setdefault("rules", {})["blend_authority"] = SERVER_BLEND_AUTHORITY
     raw_sets = raw.get("sets") or {}
@@ -223,6 +267,7 @@ def collect_paired_register_market_ids(
                 comp = m.get("companion_polymarket_id")
                 if isinstance(comp, int) and not isinstance(comp, bool) and comp > 0:
                     ids.add(comp)
+        ids.update(link["id"] for link in s.get("market_links") or ())
         for e in s.get("entries") or ():
             if not isinstance(e, Mapping):
                 continue
@@ -244,8 +289,7 @@ def find_paired_set_id_for_market(
     """Return the `set_id` whose `stage_1` or `stage_2` market matches `market_id`, if any."""
     if not isinstance(market_id, int) or isinstance(market_id, bool) or market_id <= 0:
         return None
-    target = register_path or PAIRED_METRIC_REGISTER_PATH
-    raw = json.loads(target.read_text(encoding="utf-8"))
+    raw = read_paired_metric_register(register_path)
     for set_id, s in (raw.get("sets") or {}).items():
         if not isinstance(s, Mapping):
             continue
@@ -284,6 +328,130 @@ def _category_short_label_from_kicker(kicker: str, fallback: str) -> str:
         if tail:
             return tail.title() if tail.isupper() else tail
     return fallback
+
+
+def _has_result(market: Mapping[str, Any] | None) -> bool:
+    """The market is over and says who won."""
+    status = str((market or {}).get("status") or "open").strip().lower()
+    return status in _SETTLED_STATUSES and any(
+        isinstance(o, Mapping) and o.get("is_winner") is True
+        for o in (market or {}).get("outcomes") or ()
+    )
+
+
+def _first_show_races(raw_set: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The first show's markets, id and label: one race, two at the Golden Globes."""
+    second = (raw_set.get("stage_2_market") or {}).get("id")
+    return [link for link in raw_set.get("market_links") or () if link["id"] != second]
+
+
+def _answers_with_a_title(market: Mapping[str, Any] | None, *names: str | None) -> int:
+    """How many answers of one market wear one of these titles."""
+    wanted = {key for name in names if (key := fold_outcome_key(name))}
+    return sum(
+        fold_outcome_key(out.get("name") or out.get("label")) in wanted
+        for out in (market or {}).get("outcomes") or ()
+        if isinstance(out, Mapping)
+    )
+
+
+def _films_at_the_first_show(
+    raw_set: Mapping[str, Any],
+    markets_by_id: Mapping[int, Mapping[str, Any]],
+    *,
+    settled: bool,
+) -> list[dict[str, Any]]:
+    """Each film of the set with the one race of the first show that it is in.
+
+    Being listed is not being in the race: a venue keeps a film that was not
+    nominated at 0, and lists some films in both Golden Globes races. So its race is
+    the one that gives it a chance. With a chance in two, nobody can say which is
+    meant, and the film is left out. So is a title that stands twice in one market,
+    at either show: those are two films. Once the show is over a film without a win is
+    at 0 everywhere, and being listed is enough to say that it did not win.
+    """
+    races = _first_show_races(raw_set)
+    shows = [race["id"] for race in races]
+    shows.append((raw_set.get("stage_2_market") or {}).get("id"))
+    films: list[dict[str, Any]] = []
+    for film in raw_set.get("entries") or ():
+        entry = dict(film)
+        names = entry.pop("names", ())
+        if any(_answers_with_a_title(markets_by_id.get(mid), *names) > 1 for mid in shows):
+            continue
+        listed = [
+            (race, leg)
+            for race in races
+            if (leg := _match_outcome_in_market(markets_by_id.get(race["id"]), *names))
+            is not None
+        ]
+        running = [
+            (race, leg)
+            for race, leg in listed
+            if _valid_prob(leg.get("probability")) or (settled and leg.get("is_winner") is True)
+        ]
+        if len(running) > 1 or not (running or (settled and listed)):
+            continue
+        race, leg = (running or listed)[0]
+        entry["stage_1_market_id"] = race["id"]
+        entry["stage_1_outcome"] = leg.get("name") or leg.get("label")
+        if running and len(races) > 1:
+            entry["detail"] = race["label"]
+        films.append(entry)
+    return films
+
+
+def _sole_leader(
+    market: Mapping[str, Any] | None,
+    entries: Sequence[Mapping[str, Any]],
+    stage: str,
+) -> str | None:
+    """The listed film that alone leads its WHOLE market in printed percents.
+
+    ``None`` on a tie, and when the leader is a film this set does not list.
+    """
+    priced = [
+        (math.floor(prob * 100 + 0.5), out)
+        for out in (market or {}).get("outcomes") or ()
+        if isinstance(out, Mapping) and (prob := _valid_prob(out.get("probability"))) is not None
+    ]
+    best = max((pct for pct, _ in priced), default=0)
+    leaders = [out for pct, out in priced if pct == best]
+    if best <= 0 or len(leaders) != 1:
+        return None
+    for entry in entries:
+        if _match_outcome_in_market(
+            market, entry.get(f"{stage}_outcome"), entry.get("subject")
+        ) is leaders[0]:
+            return str(entry.get("subject") or "") or None
+    return None
+
+
+def _compose_two_show_title(
+    raw_set: Mapping[str, Any],
+    entries: Sequence[Mapping[str, Any]],
+    markets: tuple[Mapping[str, Any] | None, Mapping[str, Any] | None],
+    *,
+    stage_1_settled: bool,
+    stage_2_winner: str | None,
+) -> str:
+    """Who leads at each show, or the set's own title when that has no one answer."""
+    title = str(raw_set.get("title") or "")
+    second = str(raw_set.get("stage_2_show") or raw_set.get("stage_2_label") or "")
+    if stage_2_winner:
+        return f"{stage_2_winner} wins {raw_set.get('award')} at {second}"
+    # The Golden Globes give the award twice, so nobody leads "at the Golden Globes",
+    # also when the films listed today are all from one of the two races.
+    if stage_1_settled or len(_first_show_races(raw_set)) != 1:
+        return title
+    first = str(raw_set.get("stage_1_show") or raw_set.get("stage_1_label") or "")
+    leader_1 = _sole_leader(markets[0], entries, "stage_1")
+    leader_2 = _sole_leader(markets[1], entries, "stage_2")
+    if not leader_1 or not leader_2:
+        return title
+    if leader_1 == leader_2:
+        return f"{leader_1} leads at both {first} and {second}"
+    return f"{leader_1} leads at {first}, {leader_2} at {second}"
 
 
 def _compose_live_paired_title(
@@ -343,6 +511,15 @@ def _compose_live_paired_title(
     return f"{leader} leads {cat_label}"
 
 
+def _stage_1_is_known(entry: Mapping[str, Any]) -> bool:
+    """A chance, or a result: a tick, a cross, or the words that name a loss."""
+    return (
+        entry.get("stage_1_probability") is not None
+        or entry.get("stage_1_settled_state") in {"yes", "no"}
+        or bool(entry.get("missing_stage_1_reason"))
+    )
+
+
 def hydrate_paired_metric_set_from_markets(
     raw_set: Mapping[str, Any],
     markets_by_id: Mapping[int, Mapping[str, Any]],
@@ -351,6 +528,8 @@ def hydrate_paired_metric_set_from_markets(
     allow_register_fallback: bool = False,
 ) -> dict[str, Any] | None:
     """Hydrate `raw_set` strictly from live `markets_by_id` rows (never stale snapshot numbers)."""
+    compares_shows = raw_set.get("compares_shows") is True
+    min_paired_entries = int(raw_set.get("min_paired_entries") or min_paired_entries)
     s1_meta = raw_set.get("stage_1_market") if isinstance(raw_set.get("stage_1_market"), Mapping) else {}
     s2_meta = raw_set.get("stage_2_market") if isinstance(raw_set.get("stage_2_market"), Mapping) else {}
     s1_id = int(s1_meta.get("id") or 0)
@@ -374,14 +553,16 @@ def hydrate_paired_metric_set_from_markets(
     ):
         return None
 
-    s1_primary_status = str((m_s1 or m_s1_poly or {}).get("status") or "open").strip().lower()
-    s1_outs_all = ((m_s1 or m_s1_poly or {}).get("outcomes") or ())
-    s1_has_graded_winner = any(
-        isinstance(o, Mapping) and o.get("is_winner") is True for o in s1_outs_all
-    )
-    stage_1_settled = (s1_primary_status in _SETTLED_STATUSES and s1_has_graded_winner) or bool(
-        raw_set.get("stage_1_settled")
-    )
+    stage_1_settled = _has_result(m_s1 or m_s1_poly) or bool(raw_set.get("stage_1_settled"))
+    raw_entries: Sequence[Any] = raw_set.get("entries") or ()
+    if compares_shows:
+        # The show is over when each of its races is.
+        stage_1_settled = all(
+            _has_result(markets_by_id.get(race["id"])) for race in _first_show_races(raw_set)
+        )
+        raw_entries = _films_at_the_first_show(
+            raw_set, markets_by_id, settled=stage_1_settled
+        )
 
     s2_status = str(m_s2.get("status") or "open").strip().lower()
     s2_outs_all = m_s2.get("outcomes") or ()
@@ -395,7 +576,7 @@ def hydrate_paired_metric_set_from_markets(
     observed_stamps: list[str] = []
     stage_2_winner_subject: str | None = None
 
-    for raw_entry in raw_set.get("entries") or ():
+    for raw_entry in raw_entries:
         if not isinstance(raw_entry, Mapping):
             continue
         entry = copy.deepcopy(dict(raw_entry))
@@ -445,6 +626,12 @@ def hydrate_paired_metric_set_from_markets(
             if stage_1_settled:
                 if out_s1_k.get("is_winner") is True:
                     entry["stage_1_settled_state"] = "yes"
+                elif out_s1_k.get("is_winner") is False and compares_shows:
+                    # Every client reads "no" as out of the second race too.
+                    entry[f"stage_1_{venue}_probability"] = None
+                    entry["missing_stage_1_reason"] = str(
+                        raw_set.get("stage_1_settled_no_label") or "Did not win"
+                    )
                 elif out_s1_k.get("is_winner") is False:
                     entry["stage_1_settled_state"] = "no"
 
@@ -478,6 +665,17 @@ def hydrate_paired_metric_set_from_markets(
             hydrated_entry["stage_2_source_mark"] = (
                 display.get("source_mark") or no_source_mark("no_probability")
             )
+        if (
+            compares_shows
+            and hydrated_entry.get("stage_1_probability") is not None
+            and (display := (out_s1_k or {}).get("detail_display"))
+        ):
+            # Column one is a winner market as well: print what its own page prints.
+            hydrated_entry["stage_1_probability"] = display.get("probability")
+            hydrated_entry["stage_1_rendered_percent"] = display.get("rendered_percent")
+            hydrated_entry["stage_1_source_mark"] = (
+                display.get("source_mark") or no_source_mark("no_probability")
+            )
         for stage, settled, outcome in (
             ("stage_1", stage_1_settled, out_s1_k),
             ("stage_2", stage_2_settled, out_s2),
@@ -487,21 +685,16 @@ def hydrate_paired_metric_set_from_markets(
                 hydrated_entry[f"{stage}_source_mark"] = (
                     mark if mark.get("state") == "settled" else no_source_mark("result_unknown")
                 )
-        has_s1 = (
-            hydrated_entry.get("stage_1_probability") is not None
-            or hydrated_entry.get("stage_1_settled_state") in {"yes", "no"}
-        )
+        has_s1 = _stage_1_is_known(hydrated_entry)
+        if compares_shows and hydrated_entry.get("stage_2_probability") is None:
+            continue  # one number is no comparison
         if has_s1:
             hydrated_entries.append(hydrated_entry)
 
     both_priced_count = sum(
         1
         for e in hydrated_entries
-        if (
-            e.get("stage_1_probability") is not None
-            or e.get("stage_1_settled_state") in {"yes", "no"}
-        )
-        and e.get("stage_2_probability") is not None
+        if _stage_1_is_known(e) and e.get("stage_2_probability") is not None
     )
     if both_priced_count < min_paired_entries and not stage_2_settled:
         return None
@@ -512,11 +705,21 @@ def hydrate_paired_metric_set_from_markets(
     hydrated["stage_2_settled"] = stage_2_settled
     hydrated["stage_2_winner_subject"] = stage_2_winner_subject
     hydrated["blend_authority"] = SERVER_BLEND_AUTHORITY
-    hydrated["title"] = _compose_live_paired_title(
-        raw_set,
-        hydrated_entries,
-        stage_1_settled=stage_1_settled,
-        stage_2_winner=stage_2_winner_subject,
+    hydrated["title"] = (
+        _compose_two_show_title(
+            raw_set,
+            hydrated_entries,
+            (m_s1, m_s2),
+            stage_1_settled=stage_1_settled,
+            stage_2_winner=stage_2_winner_subject,
+        )
+        if compares_shows
+        else _compose_live_paired_title(
+            raw_set,
+            hydrated_entries,
+            stage_1_settled=stage_1_settled,
+            stage_2_winner=stage_2_winner_subject,
+        )
     )
     cleaned_sub = clean_card_face_subtitle(str(raw_set.get("subtitle") or ""))
     hydrated["subtitle"] = (
@@ -576,9 +779,7 @@ async def load_live_paired_metric_sets(
     """Hydrate the paired sets, taking each winner column from its full market field."""
     from app.models.models import FuturesMarket
 
-    target = register_path or PAIRED_METRIC_REGISTER_PATH
-    raw = json.loads(target.read_text(encoding="utf-8"))
-    raw_sets = raw.get("sets") or {}
+    raw_sets = read_paired_metric_register(register_path).get("sets") or {}
 
     selected_raw: dict[str, Mapping[str, Any]] = {}
     wanted = set(set_ids) if set_ids is not None else None
@@ -632,6 +833,10 @@ async def load_live_paired_metric_sets(
             for sdata in selected_raw.values()
             for entry in sdata.get("entries") or ()
             if isinstance(entry, Mapping)
+        )
+        # Both columns of a comparison of two shows are winner markets (#13772).
+        winner_ids.update(
+            race["id"] for sdata in selected_raw.values() for race in _first_show_races(sdata)
         )
         winner_markets = [
             fm for fm in rows

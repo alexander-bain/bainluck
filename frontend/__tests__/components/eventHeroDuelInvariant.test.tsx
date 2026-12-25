@@ -445,7 +445,7 @@ describe("the states that have no pair still have no pair", () => {
     // The invariant is unchanged and is asserted on the fact, not the glyph.
     expect(html).not.toMatch(/tabular-nums"[^>]*>\d/);
     expect(html).not.toMatch(/>\s*5?0\s*</); // no fabricated 50/0 anywhere
-    expect(html).toContain("No price yet");
+    expect(html).toContain("No probability yet");
   });
 });
 

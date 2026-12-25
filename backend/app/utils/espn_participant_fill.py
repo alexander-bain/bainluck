@@ -56,6 +56,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
@@ -479,6 +480,26 @@ def _count(stats: dict, key: str) -> None:
     bucket[key] = bucket.get(key, 0) + 1
 
 
+#: #14895: the scheduled pass meets the same refused row every time it runs, and
+#: warned about it every time. A row is now said once per reason in this window
+#: (per process). ``orientation_conflict`` in the pass's stats still counts all.
+CONFLICT_SAID_AGAIN_AFTER_SECONDS = 6 * 3600.0
+_CONFLICTS_REMEMBERED = 1000
+_conflicts_said: dict[tuple, float] = {}
+
+
+def _conflict_is_news(event_id: Any, reason: str) -> bool:
+    now = time.monotonic()
+    key = (event_id, reason)
+    said_at = _conflicts_said.get(key)
+    if said_at is not None and now - said_at < CONFLICT_SAID_AGAIN_AFTER_SECONDS:
+        return False
+    if len(_conflicts_said) >= _CONFLICTS_REMEMBERED:
+        _conflicts_said.clear()
+    _conflicts_said[key] = now
+    return True
+
+
 def _self_check(returned: Mapping[str, Any], params: Mapping[str, Any], tag: str) -> None:
     for col, key in (
         ("home_team_name", "home_name"),
@@ -570,10 +591,11 @@ async def maybe_fill_participants(session, event, ee, team_index, stats) -> Opti
 
     if verdict.action == CONFLICT:
         _count(stats, "orientation_conflict")
-        logger.warning(
-            "participant fill: route=authority event=%s espn_id=%s reason=%s",
-            event.id, event.espn_id, verdict.reason,
-        )
+        if _conflict_is_news(event.id, verdict.reason):
+            logger.warning(
+                "participant fill: route=authority event=%s espn_id=%s reason=%s",
+                event.id, event.espn_id, verdict.reason,
+            )
         return None
     if verdict.action != FILL:
         _count(stats, f"refused_{verdict.reason}")

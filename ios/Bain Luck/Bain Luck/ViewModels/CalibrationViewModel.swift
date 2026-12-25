@@ -169,7 +169,7 @@ final class CalibrationViewModel: ObservableObject {
         let built = data?.generatedAt.flatMap(Self.parseISO)
         let whenText = built.map { date -> String in
             let f = DateFormatter(); f.dateFormat = "MMM d, h:mm a"
-            return f.string(from: date)
+            return "\(f.string(from: date)) \(clockZoneLabel(for: date))"
         }
         return whenText.map { "Couldn't refresh just now \u{2014} still showing the numbers built \($0)." }
             ?? "Couldn't refresh just now \u{2014} these are the numbers from the last successful load."

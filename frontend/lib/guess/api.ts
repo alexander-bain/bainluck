@@ -30,6 +30,7 @@ export interface DailyEditionResponse {
   today_day?: string;
   is_today?: boolean;
   edition_code: string;
+  pack_version?: string | null;
   frozen_at: string;
   bet_check_yes_pct?: number | null;
   pack: GamePack;
@@ -95,6 +96,7 @@ export interface PublicBoardResponse {
 export interface GroupBoardResponse {
   day: string;
   edition_code: string;
+  pack_version?: string | null;
   group_code: string;
   entry_id?: number;
   entry_key?: string;
@@ -106,6 +108,7 @@ export interface GroupEntrySubmissionPayload {
   nickname: string;
   answers: number[];
   step_times: number[];
+  pack_version?: string | null;
 }
 
 export interface GroupEntryRenamePayload {
@@ -128,6 +131,10 @@ export interface AdminHiddenResponse {
   entries: AdminHiddenEntry[];
 }
 
+export const DAILY_PACK_CHANGED_REASON = "daily_pack_changed";
+export const DAILY_PACK_CHANGED_COPY =
+  "Today's game was updated. Start a fresh run to post to the board.";
+
 export class GuessApiError extends Error {
   status: number;
   reason: string | null;
@@ -137,6 +144,14 @@ export class GuessApiError extends Error {
     this.status = status;
     this.reason = reason;
   }
+}
+
+export function isDailyPackChangedError(err: unknown): boolean {
+  return (
+    err instanceof GuessApiError &&
+    err.status === 409 &&
+    err.reason === DAILY_PACK_CHANGED_REASON
+  );
 }
 
 const EXTRA_LATIN_FOLDS: Record<string, string> = {
@@ -227,6 +242,9 @@ function isSafeBoardErrorMessage(msg: string): boolean {
 }
 
 export function readerSafeBoardError(err: unknown, fallback: string): string {
+  if (isDailyPackChangedError(err)) {
+    return DAILY_PACK_CHANGED_COPY;
+  }
   if (err instanceof GuessApiError) {
     const trimmed = err.message.trim();
     if (err.status === 429) {
@@ -288,8 +306,22 @@ export function generateGroupCode(): string {
 export async function readErrorInfo(res: Response, fallback: string): Promise<{ detail: string; reason: string | null }> {
   try {
     const body = (await res.json()) as { detail?: unknown; reason?: unknown };
-    const detail = typeof body?.detail === "string" && body.detail.trim() ? body.detail : fallback;
-    const reason = typeof body?.reason === "string" && body.reason.trim() ? body.reason : null;
+    const detailObj =
+      body?.detail && typeof body.detail === "object" && !Array.isArray(body.detail)
+        ? (body.detail as { reason?: unknown; message?: unknown })
+        : null;
+    const detail =
+      typeof body?.detail === "string" && body.detail.trim()
+        ? body.detail
+        : typeof detailObj?.message === "string" && detailObj.message.trim()
+          ? detailObj.message
+          : fallback;
+    const reason =
+      typeof body?.reason === "string" && body.reason.trim()
+        ? body.reason
+        : typeof detailObj?.reason === "string" && detailObj.reason.trim()
+          ? detailObj.reason
+          : null;
     return { detail, reason };
   } catch {
     // Non-JSON body; keep the caller-friendly fallback message.
@@ -384,17 +416,36 @@ export async function adminUnhideGuessEntry(entryId: number, token: string): Pro
   }
 }
 
-export async function submitGroupEntry(groupCode: string, payload: GroupEntrySubmissionPayload): Promise<GroupBoardResponse> {
-  // Send ONLY day, nickname, answers, step_times — never a client-computed score or identifier.
-  const body = {
+export interface SubmitGroupEntryOptions {
+  getToken?: () => Promise<string | null>;
+}
+
+export async function submitGroupEntry(
+  groupCode: string,
+  payload: GroupEntrySubmissionPayload,
+  options?: SubmitGroupEntryOptions,
+): Promise<GroupBoardResponse> {
+  // Send ONLY day, nickname, answers, step_times, and optional displayed pack_version — never a client-computed score or identifier.
+  const body: Record<string, unknown> = {
     day: payload.day,
     nickname: payload.nickname,
     answers: payload.answers,
     step_times: payload.step_times,
   };
+  if (typeof payload.pack_version === "string" && payload.pack_version.trim()) {
+    body.pack_version = payload.pack_version.trim();
+  }
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (options?.getToken) {
+    const rawToken = await options.getToken().catch(() => null);
+    const token = typeof rawToken === "string" ? rawToken.trim() : "";
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
   const res = await fetch(`${API_URL}/api/guess/groups/${encodeURIComponent(groupCode)}/entries`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(body),
   });
   if (!res.ok) {
@@ -522,6 +573,33 @@ export function saveCardVote(day: string, cardId: string, target: CardRatingTarg
     window.localStorage.setItem(`guess_vote:${day}:${cardId}:${target}`, vote);
   } catch {
     // Ignore private-browsing storage errors cleanly.
+  }
+}
+
+const CARD_VOTE_KEY_RE = /^guess_vote:([^:]+):(.+):card$/;
+
+/**
+ * The ids of the cards whose latest thumb on this device is down (#16312).
+ * A vote is kept under the day it was given, so a card thumbed up on a later
+ * day is not on the list. Empty when the browser blocks its storage.
+ */
+export function loadVotedDownCardIds(): string[] {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return [];
+    const latest = new Map<string, { day: string; vote: string | null }>();
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      const match = key === null ? null : CARD_VOTE_KEY_RE.exec(key);
+      if (key === null || match === null) continue;
+      const [, day, cardId] = match;
+      const known = latest.get(cardId);
+      if (known === undefined || day > known.day) {
+        latest.set(cardId, { day, vote: window.localStorage.getItem(key) });
+      }
+    }
+    return [...latest].filter(([, entry]) => entry.vote === "down").map(([cardId]) => cardId);
+  } catch {
+    return [];
   }
 }
 

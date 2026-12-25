@@ -98,14 +98,15 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import Boolean, Integer, String, Text, and_, cast, func, literal, or_, select
-from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY
+from sqlalchemy import Boolean, Integer, String, and_, func, literal, or_, select, union_all
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import ColumnElement
 from sqlalchemy.sql.visitors import InternalTraversal
 
 from app.models.models import Event
 from app.services.anchor_channel import DUPLICATE_TAG_PREFIX, duplicate_tag
+from app.utils.authority_tennis_names import is_doubles_name
+from app.utils.kalshi_occurrence_start import loaded_sport_key
 from app.utils.name_normalization import strip_diacritics
 
 #: The LIKE pattern matching any `provenance:duplicate-of:<id>` element inside
@@ -664,6 +665,61 @@ def read_orientation_agrees(
     return orientation_agrees(canonical_home, canonical_away, other_home, other_away)
 
 
+def read_sides_reversed(
+    canonical_home: str | None,
+    canonical_away: str | None,
+    other_home: str | None,
+    other_away: str | None,
+    *,
+    sport_key: str | None,
+    canonical_home_id: int | None = None,
+    canonical_away_id: int | None = None,
+    other_home_id: int | None = None,
+    other_away_id: int | None = None,
+) -> bool:
+    """True when ``other`` is proven to list the same two tennis players the other way round.
+
+    #16534. A tennis match has no home side, so one venue may write "Stone v
+    Marsh" and the other "Marsh v Stone". Such a labelled row has no page of its
+    own, and :func:`read_orientation_agrees` refuses it, so its venue was on no
+    page at all. Its readings can be turned round instead: 100% minus the chance.
+
+    🔴 A WRONG ``True`` PRINTS ONE PLAYER'S CHANCE UNDER THE OTHER'S NAME, which
+    is worse than leaving the row out. So BOTH names must be proven crossed, by
+    the same rule that proves a row in the same order, and every doubt is
+    ``False``, which is what the page did before: one name that does not match,
+    two sides that cannot be told apart (two players of one surname, written by
+    surname), a team id that stands in the same slot of both rows. Tennis
+    singles only: elsewhere the home side is a fact and a reversed row may be
+    another game, and a doubles row keeps a page of its own
+    (:func:`app.utils.espn_tennis_anchor.kept_page_shows`).
+    """
+    if not is_tennis_key(sport_key):
+        return False
+    if any(
+        is_doubles_name(name)
+        for name in (canonical_home, canonical_away, other_home, other_away)
+    ):
+        return False
+    if canonical_home_id is not None and canonical_home_id == other_home_id:
+        return False
+    if canonical_away_id is not None and canonical_away_id == other_away_id:
+        return False
+    return orientation_agrees(canonical_home, canonical_away, other_away, other_home)
+
+
+def is_tennis_key(sport_key: str | None) -> bool:
+    """``tennis_atp``, ``tennis_other``, a tournament's own key; never ``table_tennis``."""
+    return isinstance(sport_key, str) and sport_key.startswith("tennis")
+
+
+#: The readings a reversed row may hand over (#16534). For these three the writer
+#: finds the side by the row's own NAMES, so the names that prove the row reversed
+#: also say whose chance it is. ESPN's, a model's or a result's number is filed by
+#: slot, and nothing here says whose slot, so it stays out.
+TURNABLE_SOURCES = frozenset({"betting", "kalshi", "polymarket"})
+
+
 #: The keys a stored venue reading may carry for :func:`_flipped_reading` to turn
 #: it round (#7993 residual). `value` and `observed_value` are the home fighter's
 #: chance; the other three say where and when it was read and hold for either
@@ -755,6 +811,99 @@ def flip_probability_sources(sources: Optional[dict]) -> tuple[bool, Optional[di
     return True, flipped
 
 
+def turned_sources(sources: object) -> dict | None:
+    """A reversed row's price readings, read for the kept row's sides (#16534).
+
+    Only for a row :func:`read_sides_reversed` proved. Reading by reading: one
+    whose shape cannot be turned is left out alone, and so is every key outside
+    :data:`TURNABLE_SOURCES`. ``None`` when nothing is left.
+    """
+    if not isinstance(sources, dict):
+        return None
+    out: dict[str, Any] = {}
+    for name in sorted(TURNABLE_SOURCES & sources.keys()):
+        ok, reading = _flipped_reading(name, sources[name])
+        if ok:
+            out[name] = reading
+    if "betting" in out and "betting_book_count" in sources:
+        out["betting_book_count"] = sources["betting_book_count"]
+    return out or None
+
+
+#: Which stored column holds the same fact about the OTHER side, for both chart
+#: tables (`odds_snapshots`, `win_prob_snapshots`).
+_OTHER_SIDE_COLUMN = {
+    a: b
+    for home, away in (
+        ("home_moneyline", "away_moneyline"),
+        ("home_spread_odds", "away_spread_odds"),
+        ("home_win_probability", "away_win_probability"),
+        ("projected_home_score", "projected_away_score"),
+    )
+    for a, b in ((home, away), (away, home))
+}
+
+
+class _TurnedPoint:
+    """One stored chart point of a reversed row, read for the kept row's sides.
+
+    A read-only view: the stored row stays as it is, so nothing can be written
+    back (the reason :class:`FoldedBlendView` is a proxy too). A column that names
+    a side and is not known here reads as missing, never as it stands.
+    """
+
+    __slots__ = ("_row",)
+
+    def __init__(self, row: Any):
+        self._row = row
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "_row":
+            raise AttributeError(name)
+        if name == "home_spread":
+            spread = self._row.home_spread
+            return None if spread is None else -spread
+        if name == "game_state":
+            return _turned_state(self._row.game_state)
+        if name in _OTHER_SIDE_COLUMN:
+            return getattr(self._row, _OTHER_SIDE_COLUMN[name])
+        if "home" in name or "away" in name:
+            return None
+        return getattr(self._row, name)
+
+
+def _turned_state(state: Any) -> Any:
+    """A point's note with every ``home_*`` and ``away_*`` key exchanged."""
+    if not isinstance(state, dict):
+        return state
+    other = {"home": "away", "away": "home"}
+    turned = {}
+    for key, value in state.items():
+        side, _, rest = str(key).partition("_")
+        turned[f"{other[side]}_{rest}" if rest and side in other else key] = value
+    return turned
+
+
+def turned_series_rows(rows: Sequence, turned_ids: Any) -> Sequence:
+    """``rows`` with each point of a reversed row read for the kept row's sides.
+
+    ``turned_ids`` is :func:`turned_series_event_ids`' answer, so both names are
+    proven. Every other point comes back as the same object in the same place,
+    and without a reversed row ``rows`` itself comes back. A point of a source
+    outside :data:`TURNABLE_SOURCES` is left out; `odds_snapshots` has no such
+    column and holds sportsbooks only.
+    """
+    if not turned_ids:
+        return rows
+    out = []
+    for row in rows:
+        if row.event_id not in turned_ids:
+            out.append(row)
+        elif getattr(row, "source", "betting") in TURNABLE_SOURCES:
+            out.append(_TurnedPoint(row))
+    return out
+
+
 def is_corner_flipped_absorbed(row: object) -> bool:
     """True when serve-time fold absorbed ``row`` with Home/Away reversed."""
     return bool(getattr(row, "_serve_fold_corner_flipped", False))
@@ -839,6 +988,47 @@ async def folded_series_event_ids(
         )
     ]
     return _with_absorbed(ids, absorbed)
+
+
+async def turned_series_event_ids(db, event) -> frozenset[int]:
+    """``event``'s labelled rows that list its two players the other way round (#16534).
+
+    Kept apart from :func:`folded_series_event_ids` on purpose: a caller that does
+    not ask for this set can never read such a row as it stands, and one that does
+    must turn every reading (:func:`turned_series_rows`). Empty, and without a
+    lookup, for every sport but tennis. Errors are not swallowed, for the reason
+    given in :func:`folded_event_ids`.
+    """
+    sport_key = loaded_sport_key(event)
+    if not is_tennis_key(sport_key):
+        return frozenset()
+    rows = (
+        await db.execute(
+            select(
+                Event.id,
+                Event.home_team_name,
+                Event.away_team_name,
+                Event.home_team_id,
+                Event.away_team_id,
+            ).where(tagged_duplicate_of(event.id))
+        )
+    ).all()
+    return frozenset(
+        int(row[0])
+        for row in rows
+        if row[0] != event.id
+        and read_sides_reversed(
+            event.home_team_name,
+            event.away_team_name,
+            row[1],
+            row[2],
+            sport_key=sport_key,
+            canonical_home_id=getattr(event, "home_team_id", None),
+            canonical_away_id=getattr(event, "away_team_id", None),
+            other_home_id=row[3] if len(row) > 3 else None,
+            other_away_id=row[4] if len(row) > 4 else None,
+        )
+    )
 
 
 def series_row_for_each_source(
@@ -1354,7 +1544,7 @@ async def folded_probability_sources_with_revision(
 
 async def folded_probability_state(db, event, absorbed: Sequence = ()):
     """Raw policy bag, source owners and revisions from the same fold read."""
-    canonical_sources, oriented, revision = await _read_fold(
+    canonical_sources, oriented, revision, turned_ids = await _read_fold(
         db, event, absorbed, bags=True,
     )
     merged, owners = merge_probability_sources_with_owners(
@@ -1363,6 +1553,13 @@ async def folded_probability_state(db, event, absorbed: Sequence = ()):
         [(twin_id, sources) for twin_id, sources, _ in oriented],
         event_status=getattr(event, "status", None),
     )
+    # A live preview lays its owner's pushed price on this page as it comes, and
+    # a reversed row's price speaks for the other player. So such a row is never
+    # named as an owner: `-id` is no row's id, every preview for that source is
+    # refused, and the page waits for the stored number (#16534).
+    owners = {
+        k: -owner if owner in turned_ids else owner for k, owner in owners.items()
+    }
     return merged, owners, revision
 
 
@@ -1376,16 +1573,17 @@ async def folded_revision_vector(
     reads and at what revision (the history coverage prefix) never pays to read
     or merge them. Errors are not swallowed.
     """
-    _canonical_sources, _oriented, revision = await _read_fold(
+    _canonical_sources, _oriented, revision, _turned = await _read_fold(
         db, event, absorbed, bags=False
     )
     return revision
 
 
 async def _read_fold(db, event, absorbed: Sequence, *, bags: bool):
-    """``(canonical bag, [(row_id, bag, rev)], vector)`` from the fold's one
-    statement. With ``bags=False`` the bag column is not selected and every bag
-    read off the statement is ``None``."""
+    """``(canonical bag, [(row_id, bag, rev)], vector, turned ids)`` from the
+    fold's one statement. With ``bags=False`` the bag column is not selected and
+    every bag read off the statement is ``None``. A bag of a row in ``turned ids``
+    is already read for the kept row's sides (:func:`turned_sources`)."""
     from app.utils.wps_revision import fold_revision_vector
 
     absorbed_by_id = {row.id: row for row in absorbed if row.id != event.id}
@@ -1449,34 +1647,33 @@ async def _read_fold(db, event, absorbed: Sequence, *, bags: bool):
         canonical_home_score = getattr(event, "home_score", None)
         canonical_away_score = getattr(event, "away_score", None)
 
-    oriented = [
-        (
-            row_id,
-            strip_espn_sources(sources)
-            if bags
-            and scores_are_swapped(
+    sport_key = loaded_sport_key(event)
+    turned_ids: set[int] = set()
+    oriented = []
+    for row_id, (home, away, sources, rev, tagged, other_home_id, other_away_id, other_home_score, other_away_score) in read.items():
+        if row_id == event.id or not tagged:
+            continue
+        sides = (event.home_team_name, event.away_team_name, home, away)
+        side_ids = {
+            "canonical_home_id": canonical_home_id,
+            "canonical_away_id": canonical_away_id,
+            "other_home_id": other_home_id,
+            "other_away_id": other_away_id,
+        }
+        if read_orientation_agrees(*sides, **side_ids):
+            if bags and scores_are_swapped(
                 canonical_home_score,
                 canonical_away_score,
                 other_home_score,
                 other_away_score,
-            )
-            else sources,
-            rev,
-        )
-        for row_id, (home, away, sources, rev, tagged, other_home_id, other_away_id, other_home_score, other_away_score) in read.items()
-        if row_id != event.id
-        and tagged
-        and read_orientation_agrees(
-            event.home_team_name,
-            event.away_team_name,
-            home,
-            away,
-            canonical_home_id=canonical_home_id,
-            canonical_away_id=canonical_away_id,
-            other_home_id=other_home_id,
-            other_away_id=other_away_id,
-        )
-    ]
+            ):
+                sources = strip_espn_sources(sources)
+        elif read_sides_reversed(*sides, sport_key=sport_key, **side_ids):
+            sources = turned_sources(sources)
+            turned_ids.add(row_id)
+        else:
+            continue
+        oriented.append((row_id, sources, rev))
     seen = {twin_id for twin_id, _, _ in oriented}
     for row_id in sorted(absorbed_by_id):
         if row_id in seen:
@@ -1499,7 +1696,7 @@ async def _read_fold(db, event, absorbed: Sequence, *, bags: bool):
         if one_snapshot
         else None
     )
-    return canonical_sources, oriented, revision
+    return canonical_sources, oriented, revision, turned_ids
 
 
 def _tag_elements(tags: object) -> list[str]:
@@ -1580,6 +1777,10 @@ async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
     Twin rows carry everything either fold needs, so adding the opening columns
     costs no extra round trip: they are two more columns on a row the statement
     was already returning.
+
+    A twin is ``(id, sources, opening home, opening away, turned)``. ``turned`` is
+    True for a row that lists the two players the other way round (#16534): its
+    numbers here are already the canonical's way round, its stored history is not.
     """
     canonicals = {int(event.id): event for event in events}
     if not canonicals:
@@ -1603,29 +1804,31 @@ async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
         Event.home_score,
         Event.away_score,
     )
-    rows: list[tuple] = []
-    if _is_postgres_bind(db) and len(ordered) > 1:
-        # Join against unnested needle strings so Postgres probes ix_events_event_tags
-        # via Nested Loop + Bitmap Index Scan in 1 round trip instead of N/100 sequential queries.
-        tags = [duplicate_tag(cid) for cid in ordered]
-        needles_sub = select(func.unnest(cast(tags, PG_ARRAY(Text))).label("tag")).subquery("needles")
-        stmt = select(*batch_columns).join(
-            needles_sub,
-            Event.event_tags.contains(func.jsonb_build_array(needles_sub.c.tag)),
-        )
-        rows = list((await db.execute(stmt)).all())
-    else:
-        for start in range(0, len(ordered), _FOLD_BATCH_ARMS):
-            chunk = ordered[start : start + _FOLD_BATCH_ARMS]
-            rows.extend(
-                (
-                    await db.execute(
-                        select(*batch_columns).where(
-                            or_(*(tagged_duplicate_of(cid) for cid in chunk))
-                        )
-                    )
-                ).all()
+    branches = [
+        select(*batch_columns).where(
+            or_(
+                *(
+                    tagged_duplicate_of(cid)
+                    for cid in ordered[start : start + _FOLD_BATCH_ARMS]
+                )
             )
+        )
+        for start in range(0, len(ordered), _FOLD_BATCH_ARMS)
+    ]
+    if _is_postgres_bind(db) and len(branches) > 1:
+        # One round trip for the page, and every branch keeps its own BitmapOr.
+        #
+        # NOT a join against `unnest(tags)` (#16611, live Dec 14 to 23, 2026). The
+        # planner does not know a joined tag and guesses that it matches 1% of
+        # `events`, which prices the whole table about as low as the index. It read
+        # the whole table in some runs and not in others: up to 1,790 lookups a day
+        # were cancelled at their time limit and up to 1,116 more reached the slow
+        # log, against none and 0 to 2 before. With the ids as constants the same
+        # statistics say "a handful of rows", and the index wins by far.
+        branches = [union_all(*branches)]
+    rows: list[tuple] = []
+    for statement in branches:
+        rows.extend((await db.execute(statement)).all())
 
     folded: dict[int, list[tuple]] = {}
     seen_twin_ids: set[int] = set()
@@ -1648,16 +1851,21 @@ async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
             if canonical_id is None or canonical_id == twin_id:
                 continue
             canonical = canonicals[canonical_id]
-            if not read_orientation_agrees(
-                canonical.home_team_name,
-                canonical.away_team_name,
-                home,
-                away,
-                canonical_home_id=getattr(canonical, "home_team_id", None),
-                canonical_away_id=getattr(canonical, "away_team_id", None),
-                other_home_id=other_home_id,
-                other_away_id=other_away_id,
-            ):
+            sides = (canonical.home_team_name, canonical.away_team_name, home, away)
+            side_ids = {
+                "canonical_home_id": getattr(canonical, "home_team_id", None),
+                "canonical_away_id": getattr(canonical, "away_team_id", None),
+                "other_home_id": other_home_id,
+                "other_away_id": other_away_id,
+            }
+            if not read_orientation_agrees(*sides, **side_ids):
+                if read_sides_reversed(
+                    *sides, sport_key=loaded_sport_key(canonical), **side_ids
+                ):
+                    # #16534: the row's two opening halves change places too.
+                    folded.setdefault(canonical_id, []).append(
+                        (twin_id, turned_sources(sources), open_away, open_home, True)
+                    )
                 continue
             twin_sources = (
                 strip_espn_sources(sources)
@@ -1670,7 +1878,7 @@ async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
                 else sources
             )
             folded.setdefault(canonical_id, []).append(
-                (twin_id, twin_sources, open_home, open_away)
+                (twin_id, twin_sources, open_home, open_away, False)
             )
 
     return canonicals, folded
@@ -1701,7 +1909,7 @@ async def folded_probability_sources_batch(db, events) -> dict[int, dict]:
             event.win_probability_sources,
             [
                 (twin_id, sources)
-                for twin_id, sources, _h, _a in folded.get(canonical_id, [])
+                for twin_id, sources, *_ in folded.get(canonical_id, [])
             ],
             event_status=getattr(event, "status", None),
         )
@@ -1720,7 +1928,8 @@ class FoldedCardNumbers:
     """``(home, away)`` from :func:`merge_opening_line` — the SETTLED card's."""
 
     absorbed_ids: tuple[int, ...] = ()
-    """Proven twins whose pregame history can fill a missing venue reading."""
+    """Proven twins whose pregame history can fill a missing venue reading. Never
+    a reversed row (#16534): its stored history stands the other way round."""
 
 
 async def folded_card_numbers_batch(db, events) -> dict[int, FoldedCardNumbers]:
@@ -1750,7 +1959,7 @@ async def folded_card_numbers_batch(db, events) -> dict[int, FoldedCardNumbers]:
                 event.win_probability_sources,
                 [
                     (twin_id, sources)
-                    for twin_id, sources, _h, _a in folded.get(canonical_id, [])
+                    for twin_id, sources, *_ in folded.get(canonical_id, [])
                 ],
                 event_status=getattr(event, "status", None),
             ),
@@ -1759,12 +1968,14 @@ async def folded_card_numbers_batch(db, events) -> dict[int, FoldedCardNumbers]:
                 event.opening_away_probability,
                 [
                     (twin_id, open_home, open_away)
-                    for twin_id, _s, open_home, open_away in folded.get(
+                    for twin_id, _s, open_home, open_away, _turned in folded.get(
                         canonical_id, []
                     )
                 ],
             ),
-            absorbed_ids=tuple(sorted(twin[0] for twin in folded.get(canonical_id, []))),
+            absorbed_ids=tuple(
+                sorted(twin[0] for twin in folded.get(canonical_id, []) if not twin[4])
+            ),
         )
         for canonical_id, event in canonicals.items()
     }

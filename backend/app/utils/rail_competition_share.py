@@ -83,6 +83,7 @@ def equal_share_by_competition(
     *,
     limit: int,
     competition_of: Callable[[T], str | None],
+    yields: Callable[[T], bool] = lambda _row: False,
 ) -> list[T]:
     """Take ``limit`` rows from ``rows``, letting no competition monopolise them.
 
@@ -105,11 +106,27 @@ def equal_share_by_competition(
     ``limit`` rows -- the pre-#3872 answer, unchanged -- which is what keeps a
     diversity cap from emptying the surface it was meant to diversify
     (gotcha #43, and #1091's lesson before it).
+
+    ``yields`` marks a row that gives its competition's slot to that
+    competition's other rows (#11560: doubles behind singles). It never moves a
+    slot from one competition to another, and never touches an unnamed row.
     """
     if limit <= 0:
         return []
 
-    named = {c for r in rows if (c := competition_of(r)) is not None}
+    position = {id(r): i for i, r in enumerate(rows)}
+    # Each competition keeps the places it holds in the rail's order; only which
+    # of its own rows is offered at each place changes.
+    members: dict[str, list[T]] = {}
+    for row in rows:
+        if (c := competition_of(row)) is not None:
+            members.setdefault(c, []).append(row)
+    offers = {c: iter(sorted(m, key=yields)) for c, m in members.items()}
+    ordered = [
+        row if (c := competition_of(row)) is None else next(offers[c]) for row in rows
+    ]
+
+    named = set(members)
     # Nothing to share out. Returned by identity of the rule and not by a
     # caller's opt-out, so a league whose venue names one competition -- MLB,
     # NFL, NCAAF -- can never be reshaped by this module. See the header.
@@ -124,14 +141,14 @@ def equal_share_by_competition(
     # take it away from MLB. A mutant that widens `<= 1` to `<= 0` therefore
     # survives ON PURPOSE; one that removes the branch outright does not.
     if len(named) <= 1:
-        return list(rows[:limit])
+        return sorted(ordered[:limit], key=lambda r: position[id(r)])
 
     share = max(1, limit // len(named))
 
     taken: list[T] = []
     held: list[T] = []
     counts: dict[str, int] = {}
-    for row in rows:
+    for row in ordered:
         if len(taken) >= limit:
             break
         competition = competition_of(row)
@@ -148,7 +165,7 @@ def equal_share_by_competition(
     # share held back comes back in the rail's own order until it is full.
     if len(taken) < limit:
         chosen = {id(r) for r in taken}
-        for row in [*held, *rows]:
+        for row in [*held, *ordered]:
             if len(taken) >= limit:
                 break
             if id(row) not in chosen:
@@ -158,6 +175,5 @@ def equal_share_by_competition(
     # Back into the rail's order. The walk above preserves it for everything it
     # took in one pass, but a backfilled row was passed over earlier and would
     # otherwise be pinned to the end.
-    position = {id(r): i for i, r in enumerate(rows)}
     taken.sort(key=lambda r: position[id(r)])
     return taken

@@ -695,6 +695,64 @@ final class GameCardAX5Layout466ATests: XCTestCase {
         }
     }
 
+    /// The longest word of a name stays on one line in a stacked row, on every phone and at all five
+    /// accessibility sizes. "Timberwolves" lost its "s" to the next line at 320 points (#12982).
+    func testALongNameFitsItsStackedRowAtEveryAccessibilitySize() {
+        let categories: [UIContentSizeCategory] = [
+            .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge,
+            .accessibilityExtraExtraLarge, .accessibilityExtraExtraExtraLarge,
+        ]
+        // Cards on phones of 320, 375, 390 and 440 points, in a list row with and without its arrow.
+        let cardWidths: [CGFloat] = [232, 256, 287, 311, 302, 326, 352, 376]
+        for category in categories {
+            let traits = UITraitCollection(preferredContentSizeCategory: category)
+            let nameSize = UIFontMetrics(forTextStyle: .body)
+                .scaledValue(for: HeadlineStyleTable199.nameBaseSize(.card), compatibleWith: traits)
+            let chanceSize = UIFontMetrics(forTextStyle: .title3)
+                .scaledValue(for: HeadlineStyleTable199.nowBaseSize(.card), compatibleWith: traits)
+            for name in ["Timberwolves", "Diamondbacks", "Wolverhampton"] {
+                for cardWidth in cardWidths {
+                    let layout = GameCardAXLayout466A.resolve(
+                        cardWidth: cardWidth,
+                        awayName: name,
+                        homeName: "Celtics",
+                        scaledNameSize: nameSize,
+                        scaledScoreSize: nameSize,
+                        scaledNowSize: chanceSize,
+                        scaledHeaderSize: 26,
+                        scaledPregameSize: 30,
+                        hasMedium: true,
+                        hasLiveProjected: false,
+                        hasLarge: true,
+                        isFinished: false,
+                        hasDrawRow: false,
+                        mediumHeaderText: "Score",
+                        projectedHeaderText: "",
+                        largeHeaderText: "Now",
+                        mediumSamples: ["78", "84"],
+                        projectedSamples: [],
+                        largeSamples: ["36%", "64%"]
+                    )
+                    let font = UIFont.systemFont(ofSize: layout.nameFontSize, weight: .bold)
+                    let needs = (name as NSString).size(withAttributes: [.font: font]).width
+                    let takesWholeRow = GameCardAXLayout466A.nameNeedsWholeRow(
+                        name, fontSize: layout.nameFontSize, cardWidth: cardWidth
+                    )
+                    let room = cardWidth - 28 - 6 - (takesWholeRow ? 0 : 6)
+                    XCTAssertGreaterThanOrEqual(
+                        room - needs,
+                        4,
+                        "\(name) at \(layout.nameFontSize) pt needs \(needs) of \(room) pt on a \(cardWidth) pt card (\(category.rawValue))"
+                    )
+                }
+            }
+        }
+
+        // A name whose words have room keeps its row as it is, even if the whole name only just misses one line.
+        XCTAssertFalse(GameCardAXLayout466A.nameNeedsWholeRow("Celtics", fontSize: 44, cardWidth: 232))
+        XCTAssertFalse(GameCardAXLayout466A.nameNeedsWholeRow("Kansas State", fontSize: 44, cardWidth: 302))
+    }
+
     func testOrdinarySizeRemainsUntouchedAtLargeDynamicType() async throws {
         let times = makeEventTimestamps(now: Date())
         let liveNFL = try decodeJSON(FeedEventData.self, json: makeLiveNFLJSON(commence: times.live1))

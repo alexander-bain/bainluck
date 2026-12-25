@@ -50,12 +50,15 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
     @Published private(set) var isSubmitting = false
     @Published private(set) var isRefreshing = false
     @Published private(set) var isCreatingRematch = false
+    @Published private(set) var isLoadingRound = false
 
     private let service: any ShowdownLinkRoundServiceProtocol15350
     private let store: ShowdownLinkStore15350
     private var seatToken: String?
     private var createKey: String
-    private var activeLoadGeneration: Int = 0
+    private var loadGeneration: UInt64 = 0
+    private var activeLoadingRoundCode: String?
+    var onLocalSubmissionSucceeded: ((ShowdownLinkRoundState15350) -> Void)?
 
     var finishedSeatNames: [String] {
         let names = ShowdownLinkCopy15350.duplicateSafeSeatNames(finishedSeats)
@@ -67,11 +70,16 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         preloadedCreation: ShowdownLinkRoundCreateResponse15350? = nil,
         initialNickname: String = "",
         initialCreateKey: String = UUID().uuidString,
-        service: any ShowdownLinkRoundServiceProtocol15350 = APIClient.shared,
-        store: ShowdownLinkStore15350 = ShowdownLinkStore15350()
+        service: (any ShowdownLinkRoundServiceProtocol15350)? = nil,
+        store: ShowdownLinkStore15350? = nil
     ) {
-        self.service = service
-        self.store = store
+        #if BAINLUCK_MESSAGES_EXTENSION
+        self.service = service ?? ShowdownMessagesAPIClient15351.shared
+        self.store = store ?? ShowdownLinkStore15350.messagesShared()
+        #else
+        self.service = service ?? APIClient.shared
+        self.store = store ?? ShowdownLinkStore15350()
+        #endif
         self.typedNickname = String(initialNickname.prefix(ShowdownRules14919.maxNameLength))
         self.createKey = initialCreateKey
 
@@ -285,15 +293,30 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         case .inviteLanding:
             return
         case .loading, .failed:
+            if isLoadingRound && activeLoadingRoundCode == roundCode {
+                return
+            }
             await loadRound(roundCode: roundCode)
         }
     }
 
     func loadRound(roundCode targetCode: String) async {
+        if isLoadingRound && activeLoadingRoundCode == targetCode {
+            return
+        }
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        activeLoadingRoundCode = targetCode
+        isLoadingRound = true
+        defer {
+            if loadGeneration == generation {
+                isLoadingRound = false
+                activeLoadingRoundCode = nil
+            }
+        }
+
         // Clear any prior round's in-memory credential and draft before switching rounds
         // so opening or reopening a rematch never inherits the parent round's seat token.
-        activeLoadGeneration += 1
-        let requestGeneration = activeLoadGeneration
         roundCode = targetCode
         sharePath = "/guess/showdown/r/\(targetCode)"
         cards = []
@@ -327,19 +350,25 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
                 seatToken: savedToken
             )
             guard !Task.isCancelled,
-                  requestGeneration == activeLoadGeneration,
+                  loadGeneration == generation,
                   roundCode == targetCode else { return }
+            if case .playing = phase { return }
+            if case .result = phase { return }
             applyLoadedState(state, saved: saved)
         } catch let linkError as ShowdownLinkError15350 {
             guard !Task.isCancelled,
-                  requestGeneration == activeLoadGeneration,
+                  loadGeneration == generation,
                   roundCode == targetCode else { return }
+            if case .playing = phase { return }
+            if case .result = phase { return }
             phase = .failed(linkError.errorDescription ?? ShowdownLinkCopy15350.unavailableMessage)
         } catch {
             if error is CancellationError { return }
             guard !Task.isCancelled,
-                  requestGeneration == activeLoadGeneration,
+                  loadGeneration == generation,
                   roundCode == targetCode else { return }
+            if case .playing = phase { return }
+            if case .result = phase { return }
             phase = .failed(ShowdownLinkCopy15350.unavailableMessage)
         }
     }
@@ -347,7 +376,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
     func refreshResult(silent: Bool = false) async {
         guard !isRefreshing, !roundCode.isEmpty else { return }
         let targetCode = roundCode
-        let requestGeneration = activeLoadGeneration
+        let generation = loadGeneration
         isRefreshing = true
         if !silent { refreshError = nil }
         defer { isRefreshing = false }
@@ -359,8 +388,9 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
                 seatToken: activeToken
             )
             guard !Task.isCancelled,
-                  requestGeneration == activeLoadGeneration,
-                  roundCode == targetCode else { return }
+                  loadGeneration == generation,
+                  roundCode == targetCode,
+                  case .result = phase else { return }
             if state.viewerSeat != nil {
                 seatToken = activeToken
                 applyResultState(state)
@@ -369,7 +399,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             }
         } catch let linkError as ShowdownLinkError15350 {
             guard !Task.isCancelled,
-                  requestGeneration == activeLoadGeneration,
+                  loadGeneration == generation,
                   roundCode == targetCode else { return }
             if !silent {
                 refreshError = linkError.errorDescription ?? ShowdownLinkCopy15350.unavailableMessage
@@ -377,7 +407,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         } catch {
             if error is CancellationError { return }
             guard !Task.isCancelled,
-                  requestGeneration == activeLoadGeneration,
+                  loadGeneration == generation,
                   roundCode == targetCode else { return }
             if !silent {
                 refreshError = ShowdownLinkCopy15350.unavailableMessage
@@ -394,7 +424,11 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
 
         if state.viewerSeat != nil {
             seatToken = saved?.seatToken ?? seatToken
+            let wasUnsubmittedRecovery = (saved?.hasSubmitted == false)
             applyResultState(state)
+            if wasUnsubmittedRecovery {
+                onLocalSubmissionSucceeded?(state)
+            }
             return
         }
 
@@ -453,6 +487,9 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
 
     func beginInvitePlay() {
         guard case .inviteLanding = phase, cards.count == ShowdownRules14919.cardsPerRound else { return }
+        loadGeneration &+= 1
+        isLoadingRound = false
+        activeLoadingRoundCode = nil
         if seatToken == nil {
             seatToken = store.round(code: roundCode)?.seatToken ?? ShowdownLinkStore15350.generatePrivateToken()
         }
@@ -515,6 +552,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             )
             typedNickname = cleanedName
             applyResultState(state)
+            onLocalSubmissionSucceeded?(state)
         } catch let linkError as ShowdownLinkError15350 {
             switch linkError {
             case .expired, .notFound:
@@ -562,6 +600,9 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
     // MARK: - Local State
 
     private func applyResultState(_ state: ShowdownLinkRoundState15350) {
+        loadGeneration &+= 1
+        isLoadingRound = false
+        activeLoadingRoundCode = nil
         roundCode = state.roundCode
         sharePath = state.sharePath
         createdAt = state.createdAt

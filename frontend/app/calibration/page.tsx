@@ -1,5 +1,6 @@
 "use client";
 
+import SettledGames from "./SettledGames";
 import { useState, useMemo } from "react";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import Link from "next/link";
@@ -114,6 +115,7 @@ import {
   normalizeCat,
 } from "@/lib/calibrationCategories";
 import { exclusionCellLabel, temporaryCellCondition } from "@/lib/calibrationExclusionCopy";
+import { readerStamp } from "@/lib/readerClock";
 
 // L2-127 (Alex's Option 4): the 1,000-outcome floor USED to HIDE buckets from the
 // By Source / By Category charts, which made a longshot category (golf, tennis)
@@ -251,20 +253,25 @@ export default function CalibrationPage() {
   // sample the real outcomes inside it (reader-trust: verify any bucket yourself).
   const [drillIn, setDrillIn] = useState<DrillInState | null>(null);
   const openDrillIn = async (source: string, bucketLabel: string, bucketIdx: number) => {
-    setDrillIn({ source, bucketLabel, bucketIdx, loading: true, error: false, examples: [] });
+    const asked: DrillInState = { source, bucketLabel, bucketIdx, loading: true, error: false, examples: [] };
+    setDrillIn(asked);
+    // #11527: an answer belongs to the tap that asked for it. A tap that stalled
+    // must not put its error line over the point the reader tapped next, nor
+    // open a box they have closed.
+    const settle = (next: DrillInState) => setDrillIn(current => (current === asked ? next : current));
     try {
       // The API's `well_traded` flag is a wire contract with the backend and is
       // not renamed here; what it selects is the same `price_moved !== false`
       // cohort this page shows.
       const res = await fetchCalibrationExamples(source, bucketIdx, !includeNeverMoved);
-      setDrillIn({
+      settle({
         source, bucketLabel, bucketIdx,
         loading: false, error: false,
         examples: res.examples, note: res.note ?? null,
         sampling: res.sampling ?? null,
       });
     } catch {
-      setDrillIn({ source, bucketLabel, bucketIdx, loading: false, error: true, examples: [] });
+      settle({ source, bucketLabel, bucketIdx, loading: false, error: true, examples: [] });
     }
   };
 
@@ -1136,9 +1143,7 @@ export default function CalibrationPage() {
             <>
               These numbers were built{" "}
               {staleness.generatedAt
-                ? new Date(staleness.generatedAt).toLocaleString("en-US", {
-                    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-                  })
+                ? readerStamp(new Date(staleness.generatedAt))
                 : "earlier"}
               {staleness.ageS !== null && ` (${stalenessAgeLabel(staleness.ageS)} ago)`}
               {" "}and are not being refreshed right now.
@@ -1190,9 +1195,7 @@ export default function CalibrationPage() {
                 ? "The curve was rebuilt on schedule, but the market data behind it was last staged "
                 : "The market data behind it was last staged "}
               {staleness.stagedAt
-                ? new Date(staleness.stagedAt).toLocaleString("en-US", {
-                    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-                  })
+                ? readerStamp(new Date(staleness.stagedAt))
                 : "earlier"}
               {staleness.stagedAgeS !== null && ` (${stalenessAgeLabel(staleness.stagedAgeS)} ago)`}
               {/* #4118 / standing notice 34. This clause used to read ", and 128
@@ -1230,9 +1233,7 @@ export default function CalibrationPage() {
               {staleness.generatedAt && (
                 <>
                   These numbers were built{" "}
-                  {new Date(staleness.generatedAt).toLocaleString("en-US", {
-                    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-                  })}
+                  {readerStamp(new Date(staleness.generatedAt))}
                   {staleness.ageS !== null && ` (${stalenessAgeLabel(staleness.ageS)} ago)`}.{" "}
                 </>
               )}
@@ -1299,7 +1300,7 @@ export default function CalibrationPage() {
             partition (#7202). */}
         <p className="text-text-primary max-w-2xl mx-auto" data-testid="calibration-plain-headline"
           data-plain-ece={cohortECE} data-plain-ece-n={cohortN}>
-          {cohort.plainHeadlineScope}, prices land{" "}
+          {cohort.plainHeadlineScope}, probabilities land{" "}
           <strong>an average of {cohortECE.toFixed(1)} percentage points</strong> from what actually
           happened.
         </p>
@@ -1370,7 +1371,7 @@ export default function CalibrationPage() {
                   section actually delivers. It is the same fix as #7341 one
                   section down: the page had a completeness word its own payload
                   falsified. */}
-              covers which price we use, who we count as the winner, and why the published
+              covers which probability we use, who we count as the winner, and why the published
               total is lower than the raw count.
             </p>
           </div>
@@ -1514,6 +1515,8 @@ export default function CalibrationPage() {
             keeps: the ban, in calibrationCohort.test.ts, on any label that
             upgrades the cohort NAME into a claim about activity. */}
       </div>
+
+      <SettledGames payload={data} />
 
       {/* Source Comparison */}
       {/* #6211, #4340's rule: the fact travels as DATA from the same derivation
@@ -1742,7 +1745,7 @@ export default function CalibrationPage() {
               publishes about itself, and that provenance is the reason the row
               is not colour-graded on our thresholds. */}
           {([
-            { label: priceCohort === "closing" ? "Bain Luck (closing line)" : priceCohort === "opening" ? "Bain Luck (opening price)" : "Bain Luck (all sources)", mce: cohortMCE, n: cohortN, highlight: true },
+            { label: priceCohort === "closing" ? "Bain Luck (closing line)" : priceCohort === "opening" ? "Bain Luck (opening probability)" : "Bain Luck (all sources)", mce: cohortMCE, n: cohortN, highlight: true },
             { label: "Metaculus (self-reported)", rangeLow: 2, rangeHigh: 3, n: null, highlight: false },
             { label: "Academic consensus range (Arrow et al. 2008)", rangeLow: 2, rangeHigh: 5, n: null, highlight: false },
           ] as BenchmarkRow[]).map(row => {
@@ -1838,7 +1841,7 @@ export default function CalibrationPage() {
               the third state speakable — sportsbook lines carry no flag at
               all, which a "traded / didn't trade" framing cannot express. */}
           <h2 className="text-title-3 text-text-primary mb-1">
-            Does a price that moves predict better?
+            Does a probability that moves predict better?
             <CohortTag cohort={cohort} scope="comparison" />
           </h2>
           {/* Notice 34: the paragraph that used to stand here is a method note
@@ -1869,9 +1872,9 @@ export default function CalibrationPage() {
           <CalibrationCardNote label="What “traded” means here">
             <p className="text-xs text-text-muted">
               We don&rsquo;t receive trading volume for most of these markets, so we use{" "}
-              <strong>whether the price changed at all</strong> as the stand-in for whether anyone was
+              <strong>whether the probability changed at all</strong> as the stand-in for whether anyone was
               actively trading. It is a proxy, not a measurement of activity. Compared{" "}
-              <strong>bucket for bucket</strong>, so both groups are judged on outcomes we priced the
+              <strong>bucket for bucket</strong>, so both groups are judged on outcomes we scored the
               same. That matters: the two groups have different predicted-probability mixes, so any
               gap between their overall figures is partly a difference in what they contain rather
               than in how they behaved.
@@ -1948,7 +1951,7 @@ export default function CalibrationPage() {
               <CalibrationCardNote label="Reading this table" className="mt-2 mb-0">
                 <p className="text-xs text-text-muted">
                   Error is actual minus predicted, in percentage points: negative = the outcome
-                  happened <em>less</em> often than the price implied. {/* #7587: this sign rule
+                  happened <em>less</em> often than the probability implied. {/* #7587: this sign rule
                   governs the first two columns only, and the gap cell used to wear the same sign
                   in the same type — so the rule read onto a number it is false of. The cell is now
                   unsigned, which is a difference from its two neighbours and so is said here once,
@@ -1958,7 +1961,7 @@ export default function CalibrationPage() {
                   between them rather than an error of its own, and it carries no sign &mdash; which
                   column sits lower is in the two columns themselves. Rows where either side is
                   below {MIN_CHART_BUCKET_N.toLocaleString()} outcomes are shown but greyed &mdash;
-                  too thin to carry a comparison. A dash means only one cohort reaches that bucket,
+                  too thin to carry a comparison. A dash means only one group reaches that bucket,
                   so there is no matched pair to compare.
                 </p>
               </CalibrationCardNote>
@@ -1986,13 +1989,13 @@ export default function CalibrationPage() {
           <details className="mt-2 group" data-testid="calibration-overall-split">
             <summary className="cursor-pointer text-sm font-semibold text-text-primary hover:text-accent-brand list-none flex items-center gap-2">
               <span className="text-text-muted text-xs group-open:rotate-90 transition-transform">&#9654;</span>
-              The overall split, as two whole cohorts
+              The overall split, as two whole groups
             </summary>
             <p className="text-xs text-text-muted mt-2 mb-4">
               The same data without the bucket matching, which is how this section used to lead.
               Points on the diagonal = perfect calibration; above = outcomes happened <em>more</em>{" "}
               than predicted, below = <em>less</em>. Shaded band = &plusmn;5pp and point size
-              reflects sample count. The two cohorts are different sets of outcomes &mdash; different
+              reflects sample count. The two groups are different sets of outcomes &mdash; different
               sources, categories and market shapes &mdash; so the distance between them here is not
               evidence about what trading does to a forecast.{" "}
               <strong className="text-text-secondary">The table above is the version that holds the
@@ -2806,7 +2809,7 @@ export default function CalibrationPage() {
             </p>
             <CalibrationCardNote label="Why they aren’t shown yet">
               <p className="text-xs text-text-muted">
-                Fair question &mdash; what about the offbeat ones (one-off culture bets, novelty props,
+                Fair question &mdash; what about the offbeat ones (one-off culture markets, novelty props,
                 minor leagues)? A calibration curve is only honest with enough resolved outcomes behind it, so
                 we don&rsquo;t publish one for any category below{" "}
                 {minCategoryOutcomes.toLocaleString()} resolved outcomes &mdash; under that bar it&rsquo;s
@@ -3064,7 +3067,7 @@ export default function CalibrationPage() {
               the last sentence is load-bearing, not a hedge. No count goes here: the
               `price_derived` census is taken over a different shape than the curve's
               exclusions and its own producer says the two have never been equal. */}
-          <li data-testid="calibration-who-won-note"><strong className="text-text-primary">How do we know who won?</strong> For sports, we use final scores &mdash; no ambiguity. For prediction markets, we use the venue&rsquo;s own settlement: Kalshi&rsquo;s or Polymarket&rsquo;s published result for the market, or a public record that settles it. We do not take the winner from the market&rsquo;s own closing price &mdash; a prediction we could only grade that way is left out of the curve instead, because a forecast marked by its own price is marking its own homework. The exception is a single yes-or-no market, where there is no other price in play and the venue&rsquo;s result stands on its own.</li>
+          <li data-testid="calibration-who-won-note"><strong className="text-text-primary">How do we know who won?</strong> For sports, we use final scores &mdash; no ambiguity. For prediction markets, we use each market&rsquo;s own published settlement, or a public record that settles it. We do not take the winner from the market&rsquo;s own closing probability &mdash; a prediction we could only grade that way is left out of the curve instead, because a forecast marked by its own closing number is marking its own homework. The exception is a single yes-or-no market, where there is no other probability in play and the published result stands on its own.</li>
           {/* #7718. This clause said "vig-removed CONSENSUS closing odds across
               20+ sportsbooks", and the page called the same curve
               "Per-sportsbook" three times above it — in the hero SOURCES card,
@@ -3095,7 +3098,7 @@ export default function CalibrationPage() {
               word sweep; the relationship was never in its scope. #7482 then
               quoted this very sentence, fixed its opening-vs-closing clause, and
               left "consensus" one clause later — this is that residual. */}
-          <li data-testid="calibration-price-basis-answer"><strong className="text-text-primary">Which probability do we use?</strong> For events with a known start time (sports games, tournaments), we use <strong>closing line prices</strong> &mdash; the last traded price before the event begins. This is the <a href="https://doi.org/10.1016/j.ijforecast.2008.03.007" target="_blank" rel="noopener noreferrer" className="text-accent-brand hover:underline">academic gold standard</a> for calibration because it captures all available information at the moment of truth. For sports, we measure each sportsbook separately &mdash; its own last price before kickoff, vig removed across the two sides &mdash; so a game that ten sportsbooks priced counts once for each of them. For prediction markets linked to events (Kalshi, Polymarket game markets), we use the last traded price before the event starts. For markets without a fixed event start time (elections, economics, entertainment), we use the <strong>opening price after initial trading settles</strong> &mdash; the most conservative and honest measure. A year-long market&rsquo;s accuracy depends on when you measure, so a single closing line would be misleading.</li>
+          <li data-testid="calibration-price-basis-answer"><strong className="text-text-primary">Which probability do we use?</strong> For events with a known start time (sports games, tournaments), we use <strong>closing line probabilities</strong> &mdash; the last traded probability before the event begins. This is the <a href="https://doi.org/10.1016/j.ijforecast.2008.03.007" target="_blank" rel="noopener noreferrer" className="text-accent-brand hover:underline">academic gold standard</a> for calibration because it captures all available information at the moment of truth. For sports, we measure each sportsbook separately &mdash; its own last probability before kickoff, vig removed across the two sides &mdash; so a game that ten sportsbooks covered counts once for each of them. For prediction markets linked to events (game markets), we use the last traded probability before the event starts. For markets without a fixed event start time (elections, economics, entertainment), we use the <strong>opening probability after initial trading settles</strong> &mdash; the most conservative and honest measure. A year-long market&rsquo;s accuracy depends on when you measure, so a single closing line would be misleading.</li>
           {/* Queue 316 item 1. This was a column in Source Comparison, where it
               competed with ECE for the reader's attention while being a
               guardrail rather than a headline: it answers "is the error spread
@@ -3188,12 +3191,12 @@ export default function CalibrationPage() {
               carrying their own start time (A2) read a pre-start close. */}
           {partition.notApplicableN > 0 && (
             <li data-testid="calibration-price-basis-note">
-              <strong className="text-text-primary">Not every row is a closing price, and we say
-              which.</strong> Kalshi and Polymarket game markets are measured on their closing
-              line; their markets with no fixed start time (elections, economics, entertainment)
-              use the price once opening trading settles, as described above. Sportsbook
-              rows use the closing line <em>where one exists</em> and fall back to the opening price
-              where it does not. A closing line is the stronger test.
+              <strong className="text-text-primary">Not every row is a closing probability, and we
+              say which.</strong> Prediction-market game markets are measured on their closing
+              line; markets with no fixed start time (elections, economics, entertainment) use the
+              probability once opening trading settles, as described above. Sportsbook rows use the
+              closing line <em>where one exists</em> and fall back to the opening probability where
+              it does not. A closing line is the stronger test.
             </li>
           )}
           {/* #7486 — "Ours is" reads `cohortBrierText`, the SAME string the
@@ -3272,7 +3275,7 @@ export default function CalibrationPage() {
                   </span>
                 </summary>
                 <p className="mt-2">
-                  Kalshi and Polymarket outcomes that have resolved and carried a usable price.
+                  Prediction-market outcomes that have resolved and carried a usable probability.
                   Sportsbook rows are counted separately and are not in these figures.
                 </p>
                 <ul className="mt-2 space-y-1">
@@ -3354,7 +3357,7 @@ export default function CalibrationPage() {
               <span className="text-text-muted">
                 {data.liquidity_filter.kalshi_excluded.toLocaleString()} excluded
               </span>{" "}
-              ({(100 * data.liquidity_filter.kalshi_excluded / (data.liquidity_filter.kalshi_included + data.liquidity_filter.kalshi_excluded)).toFixed(0)}% of the Kalshi outcomes checked).
+              ({(100 * data.liquidity_filter.kalshi_excluded / (data.liquidity_filter.kalshi_included + data.liquidity_filter.kalshi_excluded)).toFixed(0)}% of the outcomes we looked at).
               An outcome nobody ever bid on or traded is not a forecast anyone made, so it is left out.
               This count and the one below are taken before the other rules, so they can be larger
               than the page&rsquo;s total.
@@ -3374,7 +3377,7 @@ export default function CalibrationPage() {
             data.writer_bar_filter.excluded > 0 &&
             data.writer_bar_filter.included + data.writer_bar_filter.excluded > 0 && (
             <li data-testid="calibration-writer-bar-exclusion">
-              <strong className="text-text-primary">Prices nobody could have traded at (Kalshi).</strong>{" "}
+              <strong className="text-text-primary">Chances nobody could have acted on (Kalshi).</strong>{" "}
               <span className="text-text-primary">
                 {data.writer_bar_filter.included.toLocaleString()} passed
               </span>{" "}
@@ -3382,9 +3385,9 @@ export default function CalibrationPage() {
               <span className="text-text-muted">
                 {data.writer_bar_filter.excluded.toLocaleString()} excluded
               </span>{" "}
-              ({(100 * data.writer_bar_filter.excluded / (data.writer_bar_filter.included + data.writer_bar_filter.excluded)).toFixed(0)}% of the Kalshi outcomes checked).
-              An opening price only counts if there was a real offer on both sides of it. Some of
-              our stored openings had no one on the other side, so they were never prices anyone
+              ({(100 * data.writer_bar_filter.excluded / (data.writer_bar_filter.included + data.writer_bar_filter.excluded)).toFixed(0)}% of the outcomes we looked at).
+              An opening probability only counts if there was a real offer on both sides of it. Some
+              of our stored openings had no one on the other side, so they were never numbers anyone
               could have acted on, and we stopped scoring ourselves against them. This bar is
               stricter than the liquidity filter above and covers the same rows, so the two counts
               overlap rather than adding up.
@@ -3421,7 +3424,7 @@ export default function CalibrationPage() {
               they were never competing answers to one question. */}
           {data.nonexclusive_bundle_filter && data.nonexclusive_bundle_filter.excluded > 0 && (
             <li data-testid="calibration-nonexclusive-bundle-exclusion">
-              <strong className="text-text-primary">Separate bets listed as one market (index ladders, player-prop bundles).</strong>{" "}
+              <strong className="text-text-primary">Separate outcomes listed as one market (index ladders, player-prop bundles).</strong>{" "}
               <span className="text-text-muted">
                 {data.nonexclusive_bundle_filter.excluded.toLocaleString()} excluded
                 {data.nonexclusive_bundle_filter.excluded_by_cell
@@ -3432,8 +3435,8 @@ export default function CalibrationPage() {
                   : ""}
                 .{" "}
                 This one shrank the curve rather than improving it: the error in these groups fell
-                because rows that were never forecasts of a single question stopped being counted,
-                not because our prices got better. We show the count for each group so the smaller
+                because rows that were never forecasts of a single outcome stopped being counted,
+                not because our probabilities got better. We show the count for each group so the smaller
                 curve is never read as a fixed one.
               </span>
               {/* CAL-P119 — Alex ruled polymarket/baseball on 2026-08-28 as
@@ -3471,8 +3474,8 @@ export default function CalibrationPage() {
                     {Object.entries(data.nonexclusive_bundle_filter.temporary_by_cell)
                       .map(([cell]) => `${exclusionCellLabel(cell, sourceLabel)} — returns when ${temporaryCellCondition(cell)}`)
                       .join("; ")}
-                    . Those rows are real questions whose published price was written wrong, not
-                    rows that were never forecasts &mdash; the market&rsquo;s own price is fine and
+                    . Those rows are real markets whose published probability was written wrong, not
+                    rows that were never forecasts &mdash; the market&rsquo;s own number is fine and
                     only our copy of it is wrong. They are set aside until that is fixed; then they
                     re-enter the curve and this note leaves the page.{" "}
                     {typeof data.nonexclusive_bundle_filter.historical_excluded === "number" &&
@@ -3584,7 +3587,7 @@ export default function CalibrationPage() {
         <p data-testid="calibration-footer-population"
           data-cohort-n={cohortN} data-full-n={fullN} data-source-n={cohortProviderGroups.length}>
           {footerPopulationPhrase(cohortN, fullN)} &middot; {cohortProviderGroups.length} sources &middot; {categories.length} categories
-          {priceCohort !== "all" && ` (${priceCohort === "closing" ? "closing line" : "opening price"} cohort)`}
+          {priceCohort !== "all" && ` (${priceCohort === "closing" ? "closing line" : "opening probability"} group)`}
         </p>
         <p className="mt-1">
           <Link href="/about" className="text-accent-brand hover:underline">About Bain Luck</Link>

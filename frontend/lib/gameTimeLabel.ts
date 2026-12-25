@@ -27,6 +27,7 @@
  * dependency that reads a clock, a network or a store.
  */
 import { sportVocab } from "@/lib/marketMapUtils";
+import { withReaderZone } from "@/lib/readerClock";
 
 /** How the finished-game label reads. Both styles share the guard below. */
 export type FinishedLabelStyle =
@@ -131,7 +132,7 @@ export function formatFinishedGameLabel(
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
 
-  const timeStr = game.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const timeStr = withReaderZone(game.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), game);
 
   if (sameCalendarDay(game, nowDate)) return `Today ${timeStr}`;
   if (sameCalendarDay(game, yesterday)) return `Yesterday ${timeStr}`;
@@ -749,6 +750,15 @@ const BREAK_PERIOD_RE =
   /^(?:half\s*time|(?:\d(?:st|nd|rd|th)\s+)?intermission|end\s+of\s+(?:regulation|overtime|\d?ot|(?:the\s+)?\d(?:st|nd|rd|th)(?:\s+(?:quarter|period|half|inning))?))$/i;
 
 /**
+ * A clock that reads zero (rule 7): "0.0", "0:00", "00:00". Whole-token, so
+ * "10:00" and "0.4" are not zero.
+ */
+const ZERO_CLOCK = "0{1,2}[:.]0{1,2}(?:\\.0+)?";
+const ZERO_CLOCK_RE = new RegExp(`^${ZERO_CLOCK}$`);
+/** A period the composer led with a zero clock: "0.0 - 2nd Quarter". Group 1 is the period. */
+const ZERO_LED_PERIOD_RE = new RegExp(`^${ZERO_CLOCK}\\s+-\\s+(\\S.*)$`);
+
+/**
  * Which of ESPN's clock fields a card may paint.
  *
  * TWO RULES, BOTH MEASURED ON THE SAME EVENT 20 MINUTES APART — 15192197 flipped
@@ -817,6 +827,20 @@ const BREAK_PERIOD_RE =
  *    stale value; neither is a fact about the game. The period is kept — it is
  *    the true half of the badge. Matched on the whole period, so
  *    "0:45 - 2nd Half" (a running half) keeps its clock.
+ *
+ * 7. A ZERO CLOCK LEADING A PERIOD IS NOT PRINTED (#11566). An open Knicks @
+ *    Celtics page (15195972) read `0.0 - 2nd Quarter` as the second quarter
+ *    began: the first quarter's last reading under the new quarter's name,
+ *    while a fresh load read `10:33 - 2nd Quarter`. A period led by a zero
+ *    clock is either that stale pair or the instant before the break label
+ *    arrives; the two strings cannot say which, and one of the two is false.
+ *    So the zero is dropped and the period printed alone, which is true in
+ *    both, and a separate clock that also reads zero goes with it. Where the
+ *    pair came from is not established; this is the label's half of #11566.
+ *
+ *    Only the composed lead. A separate zero beside a bare period is a real
+ *    reading on a scoring play's own moment (`Q2 0:00`, a kick as the half
+ *    expires), and `0.4 - 4th Quarter` is a clock still running.
  */
 export function trustedLiveClock(
   period: string | null | undefined,
@@ -835,7 +859,12 @@ export function trustedLiveClock(
   if (!sportVocab(sportKey || undefined).gameHasAClock) {
     return { period: (period || "").trim(), gameClock: "" };
   }
-  const trimmedPeriod = (period || "").trim();
+  // Rule 7. `spelledPeriod` keeps the lead, so rules 2 and 5 below still see a
+  // separate "0.0" as the reading the period spelled; `trimmedPeriod` is the
+  // period a reader is shown.
+  const spelledPeriod = (period || "").trim();
+  const zeroLed = ZERO_LED_PERIOD_RE.exec(spelledPeriod);
+  const trimmedPeriod = zeroLed ? zeroLed[1] : spelledPeriod;
   const trimmedClock = (gameClock || "").trim();
   if (BREAK_PERIOD_RE.test(trimmedPeriod)) {
     return { period: trimmedPeriod, gameClock: "" };
@@ -843,15 +872,17 @@ export function trustedLiveClock(
   const alreadySpelledOut =
     trimmedClock !== "" &&
     CLOCK_TOKEN_RE.test(trimmedClock) &&
-    trimmedPeriod.includes(trimmedClock);
+    spelledPeriod.includes(trimmedClock);
   const ledByClock =
-    trimmedClock !== "" && trimmedPeriod.startsWith(`${trimmedClock} - `);
+    trimmedClock !== "" && spelledPeriod.startsWith(`${trimmedClock} - `);
   const repeatsPeriod =
     trimmedClock !== "" &&
     trimmedClock.toLowerCase() === trimmedPeriod.toLowerCase();
+  const sameZero = zeroLed !== null && ZERO_CLOCK_RE.test(trimmedClock);
   return {
     period: trimmedPeriod,
-    gameClock: alreadySpelledOut || ledByClock || repeatsPeriod ? "" : trimmedClock,
+    gameClock:
+      alreadySpelledOut || ledByClock || repeatsPeriod || sameZero ? "" : trimmedClock,
   };
 }
 
@@ -949,7 +980,7 @@ export function formatScheduledGameLabel(
   // Already started or in the past
   if (diffMs <= 0) return "";
 
-  const timeStr = game.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const timeStr = withReaderZone(game.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), game);
 
   // Same calendar day
   const isToday =

@@ -15,7 +15,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -33,6 +33,7 @@ from app.routes.events import (
     get_event_odds_history_cached,
 )
 from app.utils import event_history_cache as ehc
+from app.utils.newest_book_price import newest_book_price_query, newest_book_rows_query
 
 DB_URL = os.environ.get("DELAY_CONTRACT_DATABASE_URL")
 UTC = timezone.utc
@@ -543,6 +544,41 @@ async def test_explain_uses_composite_indexes_and_avoids_captured_at_traps(pg_se
             assert (
                 indexes & allowed_indexes
             ), f"{label} did not use composite index: {indexes}"
+
+    # #14141: a game no sportsbook has priced, asked for its newest price while the statistics
+    # overrate how many rows a game has. The plain question walks the whole table by time.
+    snap = events_route.OddsSnapshot
+    game = 999_999_999
+    plain = (
+        select(snap.home_win_probability)
+        .where(snap.event_id == game, snap.home_win_probability.isnot(None))
+        .order_by(snap.captured_at.desc())
+        .limit(1)
+    )
+    async with engine.connect() as conn:
+        await conn.exec_driver_sql(
+            "ALTER TABLE odds_snapshots ALTER COLUMN event_id SET (n_distinct = 1)"
+        )
+        await conn.exec_driver_sql("ANALYZE odds_snapshots")
+        await conn.exec_driver_sql("SET LOCAL plan_cache_mode = force_generic_plan")
+        used: dict[str, set[str]] = {}
+        for label, stmt in (
+            ("plain", plain),
+            ("price", newest_book_price_query(game)),
+            ("rows", newest_book_rows_query(game, limit=10)),
+        ):
+            sql = str(
+                stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+            ).replace(str(game), "$1")
+            await conn.exec_driver_sql(f"PREPARE newest_{label} (int) AS {sql}")
+            res = await conn.exec_driver_sql(f"EXPLAIN (FORMAT JSON) EXECUTE newest_{label} ({game})")
+            nodes = list(_walk_plan_nodes(res.scalar_one()[0]["Plan"]))
+            used[label] = {n["Index Name"] for n in nodes if n.get("Index Name")}
+        await conn.rollback()
+    assert "ix_odds_snapshots_captured_at" in used["plain"], used  # the trap was really set
+    for label in ("price", "rows"):
+        assert used[label], used
+        assert "ix_odds_snapshots_captured_at" not in used[label], used
 
 
 async def test_since_start_pushdown_matches_full_oracle_on_normal_game(

@@ -1,0 +1,261 @@
+import Image from "next/image";
+import Link from "next/link";
+import { ArrowUpRight, ChartColumn, Clapperboard, ListOrdered, PlayCircle, Trophy } from "lucide-react";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { readerStamp } from "@/lib/readerClock";
+import styles from "./comparisons.module.css";
+import podium from "./podium.module.css";
+import { AwardCountCard, type AwardCount } from "./AwardCountCard";
+import { CollegeWinsChart, type CollegeWins } from "./CollegeWinsChart";
+import { FootballWinsTable, type FootballWins } from "./FootballWinsTable";
+import { SeasonTotalsCard, type SeasonTotal } from "./SeasonTotalsCard";
+
+type Base = {
+  source: "kalshi" | "polymarket";
+  expires_at: string;
+  oldest_quote: string | null;
+};
+type Podium = Base & {
+  kind: "podium";
+  title: string;
+  market_ids: string[];
+  field_highs?: number[];
+  rows: { name: string; logo_url?: string; outcome_ids: string[]; probabilities: number[] }[];
+};
+type OpeningWeekend = Base & {
+  kind: "opening_weekend";
+  period: string;
+  films: [string, string];
+  market_ids: [string, string];
+  rows: { low: number; high: number; outcome_ids: string[]; probabilities: number[] }[];
+};
+type Subject = { name: string; market_id: string; low: number; high: number };
+type Ladder = Base & {
+  kind: "shared_ladder";
+  period: string;
+  axis: [number, number];
+} & (
+  | { measure: "rotten tomatoes score"; method: "peak_quoted_bin"; rows: (Subject & { band_probability: number })[] }
+  | { measure: "peak daily youtube views"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
+  | { measure: "revenue"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
+);
+export type Comparison = Podium | Ladder | OpeningWeekend | AwardCount | SeasonTotal | FootballWins | CollegeWins;
+
+export function comparisonId(card: Comparison) {
+  const ids = "market_ids" in card ? card.market_ids : card.rows.map(row => row.market_id);
+  return [card.source, ...ids].join("/");
+}
+
+const month = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+
+function RankTable({ card }: { card: Podium }) {
+  // Rows are selected by first-place chance. The highest price for another
+  // position might be outside the table. Older responses get neutral cells.
+  const highs = card.field_highs ?? [];
+  const outside = highs.flatMap((high, i) =>
+    high > 0 && card.rows.every(row => row.probabilities[i] < high)
+      ? [`#${i + 1} at ${formatProbabilityPercent(high)}`] : []
+  );
+  return (
+    <table className={styles.table + " " + podium.ranks} aria-label="Chance of finishing in each position">
+      {outside.length > 0 && (
+        <caption>{outside.length === 1 ? "Top chance" : "Top chances"} outside the table · {outside.join(" · ")}</caption>
+      )}
+      <thead>
+        <tr>
+          <th scope="col">Contender</th>
+          {card.market_ids.map((id, index) => (
+            <th scope="col" key={id}>
+              <Link prefetch={false} href={`/futures/${id}`} aria-label={`Open market for rank ${index + 1}`}>
+                #{index + 1} <ArrowUpRight size={13} aria-hidden />
+              </Link>
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {card.rows.map(row => (
+          <tr key={row.outcome_ids.join("/")}>
+            <th scope="row">
+              <span className={podium.contender}>
+                {row.logo_url?.startsWith("https://thumb.wikimedia.org/wikipedia/commons/thumb/") && (
+                  <Image
+                    unoptimized
+                    key={row.logo_url}
+                    src={row.logo_url}
+                    alt=""
+                    width={20}
+                    height={20}
+                    onError={event => { event.currentTarget.hidden = true; }}
+                  />
+                )}
+                {row.name}
+              </span>
+            </th>
+            {row.probabilities.map((p, index) => (
+              <td key={row.outcome_ids[index]}>
+                <Link
+                  href={`/futures/${card.market_ids[index]}`}
+                  prefetch={false}
+                  aria-label={`${row.name}, rank ${index + 1}, ${formatProbabilityPercent(p)}` +
+                    (p > 0 && p === highs[index] ? ", highest chance" : "")}
+                  className={p > 0 && p === highs[index] ? styles.leader : undefined}
+                >
+                  {formatProbabilityPercent(p)}
+                  <span aria-hidden className={podium.scale}>
+                    <span style={{ width: p * 100 + "%" }} />
+                  </span>
+                </Link>
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function WeekendTable({ card }: { card: OpeningWeekend }) {
+  const best = card.market_ids.map((_, col) => Math.max(...card.rows.map(row => row.probabilities[col])));
+  return (
+    <table className={styles.table + " " + styles.weekend} aria-label="Opening weekend by film">
+      <thead>
+        <tr>
+          <th scope="col">US dollars</th>
+          {card.films.map((film, col) => (
+            <th scope="col" key={card.market_ids[col]}>
+              <Link prefetch={false} href={`/futures/${card.market_ids[col]}`}>{film}</Link>
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {card.rows.map(row => {
+          const label = `$${row.low}M–$${row.high}M`;
+          return (
+            <tr key={row.outcome_ids.join("/")}>
+              <th scope="row">{label}</th>
+              {row.probabilities.map((p, col) => (
+                <td key={row.outcome_ids[col]}>
+                  <Link
+                    href={`/futures/${card.market_ids[col]}`}
+                    prefetch={false}
+                    aria-label={`${card.films[col]}, ${label}, ${formatProbabilityPercent(p)}`}
+                    className={p > 0 && p === best[col] ? styles.leader : undefined}
+                  >{formatProbabilityPercent(p)}</Link>
+                </td>
+              ))}
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function views(count: number) {
+  return (count / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 }) + "M";
+}
+
+// Revenue is in millions of USD.
+function dollars(value: number) {
+  // Drop interpolation noise before rounding a $5M midpoint to $10M.
+  // Keep the original unrounded values for positioning on the axis.
+  const billions = Number((value / 1000).toPrecision(14));
+  return "$" + billions.toLocaleString("en-US", { maximumFractionDigits: 2 }) + "B";
+}
+
+function LadderChart({ card }: { card: Ladder }) {
+  const scores = card.method === "peak_quoted_bin";
+  const format = card.measure === "peak daily youtube views" ? views : dollars;
+  const [min, max] = card.axis;
+  const pos = (x: number) => ((x - min) / (max - min)) * 100;
+  return (
+    <>
+      <div className={styles.labels}>
+        <span>{scores ? "Most likely quoted score" : "Middle 50% range"}</span>
+        <span>{scores ? "Chance" : "Median"}</span>
+      </div>
+      <ul className={styles.rows}>
+        {card.rows.map(row => {
+          const score = "band_probability" in row;
+          const range = score
+            ? (row.low === row.high ? `${row.low}%` : `${row.low}–${row.high}%`)
+            : `${format(row.low)} – ${format(row.high)}`;
+          return (
+            <li key={row.market_id}>
+              <Link prefetch={false} href={`/futures/${row.market_id}`}>
+                <span className={styles.subject}>{row.name} <ArrowUpRight size={13} aria-hidden /></span>
+                <span className={styles.range}>{range}</span>
+                <strong>{score ? formatProbabilityPercent(row.band_probability) : format(row.median)}</strong>
+                <span className={styles.track} aria-hidden>
+                  <span className={styles.band} style={{ left: pos(row.low) + "%", right: 100 - pos(row.high) + "%" }} />
+                  {!score && <span className={styles.dot} style={{ left: pos(row.median) + "%" }} />}
+                </span>
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+      <div className={styles.axis} aria-hidden>
+        {[min, (min + max) / 2, max].map(n => <span key={n}>{scores ? n + "%" : format(n)}</span>)}
+      </div>
+    </>
+  );
+}
+
+function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
+  if (card.kind === "podium") {
+    return { Icon: ListOrdered, section: "Podium", title: card.title,
+      detail: "Chance of each finish · Sorted by first place" };
+  }
+  if (card.kind === "college_wins") {
+    return { Icon: Trophy, section: "Men’s college basketball", title: "Who reaches 24 wins?",
+      detail: card.year + "–" + String(card.year + 1).slice(-2) + " regular season · Selected teams" };
+  }
+  if (card.kind === "football_wins") {
+    return { Icon: Trophy, section: "Sports", title: "Who gets to 10 wins?",
+      detail: card.year + " NFL regular season · Selected teams" };
+  }
+  if (card.kind === "opening_weekend") {
+    return { Icon: Clapperboard, section: "Movies", title: "Opening weekend box office",
+      detail: "Shared ranges only · Settles in " + month.format(new Date(card.period + "-01T00:00:00Z")) };
+  }
+  if (card.measure === "peak daily youtube views") {
+    return { Icon: PlayCircle, section: "Music", title: "Peak daily YouTube views",
+      detail: card.period[0].toUpperCase() + card.period.slice(1) + " · Estimated views in one day" };
+  }
+  if (card.method === "peak_quoted_bin") {
+    return { Icon: Clapperboard, section: "Movies", title: "Rotten Tomatoes scores",
+      detail: "Settles in " + month.format(new Date(card.period + "-01T00:00:00Z")) };
+  }
+  return { Icon: ChartColumn, section: "Earnings", title: "Quarterly revenue",
+    detail: card.period.toUpperCase() + " · Estimated in US dollars" };
+}
+
+export function ComparisonCard({ card }: { card: Comparison }) {
+  if (card.kind === "award_count") return <AwardCountCard card={card} />;
+  if (card.kind === "season_total") return <SeasonTotalsCard card={card} />;
+  const { Icon, section, title, detail } = heading(card);
+  const oldest = card.oldest_quote ? new Date(card.oldest_quote) : null;
+  return (
+    <article className={styles.card} aria-label={title}>
+      <div className={styles.caption}>
+        <span><Icon size={16} aria-hidden />{section}</span>
+        {card.source === "kalshi" ? "Kalshi" : "Polymarket"}
+      </div>
+      <h3>{title}</h3>
+      <p className={styles.detail}>{detail}</p>
+      {card.kind === "podium" ? <RankTable card={card} />
+        : card.kind === "opening_weekend" ? <WeekendTable card={card} />
+        : card.kind === "college_wins" ? <CollegeWinsChart card={card} />
+        : card.kind === "football_wins" ? <FootballWinsTable card={card} />
+        : <LadderChart card={card} />}
+      <footer>
+        {oldest && Number.isFinite(oldest.getTime())
+          ? `Oldest update · ${readerStamp(oldest)}`
+          : "Update time unavailable"}
+      </footer>
+    </article>
+  );
+}
