@@ -1634,6 +1634,122 @@ _DEDICATED_BUNDLE_STORY_ALIASES: frozenset[str] = frozenset(
 )
 
 
+_NEXT_TEAM = re.compile(r"(.+) Next Team")
+_PLAYER_TOTALS = {
+    ("hockey", ": Regular Season Goals"): re.compile(r"[1-9][0-9]*\+ goals"),
+    ("hockey", ": Regular Season Points"): re.compile(r"[1-9][0-9]*\+ Points"),
+    ("football", " Career Regular Season Passing Yards"): re.compile(
+        r"[1-9][0-9]{0,2}(?:,[0-9]{3})+\+ passing yards"
+    ),
+}
+
+
+def _field_player(data: dict[str, Any], sport: str) -> str | None:
+    """Only a destination or a numeric threshold can stand below the named player."""
+    title = data.get("name")
+    outcomes = data.get("top_outcomes")
+    if (
+        not isinstance(title, str)
+        or not isinstance(outcomes, list)
+        or not outcomes
+        or not all(isinstance(o, dict) and isinstance(o.get("name"), str) for o in outcomes)
+    ):
+        return None
+    labels = [o["name"] for o in outcomes]
+    if data.get("mutually_exclusive") is True:
+        match = _NEXT_TEAM.fullmatch(title)
+        if not match or sport not in ("basketball", "football"):
+            return None
+        # Share the exact venue city labels, including the LA and New York suffixes.
+        from app.utils.discover_football_wins import _CLUBS
+        from app.utils.discover_season_totals import _NBA
+
+        if sport == "basketball":
+            # The feed expands both LA abbreviations before image selection.
+            teams = {*_NBA.values(), "Los Angeles Clippers", "Los Angeles Lakers"}
+        else:
+            teams = {city for city, _ in _CLUBS.values()}
+        if all(label in teams or label == "Retires / No Team" for label in labels):
+            return match[1]
+    elif data.get("mutually_exclusive") is False:
+        for (category, suffix), rung in _PLAYER_TOTALS.items():
+            if (
+                sport == category
+                and title.endswith(suffix)
+                and all(rung.fullmatch(s) for s in labels)
+            ):
+                return title.removesuffix(suffix)
+    return None
+
+
+def _named_field_portrait(data: dict[str, Any]) -> dict[str, Any] | None:
+    """For a single Kalshi field, the title names the player whose future is priced."""
+    sport = data.get("llm_sport_category")
+    if (
+        data.get("source") != "kalshi"
+        or type(data.get("source_count")) is not int
+        or data.get("source_count") != 1
+        or data.get("sources") != ["kalshi"]
+        or data.get("market_type") != "field"
+        or data.get("status") != "open"
+        or data.get("resolved")
+        or data.get("winner")
+        or sport not in ("basketball", "football", "hockey")
+    ):
+        return None
+    name = _field_player(data, sport)
+    if not name:
+        return None
+    league = {"basketball": "nba", "football": "nfl", "hockey": "nhl"}[sport]
+    reg = _load_verified_register()
+    # Older NBA records (including Towns) predate player_sport. Require
+    # the league key, full verified subject and matching ESPN ID even then.
+    alias = _fold_ascii(name)
+    player = reg.get(alias)
+    if (
+        not player
+        or reg.get("key:" + alias.replace(" ", "-") + "-" + league) is not player
+        or player.get("kind") != "person"
+        or player.get("presentation") != "portrait"
+        or player.get("player_sport", "basketball") != sport
+        or player.get("verified_subject") != f"{name}, {league.upper()} player"
+        or player.get("credit") != "ESPN " + league.upper()
+    ):
+        return None
+    page = re.fullmatch(
+        rf"https://www\.espn\.com/{league}/player/_/id/([1-9][0-9]*)",
+        player.get("source_page") or "",
+    )
+    if (
+        not page
+        or player.get("url")
+        != f"https://a.espncdn.com/i/headshots/{league}/players/full/{page[1]}.png"
+        or reg.get("portrait:" + player["url"]) is not player
+    ):
+        return None
+
+    # Treat cached headshots as replaceable, as in resolve_discover_market_image.
+    # Preserve real artwork and credits. Only reclaim the exact generic sport image.
+    url = data.get("image_url")
+    if (
+        url
+        and not is_pexels_url(url)
+        and not (_is_player_headshot(url) and reg.get("portrait:" + url))
+    ):
+        backdrop = reg.get(_fold_ascii(_DISCOVER_DOMAIN_FALLBACK_ALIASES[sport]))
+        if (
+            not backdrop
+            or url != backdrop["url"]
+            or data.get("image_presentation") not in ("photo", "backdrop")
+            or any(
+                data.get(k)
+                for k in ("image_credit", "image_author", "image_license", "image_source_page")
+            )
+        ):
+            return None
+    return _entry_to_resolved_dict(player)
+
+
 def _player_over_cached_backdrop(data: dict[str, Any], category: str | None) -> dict[str, Any] | None:
     """A prior feed pass can leave the sport's generic picture on a newly identified player."""
     # A second pass can label the same fallback URL as a photo. Never displace
@@ -1680,14 +1796,18 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
         ):
             return item
         category = raw_data.get("llm_sport_category") or raw_data.get("category")
-        resolved = _player_over_cached_backdrop(raw_data, category) or resolve_discover_market_image(
-            name=raw_data.get("name"),
-            category=category,
-            top_outcomes=raw_data.get("top_outcomes"),
-            image_url=raw_data.get("image_url"),
-            image_width=raw_data.get("image_width"),
-            image_height=raw_data.get("image_height"),
-            allow_domain_fallback=True,
+        resolved = (
+            _named_field_portrait(raw_data)
+            or _player_over_cached_backdrop(raw_data, category)
+            or resolve_discover_market_image(
+                name=raw_data.get("name"),
+                category=category,
+                top_outcomes=raw_data.get("top_outcomes"),
+                image_url=raw_data.get("image_url"),
+                image_width=raw_data.get("image_width"),
+                image_height=raw_data.get("image_height"),
+                allow_domain_fallback=True,
+            )
         )
         new_data = {**raw_data, **resolved}
         if (
