@@ -36,11 +36,23 @@ _PLAYERS = [
     ("hockey", "Nathan MacKinnon", 3041969),
     ("hockey", "Macklin Celebrini", 5206628),
     ("hockey", "Jack Eichel", 3648002),
+    ("basketball", "Giannis Antetokounmpo", 3032977),
+    ("basketball", "Nikola Jokic", 3112335),
+    ("basketball", "Nikola Jokić", 3112335),
+    ("basketball", "Anthony Edwards", 4594268),
+    ("basketball", "Zion Williamson", 4395628),
+    ("basketball", "Tyrese Haliburton", 4396993),
+    ("basketball", "Cade Cunningham", 4432166),
+    ("basketball", "Ausar Thompson", 4684742),
+    ("football", "Darian Mensah", 5121169),
+    ("hockey", "David Pastrnak", 3114778),
+    ("hockey", "David Pastrňák", 3114778),
+    ("hockey", "Cale Makar", 4233563),
 ]
 
 
 def _league(sport, name):
-    if name in ("Jeremiah Smith", "CJ Carr"):
+    if name in ("Jeremiah Smith", "CJ Carr", "Darian Mensah"):
         return "college-football"
     return _SPORTS[sport]
 
@@ -129,3 +141,15 @@ def test_changes_between_verified_players_replace_both_picture_and_credit(leader
     assert second["image_source_page"] != first["image_source_page"]
     if leader == "CJ Carr":
         assert second["image_credit"] != first["image_credit"]
+
+
+def test_nba_namesake_never_lends_a_portrait_to_an_actor_or_a_sale():
+    player = _card("basketball", "Anthony Edwards")
+    assert player["image_credit"] == "ESPN NBA"
+    for title in (
+        "Will Anthony Edwards be nominated for Best Actor?",
+        "Will Anthony Edwards memorabilia sell?",
+    ):
+        result = _card("entertainment", "Yes", title=title, previous=player)
+        assert result.get("image_url") != player["image_url"]
+        assert result.get("image_source_page") != player["image_source_page"]
