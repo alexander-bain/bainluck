@@ -236,6 +236,14 @@ async def test_warm_related_futures_warms_active_sport_discovery_slots(monkeypat
         warmed_pairs.append((sport_key, is_finished))
         return True
 
+    pinned_now = datetime(2025, 1, 15, 18, 0, 0, tzinfo=timezone.utc)
+
+    class _PinnedWarmerDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return pinned_now.astimezone(tz) if tz is not None else pinned_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(warmer, "datetime", _PinnedWarmerDT)
     monkeypatch.setattr("app.tasks.base.get_task_session", _fake_session)
     monkeypatch.setattr(events_route, "_warm_sport_discovery_slots", _fake_warm_disc)
     events_route._RELATED_FUTURES_INFLIGHT.clear()

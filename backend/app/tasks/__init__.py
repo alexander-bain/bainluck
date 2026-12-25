@@ -11823,11 +11823,12 @@ celery_app.conf.beat_schedule = {
         "options": {"queue": "background"},
     },
     # #14074 — pre-warm live & near-upcoming event `/related-futures` slots
-    # every 2 minutes so live caches stay inside STALE_SERVE_CEILING_LIVE (150s);
-    # the task self-skips during the 10:30-10:44 UTC nightly settlement sweep.
+    # every 2 minutes outside hour 10 UTC so live caches stay inside
+    # STALE_SERVE_CEILING_LIVE (150s) and zero dispatches land in the 10:31+13m
+    # nightly settlement sweep window (G8 ceiling <= 18).
     "warm-related-futures": {
         "task": "app.tasks.warm_related_futures",
-        "schedule": crontab(minute="*/2"),
+        "schedule": crontab(minute="*/2", hour="0-9,11-23"),
         "options": {"queue": "background", "expires": 110},
     },
 }

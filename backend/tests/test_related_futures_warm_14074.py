@@ -17,7 +17,13 @@ NOW = datetime(2025, 1, 15, 18, 0, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture(autouse=True)
-def _reset_warmer_memo():
+def _reset_warmer_memo(monkeypatch):
+    class _PinnedWarmerDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz) if tz is not None else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(warmer, "datetime", _PinnedWarmerDT)
     warmer._reset_for_tests()
     yield
     warmer._reset_for_tests()

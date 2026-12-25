@@ -367,6 +367,14 @@ async def test_an_old_copy_that_cannot_be_looked_up_is_not_used(
     async def _session(**_budgets):
         yield SimpleNamespace(execute=_execute)
 
+    pinned_now = datetime(2031, 3, 4, 18, 0, 0, tzinfo=timezone.utc)
+
+    class _PinnedWarmerDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return pinned_now.astimezone(tz) if tz is not None else pinned_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(warmer, "datetime", _PinnedWarmerDT)
     monkeypatch.setattr("app.tasks.base.get_task_session", _session)
     monkeypatch.setattr(smd, "RECHECK_TIMEOUT_SECONDS", 0.05)
     _another_process()
@@ -463,6 +471,14 @@ async def _run_warmer(monkeypatch, rc, sports: list[str]) -> tuple[dict, list[tu
         smd.write(sport_key, is_finished, [1], rc=rc)
         return True
 
+    pinned_now = datetime(2031, 3, 4, 18, 0, 0, tzinfo=timezone.utc)
+
+    class _PinnedWarmerDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return pinned_now.astimezone(tz) if tz is not None else pinned_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(warmer, "datetime", _PinnedWarmerDT)
     monkeypatch.setattr("app.tasks.base.get_task_session", _session)
     monkeypatch.setattr(events_route, "_warm_sport_discovery_slots", _scan)
     with patch.object(rfc, "read", return_value=(None, "miss")):
