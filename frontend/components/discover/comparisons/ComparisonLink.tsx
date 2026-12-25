@@ -25,6 +25,8 @@ export function ComparisonLinkProvider({ children }: { children: ReactNode }) {
 function linkLabel(card: Comparison) {
   switch (card.kind) {
     case "podium":
+      if (card.rank_type === "top") return "Compare rank cutoffs";
+      if (card.rank_type === "team") return "Compare team selections";
       if (card.market_ids.length === 3) return "Compare #1, #2 and #3";
       if (card.market_ids.length === 2) return "Compare #1 and #2";
       return null;

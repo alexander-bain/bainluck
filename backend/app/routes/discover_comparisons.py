@@ -18,6 +18,11 @@ from app.utils.discover_college_wins import build_college_wins
 from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_football_wins import build_football_wins
 from app.utils.discover_image_policy import _load_verified_register
+from app.utils.discover_kalshi_ranks import (
+    MIN_ROWS,
+    RANK_PATTERN,
+    build_kalshi_ranks,
+)
 from app.utils.discover_ladders import build_ladder_cards
 from app.utils.discover_opening_weekends import build_opening_weekends
 from app.utils.discover_podium import build_podium_cards
@@ -39,6 +44,7 @@ def _quotes(
     seasons: bool = False,
     football: bool = False,
     college: bool = False,
+    ranks_only: bool = False,
 ):
     # One snapshot. Never limit a parent's outcomes, select a representative
     # group_id or collapse venue contracts that share a canonical market key.
@@ -97,7 +103,14 @@ def _quotes(
         Market.mutually_exclusive.is_(True),
         name.like('"%" opening weekend box office'),
     )
-    return (
+    wanted = or_(fields, ladders, openings, totals)
+    if ranks_only:
+        wanted = and_(
+            Market.source == "kalshi",
+            Market.market_type == "field",
+            Market.external_id.regexp_match(RANK_PATTERN),
+        )
+    query = (
         select(
             Market.id,
             Market.external_id,
@@ -129,10 +142,28 @@ def _quotes(
             or_(Market.expiration_time.is_(None), Market.expiration_time > now),
             Market.market_metadata[VENUE_SETTLED_KEY].astext.is_(None),
             Market.market_metadata[BOOK_REFUSED_KEY].astext.is_(None),
-            or_(fields, ladders, openings, totals),
+            wanted,
         )
-        .limit(_MAX_QUOTES + 1)
     )
+    if ranks_only:
+        # Discard whole fields with too few possible two-sided rows. Always
+        # reload ALL legs. The builder checks poll recency at response time
+        # so an aging book cannot change a three-column group into a pair.
+        viable = (
+            query.with_only_columns(Market.id)
+            .group_by(Market.id)
+            .having(
+                func.count(Outcome.resolution_source) == 0,
+                func.count().filter(Outcome.is_winner.is_(True)) == 0,
+                func.count().filter(
+                    Outcome.current_yes_bid > 0,
+                    Outcome.current_yes_ask < 1,
+                )
+                >= MIN_ROWS,
+            )
+        )
+        query = query.where(Market.id.in_(viable))
+    return query.limit(_MAX_QUOTES + 1)
 
 
 def _agent_marks(rows: list[dict]) -> None:
@@ -193,18 +224,7 @@ def _revenue_marks(card: dict, markets: list[dict]) -> None:
             row["logo_url"] = entry["url"]
 
 
-def _cards(
-    quotes,
-    now: datetime,
-    *,
-    include_awards: bool = False,
-    include_seasons: bool = False,
-    include_football: bool = False,
-    include_college: bool = False,
-) -> list[dict]:
-    if len(quotes) > _MAX_QUOTES:
-        # A partial result could omit a favorite or make a crossed curve look valid.
-        return []
+def _parents(quotes) -> dict:
     parents = {}
     for q in quotes:
         key = (q["source"], str(q["id"]))
@@ -247,6 +267,23 @@ def _cards(
             }
         )
 
+    return parents
+
+
+def _cards(
+    quotes,
+    now: datetime,
+    *,
+    include_awards: bool = False,
+    include_seasons: bool = False,
+    include_football: bool = False,
+    include_college: bool = False,
+    rank_quotes=(),
+) -> list[dict]:
+    if len(quotes) > _MAX_QUOTES:
+        # A partial result could omit a favorite or make a crossed curve look valid.
+        return []
+    parents = _parents(quotes)
     rows = parents.values()
     podium = build_podium_cards(rows, as_of=now)["cards"]
     openings = build_opening_weekends(rows, as_of=now)
@@ -308,9 +345,23 @@ def _cards(
         limit = _SHELF_SIZE - len(seasons) - len(football) - len(college)
     cards = [card for batch in zip_longest(*families) for card in batch if card][:limit]
     # Keep the existing order and space the sports cards three comparisons apart.
-    return (
+    ordered = (
         cards[:3] + seasons + cards[3:6] + football + cards[6:9] + college + cards[9:]
     )
+    # Independent budget so an oversized rank scan cannot evict the baseline.
+    if rank_quotes and len(rank_quotes) <= _MAX_QUOTES:
+        used = {
+            mid
+            for card in ordered
+            for mid in (
+                card.get("market_ids") or [r["market_id"] for r in card["rows"]]
+            )
+        }
+        for table in build_kalshi_ranks(_parents(rank_quotes).values(), as_of=now):
+            if used.isdisjoint(table["market_ids"]):
+                ordered.append(table)
+                used.update(table["market_ids"])
+    return ordered
 
 
 @router.get("/comparisons")
@@ -324,6 +375,7 @@ async def discover_comparisons(
     seasons: bool = False,
     football: bool = False,
     college: bool = False,
+    ranks: bool = False,
 ):
     """Use the existing Kit preview access check until the public rollout."""
     if not kit:
@@ -350,10 +402,22 @@ async def discover_comparisons(
             college=include_college,
         )
     )
+    quotes = result.mappings().all()
+    rank_quotes = []
+    if (
+        ranks
+        and include_college
+        and include_football
+        and include_awards
+        and len(quotes) <= _MAX_QUOTES
+    ):
+        ranked = await db.execute(_quotes(datetime.now(UTC), ranks_only=True))
+        rank_quotes = ranked.mappings().all()
     now = datetime.now(UTC)
     cards = _cards(
-        result.mappings().all(),
+        quotes,
         now,
+        rank_quotes=rank_quotes,
         include_awards=include_awards,
         include_seasons=include_seasons,
         include_football=include_football,

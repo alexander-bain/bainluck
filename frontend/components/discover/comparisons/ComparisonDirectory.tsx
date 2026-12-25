@@ -1,6 +1,6 @@
 import { ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { comparisonId, type Comparison } from "./ComparisonCard";
+import { comparisonId, rankSection, type Comparison } from "./ComparisonCard";
 import { seasonClub } from "./seasonClubs";
 import styles from "./comparisonDirectory.module.css";
 
@@ -71,7 +71,12 @@ export function ComparisonDirectory({ cards, start, end, onChoose, onClose }: {
     const names = subjects(card);
     // Only whole topic and venue words can qualify a query. "Mark" in
     // "Polymarket" cannot supply half a name. Keep any name on one row.
-    const topic = normalize(heading + " " + venue).split(" ");
+    const terms = [heading, venue];
+    if (card.kind === "podium") {
+      terms.push(rankSection(card));
+      if (card.rank_type === "top") terms.push(...card.columns.map(n => "Top " + n));
+    }
+    const topic = normalize(terms.join(" ")).split(" ");
     const remaining = words.filter(word => !topic.includes(word));
     const required = remaining.length ? remaining : words;
     const matches = words.length ? names.filter(name => {
