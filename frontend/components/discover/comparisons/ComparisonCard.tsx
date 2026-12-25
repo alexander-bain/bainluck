@@ -8,6 +8,7 @@ import podium from "./podium.module.css";
 import { AwardCountCard, type AwardCount } from "./AwardCountCard";
 import { CollegeWinsChart, type CollegeWins } from "./CollegeWinsChart";
 import { FootballWinsTable, type FootballWins } from "./FootballWinsTable";
+import { ScoreLines, type ScoreLine } from "./ScoreLines";
 import { SeasonTotalsCard, type SeasonTotal } from "./SeasonTotalsCard";
 
 type Base = {
@@ -35,7 +36,7 @@ type Ladder = Base & {
   period: string;
   axis: [number, number];
 } & (
-  | { measure: "rotten tomatoes score"; method: "peak_quoted_bin"; rows: (Subject & { band_probability: number })[] }
+  | { measure: "rotten tomatoes score"; method: "peak_quoted_bin"; score_lines?: ScoreLine[]; rows: (Subject & { band_probability: number })[] }
   | { measure: "peak daily youtube views"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
   | { measure: "revenue"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
 );
@@ -250,7 +251,11 @@ export function ComparisonCard({ card }: { card: Comparison }) {
         : card.kind === "opening_weekend" ? <WeekendTable card={card} />
         : card.kind === "college_wins" ? <CollegeWinsChart card={card} />
         : card.kind === "football_wins" ? <FootballWinsTable card={card} />
-        : <LadderChart card={card} />}
+        : card.method === "peak_quoted_bin" && card.score_lines?.length ? (
+          <ScoreLines rows={card.rows} lines={card.score_lines}>
+            <LadderChart card={card} />
+          </ScoreLines>
+        ) : <LadderChart card={card} />}
       <footer>
         {oldest && Number.isFinite(oldest.getTime())
           ? `Oldest update · ${readerStamp(oldest)}`

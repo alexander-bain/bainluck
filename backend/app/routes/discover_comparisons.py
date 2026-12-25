@@ -21,6 +21,7 @@ from app.utils.discover_image_policy import _load_verified_register
 from app.utils.discover_ladders import build_ladder_cards
 from app.utils.discover_opening_weekends import build_opening_weekends
 from app.utils.discover_podium import build_podium_cards
+from app.utils.discover_score_lines import shared_score_lines
 from app.utils.discover_season_totals import build_season_totals
 from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
 
@@ -242,6 +243,9 @@ def _cards(
             for k in ("expiration_time", "resolution_date")
             if m[k] is not None
         ).isoformat()
+        if card.get("measure") == "rotten tomatoes score":
+            if lines := shared_score_lines(card, markets, now):
+                card["score_lines"] = lines
         if card["kind"] in (
             "award_count",
             "season_total",

@@ -33,7 +33,17 @@ export default function ComparisonShelf({ preview }: { preview: boolean }) {
   const [revision, recheck] = useReducer((value: number) => value + 1, 0);
   const now = Date.now();
   const cards = error ? [] : (data ?? []).filter(card => card && Date.parse(card.expires_at) > now);
-  const close = Math.min(...cards.map(card => Date.parse(card.expires_at)));
+  // A direct price may age out before its parent closes. Reuse the shelf's
+  // wakeup so a cached reply loses just that option, keeping the ranges.
+  const closes = cards.map(card => Date.parse(card.expires_at));
+  for (const card of cards) {
+    if (card.kind !== "shared_ladder" || card.method !== "peak_quoted_bin") continue;
+    for (const line of card.score_lines ?? []) {
+      const end = Date.parse(line.expires_at);
+      if (end > now) closes.push(end);
+    }
+  }
+  const close = Math.min(...closes);
   useEffect(() => {
     if (!Number.isFinite(close)) return;
     // Recheck distant deadlines in pieces to stay below the browser's delay limit.
