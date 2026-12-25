@@ -151,3 +151,38 @@ a party word ("Nevada Republican"), currency pairs, and stat words ("Receiving Y
 those rules the practice queue would be 518, one fewer ("South Carolina Republican"); the
 practice files here are left as they were looked up. The roster queue has had one read of
 its most frequent names and one random draw, not a full review: expect more non-names in it.
+
+## The on-paper minting run (Dec 24, night)
+
+`mint_dry_run.py` applies `PLAN-provisional-entities.md` and stores nothing. Outputs are in
+`mint_dry_run/`: the would-be entities, their groups, every decision, the unknown lists for
+the model's one question, and `grade_sheet.jsonl` with `GRADING.md` for an independent lane.
+
+**Practice set, end to end** (every name here was looked up). 237 names with no item reached
+a decision:
+
+| Decision | Names |
+|---|---|
+| Title name: never minted by code | 91 |
+| Mint (73 distinct entities: 48 people, 21 works, 3 teams, 1 act) | 81 |
+| Its list is unknown: one model question for the list (10 lists) | 26 |
+| Candidates remain: the model picks one or none | 20 |
+| Link by narrow fit | 13 |
+| The maker named beside a work, or a word someone might say | 6 |
+
+The 73 entities are: a show's 20 contestants and one duo, a golf field's 26 entrants, 18
+nominated recordings of one ceremony, 3 films of another, 3 clubs, 2 candidates in an
+election. Eight sit on two markets and are one entity each.
+
+The author's read, not a grade. The 13 links look right, the Højgaard brothers and
+"Sergio Garcia" among them, which an exact-name rule alone would miss. Among the mints, some
+are things the public source does have and the look-up missed: three well-known clubs under
+their short names, and golfers written with initials. Each is still one real thing of the
+stated kind, and is marked to be looked up again under the other spellings.
+
+**Roster export.** 7,157 entities on paper and 707 groups, but only 102 of those names have
+been looked up. The figure is a ceiling: most well-known names will be tied to a public item
+once their look-up runs. 1,085 list families (9,852 names on 1,337 markets) are unknown and
+wait for the model's one question; none has been asked.
+
+Not done: any model call; any stored data; the grading; the sealed set.

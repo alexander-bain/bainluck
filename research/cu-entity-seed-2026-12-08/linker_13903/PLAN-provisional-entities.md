@@ -23,6 +23,10 @@ releases walk into it most.
 So a provisional entity is not "a thing the public source lacks". It is **a thing we have
 no public id for yet**, and the design has to be safe whichever reason applies.
 
+**Ruled Dec 24:** a list with no known member is typed by code first, then by one bounded
+model call for the list, its cost posted first. The 98% bar is cleared by an independent
+lane's check of a sample. A duo or band is one entity.
+
 ## 2. The order of evidence for a name with no id
 
 1. **Is it a name?** The queue filter's rules (already written). A title piece or a market
@@ -31,10 +35,17 @@ no public id for yet**, and the design has to be safe whichever reason applies.
    a golfer in a golf field; a work released inside the award's window, by the artist the
    option names. Exactly one such exact candidate: link it, by code. This would have tied
    Hovland and refused "Ink".
-3. **Candidates but none fits narrowly:** the model picks or abstains (the issue's step 2),
-   shown the candidates. It may answer "none of these", which sends the name to step 4.
-4. **No candidate, or "none of these": mint**, if the list can be typed (section 3).
-   Otherwise it waits for a person.
+3. **Several candidates fit, or one says too little about itself to rule out:** the model
+   picks or abstains (the issue's step 2), shown the candidates. It may answer "none of
+   these", which sends the name to step 4.
+4. **No candidate, only namesakes of another trade or time, or "none of these": mint**, if
+   the list can be typed (section 3). Otherwise it waits for a person.
+
+The dry run sharpened this (see `mint_dry_run/`). A candidate also fits when it is the one
+item of the list's trade whose fuller name holds the option's ("Twente" and FC Twente). A work
+must also be of the list's medium: a film award is not won by a video game of the same title.
+And when every candidate the look-up saw is provably of another trade or time, they are not
+candidates at all.
 
 ## 3. Typing the list, not the name
 

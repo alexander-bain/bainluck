@@ -59,7 +59,7 @@ RULES = [  # (reason, pattern) on the name as written
     ("an award category header", re.compile(r"^Best\s+[A-Z]")),
     ("a search-trend list header", re.compile(r"^Searched\s")),
     ("a ranking phrase from the title", re.compile(r"^(?:(?:First|Second|Third|Fourth|Fifth|\d+(?:st|nd|rd|th))[- ](?:best|largest|biggest|highest|place)\b|(?:Largest|Biggest|Next|Most)\s)", re.I)),
-    ("a stand-in option (\"Fighter B\")", re.compile(r"^(?:Fighter|Player|Team|Candidate|Option|Driver|Party|Person)\s+[A-Z]$")),
+    ("a stand-in option (\"Fighter B\")", re.compile(r"^(?:Fighter|Player|Team|Candidate|Option|Driver|Party|Person)\s+[A-Z]{1,2}$")),
     ("a best-of series length", re.compile(r"^BO\d$", re.I)),
     ("party letters added up (a coalition code)", re.compile(r"^[A-Z]{1,3}(?:\s*\+\s*[A-Z]{1,3})+$")),
 ]
