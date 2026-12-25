@@ -61,6 +61,11 @@ export const MAX_GROUP_SUBJECT_LENGTH = 30;
  */
 export function futuresGroupKey(name: string | null | undefined): string | null {
   const trimmed = (name || "").trim();
+  // In these totals "Pro Football" only names the sport. A group
+  // would put the first player's portrait above unrelated players' prices.
+  if (/^Pro Football: .+ 20\d{2}-\d{2} Regular Season (?:(?:Passing|Receiving|Rushing) (?:Yards|Touchdowns)|Receptions)$/.test(trimmed)) {
+    return null;
+  }
   const colonIdx = trimmed.indexOf(":");
   if (colonIdx > 0 && colonIdx < MAX_GROUP_SUBJECT_LENGTH) {
     const subject = trimmed.slice(0, colonIdx).trim();

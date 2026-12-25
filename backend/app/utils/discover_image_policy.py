@@ -1162,6 +1162,52 @@ def _is_player_headshot(url: str | None) -> bool:
     )
 
 
+_NFL_TOTAL = re.compile(
+    r"Pro Football: (.+) (20[0-9]{2})-([0-9]{2}) Regular Season "
+    r"((?:Passing|Rushing|Receiving) (?:Yards|Touchdowns)|Receptions)"
+)
+
+
+def _nfl_total_portrait(
+    match: re.Match[str], outcomes: list[dict[str, Any]], reg: dict[str, dict[str, str]]
+) -> dict[str, str] | None:
+    """A season total names the athlete in the title. Its leader is a number."""
+    if (int(match[2]) + 1) % 100 != int(match[3]):
+        return None
+    unit = match[4].lower().replace("touchdowns", "TDs")
+    rung = re.compile(r"[0-9]+(?:,[0-9]{3})*(?:\.5)?\+ " + re.escape(unit))
+    if not outcomes or not all(
+        isinstance(o, dict) and rung.fullmatch(str(o.get("name") or "")) for o in outcomes
+    ):
+        return None
+    player = reg.get(_fold_ascii(match[1]))
+    if not player or player.get("kind") != "person" or player.get("presentation") != "portrait":
+        return None
+
+    # These previously registered portraits predate the player_sport field.
+    # Only preserve the same exact title subject, never a fragment or another leader.
+    if not player.get("player_sport"):
+        if match[1] == "Jaxson Dart" and reg.get("key:jaxson-dart") is player:
+            return player
+        if player["verified_subject"].startswith(match[1] + ", NFL ") and player["url"].startswith(
+            "https://a.espncdn.com/i/headshots/nfl/players/full/"
+        ):
+            return player
+        return None
+    if (
+        player.get("player_sport") != "football"
+        or player.get("verified_subject") != f"{match[1]}, NFL player"
+    ):
+        return None
+    photo = re.fullmatch(
+        r"https://a\.espncdn\.com/i/headshots/nfl/players/full/([1-9][0-9]*)\.png",
+        player.get("url", ""),
+    )
+    if not photo or player.get("source_page") != f"https://www.espn.com/nfl/player/_/id/{photo[1]}":
+        return None
+    return player
+
+
 def _lookup_verified_entry(
     name: str | None,
     subject: VisualSubject,
@@ -1171,6 +1217,10 @@ def _lookup_verified_entry(
     exact_only: bool = False,
 ) -> dict[str, str] | None:
     reg = _load_verified_register()
+    if match := _NFL_TOTAL.fullmatch(name or ""):
+        if (category or "").strip().lower() != "football":
+            return None
+        return _nfl_total_portrait(match, top_outcomes or [], reg)
     candidates: list[str] = []
     _append_candidate_with_song_parts(candidates, subject.label)
     # Only the leader lends its picture (#14080). The card's big number is the
