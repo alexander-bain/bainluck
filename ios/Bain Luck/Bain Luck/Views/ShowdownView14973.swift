@@ -513,7 +513,7 @@ struct ShowdownView14973: View {
             .accessibilityIdentifier("showdown14973.cardCount")
 
         VStack(alignment: .leading, spacing: 12) {
-            Text(card.topic.rawValue)
+            Text(card.topic.label)
                 .font(.caption.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)

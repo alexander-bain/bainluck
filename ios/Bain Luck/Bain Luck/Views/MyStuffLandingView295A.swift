@@ -552,8 +552,16 @@ private struct MyStuffLandingBody295A: View {
         )
         .background(colorScheme == .dark ? Color.groupedBackground : DS.surface)
         .refreshable {
-            await onRefresh()
+            await refreshOnPull16327()
         }
+    }
+
+    /// SwiftUI calls off a pull's own task when the page redraws under it, and this refresh redraws
+    /// the page first thing. Its reads were called off with it: the old numbers stayed up, and a page
+    /// with only pins was left at "Loading your stuff". So the refresh runs in a task of its own, as
+    /// Discover's does (#7170), and the spinner still waits for it.
+    private func refreshOnPull16327() async {
+        await Task { await onRefresh() }.value
     }
 
     // MARK: - Error Banners & Pinned Section (#14337)
@@ -1220,7 +1228,7 @@ private struct MyStuffMarketCardActions13727: ViewModifier {
         guard let mark = market.sourceMark, mark.draws else { return [] }
         return [SourceNote(
             id: market.id, mark: mark, number: market.probability,
-            renderedPercent: nil, subject: market.outcomeLabel
+            renderedPercent: market.renderedPercent, subject: market.outcomeLabel
         )]
     }
 
@@ -1321,7 +1329,7 @@ struct MyStuffMarketRowCardContent15205: View {
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(formatProbability(market.probability))
+                    Text(formatProbability(market.probability, renderedPercent: market.renderedPercent))
                         .font(.title3.weight(.bold).monospacedDigit())
                         .foregroundStyle(
                             market.primaryColor != nil
@@ -1334,6 +1342,7 @@ struct MyStuffMarketRowCardContent15205: View {
                     if let mark = SourceMarkButton(
                         market.sourceMark,
                         number: market.probability,
+                        renderedPercent: market.renderedPercent,
                         subject: market.outcomeLabel,
                         subtitle: market.marketTitle,
                         numberSize: 16,
@@ -1373,7 +1382,7 @@ struct MyStuffMarketRowCardContent15205: View {
                     Spacer(minLength: 8)
 
                     HStack(spacing: 4) {
-                        Text(formatProbability(market.probability))
+                        Text(formatProbability(market.probability, renderedPercent: market.renderedPercent))
                             .font(.title3.weight(.bold).monospacedDigit())
                             .foregroundStyle(
                                 market.primaryColor != nil
@@ -1386,6 +1395,7 @@ struct MyStuffMarketRowCardContent15205: View {
                         if let mark = SourceMarkButton(
                             market.sourceMark,
                             number: market.probability,
+                            renderedPercent: market.renderedPercent,
                             subject: market.outcomeLabel,
                             subtitle: market.marketTitle,
                             numberSize: 16,
