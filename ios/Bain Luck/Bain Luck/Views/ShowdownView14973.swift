@@ -376,6 +376,14 @@ struct ShowdownView14973: View {
                 .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if let notice = vm.linkFallbackNotice {
+                Text(notice)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.setupLinkFallbackNotice")
+            }
+
             if !vm.savedLinkRounds.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(ShowdownLinkCopy15350.recentLinkRoundsHeading.uppercased())

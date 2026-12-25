@@ -345,7 +345,12 @@ final class ShowdownViewModel14973: ObservableObject {
     }
 
     var activeRoundCardCount: Int {
-        cards.isEmpty ? selectedCardCount : cards.count
+        switch phase {
+        case .guess, .reveal, .final:
+            return cards.isEmpty ? selectedCardCount : cards.count
+        case .loading, .failed, .setup:
+            return selectedCardCount
+        }
     }
 
     var cardsRemainForBoard: Bool {
@@ -551,7 +556,7 @@ final class ShowdownViewModel14973: ObservableObject {
 
     // MARK: - Gameplay Actions
 
-    func startRound(cardCount: Int? = nil) {
+    func startRound(cardCount: Int? = nil, preserveLinkFallbackNotice: Bool = false) {
         let requestedCount = cardCount ?? selectedCardCount
         let count: Int
         if availableCardCounts.contains(requestedCount) {
@@ -560,6 +565,9 @@ final class ShowdownViewModel14973: ObservableObject {
             count = ShowdownRules14919.defaultRoundLength(bankCount: bank.count)
         }
         guard count >= ShowdownRules14919.minimumCardsPerRound, bank.count >= count else { return }
+        if !preserveLinkFallbackNotice {
+            linkFallbackNotice = nil
+        }
         selectedCardCount = count
 
         let resolvedNames = ShowdownRules14919.tableNames(typedNames)
@@ -728,12 +736,14 @@ final class ShowdownViewModel14973: ObservableObject {
             pendingLinkCreateKey = UUID().uuidString
             if bank.count >= ShowdownRules14919.cardsPerRound {
                 linkFallbackNotice = ShowdownLinkCopy15350.linkFallbackToLocalNote
-                startRound(cardCount: ShowdownRules14919.cardsPerRound)
+                startRound(cardCount: ShowdownRules14919.cardsPerRound, preserveLinkFallbackNotice: true)
             } else {
                 await loadBank()
                 if bank.count >= ShowdownRules14919.cardsPerRound {
                     linkFallbackNotice = ShowdownLinkCopy15350.linkFallbackToLocalNote
-                    startRound(cardCount: ShowdownRules14919.cardsPerRound)
+                    startRound(cardCount: ShowdownRules14919.cardsPerRound, preserveLinkFallbackNotice: true)
+                } else if phase == .setup {
+                    linkFallbackNotice = ShowdownLinkCopy15350.linkShortBankUnavailableNote
                 }
             }
         }

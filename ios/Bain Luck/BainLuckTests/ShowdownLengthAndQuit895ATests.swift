@@ -289,11 +289,141 @@ final class ShowdownLengthAndQuit895ATests: XCTestCase {
             ShowdownCopy14973.quitConfirmMessage,
             ShowdownCopy14973.quitConfirmAction,
             ShowdownCopy14973.quitCancelAction,
+            ShowdownLinkCopy15350.linkShortBankUnavailableNote,
         ]
         for line in allNewCopy {
             XCTAssertFalse(line.contains("—"), "Long dash found in: \(line)")
             XCTAssertFalse(line.contains("–"), "En dash found in: \(line)")
         }
+    }
+
+    // MARK: - Checker Fix 1: Setup Header After Change Players (8053325894)
+
+    func testSetupHeaderMatchesSelectedLengthAfterChangePlayersBothDirections() {
+        let transitions: [(first: Int, next: Int)] = [(5, 15), (15, 5)]
+        for transition in transitions {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            let vm = ShowdownViewModel14973(
+                randomSource: fixedRNG(UInt64(transition.first + transition.next)),
+                winChanceRounds: 30,
+                seenStore: ShowdownSeenStore14973(defaults: defaults),
+                initialBank: makeBank(count: 20)
+            )
+            vm.typedNames = ["Sora", "Mina"]
+            vm.selectCardCount(transition.first)
+            vm.startRound()
+
+            for _ in 0..<transition.first {
+                vm.revealCurrentCard()
+                vm.advanceAfterReveal()
+            }
+            XCTAssertEqual(vm.phase, .final)
+
+            vm.returnToSetup()
+            XCTAssertEqual(vm.phase, .setup)
+            // Previous round cards stay retained to avoid repeats on the next deal.
+            XCTAssertEqual(vm.cards.count, transition.first)
+
+            vm.selectCardCount(transition.next)
+            XCTAssertEqual(vm.activeRoundCardCount, transition.next)
+
+            #if os(iOS)
+            let ax = renderAndCollectAX(
+                view: ShowdownView14973(viewModel: vm),
+                height: 1120,
+                savePath: nil
+            )
+            XCTAssertTrue(ax.contains(ShowdownCopy14973.tagline(cardCount: transition.next)))
+            XCTAssertTrue(ax.contains(ShowdownCopy14973.cardRuleLine(cardCount: transition.next)))
+            XCTAssertTrue(ax.contains(ShowdownCopy14973.dealCardsButton(count: transition.next)))
+            XCTAssertFalse(ax.contains(ShowdownCopy14973.tagline(cardCount: transition.first)))
+            #endif
+
+            vm.startRound()
+            XCTAssertEqual(vm.phase, .guess)
+            XCTAssertEqual(vm.cards.count, transition.next)
+            XCTAssertEqual(vm.activeRoundCardCount, transition.next)
+        }
+    }
+
+    // MARK: - Checker Fix 2: Link Button With 5-9 Usable Cards (8053351125)
+
+    private struct UnavailableLinkService895A: ShowdownLinkRoundServiceProtocol15350 {
+        func createShowdownLinkRound15350(createKey: String) async throws -> ShowdownLinkRoundCreateResponse15350 {
+            throw ShowdownLinkError15350.unavailable(nil)
+        }
+        func fetchShowdownLinkRound15350(roundCode: String, seatToken: String?) async throws -> ShowdownLinkRoundState15350 {
+            throw ShowdownLinkError15350.unavailable(nil)
+        }
+        func submitShowdownLinkEntry15350(roundCode: String, submission: ShowdownLinkEntrySubmission15350) async throws -> ShowdownLinkRoundState15350 {
+            throw ShowdownLinkError15350.unavailable(nil)
+        }
+        func createShowdownLinkRematch15350(roundCode: String, seatToken: String) async throws -> ShowdownLinkRematchResponse15350 {
+            throw ShowdownLinkError15350.unavailable(nil)
+        }
+    }
+
+    func testLinkButtonWithSevenCardsExplainsUnavailableAndKeepsFiveCardPlayUsable() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let vm = ShowdownViewModel14973(
+            cardsFetcher: { self.makeResponse(count: 7) },
+            randomSource: fixedRNG(71),
+            winChanceRounds: 30,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            linkService: UnavailableLinkService895A(),
+            linkStore: ShowdownLinkStore15350(defaults: defaults)
+        )
+        await vm.loadIfNeeded()
+        XCTAssertEqual(vm.phase, .setup)
+        XCTAssertEqual(vm.availableCardCounts, [5])
+        XCTAssertEqual(vm.selectedCardCount, 5)
+
+        await vm.startLinkRound()
+        XCTAssertEqual(vm.phase, .setup)
+        XCTAssertEqual(vm.linkFallbackNotice, ShowdownLinkCopy15350.linkShortBankUnavailableNote)
+        XCTAssertNil(vm.activeLinkRoundVM)
+
+        #if os(iOS)
+        let ax = renderAndCollectAX(
+            view: ShowdownView14973(viewModel: vm),
+            height: 1120,
+            savePath: nil
+        )
+        XCTAssertTrue(ax.contains(ShowdownLinkCopy15350.linkShortBankUnavailableNote))
+        #endif
+
+        // Same-phone five-card game remains playable and clears the link notice.
+        vm.startRound()
+        XCTAssertEqual(vm.phase, .guess)
+        XCTAssertEqual(vm.cards.count, 5)
+        XCTAssertNil(vm.linkFallbackNotice)
+    }
+
+    func testLinkButtonWithSevenCardsRecoveringToTenDealsTenCardLocalFallback() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let vm = ShowdownViewModel14973(
+            cardsFetcher: { self.makeResponse(count: 10) },
+            randomSource: fixedRNG(72),
+            winChanceRounds: 30,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            linkService: UnavailableLinkService895A(),
+            linkStore: ShowdownLinkStore15350(defaults: defaults),
+            initialBank: makeBank(count: 7)
+        )
+        XCTAssertEqual(vm.phase, .setup)
+        XCTAssertEqual(vm.availableCardCounts, [5])
+
+        await vm.startLinkRound()
+        XCTAssertEqual(vm.phase, .guess)
+        XCTAssertEqual(vm.cards.count, 10)
+        XCTAssertEqual(vm.selectedCardCount, 10)
+        XCTAssertEqual(vm.linkFallbackNotice, ShowdownLinkCopy15350.linkFallbackToLocalNote)
     }
 
     // MARK: - Hosted View Checks & 390pt Captures

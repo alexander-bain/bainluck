@@ -211,6 +211,7 @@ nonisolated enum ShowdownLinkCopy15350 {
     static let startingLinkRoundButton = "Starting link round..."
     static let playByLinkDescription = "Play all ten cards first, then share your link in any chat so a friend on any phone can play the same ten."
     static let linkFallbackToLocalNote = "Link rounds are unavailable right now, so these ten cards stay on this phone."
+    static let linkShortBankUnavailableNote = "Link rounds need ten cards, so they are unavailable right now. You can still play five cards on this phone."
     static let yourNameHeading = "Your name"
     static let yourNamePlaceholder = "Player 1"
     static let recentLinkRoundsHeading = "Your link rounds"
