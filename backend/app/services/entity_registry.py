@@ -882,6 +882,12 @@ async def registry_counts(session: AsyncSession) -> dict[str, int]:
 #    entity already in the registry carries is NOT loaded: it is reported, for a
 #    person to rule. If the name is the row's own main name the whole row is
 #    skipped, because an entity nobody can reach by its name is noise.
+#    The one exception is asked for row by row: ``"no_alias": true`` makes the
+#    entity with NO name in ``entity_aliases``, whatever the registry holds. It
+#    is for a thing whose only name another KIND holds (the country France, and
+#    a team called France): its markets reach it by id, and "France" goes on
+#    resolving exactly as it did. A name its OWN kind holds still stops the row,
+#    because that is how one real thing ends up as two entities.
 # 2. **Some names are never tied by name alone.** ``MUST_NOT_LINK_BY_NAME`` is
 #    the epic's list (#13897): its first entry, George Russell, is an F1 driver
 #    and a musician. No row may put such a name into the registry.
@@ -908,6 +914,7 @@ SKIP_MUST_NOT = "must_not_link_by_name"
 SKIP_IN_FILE = "name_shared_inside_the_file"
 SKIP_OTHER_KIND = "name_held_by_another_kind"
 SKIP_SAME_KIND = "name_held_by_the_same_kind"
+SKIP_NO_ALIAS = "row_asks_for_no_name"  # a second name on a ``no_alias`` row
 
 _PUBLIC_CONFIDENCE = (1.0, 1.0, 0.9)  # entity, its main name, its other names
 _OWN_CONFIDENCE = (0.7, 0.7, 0.6)  # lower, so a public item wins any tie
@@ -950,7 +957,7 @@ class PlannedEntity:
     ref: str
     provisional: bool
     sport_key: Optional[str]
-    names: list[str]
+    names: list[str]  # empty when the row asks for ``no_alias``
     metadata: dict[str, Any]
 
 
@@ -975,6 +982,7 @@ class CatalogPlan:
             "rows_read": self.rows_read,
             "entities_to_make": len(self.create),
             "names_to_make": sum(len(e.names) for e in self.create),
+            "entities_without_a_name": sum(1 for e in self.create if not e.names),
             "rows_skipped": len(self.skipped),
             "rows_skipped_by_reason": dict(sorted(by_reason.items())),
             "names_dropped": len(self.names_dropped),
@@ -1015,6 +1023,42 @@ def _row_problem(row: Any) -> Optional[str]:
         return "a public item needs a 'wikidata:Q…' ref"
     if row.get("names") is not None and not isinstance(row.get("names"), list):
         return "names is not a list"
+    if not isinstance(row.get("no_alias", False), bool):
+        return "no_alias is not true or false"
+    return None
+
+
+def _own_kind_block(
+    row: dict[str, Any],
+    *,
+    holders: dict[str, list[Holder]],
+    unnamed: dict[tuple[str, str], list[Holder]],
+    named_rows: dict[tuple[str, str], set[str]],
+    unnamed_rows: dict[tuple[str, str], set[str]],
+) -> Optional[dict[str, Any]]:
+    """What of the row's OWN kind stops its main name, or None.
+
+    For a ``no_alias`` row this is the whole guard. For any other row it adds the
+    one thing the name guard cannot see: an entity of its kind and name that no
+    name leads to, in the registry (``unnamed``) or asked for in this file
+    (``unnamed_rows``). Without it a second "France" the country could be made.
+    """
+    kind, ref, no_alias = row["kind"], row["ref"], row.get("no_alias", False)
+    norm = normalize_alias(row["name"])
+    base = {"ref": ref, "kind": kind, "name": row["name"].strip()[:300]}
+    if norm in MUST_NOT_LINK_BY_NAME:
+        return {"why": SKIP_MUST_NOT, **base}
+    alike = unnamed_rows.get((kind, norm), set())
+    held = list(unnamed.get((kind, norm), ()))
+    if no_alias:
+        alike = alike | named_rows.get((kind, norm), set())
+        held += [h for h in holders.get(norm, ()) if h.kind == kind]
+    if alike - {ref}:
+        return {"why": SKIP_IN_FILE, **base, "refs": sorted(alike | {ref})}
+    held = [h for h in held if h.external_ref != ref]
+    if held:
+        held_by = sorted({(h.entity_id, h.kind) for h in held})
+        return {"why": SKIP_SAME_KIND, **base, "held_by": held_by}
     return None
 
 
@@ -1023,6 +1067,7 @@ def plan_catalog_load(
     *,
     holders: dict[str, list[Holder]],
     loaded_refs: set[tuple[str, str]],
+    unnamed: Optional[dict[tuple[str, str], list[Holder]]] = None,
 ) -> CatalogPlan:
     """Decide, without touching a database, what a catalog file may load.
 
@@ -1030,6 +1075,11 @@ def plan_catalog_load(
     ``loaded_refs`` is the ``(kind, external_ref)`` pairs already in the
     registry. Both are a snapshot taken by the caller for the names and refs in
     the file (never the whole alias table: it does not fit the worker).
+    ``unnamed`` maps ``(kind, normalised name)`` to the entities earlier
+    ``no_alias`` rows made: no name leads to them, so ``holders`` cannot show them.
+
+    A ``no_alias`` row is planned with no name at all. It claims none, so it
+    never blocks another row's; only its own kind can stop it.
 
     The same file planned twice against the state the first load left makes
     nothing the second time, whatever the order of its rows: a name two rows of
@@ -1062,18 +1112,39 @@ def plan_catalog_load(
     # no longer shows the clash. Leaving loaded rows out would let a retry hand
     # that name to the row the first run skipped, without anyone ruling on it.
     carriers: dict[str, set[str]] = {}
+    named_rows: dict[tuple[str, str], set[str]] = {}
+    unnamed_rows: dict[tuple[str, str], set[str]] = {}
     for row in readable:
+        if row.get("no_alias"):
+            key = (row["kind"], normalize_alias(row["name"]))
+            unnamed_rows.setdefault(key, set()).add(row["ref"])
+            continue
         for name in _clean_names(row):
-            carriers.setdefault(normalize_alias(name), set()).add(row["ref"])
+            norm = normalize_alias(name)
+            carriers.setdefault(norm, set()).add(row["ref"])
+            named_rows.setdefault((row["kind"], norm), set()).add(row["ref"])
 
     for row in readable:
         kind, ref = row["kind"], row["ref"]
         if (kind, ref) in loaded_refs:
             plan.skipped.append({"why": SKIP_LOADED, "ref": ref, "name": row["name"]})
             continue
+        no_alias = row.get("no_alias", False)
         kept: list[str] = []
-        main_blocked: Optional[dict[str, Any]] = None
-        for position, name in enumerate(_clean_names(row)):
+        main_blocked = _own_kind_block(
+            row,
+            holders=holders,
+            unnamed=unnamed or {},
+            named_rows=named_rows,
+            unnamed_rows=unnamed_rows,
+        )
+        names = [] if main_blocked is not None else _clean_names(row)
+        if no_alias:
+            for name in names[1:]:  # said, not lost: the file asked for them
+                second = {"why": SKIP_NO_ALIAS, "ref": ref, "kind": kind, "name": name}
+                plan.names_dropped.append(second)
+            names = []
+        for position, name in enumerate(names):
             norm = normalize_alias(name)
             others = [h for h in holders.get(norm, ()) if h.external_ref != ref]
             why: Optional[str] = None
@@ -1103,6 +1174,8 @@ def plan_catalog_load(
             continue
         provisional = bool(row.get("provisional"))
         metadata: dict[str, Any] = {"provisional": provisional}
+        if no_alias:
+            metadata["no_alias"] = True
         for key in ("scope", "typed_by", "group", "catalog_source"):
             if row.get(key):
                 metadata[key] = row[key]
@@ -1184,6 +1257,26 @@ async def _registry_snapshot(
                 if isinstance(ref, str) and ref in refs:
                     loaded.add((str(kind), ref))
     return holders, loaded
+
+
+async def _unnamed_entities(
+    session: AsyncSession,
+) -> dict[tuple[str, str], list[Holder]]:
+    """The entities ``no_alias`` rows made, by kind and normalised name.
+
+    One small read (a few hundred rows): their only name is ``canonical_name``,
+    so the alias look-up in ``_registry_snapshot`` cannot find them.
+    """
+    out: dict[tuple[str, str], list[Holder]] = {}
+    result = await session.execute(
+        select(Entity.id, Entity.kind, Entity.external_ref, Entity.canonical_name).where(
+            Entity.entity_metadata["no_alias"].astext == "true"
+        )
+    )
+    for entity_id, kind, external_ref, name in result:
+        holder = Holder(int(entity_id), str(kind), external_ref)
+        out.setdefault((str(kind), normalize_alias(name)), []).append(holder)
+    return out
 
 
 def _entity_insert(batch: list[PlannedEntity], tag: str):
@@ -1287,6 +1380,10 @@ async def seed_from_catalog(
         {"kind": "person", "name": "Lexi Stephens", "ref": "bl:person:the voice season 30:lexi stephens",
          "provisional": true, "scope": "the voice season 30", "typed_by": "a show-and-season pattern",
          "group": "the voice season 30 | entertainment", "first_markets": [70001]}
+        {"kind": "place", "name": "France", "ref": "wikidata:Q142", "no_alias": true}
+
+    The last form makes the entity without a name in ``entity_aliases``, for a
+    thing whose only name another kind already holds.
 
     With ``dry_run=True`` (the default) it reads the registry, plans, and
     returns the plan's counts and what it skipped. Nothing is written. With
@@ -1305,7 +1402,8 @@ async def seed_from_catalog(
             refs.add(row["ref"])
             norms.update(normalize_alias(n) for n in _clean_names(row))
     holders, loaded = await _registry_snapshot(session, norms, refs)
-    plan = plan_catalog_load(rows, holders=holders, loaded_refs=loaded)
+    unnamed = await _unnamed_entities(session)
+    plan = plan_catalog_load(rows, holders=holders, loaded_refs=loaded, unnamed=unnamed)
     result: dict[str, Any] = {
         "batch": tag,
         "dry_run": dry_run,
