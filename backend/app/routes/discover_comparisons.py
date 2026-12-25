@@ -16,6 +16,7 @@ from app.services import get_db
 from app.utils.discover_award_counts import build_award_counts
 from app.utils.discover_college_wins import build_college_wins
 from app.utils.discover_comparison_inputs import instant
+from app.utils.discover_comparison_marks import add_comparison_marks
 from app.utils.discover_football_wins import build_football_wins
 from app.utils.discover_image_policy import _load_verified_register
 from app.utils.discover_kalshi_ranks import (
@@ -370,8 +371,10 @@ def _cards(
         (milestone_quotes, _MAX_MILESTONES, build_milestones),
     ):
         if batch and len(batch) <= limit:
-            for table in build(_parents(batch).values(), as_of=now):
+            fields = _parents(batch)
+            for table in build(fields.values(), as_of=now):
                 if used.isdisjoint(table["market_ids"]):
+                    add_comparison_marks(table, fields, _load_verified_register())
                     ordered.append(table)
                     used.update(table["market_ids"])
     return ordered
