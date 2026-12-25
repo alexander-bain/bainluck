@@ -198,6 +198,41 @@ async def seed_catalog_impl(
         return result
 
 
+async def backfill_entity_links_impl(
+    name: str, batch: str, dry_run: bool = True, write_marker: bool = True
+) -> dict:
+    """Write a file of graded market-and-entity ties onto their markets (#13903, step 5).
+
+    Wraps :func:`entity_link_backfill.backfill_entity_links`: ids only, under one
+    key of ``market_metadata`` that carries the batch's tag, ``updated_at``
+    untouched, nothing overwritten. Dry run by default. Like the catalog task it
+    writes one ``seed_diag:entity_links`` result marker by default, even on a dry
+    run (a detached run's output cannot be read back); ``write_marker=False``
+    makes a run that writes nothing at all.
+
+    Not scheduled and not exposed by a route. A real run is the owner's line."""
+    from app.services.entity_link_backfill import backfill_entity_links
+
+    path = catalog_path(name)
+    async with get_task_session() as session:
+        result: dict = {"file": name}
+        try:
+            result.update(
+                await backfill_entity_links(session, path, batch=batch, dry_run=dry_run)
+            )
+            result["ok"] = True
+        except Exception:
+            await session.rollback()
+            result["ok"] = False
+            result["error"] = traceback.format_exc()[-4000:]
+            if write_marker:
+                await _write_seed_marker(session, "seed_diag:entity_links", result)
+            raise
+        if write_marker:
+            await _write_seed_marker(session, "seed_diag:entity_links", result)
+        return result
+
+
 # #12042: the matchup backfill walks Polymarket groups in `group_id` order, a
 # bounded batch at a time, and stops on a time budget. It used to load every
 # Polymarket row (1.72M on Nov 11) into one Python list through OFFSET pages and

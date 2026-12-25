@@ -154,6 +154,15 @@ MARKET_SHAPE_METADATA_KEY = "shape"
 #: arrives fresh from the poll.
 OUTCOME_TOKEN_METADATA_KEY = "clob_yes_token_by_outcome"
 
+#: #13903. Where the offline link backfill records which registry entities a
+#: market's title and options name: ``{"batch", "title": [ids], "options": [ids]}``.
+#: Defined here, not in ``services/entity_link_backfill`` (which imports it), so
+#: this module keeps its zero-model-imports property. The polls build a market's
+#: metadata fresh and never write this key, so carrying it back cannot override a
+#: fresh venue value; without it the next Kalshi or Polymarket parent refresh
+#: would erase the ties AND the batch tag that undo finds them by.
+ENTITY_LINKS_METADATA_KEY = "cu_entity_links"
+
 CARRIED_METADATA_KEYS = (
     VENUE_SETTLED_KEY,
     # 198-B: the poll REPLACES the blob hourly; without these it would erase the
@@ -165,6 +174,7 @@ CARRIED_METADATA_KEYS = (
     HOOK_PROB_METADATA_KEY,  # #5531
     MARKET_SHAPE_METADATA_KEY,  # #8265
     OUTCOME_TOKEN_METADATA_KEY,  # #10090
+    ENTITY_LINKS_METADATA_KEY,  # #13903
 )
 
 
