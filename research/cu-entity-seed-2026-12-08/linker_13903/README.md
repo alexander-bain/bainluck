@@ -43,8 +43,8 @@ Run: `python3 -I link.py ../../../backend/data/evals/cu_dev_200_v1.json --sample
 
 Nobody has keyed the practice set, so there is no grade. Two things stand in for one.
 
-1. **Against the Dec 8 run's own ties on the same markets** (its sure ties were graded 97% right
-   by its check and 95.9% by market by the Checker). The run has 152 sure ties on practice
+1. **Against the Dec 8 run's own ties on the same markets** (its check graded 194 of 200 sure
+   ties right, 97.0%; see `../REPORT.md`). The run has 152 sure ties on practice
    markets. These rules link 141 of them to the same item, link none to a different item, and
    leave 9 unlinked (2 more are names the extractor does not give here). Of 156 links made on a
    name the run also tied on that market, all 156 are the same item; in 15 of them the run
@@ -52,15 +52,25 @@ Nobody has keyed the practice set, so there is no grade. Two things stand in for
 2. **One author's read of new links** (343 links are on names the run never tied on that
    market, mostly options past the third). First draw of 70: 69 right, 1 wrong ("Angeles", a
    piece of "Los Angeles", tied to a city in the Philippines). A rule was added for that class
-   and a fresh 60 drawn: 59 right, 1 I could not settle, none clearly wrong. This is the
-   author reading his own output. It is not a grade and must not be quoted as accuracy.
+   and a fresh 60 drawn: 58 right, 2 I could not settle from the catalog's own description, none
+   clearly wrong. This is the author reading his own output. It is not a grade and must not
+   be quoted as accuracy.
 
 ## The catalog gap
 
-The Dec 8 run built its catalog from `/api/futures/browse`, which serves three options a
-market. On its 29,040 markets that is 64,337 of 163,235 option names (39.4%). The other
+The Dec 8 run built its catalog from `/api/futures/browse`, which serves at most three
+options a market. On its 29,040 markets that is 64,337 of 163,235 option names (39.4%). The other
 98,898 sit on 7,398 markets and were never read. A full read is one detail request for each
 of those 7,398 markets, and then a look-up for each new name.
+
+**Not closed by this work.** On the practice set every option is already in the frozen file,
+so the linker here does read them all; but 705 of 1,533 names (46.0%) still have no catalog
+item, and only a look-up at the public source can give them one. That source was not
+reachable from the session that wrote this. The 661 distinct names are queued in
+`lookup_queue_practice.jsonl`. By shape: 349 are two words, 183 three or more, 106 one word,
+16 short codes, 7 carry a digit. A read of the list shows real people, teams, films and songs
+beside things that are not names at all (series lengths, award categories, "Both Teams");
+no code here filters those yet.
 
 What code alone adds without a look-up: a team's short name inside its own sport (63 names
 here), and a ticker written beside its company in a title. The rest needs the public source.
