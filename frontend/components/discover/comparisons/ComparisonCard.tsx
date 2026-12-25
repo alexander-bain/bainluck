@@ -140,35 +140,55 @@ function RankTable({ card }: { card: Podium }) {
 }
 
 function WeekendTable({ card }: { card: OpeningWeekend }) {
+  // The two markets may have additional, unshared ranges. Keep the quoted
+  // probabilities on one 0–100% scale, without redistributing missing mass.
   const best = card.market_ids.map((_, col) => Math.max(...card.rows.map(row => row.probabilities[col])));
+  function film(col: number) {
+    return (
+      <th scope="col">
+        <Link prefetch={false} href={`/futures/${card.market_ids[col]}`}>
+          {card.films[col]}<ArrowUpRight size={13} aria-hidden />
+        </Link>
+      </th>
+    );
+  }
+
   return (
     <table className={styles.table + " " + styles.weekend} aria-label="Opening weekend by film">
+      {best.some(p => p > 0) && (
+        <caption>Highlights mark each film’s highest chance among the ranges shown.</caption>
+      )}
       <thead>
-        <tr>
-          <th scope="col">US dollars</th>
-          {card.films.map((film, col) => (
-            <th scope="col" key={card.market_ids[col]}>
-              <Link prefetch={false} href={`/futures/${card.market_ids[col]}`}>{film}</Link>
-            </th>
-          ))}
-        </tr>
+        <tr>{film(0)}<th scope="col">US dollars</th>{film(1)}</tr>
       </thead>
       <tbody>
         {card.rows.map(row => {
           const label = `$${row.low}M–$${row.high}M`;
+          function chance(col: number) {
+            const p = row.probabilities[col];
+            const top = p > 0 && p === best[col];
+            return (
+              <td>
+                <Link
+                  href={`/futures/${card.market_ids[col]}`}
+                  prefetch={false}
+                  aria-label={`${card.films[col]}, ${label}, ${formatProbabilityPercent(p)}` +
+                    (top ? ", highest chance shown for this film" : "")}
+                  className={top ? styles.leader : undefined}
+                >
+                  {formatProbabilityPercent(p)}
+                  <span aria-hidden className={styles.chance}>
+                    <span style={{ width: p * 100 + "%" }} />
+                  </span>
+                </Link>
+              </td>
+            );
+          }
           return (
             <tr key={row.outcome_ids.join("/")}>
+              {chance(0)}
               <th scope="row">{label}</th>
-              {row.probabilities.map((p, col) => (
-                <td key={row.outcome_ids[col]}>
-                  <Link
-                    href={`/futures/${card.market_ids[col]}`}
-                    prefetch={false}
-                    aria-label={`${card.films[col]}, ${label}, ${formatProbabilityPercent(p)}`}
-                    className={p > 0 && p === best[col] ? styles.leader : undefined}
-                  >{formatProbabilityPercent(p)}</Link>
-                </td>
-              ))}
+              {chance(1)}
             </tr>
           );
         })}
