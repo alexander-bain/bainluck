@@ -24,7 +24,7 @@ import { EarningsStrip, useCardEarnings, validEarning, type EarningsView } from 
 import LabelProgress, { FlagUpdates, LocalLabelProgress } from "@/components/admin/LabelProgress";
 import { useVisibleLabelTime } from "@/lib/ranking/useVisibleLabelTime";
 import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
-import { AdminApiError, adminFetch, adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
+import { AdminApiError, adminFetch, adminFetchJSON, isAdminAuthError, isAdminRefusal } from "@/lib/adminFetch";
 import { describeLoadFailure } from "@/lib/loadFailure";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
@@ -217,7 +217,19 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [sessionAnswers, setSessionAnswers] = useState<
     Record<
       string,
-      { answer: string; note: string; fixNote: string; fixTag: string | null; lockedCheck?: boolean }
+      {
+        answer: string;
+        note: string;
+        fixNote: string;
+        fixTag: string | null;
+        lockedCheck?: boolean;
+        unconfirmedRevision?: {
+          attemptedAnswer: string;
+          note: string;
+          fixNote: string;
+          fixTag: string | null;
+        };
+      }
     >
   >({});
   const canUseBack = !inInbox && !comparing && !searchTask && !played;
@@ -786,9 +798,33 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const submittedOwnerKey = sessionOwnerKey;
       const submittedDetailGen = batchDetailRequest.current;
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+      const rawOptionalNote = note.trim();
+      const rawFixNote = fixNote.trim();
+      const markUnconfirmedRevision = () => {
+        if (!canUseBack || !sessionAnswers[item.item_key] || sessionAnswers[item.item_key]?.lockedCheck) return;
+        const attemptedFixNote = answer === "fix" ? rawFixNote : "";
+        const attemptedFixTag = answer === "fix" ? (fixTag ?? null) : null;
+        if (answer === "fix") {
+          setPendingFixTag(attemptedFixTag);
+        }
+        setSessionAnswers((prev) => {
+          const existing = prev[item.item_key];
+          if (!existing || existing.lockedCheck) return prev;
+          return {
+            ...prev,
+            [item.item_key]: {
+              ...existing,
+              unconfirmedRevision: {
+                attemptedAnswer: answer,
+                note: rawOptionalNote,
+                fixNote: attemptedFixNote,
+                fixTag: attemptedFixTag,
+              },
+            },
+          };
+        });
+      };
       try {
-        const rawOptionalNote = note.trim();
-        const rawFixNote = fixNote.trim();
         const outgoingNote =
           answer === "fix" ? formatFixReasonNote(fixTag, rawFixNote, rawOptionalNote) : rawOptionalNote;
         const isRevision = canUseBack && Boolean(sessionAnswers[item.item_key]);
@@ -865,6 +901,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             setError("Check cards cannot be revised. Use Next to continue.");
             return;
           }
+          if (!isAdminRefusal(new AdminApiError(res.status, ""))) {
+            markUnconfirmedRevision();
+          }
           setError(text || `Could not save (${res.status})`);
           return;
         }
@@ -897,6 +936,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               answerPayload?.expert !== effectiveExpert),
         );
         if (graderMismatch || surfaceMismatch || expertMismatch) {
+          markUnconfirmedRevision();
           setError("Could not verify this answer. Try again or reload the inbox.");
           return;
         }
@@ -950,6 +990,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           answerPayload.position !== item.position ||
           answerPayload.answer !== answer
         ) {
+          markUnconfirmedRevision();
           setError("Could not verify this answer. Try again or reload the inbox.");
           return;
         }
@@ -1030,11 +1071,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         } else {
           const nextItem = batchDetail.items[nextIdx];
           const savedNext = nextItem ? nextAnswers[nextItem.item_key] : undefined;
-          const nextNote = savedNext?.note ?? "";
+          const nextDraft = savedNext?.unconfirmedRevision ?? savedNext;
+          const nextNote = nextDraft?.note ?? "";
           setNote(nextNote);
           setNoteOpen(nextNote.length > 0);
-          setFixNote(savedNext?.fixNote ?? "");
-          setPendingFixTag(savedNext?.fixTag ?? null);
+          setFixNote(nextDraft?.fixNote ?? "");
+          setPendingFixTag(nextDraft?.fixTag ?? null);
           setItemIdx(nextIdx);
         }
       } catch (e: unknown) {
@@ -1042,6 +1084,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         clearNotice();
+        markUnconfirmedRevision();
         setError(!inInbox && !comparing && e instanceof Error ? e.message : "Could not save answer");
       } finally {
         if (submittedDetailGen === batchDetailRequest.current && submittedOwnerKey === sessionOwnerKeyRef.current) {
@@ -1062,11 +1105,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     setSessionHistory((prev) => prev.slice(0, -1));
     setItemIdx(previous.itemIdx);
     const saved = sessionAnswers[previous.itemKey];
-    const restoredNote = saved?.note ?? "";
+    const restoredDraft = saved?.unconfirmedRevision ?? saved;
+    const restoredNote = restoredDraft?.note ?? "";
     setNote(restoredNote);
     setNoteOpen(restoredNote.length > 0);
-    setFixNote(saved?.fixNote ?? "");
-    setPendingFixTag(saved?.fixTag ?? null);
+    setFixNote(restoredDraft?.fixNote ?? "");
+    setPendingFixTag(restoredDraft?.fixTag ?? null);
     setPendingFix(false);
     setError(null);
     setLastCheckFeedback(null);
@@ -1117,11 +1161,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     } else {
       const nextItem = batchDetail.items[nextIdx];
       const savedNext = nextItem ? sessionAnswers[nextItem.item_key] : undefined;
-      const nextNote = savedNext?.note ?? "";
+      const nextDraft = savedNext?.unconfirmedRevision ?? savedNext;
+      const nextNote = nextDraft?.note ?? "";
       setNote(nextNote);
       setNoteOpen(nextNote.length > 0);
-      setFixNote(savedNext?.fixNote ?? "");
-      setPendingFixTag(savedNext?.fixTag ?? null);
+      setFixNote(nextDraft?.fixNote ?? "");
+      setPendingFixTag(nextDraft?.fixTag ?? null);
       setItemIdx(nextIdx);
     }
   }, [canUseBack, saving, batchDetail, itemIdx, sessionAnswers, grader, loadSummary]);
@@ -2058,6 +2103,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const priorAnswer = item.prior_answer ?? item.saved_answer ?? item.owner_answer ?? null;
     const savedSessionEntry = canUseBack ? (sessionAnswers[item.item_key] ?? null) : null;
     const revisingAnswer = savedSessionEntry?.answer ?? null;
+    const unconfirmedRevision = savedSessionEntry?.unconfirmedRevision ?? null;
+    const confirmedRevisingAnswer = unconfirmedRevision ? null : revisingAnswer;
     const isLockedCheckCard = Boolean(savedSessionEntry?.lockedCheck);
 
     return (
@@ -2191,7 +2238,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               </div>
             )}
 
-            {revisingAnswer && (
+            {unconfirmedRevision && savedSessionEntry && (
+              <p
+                data-testid="label-unconfirmed-revision-banner"
+                role="alert"
+                className="mt-2.5 rounded-lg border border-accent-warning bg-accent-warning/10 px-3 py-2 text-xs font-medium text-text-primary"
+              >
+                Change to {formatAnswerLabel(unconfirmedRevision.attemptedAnswer)} is unconfirmed (earlier grade:{" "}
+                {formatAnswerLabel(savedSessionEntry.answer)}). The server may have saved it. Choose your answer again to confirm.
+              </p>
+            )}
+
+            {revisingAnswer && !unconfirmedRevision && (
               <p
                 data-testid={isLockedCheckCard ? "label-locked-check-banner" : "label-revising-banner"}
                 role="status"
@@ -2309,7 +2367,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       choice={c}
                       shortcut={CHOICE_KEY_HINTS[idx]}
                       compact={useTwoByTwo}
-                      selected={revisingAnswer === c.value}
+                      selected={confirmedRevisingAnswer === c.value}
                       fullWidth={useTwoByTwo && ((inInbox && c.value === "skip") || idx === oddAnswerFullWidthIdx)}
                       disabled={saving || isLockedCheckCard || activeItemNoWords || (c.value === "typed" && !note.trim())}
                       onClick={() => handleChoiceTrigger(c.value)}
