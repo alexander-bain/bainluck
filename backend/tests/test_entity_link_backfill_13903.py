@@ -258,6 +258,88 @@ class TestTheWrite:
         assert lb.LINKS_KEY not in enrich
 
 
+class TestAVenueRefreshKeepsTheTies:
+    """Review finding at 0fdd6e9e6c: the Kalshi and Polymarket parent polls build a
+    market's metadata fresh and carry back only the listed keys. A key that is not
+    on the list is erased by the next refresh, the batch tag with it, so undo would
+    no longer find the market and a retry would write it again."""
+
+    PAYLOAD = {"batch": TAG, "title": [103], "options": [101, 102]}
+
+    def test_the_key_is_one_the_polls_carry_back(self):
+        from app.utils import futures_liveness as fl
+
+        assert lb.LINKS_KEY is fl.ENTITY_LINKS_METADATA_KEY == "cu_entity_links"
+        assert fl.ENTITY_LINKS_METADATA_KEY in fl.CARRIED_METADATA_KEYS
+
+    def test_the_carry_statement_restores_it_from_the_existing_row(self):
+        from sqlalchemy import column
+
+        from app.utils.futures_liveness import preserve_venue_settled
+
+        merged = preserve_venue_settled({"fresh": 1}, column("market_metadata", JSONB))
+        text = sql(merged)
+        assert "jsonb_strip_nulls(jsonb_build_object(" in text and "||" in text
+        assert "cu_entity_links" in merged.compile(dialect=postgresql.dialect()).params.values()
+
+    @pytest.mark.parametrize("poll", ["kalshi.py", "polymarket.py"])
+    def test_both_parent_polls_write_metadata_through_the_carry(self, poll):
+        source = (pathlib.Path(lb.__file__).parents[1] / "tasks" / poll).read_text(encoding="utf-8")
+        assert '"market_metadata": preserve_venue_settled(' in source
+
+    @staticmethod
+    def refresh(existing, fresh):
+        """What `preserve_venue_settled` computes, in plain Python: the fresh dict,
+        with the carried keys of the existing row laid back over it."""
+        from app.utils.futures_liveness import CARRIED_METADATA_KEYS
+
+        kept = {
+            k: existing[k] for k in CARRIED_METADATA_KEYS if (existing or {}).get(k) is not None
+        }
+        return ({**(fresh or {}), **kept}) or None
+
+    def test_two_polls_later_the_ties_and_the_tag_are_there_and_venue_fields_are_fresh(self):
+        market = {
+            "shape": {"side_kind": "a"},
+            "kalshi_event_ticker": "KXOLD",
+            "discover_llm": {"topic": "golf"},
+        }
+        first = plan(
+            [link(7), link(7, "wikidata:Q230", "place", role="title")], markets={7: OBJECT}
+        )
+        market = {**market, lb.LINKS_KEY: first.write[7]}
+        for ticker in ("KXNEW1", "KXNEW2"):  # the poll, twice
+            market = self.refresh(market, {"kalshi_event_ticker": ticker, "volume_note": ticker})
+            assert market[lb.LINKS_KEY] == {"batch": TAG, "title": [103], "options": [101]}
+            assert market["kalshi_event_ticker"] == ticker and market["shape"] == {"side_kind": "a"}
+        # the same file and batch again: nothing to write, the market still carries it
+        again = plan(
+            [link(7), link(7, "wikidata:Q230", "place", role="title")],
+            markets={7: lb.MarketState("object", market[lb.LINKS_KEY])},
+        )
+        assert again.write == {} and again.skipped_markets[0]["why"] == lb.SKIP_SAME
+        # and undo still finds it by its tag
+        assert market[lb.LINKS_KEY]["batch"] == TAG
+
+    def test_without_the_carry_the_refresh_would_erase_them(self, monkeypatch):
+        # the negative control: this is the state the review found
+        from app.utils import futures_liveness as fl
+
+        monkeypatch.setattr(
+            fl,
+            "CARRIED_METADATA_KEYS",
+            tuple(k for k in fl.CARRIED_METADATA_KEYS if k != lb.LINKS_KEY),
+        )
+        market = self.refresh(
+            {lb.LINKS_KEY: self.PAYLOAD, "shape": {"x": 1}}, {"kalshi_event_ticker": "KXNEW"}
+        )
+        assert lb.LINKS_KEY not in market and market["shape"] == {"x": 1}
+
+    def test_a_refresh_of_a_market_that_only_ever_held_the_ties_keeps_them(self):
+        made = {"batch": TAG, "title": [], "options": [101], "made_the_object": True}
+        assert self.refresh({lb.LINKS_KEY: made}, None) == {lb.LINKS_KEY: made}
+
+
 class Result:
     def __init__(self, rows=(), scalar=None, rowcount=0):
         self._rows, self._scalar, self.rowcount = list(rows), scalar, rowcount

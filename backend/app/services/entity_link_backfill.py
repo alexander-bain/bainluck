@@ -14,6 +14,10 @@ WHERE THEY GO. One key of ``futures_markets.market_metadata``::
 * It is a key of its own, beside the enrichment's ``discover_llm`` profile. The
   profile is rewritten on every enrichment pass; this key is merged with ``||``
   like every other job's own key, so neither writer loses the other's work.
+* The Kalshi and Polymarket parent polls REPLACE a market's metadata with a
+  fresh dict and carry back only ``futures_liveness.CARRIED_METADATA_KEYS``.
+  This key is on that list (it is defined there), so a refresh keeps the ties
+  and the batch tag while every venue field still arrives fresh.
 * Ids only, title ties apart from option ties. A market with three hundred
   teams in its list carries three hundred integers, not three hundred objects:
   ``market_metadata`` rides on rows the feed reads.
@@ -49,8 +53,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import Entity
 from app.services.entity_registry import CATALOG_KINDS, catalog_tag
+from app.utils.futures_liveness import ENTITY_LINKS_METADATA_KEY
 
-LINKS_KEY = "cu_entity_links"
+# One name, two readers: the venue polls carry this key back when they rebuild a
+# market's metadata (`futures_liveness.CARRIED_METADATA_KEYS`).
+LINKS_KEY = ENTITY_LINKS_METADATA_KEY
 ROLES = ("title", "option")
 MAX_IDS_PER_MARKET = 1000  # the widest list on the roster is a few hundred names
 _CHUNK = 500
