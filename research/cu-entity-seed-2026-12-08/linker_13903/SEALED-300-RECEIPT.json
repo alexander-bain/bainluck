@@ -1,0 +1,12 @@
+{
+ "bar": 0.98,
+ "frozen_at_utc": "2026-12-25T17:20:00Z",
+ "git_head": "15534f0fe3020dc3c021994252c2dca9a40f3a42",
+ "inputs_sha256": "037087a993e61f86db70a9c059e059916cf52fa11ba1c5e81a7ab89fd6e70aa0",
+ "runner": "Builder C",
+ "set_sha256": "a977889abd3407449ce8a4dde8f9443af4ee58ca1456b506d71a434411ca81f8",
+ "sheet_rows": 400,
+ "sheet_sha256": "986dd1c9198a77718296fe3cfda8380266ea19fc437545130eb8dcf3048fd535",
+ "taken_at_utc": "2026-12-25T17:54:20Z",
+ "ties_sha256": "a9c55084c1743095d04b314778bde5e0f782864d317793cae213e45a0de52fa2"
+}

@@ -1,0 +1,32 @@
+{
+ "set": "sealed",
+ "markets": 300,
+ "names_counted_once_a_market": 2899,
+ "names_linked_by_the_plain_rule": 1077,
+ "names_left_for_a_model_or_a_person": 789,
+ "names_with_no_catalog_item": 1033,
+ "ties_that_would_be_loaded": 1181,
+ "ties_that_would_be_loaded_by_how": {
+  "linked by rule": 1075,
+  "our own entity, looked up": 61,
+  "linked by narrow fit": 45
+ },
+ "ties_waiting_for_a_look_up": 246,
+ "markets_with_a_tie_that_would_be_loaded": 157,
+ "entities_tied": 808,
+ "decisions_on_names_with_no_item": {
+  "title name: never minted by code": 208,
+  "mint, if its look-up finds nothing that fits": 246,
+  "not a name (the queue filter)": 153,
+  "the maker named beside a work: person or band unknown, the model's question": 17,
+  "in a list of people but not written like a person's name: the model's question": 32,
+  "its list is unknown: one model question for the list": 197,
+  "candidates remain: the model picks one or none": 14,
+  "link by narrow fit": 45,
+  "mint": 61,
+  "not one real thing: a stand-in the venue lists until it knows the name": 18
+ },
+ "unknown_lists_left_for_the_model": 28,
+ "sheet_rows": 400,
+ "sheet_is": "400 ties drawn at random, each equally likely"
+}
