@@ -672,6 +672,8 @@ def _load_verified_register() -> dict[str, dict[str, str]]:
             "source_page": str(entry.get("source_page") or ""),
             "verified_subject": verified,
         }
+        if entry.get("player_sport"):
+            record["player_sport"] = str(entry["player_sport"])
         for alias in entry.get("aliases") or []:
             norm = _fold_ascii(str(alias))
             if norm and norm not in index:
@@ -1143,14 +1145,28 @@ def _named_person(subject: VisualSubject, name: str | None) -> str | None:
     return _fold_ascii(label)
 
 
-def _is_nba_headshot(url: str | None) -> bool:
-    return bool(url and url.startswith("https://a.espncdn.com/i/headshots/nba/players/full/"))
+_NBA_HEADSHOT = "https://a.espncdn.com/i/headshots/nba/players/full/"
+
+
+def _is_player_headshot(url: str | None) -> bool:
+    return bool(
+        url
+        and url.startswith(
+            (
+                _NBA_HEADSHOT,
+                "https://a.espncdn.com/i/headshots/nfl/players/full/",
+                "https://a.espncdn.com/i/headshots/nhl/players/full/",
+            )
+        )
+    )
 
 
 def _lookup_verified_entry(
     name: str | None,
     subject: VisualSubject,
     top_outcomes: list[dict[str, Any]] | None = None,
+    *,
+    category: str | None = None,
 ) -> dict[str, str] | None:
     reg = _load_verified_register()
     candidates: list[str] = []
@@ -1169,8 +1185,15 @@ def _lookup_verified_entry(
     for cand in candidates:
         norm = _fold_ascii(cand)
         if norm in reg:
+            # A full name alone can identify a namesake in another sport.
+            sport = reg[norm].get("player_sport")
+            if sport:
+                if sport != (category or "").strip().lower():
+                    continue
+                if norm not in (person, _fold_ascii(leader)):
+                    continue
             # Do not treat a fragment split off a song label as a player.
-            if _is_nba_headshot(reg[norm]["url"]) and norm not in (
+            elif reg[norm]["url"].startswith(_NBA_HEADSHOT) and norm not in (
                 person, _fold_ascii(leader), _fold_ascii(name)
             ):
                 continue
@@ -1186,7 +1209,7 @@ def _lookup_verified_entry(
                 if entry["kind"] == "person":
                     # A longer headline can mention a different player.
                     # Complete player names were checked above.
-                    if _is_nba_headshot(entry["url"]):
+                    if entry.get("player_sport") or entry["url"].startswith(_NBA_HEADSHOT):
                         continue
                     if person and alias_norm != person:
                         continue
@@ -1240,14 +1263,14 @@ def resolve_discover_market_image(
     # Otherwise a previous leader or a shorter family name can bypass it.
     cached = _load_verified_register().get(f"portrait:{existing}") if existing else None
     fallback_presentation = "photo"
-    if cached and _is_nba_headshot(existing):
+    if cached and _is_player_headshot(existing):
         # A field can change leaders to a surname, a bucket or a team.
         # Re-select the portrait and its credit from the current field below.
         existing = None
     elif cached:
         # TMDB serves both portraits and stills. Preserve the registered
         # crop only when today's subject resolves to this same portrait.
-        match = _lookup_verified_entry(name, subject, top_outcomes)
+        match = _lookup_verified_entry(name, subject, top_outcomes, category=category)
         if match and match["url"] == existing:
             if match["kind"] == "person" and match["presentation"] == "portrait":
                 fallback_presentation = "portrait"
@@ -1287,7 +1310,7 @@ def resolve_discover_market_image(
             }
 
     # 2. Check verified entity/landmark register
-    verified = _lookup_verified_entry(name, subject, top_outcomes)
+    verified = _lookup_verified_entry(name, subject, top_outcomes, category=category)
     if verified and not (
         is_music_market_ineligible_for_tmdb(name)
         and is_tmdb_url(verified.get("url"))
@@ -1584,7 +1607,7 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
         new_data = {**raw_data, **resolved}
         if (
             resolved["image_url"] != raw_data.get("image_url")
-            or (_is_nba_headshot(resolved["image_url"]) and resolved.get("image_source_page"))
+            or (_is_player_headshot(resolved["image_url"]) and resolved.get("image_source_page"))
         ):
             for credit in ("image_credit", "image_author", "image_license", "image_source_page"):
                 if credit not in resolved:
