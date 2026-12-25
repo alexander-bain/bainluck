@@ -62,9 +62,9 @@ function makeProfile(overrides: Partial<GuessSkillProfile> = {}): GuessSkillProf
 
 function makePack(cards: PackCard[]): GamePack {
   return {
-    id: "2026-12-25",
+    id: "2025-11-15",
     code: "XD",
-    asOf: "2026-12-25T12:00:00Z",
+    asOf: "2025-11-15T12:00:00Z",
     perRound: 5,
     steps: [{ name: "Easy", how: "test" }],
     topics: ["Sports", "Politics"],
@@ -691,7 +691,7 @@ describe("mounted ChanceGame board and chart agreement with skill profile (#1669
       },
     });
 
-    const pack: GamePack = { ...GUESS_PACK, id: "2026-12-25", code: "t1" };
+    const pack: GamePack = { ...GUESS_PACK, id: "2025-11-15", code: "t1" };
 
     // Case 1: Full 15-pick profile -> live board chip & chart must agree identically
     activeProfile = fullProf;
@@ -756,5 +756,42 @@ describe("mounted ChanceGame board and chart agreement with skill profile (#1669
       expect(readoutEl).not.toBeNull();
       expect(readoutEl?.textContent).not.toContain("NaN");
     }
+  });
+
+  it("excludes the edition's own day via exclude_day and never refetches on post-save stats changes (Checker #16694)", async () => {
+    const pack: GamePack = { ...GUESS_PACK, id: "2025-11-15", code: "ex1" };
+    const skillUrls: string[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/radar/skill")) {
+        skillUrls.push(url);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => makeProfile({ total_picks: 0 }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ entries: [] }),
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    saveBetCheckAnswer("no");
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={true} />);
+    });
+    await flush();
+    expect(skillUrls.length).toBe(1);
+    expect(skillUrls[0]).toContain("exclude_day=2025-11-15");
+
+    // Playing through the game (even with only the final card differing) must not re-fetch /api/radar/skill.
+    await act(async () => {
+      (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(skillUrls.length).toBe(1);
   });
 });

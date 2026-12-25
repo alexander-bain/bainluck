@@ -112,13 +112,13 @@ def test_skill_endpoint_requires_auth_and_sets_no_store_and_isolates_user():
     res_anon = anon_client.get("/api/radar/skill")
     assert res_anon.status_code in (401, 403)
 
-    captured_users: list[int] = []
+    captured_calls: list[tuple[int, object]] = []
 
-    async def fake_read_skill(db, *, user_id: int):
-        captured_users.append(user_id)
+    async def fake_read_skill(db, *, user_id: int, exclude_day=None):
+        captured_calls.append((user_id, exclude_day))
         return build_skill_profile(
             [{"card_kind": "side", "topic": "sports", "is_correct": True}]
-            if user_id == 7
+            if user_id == 7 and exclude_day is None
             else []
         )
 
@@ -129,16 +129,22 @@ def test_skill_endpoint_requires_auth_and_sets_no_store_and_isolates_user():
         assert r7.headers["cache-control"] == "no-store"
         assert r7.json()["total_picks"] == 1
 
+        r7_excl = c7.get("/api/radar/skill?exclude_day=2025-11-15")
+        assert r7_excl.status_code == 200
+        assert r7_excl.headers["cache-control"] == "no-store"
+        assert r7_excl.json()["total_picks"] == 0
+
         c8 = _make_app(user_id=8)
         r8 = c8.get("/api/radar/skill")
         assert r8.status_code == 200
         assert r8.json()["total_picks"] == 0
 
-    assert captured_users == [7, 8]
+    from datetime import date
+    assert captured_calls == [(7, None), (7, date(2025, 11, 15)), (8, None)]
 
 
 def test_skill_endpoint_returns_503_on_unavailable():
-    async def boom(db, *, user_id: int):
+    async def boom(db, *, user_id: int, exclude_day=None):
         raise service.RadarUnavailable("db down")
 
     with patch.object(service, "read_skill_profile", side_effect=boom):

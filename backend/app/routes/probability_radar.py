@@ -13,9 +13,10 @@ Neither is part of the feed. ``GET /api/feed`` never reaches this module.
 from __future__ import annotations
 
 from collections.abc import Awaitable
+from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies.auth import get_current_user
@@ -74,9 +75,11 @@ async def refresh_my_radar(
 @router.get("/skill")
 async def my_skill_profile(
     response: Response,
+    exclude_day: date | None = Query(default=None),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     return await _answer(
-        response, service.read_skill_profile(db, user_id=int(user.id))
+        response,
+        service.read_skill_profile(db, user_id=int(user.id), exclude_day=exclude_day),
     )

@@ -139,21 +139,34 @@ async def load_counts(
     return counts, newest_daily is not None and newest_daily >= today
 
 
-async def load_answers(db: AsyncSession, user_id: int) -> list[dict[str, Any]]:
+async def load_answers(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    exclude_day: date | None = None,
+) -> list[dict[str, Any]]:
+    stmt = select(
+        GuessUserAnswer.card_kind,
+        GuessUserAnswer.topic,
+        GuessUserAnswer.guess_value,
+        GuessUserAnswer.answer_value,
+        GuessUserAnswer.abs_error,
+        GuessUserAnswer.is_correct,
+        GuessUserAnswer.market_id,
+        GuessUserAnswer.card_id,
+    ).where(GuessUserAnswer.user_id == user_id)
+    if exclude_day is not None:
+        # Exclude a Daily edition's own saved answers so its pre-game skill profile
+        # stays immutable across save, stats refresh, and reopen (#16694).
+        stmt = stmt.where(
+            ~(
+                (GuessUserAnswer.game_kind == "daily")
+                & (GuessUserAnswer.day_pt == exclude_day)
+            )
+        )
     rows = (
         await db.execute(
-            select(
-                GuessUserAnswer.card_kind,
-                GuessUserAnswer.topic,
-                GuessUserAnswer.guess_value,
-                GuessUserAnswer.answer_value,
-                GuessUserAnswer.abs_error,
-                GuessUserAnswer.is_correct,
-                GuessUserAnswer.market_id,
-                GuessUserAnswer.card_id,
-            )
-            .where(GuessUserAnswer.user_id == user_id)
-            .order_by(GuessUserAnswer.answered_at.desc(), GuessUserAnswer.id.desc())
+            stmt.order_by(GuessUserAnswer.answered_at.desc(), GuessUserAnswer.id.desc())
             .limit(MAX_ANSWERS)
         )
     ).all()
@@ -648,14 +661,18 @@ async def refresh_radar(
     return _page(state, counts, can_grade=can_grade, daily_played=daily_played)
 
 
-async def read_skill_profile(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
+async def read_skill_profile(
+    db: AsyncSession, *, user_id: int, exclude_day: date | None = None
+) -> dict[str, Any]:
     """Read this person's hierarchical game skill profile (#16674).
 
     Read-only: writes nothing and asks no model. Backfills missing row topics
     from stored market profiles only when an answer row has a blank topic.
+    When ``exclude_day`` is given, omits that day's saved Daily answers so a
+    completed edition's chart never rewrites itself from its own picks.
     """
     try:
-        answers = await load_answers(db, user_id)
+        answers = await load_answers(db, user_id, exclude_day=exclude_day)
         missing_topic_rows = [
             row for row in answers if not str(row.get("topic") or "").strip()
         ]

@@ -125,7 +125,7 @@ function ShowdownGame({
   const auth = useOptionalAuthContext();
   /** Rounds saved to the account on this page, so the radar's bar reads again after each. */
   const [savedRounds, setSavedRounds] = useState(0);
-  const skillProfile = useGuessSkillProfile({ refreshKey: savedRounds });
+  const skillProfile = useGuessSkillProfile();
   const authUserKey = auth?.user?.uid ?? null;
   const freshAnswers = useMemo(() => playableBank.map((c) => c.answer), [playableBank]);
   const [saved] = useState(() => loadShowdownRound(authUserKey, playableBank));

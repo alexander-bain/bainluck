@@ -2554,7 +2554,7 @@ export default function ChanceGame({
   const [myStatsError, setMyStatsError] = useState<string | null>(null);
   const myStatsReqRef = useRef(0);
   const skillProfile = useGuessSkillProfile({
-    refreshKey: myStats ? `${pack.id}:${myStats.days_played}` : null,
+    excludeDay: isLegacyPack ? null : pack.id,
   });
   const refreshAccountStreak = useCallback(async () => {
     if (!auth?.isAuthenticated || !authUserKey) return;
