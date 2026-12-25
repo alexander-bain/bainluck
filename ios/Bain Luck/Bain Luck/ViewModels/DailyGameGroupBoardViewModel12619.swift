@@ -161,7 +161,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         }
         defer { if currentRequest == requestNumber { isRefreshing = false } }
         do {
-            let board = try await loader(groupCode, requestedDay)
+            // In a task of its own: a pull's task ends when the page redraws under it (#16703).
+            let board = try await Task { try await loader(groupCode, requestedDay) }.value
             guard currentRequest == requestNumber else { return }
             let confirmed = confirmedSelfSnapshots[Self.snapshotKey(groupCode: groupCode, day: requestedDay)]
                 ?? snapshotStore.confirmedSelfSnapshot(groupCode: groupCode, dayPT: requestedDay)

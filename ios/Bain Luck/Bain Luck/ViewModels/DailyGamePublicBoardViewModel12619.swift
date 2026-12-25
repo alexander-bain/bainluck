@@ -385,7 +385,10 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         }
 
         do {
-            let response = try await loader(requestedDay, targetPage, Self.defaultPageSize, entryId)
+            // In a task of its own: a pull's task ends when the page redraws under it (#16703).
+            let response = try await Task {
+                try await loader(requestedDay, targetPage, Self.defaultPageSize, entryId)
+            }.value
             let daySnapshots = snapshotStore.confirmedSelfSnapshots(dayPT: response.day)
             let currentActiveGroup: String? = hasExplicitActiveGroup545 ? activeGroupCode545 : groupCode
             let responseConflictKey = "\(response.day)|\(groupCode ?? "")"
