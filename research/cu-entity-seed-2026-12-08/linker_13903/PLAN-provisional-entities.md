@@ -72,7 +72,7 @@ Key: **kind + scope + normalised name.** Never the name alone.
 |---|---|---|---|
 | Tournament entrants | person | the sport (golf, tennis, MMA) | a golfer is one person across every field; a golfer and a singer of one name stay two |
 | Show contestants | person; a duo or band is one organisation | the show and season | the same contestant in "Winner", "2nd Place" and "Top 4" is one; the next season's namesake is another |
-| New releases | creative work | the maker when the option names one ("by Bruno Mars"); else the award edition | a film up for two awards at one ceremony is one film; an old album of the same title is not it |
+| New releases | creative work | the medium (film, recording, series, game); the year and the maker are kept as facts | a film up for awards at three ceremonies is one film; an old album of the same title is in the public source and was ruled out before minting; two new works of one title are flagged when their years or makers differ |
 
 This is the registry's existing rule made general: it already mints golfers and drivers under
 `person:<sport>:<name>` and merges copies only inside one sport family. Ruling 048's shape

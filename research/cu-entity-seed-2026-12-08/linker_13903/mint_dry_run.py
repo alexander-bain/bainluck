@@ -41,7 +41,7 @@ HEAD_PERSON = re.compile(r"\b(actor|actress|director|performer|host|cinematograp
                          r"entertainer|rookie|player|coach)\b", re.I)
 HEAD_WORK = re.compile(r"\b(picture|film|feature|screenplay|song|album|record|performance|series|show|score|documentary|"
                        r"short|video|recording|movie|game of the year|musical|play|soundtrack|special)\b", re.I)
-SHOW = re.compile(r"\bseason\s+\d+\b", re.I)
+SHOW = re.compile(r"\bseason\s+\d{1,3}\b", re.I)
 SHOW_PLACING = re.compile(r"\b(winner|wins?|place|finalists?|eliminated|elimination|top\s+\d+|runner.?up|champion)\b", re.I)
 ACT = re.compile(r"\s(?:&|and|x|\+)\s", re.I)
 MINTABLE = {"person", "team", "organisation", "creative_work"}
@@ -98,10 +98,35 @@ def variants(name):
     plain_toks = name.split()
     if len(plain_toks) == 3 and all(len(t.strip(".")) > 1 for t in plain_toks) and plain_toks[2] not in ("Jr", "Jr.", "II", "III", "Sr"):
         out.add(plain_toks[0] + " " + plain_toks[2])
+    if len(plain_toks) >= 3 and plain_toks[-1].rstrip(".") in ("Jr", "Sr", "II", "III", "IV"):
+        out.add(" ".join(plain_toks[:-1]))
     if plain_toks and plain_toks[0].lower() in NICK:
         out.add(" ".join([NICK[plain_toks[0].lower()].capitalize()] + plain_toks[1:]))
     out.discard(name)
     return sorted(out)
+
+
+WOMEN = re.compile(r"\bwomen'?s?\b|\(w\)|\bwnba\b|\bnwsl\b|\bladies\b|\bfemenin[oa]\b|\bféminin", re.I)
+SIDE_TEAM = re.compile(r"\breserves?\b|\byouth\b|\bacademy\b|\bunder-?\s?\d\d\b|\bu-?\d\d\b|\bfutsal\b|\bjuniors?\b|"
+                       r"\bsecond team\b|\b(?:b|ii)\s*$|\bb team\b|\bbeach\b", re.I)
+_ASKING = {"who", "will", "which", "what", "win", "wins", "winner", "of", "on", "in", "be", "the"}
+
+
+def show_scope(title):
+    """ "Who will win The Voice Season 30?" and "The Voice Season 30 · 2nd Place" -> "the voice season 30" """
+    m = re.search(r"\bSeason\s+(\d{1,3})\b", title or "", re.I)
+    if not m:
+        return None
+    words, name = (title[: m.start()]).split(), []
+    for w in reversed(words):
+        bare = w.strip(":·-—,?\"'“”")
+        if not bare or not (bare[0].isupper() or bare.lower() in ("of", "and", "&", "the", "in")):
+            break
+        name.append(bare)
+    name = list(reversed(name))
+    while name and name[0].lower() in _ASKING and not (name[0] == "The" and len(name) > 1 and name[1][0].isupper()):
+        name = name[1:]
+    return fold(" ".join(name) + " season " + m.group(1)) if name else None
 
 
 def family_of(title):
@@ -187,6 +212,12 @@ def judge(cands, norm, kind, m, hint):
         if sporty:
             ok = c.get("kind") == kind and lk.has(d, lk.SPORTS[f]) and not (
                 f == "football" and "association football" in d and "american football" not in d)
+            if ok and kind == "team":
+                text = (c.get("label") or "") + " | " + d
+                # the women's side, the reserves or the youth side is a different team
+                if bool(WOMEN.search(text)) != bool(WOMEN.search(m.get("title") or "")) or SIDE_TEAM.search(text):
+                    unknown += 1
+                    continue
         else:
             years = [int(x) for x in YEAR.findall(d)]
             if c.get("kind") == "creative_work" and not years:
@@ -215,17 +246,30 @@ def judge(cands, norm, kind, m, hint):
     return ("mint", None, "the look-up found no candidate")
 
 
+MEDIUM_NAME = {("film", "movie"): "film", ("series", "show", "television", "miniseries"): "series", ("video game",): "game"}
+
+
+def medium_of(m, hint):
+    words = media_for(m)
+    if words:
+        return MEDIUM_NAME.get(words, "recording")
+    return "recording" if hint and hint.startswith("by ") else "work"
+
+
 def scope_of(kind, m, hint):
     area, f = lk.field_of(m)
-    ed = award_edition(m.get("title"), m.get("resolution_date"))
-    if kind == "creative_work" and ed:
-        return ed                      # one work across every category of one ceremony
-    if hint and hint.startswith("by "):
-        return "by " + fold(hint[3:])
+    if kind == "creative_work":
+        # One work across every category and every ceremony of its season. The year and the
+        # maker are kept as facts on the entity; run() flags a name whose years lie far apart
+        # or whose makers differ, since that is two works under one title.
+        return medium_of(m, hint)
     if kind in ("person", "team") and area == "sport":
-        return f
+        return f + (" women" if kind == "team" and WOMEN.search(m.get("title") or "") else "")
+    show = show_scope(m.get("title"))
+    if show and kind in ("person", "organisation"):
+        return show
     if kind in ("team", "organisation") and area != "entertainment":
-        return f
+        return area if area != "sport" else f
     return family_of(m.get("title"))
 
 
@@ -315,6 +359,10 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
                             e["names"].add(name); e["typed_by"].add(how); e["markets"].add(m["market_id"]); e["why"].add(why)
                             if hint and hint.startswith("by "):
                                 e["by"].add(hint[3:])
+                            if k == "creative_work":
+                                yy = YEAR.search(title) or YEAR.search(m.get("resolution_date") or "")
+                                if yy:
+                                    e.setdefault("years", set()).add(int(yy.group(1)))
                             if k == "person":
                                 vs = variants(name)
                                 if vs:
@@ -325,6 +373,10 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
                             g["titles"].add(title); g["markets"].add(m["market_id"]); g["members"].add(key)
                 tally[row["decision"].split(":")[0] if row["decision"].startswith("its list says") else row["decision"]] += 1
                 decisions.append(row)
+    for e in entities.values():
+        years = e.get("years") or set()
+        if (years and max(years) - min(years) > 1) or len({fold(b.split(",")[0]) for b in e.get("by", ())}) > 1:
+            e["may_be_two_works"] = True
     return entities, groups, lists_for_model, decisions, tally
 
 
@@ -394,6 +446,7 @@ def main():
             print(f"{v:7d}  {k}")
     print(f"{len(entities):7d}  distinct entities on paper", dict(collections.Counter(e['kind'] for e in entities.values())))
     print("         typed by:", dict(collections.Counter(t for e in entities.values() for t in e["typed_by"])))
+    print(f"         works flagged as possibly two under one title: {sum(1 for e in entities.values() if e.get('may_be_two_works'))}")
     print(f"         on 2+ markets: {sum(1 for e in entities.values() if len(e['markets']) > 1)}; already looked up: {sum(1 for e in entities.values() if e['looked_up'])}")
     print(f"{len(groups):7d}  groups; with 5+ members: {sum(1 for g in groups.values() if len(g['members']) >= 5)}")
     print(f"{len(lists):7d}  unknown list families for the model's one question ({sum(len(l['markets']) for l in lists.values())} markets, {sum(len(l['names']) for l in lists.values())} names)")

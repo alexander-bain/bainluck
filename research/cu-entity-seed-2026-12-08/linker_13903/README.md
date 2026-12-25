@@ -186,3 +186,34 @@ once their look-up runs. 1,085 list families (9,852 names on 1,337 markets) are 
 wait for the model's one question; none has been asked.
 
 Not done: any model call; any stored data; the grading; the sealed set.
+
+## After the look-ups for the names on five or more markets (Dec 24, late night)
+
+`roster_5plus_1265_wd/` (another lane): 1,265 names looked up, 703 found an item (604 rated
+sure), 567 found none.
+
+**Roster linker with them added:** linked 36,777 of 95,955 names (38.3%, from 33.6%); left
+for a model or a person 24,676; no catalog item 34,502 (36.0%, from 42.9%). The practice set
+does not move (719 of 1,533): its names were already looked up.
+
+**On-paper minting, roster** (`mint_dry_run.py roster --lookups practice_519_wd --lookups
+roster_5plus_1265_wd`): 1,551 names linked by narrow fit (97 distinct name-and-item pairs,
+mostly a club or college team under its short name); 1,463 names minted after a look-up (227
+distinct entities); 655 where candidates remain for the model; 8,339 still waiting for a
+look-up; 9,415 names in 1,034 unknown list families waiting for the model's one question.
+
+**What the larger run caught, now fixed in the tool.** A short name was tied to the women's
+side or the reserves when that was the only team of the right sport the look-up saw: the
+side must now match the market. A contestant was minted twice when two markets worded the
+same show differently: the scope is now the show and its season, read from either wording.
+One film was minted once per ceremony: a work is now kept apart by its medium, with its year
+and maker as facts, and flagged when years lie far apart or makers differ.
+
+**Known and not fixed.** On the roster 298 people and 31 works still appear under more than
+one scope. For people it is the same person across sibling markets worded differently ("...
+election" and "... election first round winner"): the export has no market-family id, which
+the product has. For works it is a list with no category header beside one with. Neither
+joins two different things; both file one thing twice.
+
+`type_lists.py` is the capped list question for a lane that holds the model key (ruled Dec
+24). `mint_dry_run/grade_sheet.jsonl` is redrawn: 400 rows.
