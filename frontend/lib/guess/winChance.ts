@@ -40,7 +40,7 @@
 // what was shown along the way.
 
 import { FOUR_WAY_POINTS, isTap, optionCount, pointsFor, seeded, TWO_WAY_POINTS } from "./engine";
-import { buildShrunkDailyPointsPool, type GuessSkillProfile } from "./skillProfile";
+import { drawShrunkDailyPoints, type GuessSkillProfile } from "./skillProfile";
 import type { GamePack, PackCard, PlayerEntry } from "./types";
 
 const RUNS = 1500;
@@ -109,17 +109,6 @@ export function winChances(
   });
   const stillCards = cards.slice(done);
   const still = stillCards.map(sortOf);
-  // Precompute per-player, per-remaining-card shrunk skill pools reading ONLY `(kind, optionCount, topic)`.
-  // Never reads `answer` or `options[*].percent` on any unplayed card (#16674).
-  const skillPools: (number[] | null)[][] | null = hasSkills
-    ? entries.map((entry, p) => {
-        const skill = entrySkills?.[p] ?? null;
-        if (!skill || skill.total_picks <= 0 || entry.from === "house") {
-          return stillCards.map(() => null);
-        }
-        return stillCards.map((c, k) => buildShrunkDailyPointsPool(skill, still[k], c.topic, table[still[k]]));
-      })
-    : null;
   // For each player, whether each card still to come can be answered at all.
   const open = entries.map((e) => cards.slice(done).map((_, k) => e.from !== "link" || e.guesses[done + k] !== null));
 
@@ -131,14 +120,25 @@ export function winChances(
     let leaders: number[] = [];
     for (let p = 0; p < count; p += 1) {
       let score = banked[p];
+      const entrySkill =
+        hasSkills && entries[p].from !== "house" ? (entrySkills?.[p] ?? null) : null;
+      const activeSkill = entrySkill && entrySkill.total_picks > 0 ? entrySkill : null;
       for (let k = 0; k < still.length; k += 1) {
         if (!open[p][k]) continue;
         const sort = still[k];
         const mine = own[p][sort];
         const useMine = mine.length / (mine.length + OWN_AFTER);
-        const priorPool = skillPools?.[p]?.[k] ?? table[sort];
-        const from = mine.length > 0 && random() < useMine ? mine : priorPool;
-        score += from[Math.floor(random() * from.length)];
+        const takeMine = mine.length > 0 && random() < useMine;
+        if (takeMine) {
+          score += mine[Math.floor(random() * mine.length)];
+        } else if (activeSkill) {
+          // Continuous 4-way Empirical-Bayes mixture reading ONLY `(sort, topic)` (#16674).
+          // Never reads `answer` or `options[*].percent` on any unplayed card.
+          score += drawShrunkDailyPoints(activeSkill, sort, stillCards[k].topic, table[sort], random());
+        } else {
+          const from = table[sort];
+          score += from[Math.floor(random() * from.length)];
+        }
       }
       if (score > best) {
         best = score;

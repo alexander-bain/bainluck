@@ -30,7 +30,7 @@ const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffec
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import RadarProgressStrip from "@/components/radar/RadarProgressStrip";
 import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
-import { estimatePreAnswerReadout } from "@/lib/guess/skillProfile";
+import { estimatePreAnswerReadout, type GuessSkillProfile } from "@/lib/guess/skillProfile";
 import BainLuckMark from "@/components/BainLuckMark";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
@@ -474,6 +474,7 @@ function buildChartData(
   board: PlayerEntry[],
   playedCount: number,
   ownEntryIdSet?: Set<number>,
+  entrySkills?: readonly (GuessSkillProfile | null)[],
 ) {
   const clamped = Math.max(0, Math.min(pack.cards.length, playedCount));
   const charted = standings(pack, board, clamped).slice(0, CHART_LINES).map((s) => s.entry);
@@ -495,7 +496,7 @@ function buildChartData(
     by.forEach((p) => running.push(running[running.length - 1] + p));
     return { name: chartLabelOf(entry), values: running, color: colorOf(entry), dashed: entry.from === "house" };
   });
-  const history = winChanceHistory(pack, board, clamped);
+  const history = winChanceHistory(pack, board, clamped, entrySkills);
   const chanceSeries: ChartSeries[] = charted.map((entry) => {
     const at = board.findIndex((b) => b.name === entry.name);
     return { name: chartLabelOf(entry), values: history.map((h) => (h[at] ?? 0) * 100), color: colorOf(entry), dashed: entry.from === "house" };
@@ -543,6 +544,8 @@ function GameBoardWithGraphs({
   canToggle,
   open,
   onToggle,
+  ownEntryIdSet,
+  boardSkills,
 }: {
   rows: BoardRow[];
   pack: GamePack;
@@ -552,8 +555,10 @@ function GameBoardWithGraphs({
   canToggle: boolean;
   open: boolean;
   onToggle: () => void;
+  ownEntryIdSet?: Set<number>;
+  boardSkills?: readonly (GuessSkillProfile | null)[];
 }) {
-  const chartData = canToggle && open ? buildChartData(pack, people, board, done) : null;
+  const chartData = canToggle && open ? buildChartData(pack, people, board, done, ownEntryIdSet, boardSkills) : null;
   return (
     <>
       <Board rows={rows} onToggleGraphs={canToggle ? onToggle : undefined} graphsOpen={open} />
@@ -7527,6 +7532,8 @@ export default function ChanceGame({
             canToggle={game.index > 0}
             open={boardGraphsOpen}
             onToggle={() => setBoardGraphsOpen((open) => !open)}
+            ownEntryIdSet={ownEntryIdSet}
+            boardSkills={boardSkills}
           />
           <CardProgressMarks
             pack={pack}
@@ -7663,6 +7670,8 @@ export default function ChanceGame({
             canToggle={game.index > 0}
             open={boardGraphsOpen}
             onToggle={() => setBoardGraphsOpen((open) => !open)}
+            ownEntryIdSet={ownEntryIdSet}
+            boardSkills={boardSkills}
           />
           <CardProgressMarks
             pack={pack}
@@ -7833,7 +7842,7 @@ export default function ChanceGame({
             </p>
           )}
           {!last && (() => {
-            const chartData = buildChartData(pack, visiblePeople, board, game.index + 1, ownEntryIdSet);
+            const chartData = buildChartData(pack, visiblePeople, board, game.index + 1, ownEntryIdSet, boardSkills);
             return (
               <div className="space-y-3" data-testid="step-end-graphs">
                 <GameChartsPair
@@ -7884,7 +7893,7 @@ export default function ChanceGame({
   const solo = visiblePeople.length === 1;
   const me = game.here[0];
 
-  const { pointSeries, chanceSeries, topPoints } = buildChartData(pack, visiblePeople, board, total, ownEntryIdSet);
+  const { pointSeries, chanceSeries, topPoints } = buildChartData(pack, visiblePeople, board, total, ownEntryIdSet, boardSkills);
 
   const challengeScore = me
     ? totalPoints(pack, me)

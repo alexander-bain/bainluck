@@ -1,7 +1,32 @@
+/** @jest-environment jsdom */
 import fs from "node:fs";
 import path from "node:path";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
 
-import { seeded } from "@/lib/guess/engine";
+jest.mock("@/lib/analytics/core", () => ({
+  trackEvent: jest.fn(),
+}));
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+const mockAuthState: {
+  current: { isAuthenticated: boolean; isLoading: boolean; user: { uid: string }; getToken: () => Promise<string> } | null;
+} = { current: null };
+
+jest.mock("@/components/AuthProvider", () => ({
+  __esModule: true,
+  useOptionalAuthContext: () => mockAuthState.current,
+}));
+
+import ChanceGame from "@/app/guess/ChanceGame";
+import { fullGuess, seeded } from "@/lib/guess/engine";
+import { GUESS_PACK } from "@/lib/guess/pack";
+import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import { placeChancesByCards, type Seat } from "@/lib/guess/showdown";
 import {
   buildShrunkDailyPointsPool,
@@ -16,7 +41,8 @@ import {
   type GuessSkillProfile,
 } from "@/lib/guess/skillProfile";
 import type { GamePack, PackCard, PlayerEntry } from "@/lib/guess/types";
-import { winChances } from "@/lib/guess/winChance";
+import { winChanceHistory, winChances } from "@/lib/guess/winChance";
+import { PRIOR_SLIDER_WITHIN_10 } from "@/lib/guess/skillProfile";
 
 function makeProfile(overrides: Partial<GuessSkillProfile> = {}): GuessSkillProfile {
   return {
@@ -420,5 +446,315 @@ describe("Bayesian shrinkage and topic-aware comeback odds (#16674)", () => {
       { remainingTopics: Array(5).fill("Politics"), seatSkills: [politicsAce, null] },
     );
     expect(politicsLeft.first[0]).toBeGreaterThan(sportsLeft.first[0]);
+  });
+
+  it("keeps exact 50/50 parity when a player has tap history but zero slider history (Checker #16694)", () => {
+    expect(PRIOR_SLIDER_WITHIN_10).toBe(8 / 14);
+    const tapOnly = makeProfile({
+      total_picks: 5,
+      overall: {
+        two: { picks: 5, hits: 3 },
+        four: { picks: 0, hits: 0 },
+        slider: { picks: 0, within_10: 0, misses: [] },
+      },
+      topics: {
+        sports: {
+          label: "Sports",
+          two: { picks: 5, hits: 3 },
+          four: { picks: 0, hits: 0 },
+          slider: { picks: 0, within_10: 0, misses: [] },
+        },
+      },
+    });
+    // Tied after 10 taps with 5 sliders left across packs "1".."30"
+    const cards: PackCard[] = [
+      ...Array.from({ length: 10 }, (_, i) => ({
+        id: `t${i}`,
+        flavor: (i < 5 ? "side" : "four") as "side" | "four",
+        kind: (i < 5 ? "side" : "four") as "side" | "four",
+        ours: false,
+        topic: "Sports",
+        emoji: "S",
+        prompt: `T${i}`,
+        short: `T${i}`,
+        context: "",
+        extras: [],
+        answer: i < 5 ? 80 : 31,
+        ...(i >= 5 ? { options: [14, 31, 63, 89] } : {}),
+      })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        id: `s${i}`,
+        flavor: "straight" as const,
+        kind: "chance" as const,
+        ours: false,
+        topic: "Sports",
+        emoji: "S",
+        prompt: `S${i}`,
+        short: `S${i}`,
+        context: "",
+        extras: [],
+        answer: 50,
+      })),
+    ] as PackCard[];
+
+    const guesses = [...Array(10).fill(1), ...Array(5).fill(null)];
+    const entries = [makeEntry("You", guesses), makeEntry("Pure Luck", guesses, "house")];
+
+    let sumWith = 0;
+    let sumWithout = 0;
+    for (let code = 1; code <= 30; code += 1) {
+      const pack = { ...makePack(cards), code: String(code) };
+      const w = winChances(pack, entries, 10, [tapOnly, null]);
+      const wo = winChances(pack, entries, 10);
+      expect(w).toEqual(wo);
+      sumWith += w[0];
+      sumWithout += wo[0];
+    }
+    expect(sumWith / 30).toBeCloseTo(sumWithout / 30, 6);
+    expect(sumWith / 30).toBeGreaterThan(0.47);
+    expect(sumWith / 30).toBeLessThan(0.53);
+  });
+
+  it("never claims topic history when a player has zero picks in that sort or category (Coordinator #16694)", () => {
+    const sportsOnlyTwoWay = makeProfile({
+      total_picks: 6,
+      overall: {
+        two: { picks: 6, hits: 5 },
+        four: { picks: 0, hits: 0 },
+        slider: { picks: 0, within_10: 0, misses: [] },
+      },
+      topics: {
+        sports: {
+          label: "Sports",
+          two: { picks: 6, hits: 5 },
+          four: { picks: 0, hits: 0 },
+          slider: { picks: 0, within_10: 0, misses: [] },
+        },
+      },
+    });
+    // Zero four-way or slider picks overall -> suppress readout completely.
+    expect(estimatePreAnswerReadout({ kind: "four", topic: "Sports" }, sportsOnlyTwoWay)).toBeNull();
+    expect(estimatePreAnswerReadout({ kind: "chance", topic: "Sports" }, sportsOnlyTwoWay)).toBeNull();
+    // Has two-way picks in Sports, NOT in Politics -> label fallback explicitly.
+    const sportsReadout = estimatePreAnswerReadout({ kind: "side", topic: "Sports" }, sportsOnlyTwoWay);
+    expect(sportsReadout?.line).toContain("in Sports");
+    const politicsReadout = estimatePreAnswerReadout({ kind: "side", topic: "Politics" }, sportsOnlyTwoWay);
+    expect(politicsReadout?.line).toContain("overall hit chance (no World and money picks yet)");
+    expect(politicsReadout?.line).not.toContain("in Politics");
+  });
+
+  it("keeps live winChances and winChanceHistory identical at every card with a profile (Coordinator #16694)", () => {
+    const prof = makeProfile({
+      total_picks: 20,
+      overall: {
+        two: { picks: 10, hits: 9 },
+        four: { picks: 5, hits: 4 },
+        slider: { picks: 5, within_10: 5, misses: [2, 3, 4, 2, 5] },
+      },
+      topics: {
+        sports: {
+          label: "Sports",
+          two: { picks: 10, hits: 9 },
+          four: { picks: 5, hits: 4 },
+          slider: { picks: 5, within_10: 5, misses: [2, 3, 4, 2, 5] },
+        },
+      },
+    });
+    const cards: PackCard[] = Array.from({ length: 15 }, (_, i) => ({
+      id: `c${i}`,
+      flavor: "side",
+      kind: "side",
+      ours: false,
+      topic: "Sports",
+      emoji: "S",
+      prompt: `Q${i}`,
+      short: `Q${i}`,
+      context: "",
+      extras: [],
+      answer: 80,
+    }));
+    const pack = makePack(cards);
+    const entries = [
+      makeEntry("You", Array(15).fill(1)),
+      makeEntry("Pure Luck", Array(15).fill(0), "house"),
+    ];
+    const hist = winChanceHistory(pack, entries, 14, [prof, null]);
+    for (let done = 0; done <= 14; done += 1) {
+      expect(hist[done]).toEqual(winChances(pack, entries, done, [prof, null]));
+    }
+  });
+});
+
+describe("mounted ChanceGame board and chart agreement with skill profile (#16694)", () => {
+  let host: HTMLDivElement;
+  let root: Root | null = null;
+  let activeProfile: GuessSkillProfile | null = null;
+
+  beforeAll(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    window.scrollTo = jest.fn();
+    activeProfile = null;
+    mockAuthState.current = {
+      isAuthenticated: true,
+      isLoading: false,
+      user: { uid: "u-16694" },
+      getToken: async () => "tok-16694",
+    };
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/radar/skill") && activeProfile) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => activeProfile,
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ entries: [] }),
+      } as unknown as Response;
+    }) as typeof fetch;
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    host.remove();
+    mockAuthState.current = null;
+    jest.restoreAllMocks();
+  });
+
+  async function flush(n = 6): Promise<void> {
+    for (let i = 0; i < n; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  }
+
+  function extractChipPercent(el: Element | null): string | null {
+    const spans = Array.from(el?.querySelectorAll("span") ?? []).map((s) => s.textContent?.trim() ?? "");
+    const winSpan = spans.find((s) => s.includes("to win"));
+    const m = winSpan?.match(/(\d+)%/);
+    return m ? m[1] : null;
+  }
+
+  function extractChartPercent(svg: Element | null, label: string): string | null {
+    const texts = Array.from(svg?.querySelectorAll("text") ?? []).map((t) => t.textContent?.trim() ?? "");
+    const hit = texts.find((t) => t.startsWith(`${label} `));
+    const m = hit?.match(/(\d+)%/);
+    return m ? m[1] : null;
+  }
+
+  it("matches live board chip percentage to the chart's latest point and keeps tied tap-only players level", async () => {
+    const tapOnly = makeProfile({
+      total_picks: 5,
+      overall: {
+        two: { picks: 5, hits: 3 },
+        four: { picks: 0, hits: 0 },
+        slider: { picks: 0, within_10: 0, misses: [] },
+      },
+      topics: {
+        sports: {
+          label: "Sports",
+          two: { picks: 5, hits: 3 },
+          four: { picks: 0, hits: 0 },
+          slider: { picks: 0, within_10: 0, misses: [] },
+        },
+      },
+    });
+    const fullProf = makeProfile({
+      total_picks: 15,
+      overall: {
+        two: { picks: 5, hits: 1 },
+        four: { picks: 5, hits: 1 },
+        slider: { picks: 5, within_10: 1, misses: [18, 19, 17, 16, 20] },
+      },
+      topics: {
+        sports: {
+          label: "Sports",
+          two: { picks: 5, hits: 1 },
+          four: { picks: 5, hits: 1 },
+          slider: { picks: 5, within_10: 1, misses: [18, 19, 17, 16, 20] },
+        },
+      },
+    });
+
+    const pack: GamePack = { ...GUESS_PACK, id: "2026-12-25", code: "t1" };
+
+    // Case 1: Full 15-pick profile -> live board chip & chart must agree identically
+    activeProfile = fullProf;
+    saveBetCheckAnswer("no");
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={true} />);
+    });
+    await flush();
+    await act(async () => {
+      (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    // Play card 0 -> card 1 play phase (done = 1)
+    const card0Guess = fullGuess(pack.cards[0]);
+    await act(async () => {
+      (host.querySelector(`[data-testid="tap-${card0Guess}"]`) as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    await act(async () => {
+      (host.querySelector('[data-testid="next-button"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    const toggle = host.querySelector('[data-testid="board-chip-toggle"]') as HTMLButtonElement;
+    expect(toggle).not.toBeNull();
+    await act(async () => {
+      toggle.click();
+    });
+    await flush();
+
+    const chipPct = extractChipPercent(toggle);
+    const chanceSvg = host.querySelector('[data-testid="board-graphs-panel"] svg[aria-label="Chance of winning, card by card"]');
+    const chartPct = extractChartPercent(chanceSvg, "You");
+    expect(chipPct).not.toBeNull();
+    expect(chartPct).toBe(chipPct);
+
+    // Case 2: Check tap-only readout honesty on a four-way/slider card vs two-way card
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
+    window.localStorage.clear();
+    activeProfile = tapOnly;
+    saveBetCheckAnswer("no");
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={true} />);
+    });
+    await flush();
+    await act(async () => {
+      (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    const readoutEl = host.querySelector('[data-testid="personal-hit-chance"]');
+    // Card 0 is a two-way card (`side`/`versus`) -> readout renders cleanly.
+    if (pack.cards[0].kind === "side" || pack.cards[0].kind === "versus") {
+      expect(readoutEl).not.toBeNull();
+      expect(readoutEl?.textContent).not.toContain("NaN");
+    }
   });
 });

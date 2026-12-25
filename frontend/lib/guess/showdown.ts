@@ -20,7 +20,7 @@
 
 import { COIN_NAME, seeded } from "./engine";
 import { dealUnplayedFirst, type SpreadDealCard } from "./rodeo";
-import { buildShrunkShowdownMissPool, type GuessSkillProfile } from "./skillProfile";
+import { drawShrunkShowdownMiss, type GuessSkillProfile } from "./skillProfile";
 
 export const SHOWDOWN_CARDS = 10;
 /** The same name the daily game gives its coin, so the two never drift. */
@@ -406,17 +406,6 @@ export function placeChancesByCards(
     skillOptions?.seatSkills &&
       skillOptions.seatSkills.some((skill, idx) => skill !== null && skill.total_picks > 0 && !seatIsLuck[idx]),
   );
-  const skillPools: (number[] | null)[][] | null = hasSkills
-    ? seats.map((_, seatIdx) => {
-        const skill = skillOptions?.seatSkills?.[seatIdx] ?? null;
-        if (!skill || skill.total_picks <= 0 || seatIsLuck[seatIdx]) {
-          return new Array<number[] | null>(remaining).fill(null);
-        }
-        return Array.from({ length: remaining }, (_, cardIdx) =>
-          buildShrunkShowdownMissPool(skill, skillOptions?.remainingTopics?.[cardIdx] ?? "", STARTING_MISSES),
-        );
-      })
-    : null;
 
   for (let round = 0; round < plays; round += 1) {
     for (let s = 0; s < n; s += 1) {
@@ -425,15 +414,23 @@ export function placeChancesByCards(
     }
     for (let card = 0; card < remaining; card += 1) {
       const answer = answers.length > 0 ? pick(answers) : PURE_LUCK_GUESS;
+      const cardTopic = skillOptions?.remainingTopics?.[card] ?? "";
       let bestCardMiss = Infinity;
       for (let seat = 0; seat < n; seat += 1) {
         const own = seatOwn[seat];
-        const priorPool = skillPools?.[seat]?.[card] ?? STARTING_MISSES;
-        const miss = seatIsLuck[seat]
-          ? Math.abs(drawPureLuckGuess(rng) - answer)
-          : own.length === 0 || rng() < STARTING_WEIGHT / (STARTING_WEIGHT + own.length)
-            ? pick(priorPool)
-            : pick(own);
+        const seatSkill =
+          hasSkills && !seatIsLuck[seat] ? (skillOptions?.seatSkills?.[seat] ?? null) : null;
+        const activeSkill = seatSkill && seatSkill.total_picks > 0 ? seatSkill : null;
+        let miss: number;
+        if (seatIsLuck[seat]) {
+          miss = Math.abs(drawPureLuckGuess(rng) - answer);
+        } else if (own.length === 0 || rng() < STARTING_WEIGHT / (STARTING_WEIGHT + own.length)) {
+          miss = activeSkill
+            ? drawShrunkShowdownMiss(activeSkill, cardTopic, STARTING_MISSES, rng())
+            : pick(STARTING_MISSES);
+        } else {
+          miss = pick(own);
+        }
         cardMisses[seat] = miss;
         simTotals[seat] += miss;
         if (miss < bestCardMiss) bestCardMiss = miss;

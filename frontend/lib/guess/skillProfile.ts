@@ -130,7 +130,8 @@ export const K_SUBTOPIC = 10;
 // Crowd priors aligned with `winChance.ts` `SEED`.
 export const PRIOR_TWO = 0.6; // 3/5
 export const PRIOR_FOUR = 0.4; // 2/5
-export const PRIOR_SLIDER_WITHIN_10 = 9 / 14; // 9 of 14 SEED slider entries <= 10 pts off
+// SEED.slider = [0, 0, 0, 3, 8, 9, 10, 12, 13, 15, 17, 18, 20, 20]: 8 of 14 are >= 10 (within 10 pts of 20).
+export const PRIOR_SLIDER_WITHIN_10 = 8 / 14;
 
 const PRIOR_BY_SORT: Record<SkillSort, number> = {
   two: PRIOR_TWO,
@@ -287,34 +288,39 @@ export function estimatePreAnswerReadout(
 ): PreAnswerReadout | null {
   if (!profile || profile.total_picks < profile.min_picks) return null;
 
-  if (card.kind === "side" || card.kind === "versus") {
-    const est = estimateSortProbability(profile, "two", card.topic);
-    return {
-      kind: "tap",
-      topicLabel: est.topicLabel,
-      percent: est.percent,
-      line: `Your historical hit chance in ${est.topicLabel}: ~${est.percent}%`,
-    };
-  }
-  if (card.kind === "four" || card.kind === "leader") {
-    const est = estimateSortProbability(profile, "four", card.topic);
-    return {
-      kind: "tap",
-      topicLabel: est.topicLabel,
-      percent: est.percent,
-      line: `Your historical hit chance in ${est.topicLabel}: ~${est.percent}%`,
-    };
-  }
-  if (card.kind === "chance") {
-    const est = estimateSortProbability(profile, "slider", card.topic);
+  let sort: SkillSort | null = null;
+  if (card.kind === "side" || card.kind === "versus") sort = "two";
+  else if (card.kind === "four" || card.kind === "leader") sort = "four";
+  else if (card.kind === "chance") sort = "slider";
+  if (sort === null) return null;
+
+  // Never claim personal history for a card sort with zero matching attempts.
+  const overallCount = sortCounts(profile.overall, sort).picks;
+  if (overallCount <= 0) return null;
+
+  const est = estimateSortProbability(profile, sort, card.topic);
+  const broadKey = radarTopicKey(card.topic);
+  const broadLabel = profile.topics[broadKey]?.label ?? BROAD_TOPIC_LABELS[broadKey] ?? "Odd stuff";
+  const hasTopicHistory = est.effectivePicks > 0;
+
+  if (sort === "slider") {
     return {
       kind: "slider",
-      topicLabel: est.topicLabel,
+      topicLabel: hasTopicHistory ? est.topicLabel : "Overall",
       percent: est.percent,
-      line: `Your historical accuracy in ${est.topicLabel}: ~${est.percent}% within 10 pts`,
+      line: hasTopicHistory
+        ? `Your historical accuracy in ${est.topicLabel}: ~${est.percent}% within 10 pts`
+        : `Your overall accuracy (no ${broadLabel} picks yet): ~${est.percent}% within 10 pts`,
     };
   }
-  return null;
+  return {
+    kind: "tap",
+    topicLabel: hasTopicHistory ? est.topicLabel : "Overall",
+    percent: est.percent,
+    line: hasTopicHistory
+      ? `Your historical hit chance in ${est.topicLabel}: ~${est.percent}%`
+      : `Your overall hit chance (no ${broadLabel} picks yet): ~${est.percent}%`,
+  };
 }
 
 /** Repeat ``items`` up to ``times`` copies to implement integer Bayesian weights. */
@@ -325,6 +331,141 @@ function repeatSlice(items: readonly number[], maxLen: number, copies: number): 
     for (let i = 0; i < capped.length; i += 1) out.push(capped[i]);
   }
   return out;
+}
+
+/**
+ * Exact 4-level hierarchical Empirical-Bayes mixture weights across
+ * `(table/seed, overall, broad topic, subtopic)`.
+ * Guarantees `wTable + wOverall + wBroad + wSub === 1`, with `wTable === 1`
+ * whenever the player has zero picks of that sort/topic.
+ */
+function mixtureWeights(nOverall: number, nBroad: number, nSub: number): {
+  wTable: number;
+  wOverall: number;
+  wBroad: number;
+  wSub: number;
+} {
+  const a1 = nOverall > 0 ? nOverall / (nOverall + K_SORT) : 0;
+  const a2 = nBroad > 0 ? nBroad / (nBroad + K_TOPIC) : 0;
+  const a3 = nSub > 0 ? nSub / (nSub + K_SUBTOPIC) : 0;
+  const wSub = a3;
+  const wBroad = (1 - a3) * a2;
+  const wOverall = (1 - a3) * (1 - a2) * a1;
+  const wTable = Math.max(0, 1 - wSub - wBroad - wOverall);
+  return { wTable, wOverall, wBroad, wSub };
+}
+
+function clampUnit(u: number): number {
+  if (!Number.isFinite(u) || u <= 0) return 0;
+  if (u >= 1) return 1 - Number.EPSILON;
+  return u;
+}
+
+function pickUniform(arr: readonly number[], v: number): number {
+  return arr[Math.min(arr.length - 1, Math.floor(clampUnit(v) * arr.length))];
+}
+
+/**
+ * Draw one remaining Daily card score from the continuous 4-way Empirical-Bayes
+ * mixture over `(fallbackTable, overall, broad topic, subtopic)` using a single
+ * uniform random value `u` in `[0, 1)`. Zero `.slice` truncation and zero
+ * discretization noise: when the player has zero picks in `sort`, this returns
+ * the exact same `fallbackTable[Math.floor(u * fallbackTable.length)]` draw as
+ * the baseline simulator.
+ */
+export function drawShrunkDailyPoints(
+  profile: GuessSkillProfile,
+  sort: SkillSort,
+  rawTopic: string,
+  fallbackTable: readonly number[],
+  u: number,
+): number {
+  const base = fallbackTable.length > 0 ? fallbackTable : [0];
+  const r = clampUnit(u);
+  const broadKey = radarTopicKey(rawTopic);
+  const subKey = radarSubtopicKey(rawTopic);
+
+  if (sort === "two" || sort === "four") {
+    const hitPts = sort === "two" ? 10 : 15;
+    const ov = sortCounts(profile.overall, sort);
+    const br = sortCounts(profile.topics[broadKey], sort);
+    const sb = subKey ? sortCounts(profile.subtopics[subKey], sort) : { picks: 0, hits: 0 };
+    if (ov.picks <= 0 && br.picks <= 0 && sb.picks <= 0) {
+      return pickUniform(base, r);
+    }
+    const { wTable, wOverall, wBroad, wSub } = mixtureWeights(ov.picks, br.picks, sb.picks);
+    if (r < wTable) {
+      return pickUniform(base, wTable > 0 ? r / wTable : 0);
+    }
+    if (r < wTable + wOverall && ov.picks > 0 && wOverall > 0) {
+      return (r - wTable) / wOverall < ov.hits / ov.picks ? hitPts : 0;
+    }
+    if (r < wTable + wOverall + wBroad && br.picks > 0 && wBroad > 0) {
+      return (r - wTable - wOverall) / wBroad < br.hits / br.picks ? hitPts : 0;
+    }
+    if (sb.picks > 0 && wSub > 0) {
+      return (r - wTable - wOverall - wBroad) / wSub < sb.hits / sb.picks ? hitPts : 0;
+    }
+    return pickUniform(base, r);
+  }
+
+  // Slider: continuous draw over full fallbackTable + weighted historical slider scores.
+  const ovScores = profile.overall.slider.misses.map((m) => Math.max(0, 20 - m));
+  const brScores = (profile.topics[broadKey]?.slider.misses ?? []).map((m) => Math.max(0, 20 - m));
+  const sbScores = subKey ? (profile.subtopics[subKey]?.slider.misses ?? []).map((m) => Math.max(0, 20 - m)) : [];
+  if (ovScores.length === 0 && brScores.length === 0 && sbScores.length === 0) {
+    return pickUniform(base, r);
+  }
+  const { wTable, wOverall, wBroad, wSub } = mixtureWeights(ovScores.length, brScores.length, sbScores.length);
+  if (r < wTable) {
+    return pickUniform(base, wTable > 0 ? r / wTable : 0);
+  }
+  if (r < wTable + wOverall && ovScores.length > 0 && wOverall > 0) {
+    return pickUniform(ovScores, (r - wTable) / wOverall);
+  }
+  if (r < wTable + wOverall + wBroad && brScores.length > 0 && wBroad > 0) {
+    return pickUniform(brScores, (r - wTable - wOverall) / wBroad);
+  }
+  if (sbScores.length > 0 && wSub > 0) {
+    return pickUniform(sbScores, (r - wTable - wOverall - wBroad) / wSub);
+  }
+  return pickUniform(base, r);
+}
+
+/**
+ * Draw one remaining Showdown miss from the continuous 4-way Empirical-Bayes
+ * mixture over `(startingMisses, overall, broad topic, subtopic)` using `u`.
+ */
+export function drawShrunkShowdownMiss(
+  profile: GuessSkillProfile,
+  rawTopic: string,
+  startingMisses: readonly number[],
+  u: number,
+): number {
+  const base = startingMisses.length > 0 ? startingMisses : [12, 15, 20];
+  const r = clampUnit(u);
+  const broadKey = radarTopicKey(rawTopic);
+  const subKey = radarSubtopicKey(rawTopic);
+  const ovMisses = profile.overall.slider.misses;
+  const brMisses = profile.topics[broadKey]?.slider.misses ?? [];
+  const sbMisses = subKey ? (profile.subtopics[subKey]?.slider.misses ?? []) : [];
+  if (ovMisses.length === 0 && brMisses.length === 0 && sbMisses.length === 0) {
+    return pickUniform(base, r);
+  }
+  const { wTable, wOverall, wBroad, wSub } = mixtureWeights(ovMisses.length, brMisses.length, sbMisses.length);
+  if (r < wTable) {
+    return pickUniform(base, wTable > 0 ? r / wTable : 0);
+  }
+  if (r < wTable + wOverall && ovMisses.length > 0 && wOverall > 0) {
+    return pickUniform(ovMisses, (r - wTable) / wOverall);
+  }
+  if (r < wTable + wOverall + wBroad && brMisses.length > 0 && wBroad > 0) {
+    return pickUniform(brMisses, (r - wTable - wOverall) / wBroad);
+  }
+  if (sbMisses.length > 0 && wSub > 0) {
+    return pickUniform(sbMisses, (r - wTable - wOverall - wBroad) / wSub);
+  }
+  return pickUniform(base, r);
 }
 
 /**
@@ -339,6 +480,17 @@ export function buildShrunkDailyPointsPool(
   rawTopic: string,
   fallbackTable: readonly number[],
 ): number[] {
+  const broadKey = radarTopicKey(rawTopic);
+  const subKey = radarSubtopicKey(rawTopic);
+  const overallPicks = sortCounts(profile.overall, sort).picks;
+  const broadPicks = sortCounts(profile.topics[broadKey], sort).picks;
+  const subPicks = subKey ? sortCounts(profile.subtopics[subKey], sort).picks : 0;
+
+  // Preserve the exact live/seed distribution when the player has zero picks of this sort.
+  if (overallPicks <= 0 && broadPicks <= 0 && subPicks <= 0) {
+    return [...fallbackTable];
+  }
+
   if (sort === "two" || sort === "four") {
     const est = estimateSortProbability(profile, sort, rawTopic);
     const hitPts = sort === "two" ? 10 : 15;
@@ -346,21 +498,18 @@ export function buildShrunkDailyPointsPool(
     const pool: number[] = [];
     for (let i = 0; i < hitsCount; i += 1) pool.push(hitPts);
     for (let i = hitsCount; i < DAILY_POOL_SLOTS; i += 1) pool.push(0);
-    // Blend with the live table fallback so early rounds still reflect table dynamics.
-    const tableSample = fallbackTable.slice(0, 12);
-    return pool.concat(tableSample);
+    // Preserve the full fallback distribution so top and bottom scores are never truncated.
+    return pool.concat(fallbackTable);
   }
 
-  // Slider: blend live table fallback (prior) with weighted historical slider scores.
-  const broadKey = radarTopicKey(rawTopic);
-  const subKey = radarSubtopicKey(rawTopic);
+  // Slider: preserve the FULL fallback distribution (including both 20s!) and blend weighted scores.
   const overallScores = profile.overall.slider.misses.map((m) => Math.max(0, 20 - m));
   const broadScores = (profile.topics[broadKey]?.slider.misses ?? []).map((m) => Math.max(0, 20 - m));
   const subScores = subKey ? (profile.subtopics[subKey]?.slider.misses ?? []).map((m) => Math.max(0, 20 - m)) : [];
 
-  const base = fallbackTable.length > 0 ? fallbackTable.slice(0, 12) : [10, 12, 14];
+  const base = fallbackTable.length > 0 ? fallbackTable : [10, 12, 14];
   const pool = [
-    ...repeatSlice(base, 12, 1),
+    ...base,
     ...repeatSlice(overallScores, 20, 1),
     ...repeatSlice(broadScores, 20, 2),
     ...repeatSlice(subScores, 20, 3),
@@ -370,8 +519,8 @@ export function buildShrunkDailyPointsPool(
 
 /**
  * Build a deterministic miss pool for Showdown `placeChancesByCards` on one
- * remaining card of `rawTopic`, blending `startingMisses` (prior weight 12)
- * with overall / broad-topic / subtopic slider misses weighted 1 : 2 : 3.
+ * remaining card of `rawTopic`, preserving the full `startingMisses` fallback
+ * and blending overall / broad-topic / subtopic slider misses weighted 1 : 2 : 3.
  */
 export function buildShrunkShowdownMissPool(
   profile: GuessSkillProfile,
@@ -380,12 +529,18 @@ export function buildShrunkShowdownMissPool(
 ): number[] {
   const broadKey = radarTopicKey(rawTopic);
   const subKey = radarSubtopicKey(rawTopic);
-  const base = startingMisses.length > 0 ? startingMisses.slice(0, 12) : [12, 15, 20];
+  const overallMisses = profile.overall.slider.misses;
+  const broadMisses = profile.topics[broadKey]?.slider.misses ?? [];
+  const subMisses = subKey ? (profile.subtopics[subKey]?.slider.misses ?? []) : [];
+  if (overallMisses.length === 0 && broadMisses.length === 0 && subMisses.length === 0) {
+    return [...startingMisses];
+  }
+  const base = startingMisses.length > 0 ? startingMisses : [12, 15, 20];
   const pool = [
-    ...repeatSlice(base, 12, 1),
-    ...repeatSlice(profile.overall.slider.misses, 20, 1),
-    ...repeatSlice(profile.topics[broadKey]?.slider.misses ?? [], 20, 2),
-    ...repeatSlice(subKey ? (profile.subtopics[subKey]?.slider.misses ?? []) : [], 20, 3),
+    ...base,
+    ...repeatSlice(overallMisses, 20, 1),
+    ...repeatSlice(broadMisses, 20, 2),
+    ...repeatSlice(subMisses, 20, 3),
   ];
   return pool.length > 0 ? pool : [...base];
 }
