@@ -29,7 +29,7 @@ import {
   readMarketId,
 } from "@/lib/guess/sync";
 
-const OPTIONS = { dayPt: "2031-03-04", source: "live" as const };
+const OPTIONS = { dayPt: "2024-11-15", source: "live" as const };
 
 const card = (id: string, extra: Partial<RodeoCard> = {}): RodeoCard => ({
   id,
@@ -171,7 +171,7 @@ describe("a Rodeo run saved to the account", () => {
 
 describe("from the server's card to the saved answer", () => {
   const body = {
-    read_at: "2031-03-04T12:00:00+00:00",
+    read_at: "2024-11-15T12:00:00+00:00",
     cards: Array.from({ length: 30 }, (_, i) => ({
       id: `srv-${4501 + i}`,
       card_id: 4501 + i,
