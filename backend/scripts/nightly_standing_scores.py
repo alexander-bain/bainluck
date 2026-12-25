@@ -49,15 +49,16 @@ _SURFACE_EXPECTED_STATUSES: dict[str, tuple[str, frozenset[str]]] = {
     "GET /api/events?status=scheduled": ("scheduled", _SCHEDULED_EVENT_STATUSES),
 }
 
-#: Two copies of a live game are comparable only when they were made this close
-#: together (#13893). A live number moves: 50 of 50 differences on Dec 22 were an
-#: older list copy beside a newer game page, so the check could never pass.
+#: Two copies of a live game made further apart than this were read at two different
+#: moments (#13893). That says why a difference is there. It is still a difference a
+#: reader can see, so it is counted and fails the check like any other.
 SAME_AGE_SECONDS = 15.0
+COPIES_OF_DIFFERENT_AGES = "copies_of_different_ages"
 
-#: The oldest each list may serve a live game's numbers. A copy past this is a
-#: finding on its own, whatever the game page says. Pinned to the app's own limits
-#: by `test_live_copy_ages_match_the_app_13893`. A list that does not say when its
-#: copy was made is judged by its newest price reading instead.
+#: The oldest each list may serve a live game's numbers. Past this, the age of the
+#: copy is the fault and not the explanation. Pinned to the app's own limits by
+#: `test_live_copy_ages_match_the_app_13893`. A list that does not say when its copy
+#: was made is judged by its newest price reading instead.
 LIVE_COPY_MAX_AGE_SECONDS: dict[str, float] = {
     "GET /api/leagues/": 45.0,
     "GET /api/feed": 60.0,
@@ -286,9 +287,9 @@ def live_difference_is_only_age(
 ) -> bool:
     """True when a LIVE game's two numbers were read at two different moments (#13893).
 
-    False means it is a finding: the list copy is past its own age limit, or both
-    copies are of the same age and still disagree, or neither says when it was made
-    (a check that could not look must not read as a pass).
+    It only names the reason. False when the list copy is past its own age limit, when
+    both copies are of the same age and still disagree, or when neither says when it
+    was made.
     """
     copy_age = card_age.get("copy_age_seconds")
     limit = next(
@@ -1212,26 +1213,27 @@ def run_standing_scores(
                     card_age=re_card_age,
                     detail_age=re_detail_age,
                 )
-                only_age = bool(re_diffs) and is_live_detail and live_difference_is_only_age(
-                    surface, re_card_age, re_detail_age
-                )
-                if not re_diffs or only_age:
-                    drift: dict[str, Any] = {
-                        "event_id": eid,
-                        "sport_key": detail_sport,
-                        "matchup": _matchup_label(detail),
-                        "surface": surface,
-                        "is_live": is_live_detail,
-                        "surface_copy_age": re_card_age,
-                        "detail_copy_age": re_detail_age,
-                        "fetch_gap_seconds": _fetch_gap_seconds(re_card_age, re_detail_age),
-                        "initial_diffs": card_diffs,
-                    }
-                    if only_age:
-                        drift["reason"] = "copies_of_different_ages"
-                        drift["diffs_at_different_ages"] = re_diffs
-                    live_tick_drifts.append(drift)
+                if not re_diffs:
+                    live_tick_drifts.append(
+                        {
+                            "event_id": eid,
+                            "sport_key": detail_sport,
+                            "matchup": _matchup_label(detail),
+                            "surface": surface,
+                            "is_live": is_live_detail,
+                            "surface_copy_age": re_card_age,
+                            "detail_copy_age": re_detail_age,
+                            "fetch_gap_seconds": _fetch_gap_seconds(re_card_age, re_detail_age),
+                            "initial_diffs": card_diffs,
+                        }
+                    )
                     continue
+                # Still different when read again, so a reader can see it: always a finding.
+                if is_live_detail and live_difference_is_only_age(
+                    surface, re_card_age, re_detail_age
+                ):
+                    for diff in re_diffs:
+                        diff["reason"] = COPIES_OF_DIFFERENT_AGES
                 card_diffs = re_diffs
                 disagreements.extend(card_diffs)
 
@@ -1288,11 +1290,13 @@ def run_standing_scores(
             "sports_covered": sports_covered,
             "surface_comparisons": surface_comparisons,
             "disagreements_count": len(disagreements),
+            "disagreements_at_different_ages_count": sum(
+                d.get("reason") == COPIES_OF_DIFFERENT_AGES for d in disagreements
+            ),
             "disagreements": disagreements,
             "live_tick_drifts_count": len(live_tick_drifts),
-            "live_tick_age_only_count": sum(
-                d.get("reason") == "copies_of_different_ages" for d in live_tick_drifts
-            ),
+            # A drift with a reason is a game that left the list, not one that matched.
+            "rechecks_matched_count": sum("reason" not in d for d in live_tick_drifts),
             "live_tick_drifts": live_tick_drifts,
             "unconfirmed_disagreements_count": len(unconfirmed_disagreements),
             "unconfirmed_disagreements": unconfirmed_disagreements,
@@ -1306,6 +1310,8 @@ def run_standing_scores(
 def render_markdown_report(result: dict[str, Any]) -> str:
     lvp = result["list_vs_page"]
     census = result["stale_sportsbook_census"]
+    drifts = lvp.get("live_tick_drifts_count", 0)
+    matched = lvp.get("rechecks_matched_count", drifts)
     lines = [
         f"# Nightly Standing Scores — {result['date']}",
         "",
@@ -1320,8 +1326,9 @@ def render_markdown_report(result: dict[str, Any]) -> str:
         f"- **Games Checked:** `{lvp['games_verified']}/{lvp['games_selected']}` across `{len(lvp['sports_covered'])}` sport(s)",
         f"- **Surface Comparisons:** `{lvp['surface_comparisons']}`",
         f"- **List vs Page Disagreements:** `{lvp['disagreements_count']}`",
-        f"- **Live Tick Drifts (re-verified equal):** `{lvp.get('live_tick_drifts_count', 0)}`",
-        f"- **Of those, still different but read at different ages:** `{lvp.get('live_tick_age_only_count', 0)}`",
+        f"- **Of those, a live game read at two different moments:** `{lvp.get('disagreements_at_different_ages_count', 0)}`",
+        f"- **Live Tick Drifts (re-verified equal):** `{matched}`",
+        f"- **Left the list before the recheck (status changed):** `{drifts - matched}`",
         f"- **Unconfirmed Initial Diffs (re-read failed):** `{lvp.get('unconfirmed_disagreements_count', 0)}`",
         (
             f"- **Scheduled > {census['stale_threshold_hours']:.0f}h Sportsbook Census:** "
@@ -1337,8 +1344,8 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             [
                 "## List vs Page Disagreements",
                 "",
-                "| Event | Sport | Matchup | Surface | Field | Surface Val | Detail Val | List Copy Age | Page Copy Age |",
-                "|---|---|---|---|---|---|---|---|---|",
+                "| Event | Sport | Matchup | Surface | Field | Surface Val | Detail Val | List Copy Age | Page Copy Age | Note |",
+                "|---|---|---|---|---|---|---|---|---|---|",
             ]
         )
         for d in lvp["disagreements"][:50]:
@@ -1350,7 +1357,8 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             lines.append(
                 f"| `{d['event_id']}` | `{d['sport_key']}` | {d['matchup']} | `{d['surface']}` | "
                 f"`{d['field']}` | `{d['surface_value']}` | `{d['detail_value']}` | "
-                f"`{list_age_str}` | `{page_age_str}` |"
+                f"`{list_age_str}` | `{page_age_str}` | "
+                f"{'read at two different moments' if d.get('reason') == COPIES_OF_DIFFERENT_AGES else ''} |"
             )
         lines.append("")
 

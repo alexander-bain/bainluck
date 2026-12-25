@@ -3,7 +3,8 @@
 The stored page lives 300 seconds and its rebuild once took 167 more to arrive, so a
 live game read 70% on its league page and 79% on its own. The page is still stored;
 only the games in play are read again when it is served, once per 20 seconds for all
-readers. The nightly check had the mirror fault: it compared copies of different ages.
+readers. The nightly check says when a live game's two copies were read at two moments,
+and still counts every difference a reader can see.
 """
 
 import json
@@ -165,39 +166,59 @@ SEARCH, LEAGUE = "GET /api/events/search", "GET /api/leagues/baseball_mlb"
 
 class TestTheNightlyCheck:
     @pytest.mark.parametrize("surface, listed, page, only_age", [
-        (SEARCH, _age(120), _age(0), True),             # two minutes apart: a live tick
+        (SEARCH, _age(120), _age(0), True),             # two minutes apart
         (LEAGUE, _age(30), _age(0), True),
-        (LEAGUE, _age(10), _age(0), False),             # the same age: a finding
+        (LEAGUE, _age(10), _age(0), False),             # the same age
         (LEAGUE, _age(120), _age(0), False),            # older than the page may be
         (SEARCH, _age(None, 144), _age(0, 7), True),    # judged by the newest reading
         (SEARCH, _age(None, 10), _age(0, 7), False),
-        (SEARCH, _age(), _age(0), False),               # cannot tell: never a pass
+        (SEARCH, _age(), _age(0), False),               # cannot tell
     ])
-    def test_a_live_difference(self, surface, listed, page, only_age):
+    def test_why_a_live_difference_is_there(self, surface, listed, page, only_age):
         assert nightly.live_difference_is_only_age(surface, listed, page) is only_age
 
-    def _run(self, list_age, status="live"):
-        stored = _event_payload(7, sport=SPORT, status=status, hours_from_now=-1.0, hero=0.70)
-        page = _event_payload(7, sport=SPORT, status=status, hours_from_now=-1.0, hero=0.79)
-        page.update(state_read_fresh=True, state_read_not_after=NOW.isoformat())
-
+    def _night(self, *games):
+        """One night's check. A game is (its list, that copy's age, its page's age, its status)."""
         def at(seconds):
             return (NOW - timedelta(seconds=seconds)).isoformat()
+
+        pages, leagues, feed = {}, {}, {"items": []}
+        for eid, (listed_on, list_age, page_age, status) in enumerate(games, start=7):
+            sport = f"league_{eid}"
+            card, page = (
+                _event_payload(
+                    eid, sport=sport, status=status, hero=hero,
+                    hours_from_now=-1.0 if status == "live" else 4.0,
+                )
+                for hero in (0.70, 0.79)
+            )
+            page.update(state_read_fresh=page_age == 0, state_read_not_after=at(page_age))
+            pages[eid] = page
+            if listed_on == "feed":
+                feed = {
+                    "built_at": at(list_age),
+                    "items": [*feed["items"], {"type": "event", "data": card}],
+                }
+            else:
+                stamp = "in_play_read_at" if status == "live" else "built_at"
+                leagues[sport] = {
+                    "built_at": at(list_age + 250), "upcoming_games": [card], stamp: at(list_age),
+                }
 
         def handler(request):
             path = request.url.path
             if path == "/api/health":
                 return httpx.Response(200, json={"status": "ok", "commit": "abc"})
             if path == "/api/events":
-                rows = [page] if f"status={status}" in str(request.url) else []
+                rows = [p for p in pages.values() if f"status={p['status']}" in str(request.url)]
                 return httpx.Response(200, json={"events": rows})
             if path.startswith("/api/leagues/"):
-                return httpx.Response(200, json={
-                    "built_at": at(280), "in_play_read_at": at(list_age),
-                    "upcoming_games": [stored],
-                })
-            if path == "/api/events/7":
-                return httpx.Response(200, json=page)
+                empty = {"upcoming_games": []}
+                return httpx.Response(200, json=leagues.get(path.rsplit("/", 1)[-1], empty))
+            if path == "/api/feed":
+                return httpx.Response(200, json=feed)
+            if path.removeprefix("/api/events/").isdigit():
+                return httpx.Response(200, json=pages[int(path.rsplit("/", 1)[-1])])
             return httpx.Response(200, json={"items": [], "results": []})
 
         return nightly.run_standing_scores(
@@ -205,14 +226,32 @@ class TestTheNightlyCheck:
             now_fn=lambda: NOW, sleep_fn=lambda _: None,
         )
 
-    def test_a_whole_night_passes_while_a_live_game_moves(self):
-        result = self._run(list_age=30)
-        assert result["overall_status"] == "PASS", result["status_summary"]
-        assert result["list_vs_page"]["live_tick_age_only_count"] == 1
-        assert "different ages:** `1`" in nightly.render_markdown_report(result)
+    @pytest.mark.parametrize("list_age, at_two_moments", [(30, 2), (5, 0), (120, 0)])
+    def test_a_difference_that_is_still_there_is_a_finding_at_any_age(self, list_age, at_two_moments):
+        result = self._night(("league", list_age, 0, "live"))
+        found = result["list_vs_page"]
+        assert result["overall_status"] == "FAIL"
+        assert found["disagreements_count"] == 2  # the headline and its one source
+        assert found["disagreements_at_different_ages_count"] == at_two_moments
+        assert found["live_tick_drifts_count"] == found["rechecks_matched_count"] == 0
 
-    def test_the_same_numbers_at_the_same_age_are_still_a_finding(self):
-        assert self._run(list_age=5)["overall_status"] == "FAIL"
+    def test_the_games_of_the_dec_25_report_all_stay_counted(self):
+        """With the ages it recorded: two games on league pages, and a live one in the sports feed."""
+        result = self._night(
+            ("league", 149.6, 20.4, "scheduled"),
+            ("feed", 19.4, 0, "live"),
+            ("league", 308.2, 20.6, "scheduled"),
+        )
+        found = result["list_vs_page"]
+        assert result["overall_status"] == "FAIL"
+        assert result["status_summary"].startswith("6 list-vs-page disagreement(s)")
+        noted = [d["surface"] for d in found["disagreements"] if "reason" in d]
+        assert noted == ["GET /api/feed?mode=sports"] * 2
+        report = nightly.render_markdown_report(result)
+        assert "- **List vs Page Disagreements:** `6`" in report
+        assert "- **Of those, a live game read at two different moments:** `2`" in report
+        assert "- **Live Tick Drifts (re-verified equal):** `0`" in report
+        assert report.count("| read at two different moments |") == 2
 
     def test_live_copy_ages_match_the_app_13893(self):
         limits = nightly.LIVE_COPY_MAX_AGE_SECONDS
