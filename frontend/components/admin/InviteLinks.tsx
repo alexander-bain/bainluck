@@ -233,7 +233,8 @@ export default function InviteLinks() {
         <h2 className="text-lg font-bold text-text-primary">Invite links</h2>
         <p className="mt-1 text-sm leading-relaxed text-text-secondary-strong">
           One link for each person or group. It opens a warm-up pair, then asks them to sign in, and they are in.
-          Friends and family are never paid and never see a balance. Switch a link off and nobody new can join
+          Friends start at $0.00 and never see a balance. Paid helpers (labelers and admins) keep earning their
+          rate above even when they use a link you sent them. Switch a link off and nobody new can join
           with it. To stop one person, set their level to reader below.
         </p>
       </div>

@@ -1,0 +1,2234 @@
+"""Unified helper work & payout ledger tests (#16556).
+
+Uses strictly invented synthetic accounts and a past frozen clock so zero
+account-specific details or wall-clock dates ever enter this file.
+
+Verifies:
+- One unified balance across Labeling, Taste Arena, and paid-helper invite links.
+- Bidirectional double-pay protection between ``/admin/access`` and ``/grade/label``.
+- Prospective rate locking (existing unpaid Arena + Label items stay at their prior
+  rate; settled items never reopen after a rate change).
+- ``Skip`` vs ``Neither`` handling on ``label_cu_abstain`` (Skip excluded; Neither counts).
+- Free friend rounds stay permanently free when removed (``friend -> reader``) or
+  promoted (``friend -> labeler``).
+- ``submit_duel_turn`` response wallet carries the unified balance including unpaid
+  invite-link and labeling work.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.routes import admin as admin_routes
+from app.routes import admin_helper_payouts as payout_routes
+from app.routes import admin_utils
+from app.routes import taste_arena as taste_arena_routes
+from app.services import cu_label_inbox
+from app.services import get_db, get_db_rw
+from app.services import helper_payouts
+from app.services import taste_arena_service as arena
+from app.utils.durable_state import DurableEnvelope, EnvelopeRead
+
+FROZEN_DAY_STR = "2025-06-15"
+FROZEN_DAY = date(2025, 6, 15)
+FROZEN_UTC = datetime(2025, 6, 15, 22, 0, tzinfo=timezone.utc)
+CLOSED_DAY_UTC = datetime(2025, 6, 14, 18, 0, tzinfo=timezone.utc)
+
+SYNTH_OWNER_ID = 700
+SYNTH_HELPER_ID = 711
+SYNTH_FRIEND_ID = 722
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch):
+    monkeypatch.setattr(arena, "today_pt_str", lambda: FROZEN_DAY_STR)
+    monkeypatch.setattr(cu_label_inbox, "utc_now", lambda: FROZEN_UTC)
+
+
+def _fake_store():
+    store: dict[str, DurableEnvelope] = {}
+
+    async def _read(_db, identity, *, expected_version=None, max_age_s=0, now=None):
+        env = store.get(identity)
+        if env is None:
+            return EnvelopeRead(status="missing", tier="durable")
+        return EnvelopeRead(status="ok", tier="durable", envelope=env)
+
+    async def _publish(_db, envelope):
+        store[envelope.identity] = envelope
+        return {"status": "ok", "identity": envelope.identity, "generation": envelope.generation}
+
+    async def _publish_cas(_db, envelope, *, expected_generation=None):
+        existing = store.get(envelope.identity)
+        if expected_generation is None:
+            if existing is not None:
+                return {"status": "cas-miss"}
+        elif existing is None or int(existing.generation) != int(expected_generation):
+            return {"status": "cas-miss"}
+        store[envelope.identity] = envelope
+        return {"status": "ok", "identity": envelope.identity, "generation": envelope.generation}
+
+    return store, _read, _publish, _publish_cas
+
+
+def _patch_stores(fake_read, fake_publish, fake_cas):
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    stack.enter_context(patch.object(arena, "read_snapshot", fake_read))
+    stack.enter_context(patch.object(arena, "publish_snapshot", fake_publish))
+    stack.enter_context(patch.object(arena, "publish_cas_snapshot", fake_cas))
+    stack.enter_context(patch.object(arena, "publish_cas_snapshot_in_txn", fake_cas))
+    stack.enter_context(patch.object(cu_label_inbox, "read_snapshot", fake_read))
+    stack.enter_context(patch.object(cu_label_inbox, "publish_cas_snapshot_in_txn", fake_cas))
+    return stack
+
+
+def _synthetic_helper_rows(now_utc: datetime) -> list[tuple]:
+    """40 distinct billable synthetic items (8 invite + 16 triage + 10 compare + 6 claim) + revision + skip."""
+    rows = []
+    rid = 1
+    for i in range(8):
+        rows.append(
+            (
+                f"user:{SYNTH_HELPER_ID}",
+                "taste_arena_duel",
+                f"round_{i}",
+                f"{100+i}:{200+i}",
+                "interesting" if i < 7 else "dull",
+                {"deck_mode": "friends_round", "user_id": SYNTH_HELPER_ID, "grader_level": "admin"},
+                now_utc - timedelta(minutes=i),
+                rid,
+            )
+        )
+        rid += 1
+    # Revision on pair 0 collapses to one item.
+    rows.append(
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "taste_arena_duel",
+            "round_0",
+            "100:200",
+            "great",
+            {"deck_mode": "friends_round", "user_id": SYNTH_HELPER_ID, "grader_level": "admin"},
+            now_utc + timedelta(seconds=5),
+            rid,
+        )
+    )
+    rid += 1
+    # Skipped row never earns.
+    rows.append(
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "slate_skip", "item_skip", "skip", {}, now_utc, rid)
+    )
+    rid += 1
+    for i in range(16):
+        rows.append(
+            (
+                f"user:{SYNTH_HELPER_ID}",
+                "label_triage",
+                "slate_triage",
+                f"t_{i}",
+                "shareable",
+                {},
+                now_utc - timedelta(days=3),
+                rid,
+            )
+        )
+        rid += 1
+    for i in range(10):
+        rows.append(
+            (
+                f"user:{SYNTH_HELPER_ID}",
+                "label_compare",
+                "slate_cmp",
+                f"c_{i}",
+                "shareable",
+                {},
+                now_utc - timedelta(days=10),
+                rid,
+            )
+        )
+        rid += 1
+    for i in range(6):
+        rows.append(
+            (
+                f"user:{SYNTH_HELPER_ID}",
+                "label_claim",
+                "slate_claim",
+                f"k_{i}",
+                "shareable",
+                {},
+                now_utc - timedelta(days=10),
+                rid,
+            )
+        )
+        rid += 1
+    return rows
+
+
+def _make_db(users: list, grade_rows: list[tuple]):
+    db = MagicMock()
+
+    async def _execute(stmt):
+        sql = str(stmt)
+        res = MagicMock()
+        if "FROM ranking_grades" in sql:
+            if "GROUP BY" in sql:
+                res.all.return_value = []
+            elif "SELECT ranking_grades.surface, ranking_grades.slate_id, ranking_grades.item_key, ranking_grades.served_card_json" in sql:
+                res.all.return_value = [(r[1], r[2], r[3], r[5]) for r in grade_rows]
+            elif "SELECT ranking_grades.id \nFROM ranking_grades" in sql or "SELECT ranking_grades.id FROM ranking_grades" in sql:
+                res.scalars.return_value.all.return_value = []
+                res.scalar_one_or_none.return_value = None
+            else:
+                res.all.return_value = list(grade_rows)
+                res.scalars.return_value.all.return_value = [
+                    SimpleNamespace(
+                        grader=r[0],
+                        surface=r[1],
+                        slate_id=r[2],
+                        item_key=r[3],
+                        grade=r[4],
+                        served_card_json=r[5],
+                        graded_at=r[6],
+                        id=r[7],
+                        position=1,
+                        note=None,
+                    )
+                    for r in grade_rows
+                ]
+        elif "FROM users" in sql:
+            if "users.id =" in sql:
+                try:
+                    params = stmt.compile().params
+                    target = params.get("id_1")
+                except Exception:
+                    target = None
+                match = next((u for u in users if u.id == target), None)
+                res.scalar_one_or_none.return_value = match
+            else:
+                res.scalars.return_value.all.return_value = list(users)
+        else:
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            res.scalar_one_or_none.return_value = None
+            res.scalar_one.return_value = 0
+        return res
+
+    db.execute = AsyncMock(side_effect=_execute)
+    db.commit = AsyncMock()
+    db.rollback = AsyncMock()
+    return db
+
+
+def _build_app(db, *, level: str = "owner", user_id: int = SYNTH_OWNER_ID, email: str = "owner@example.test"):
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def inject(request, call_next):
+        if level != "anonymous":
+            setattr(request.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, level)
+            setattr(request.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, user_id)
+            setattr(request.state, admin_utils.ACCOUNT_USER_EMAIL_STATE_ATTR, email)
+            setattr(request.state, admin_utils.ACCOUNT_USER_DISPLAY_NAME_STATE_ATTR, "Owner")
+            if level in ("admin", "owner"):
+                setattr(request.state, admin_utils.ACCOUNT_ADMIN_STATE_ATTR, email)
+        return await call_next(request)
+
+    app.include_router(payout_routes.router, prefix="/api/admin")
+    app.include_router(taste_arena_routes.router, prefix="/api/admin")
+
+    async def _dep():
+        yield db
+
+    app.dependency_overrides[get_db] = _dep
+    app.dependency_overrides[get_db_rw] = _dep
+    return app
+
+
+def test_synthetic_40_items_produce_one_unified_balance_and_settle_cleanly():
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID, email="casey@example.test", display_name="Casey Example", access_level="admin"
+    )
+    owner = SimpleNamespace(
+        id=SYNTH_OWNER_ID, email="owner@example.test", display_name="Owner", access_level="owner"
+    )
+    friend = SimpleNamespace(
+        id=SYNTH_FRIEND_ID, email="friend@example.test", display_name="Friend Unpaid", access_level="friend"
+    )
+
+    grade_rows = _synthetic_helper_rows(FROZEN_UTC) + [
+        (
+            f"user:{SYNTH_FRIEND_ID}",
+            "taste_arena_duel",
+            "fr_1",
+            "1:2",
+            "interesting",
+            {"deck_mode": "friends_round", "grader_level": "friend"},
+            FROZEN_UTC,
+            999,
+        ),
+        (f"user:{SYNTH_OWNER_ID}", "label_triage", "own_1", "o_1", "great", {}, FROZEN_UTC, 1000),
+    ]
+    db = _make_db([owner, helper, friend], grade_rows)
+    _store, fake_read, fake_publish, fake_cas = _fake_store()
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    with _patch_stores(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+
+        # 1. Unified balance: 40 * $0.25 = $10.00
+        res = client.get("/api/admin/helper-payouts")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["summary"]["total_owed_cents"] == 1000
+        assert body["summary"]["total_paid_cents"] == 0
+        by_id = {h["user_id"]: h for h in body["helpers"]}
+        assert SYNTH_OWNER_ID not in by_id
+
+        row = by_id[SYNTH_HELPER_ID]
+        assert row["total_items"] == 40
+        assert row["extra_items"] == 40
+        assert row["owed_cents"] == 1000
+        assert row["lifetime_earned_cents"] == 1000
+        assert row["lifetime_paid_cents"] == 0
+        assert row["last_paid_at"] is None
+        assert {b["key"]: b["count"] for b in row["by_surface"]} == {
+            "invite_link_pair": 8,
+            "label_triage": 16,
+            "label_compare": 10,
+            "label_claim": 6,
+        }
+
+        # Friend defaults to $0.00
+        fr = by_id[SYNTH_FRIEND_ID]
+        assert fr["rate_cents"] == 0
+        assert fr["owed_cents"] == 0
+        assert fr["total_items"] == 1
+
+        # Arena overview agrees verbatim
+        ov = client.get("/api/admin/taste-arena/owner/overview").json()
+        ov_helper = next(h for h in ov["helpers"] if h["user_id"] == SYNTH_HELPER_ID)
+        assert ov_helper["unpaid_balance_cents"] == 1000
+        assert ov_helper["duels_total"] == 40
+
+        # 2. Changing rate is prospective: locks the 40 existing unpaid items at 25c ($10.00)
+        r_rate = client.post(
+            "/api/admin/helper-payouts/rate",
+            json={"user_id": SYNTH_HELPER_ID, "rate_cents": 50},
+        )
+        assert r_rate.status_code == 200
+        assert r_rate.json()["helper"]["owed_cents"] == 1000
+
+        # One NEW invite-link pair accrues at the new 50c rate -> $10.50 (41 items)
+        grade_rows.append(
+            (
+                f"user:{SYNTH_HELPER_ID}",
+                "taste_arena_duel",
+                "round_after_rate",
+                "300:400",
+                "interesting",
+                {"deck_mode": "friends_round", "grader_level": "admin"},
+                FROZEN_UTC + timedelta(minutes=10),
+                1500,
+            )
+        )
+        after_new = client.get("/api/admin/helper-payouts").json()
+        row_new = next(h for h in after_new["helpers"] if h["user_id"] == SYNTH_HELPER_ID)
+        assert row_new["owed_cents"] == 1050
+        assert row_new["items_since_last_paid"] == 41
+
+        # 3. Mark paid with idempotency key; replay must not double-pay
+        paid = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={
+                "user_id": SYNTH_HELPER_ID,
+                "amount_cents": 1050,
+                "note": "Test payout",
+                "idempotency_key": "casey-pay-1",
+            },
+        )
+        assert paid.status_code == 200
+        assert paid.json()["helper"]["owed_cents"] == 0
+        assert paid.json()["helper"]["lifetime_paid_cents"] == 1050
+        assert paid.json()["helper"]["last_paid_at"] is not None
+
+        replay = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={
+                "user_id": SYNTH_HELPER_ID,
+                "amount_cents": 1050,
+                "note": "Test payout",
+                "idempotency_key": "casey-pay-1",
+            },
+        )
+        assert replay.status_code == 200
+        assert replay.json()["idempotent_replay"] is True
+        assert replay.json()["helper"]["lifetime_paid_cents"] == 1050
+
+        # 4. Changing rate AFTER payment never reopens settled items
+        r_rate2 = client.post(
+            "/api/admin/helper-payouts/rate",
+            json={"user_id": SYNTH_HELPER_ID, "rate_cents": 15},
+        )
+        assert r_rate2.status_code == 200
+        assert r_rate2.json()["helper"]["owed_cents"] == 0
+        assert r_rate2.json()["helper"]["lifetime_paid_cents"] == 1050
+
+        # 5. One more invite-link pair accrues strictly at 15c
+        grade_rows.append(
+            (
+                f"user:{SYNTH_HELPER_ID}",
+                "taste_arena_duel",
+                "round_post_pay",
+                "500:600",
+                "interesting",
+                {"deck_mode": "friends_round", "grader_level": "admin"},
+                FROZEN_UTC + timedelta(hours=1),
+                2000,
+            )
+        )
+        after = client.get("/api/admin/helper-payouts").json()
+        row_after = next(h for h in after["helpers"] if h["user_id"] == SYNTH_HELPER_ID)
+        assert row_after["total_items"] == 42
+        assert row_after["items_since_last_paid"] == 1
+        assert row_after["owed_cents"] == 15
+        assert row_after["lifetime_earned_cents"] == 1065
+        assert row_after["lifetime_paid_cents"] == 1050
+
+
+def test_skip_excluded_while_neither_counts_and_dedups_revisions():
+    rows = [
+        # 3 skipped visual comparisons (grade="shareable" on label_cu_abstain) + 1 retry each
+        (f"user:{SYNTH_HELPER_ID}", "label_cu_abstain", "b1", "k1", "shareable", {}, FROZEN_UTC, 1),
+        (f"user:{SYNTH_HELPER_ID}", "label_cu_abstain", "b1", "k1", "shareable", {}, FROZEN_UTC + timedelta(seconds=10), 2),
+        (f"user:{SYNTH_HELPER_ID}", "label_cu_abstain", "b1", "k2", "shareable", {}, FROZEN_UTC, 3),
+        (f"user:{SYNTH_HELPER_ID}", "label_cu_abstain", "b1", "k3", "shareable", {}, FROZEN_UTC, 4),
+        # 1 Neither vote on the same surface (grade="interesting" on label_cu_abstain)
+        (f"user:{SYNTH_HELPER_ID}", "label_cu_abstain", "b1", "k4", "interesting", {}, FROZEN_UTC, 5),
+        # 1 real label_cu answer revised later to Skip -> excluded after dedup across family
+        (f"user:{SYNTH_HELPER_ID}", "label_cu", "b1", "k5", "shareable", {}, FROZEN_UTC, 6),
+        (f"user:{SYNTH_HELPER_ID}", "label_cu_abstain", "b1", "k5", "shareable", {}, FROZEN_UTC + timedelta(seconds=20), 7),
+    ]
+    summary = helper_payouts.summarize_grade_rows(rows, today_pt_iso=FROZEN_DAY_STR)
+    helper_sum = summary[SYNTH_HELPER_ID]
+    assert helper_sum["total_items"] == 1
+    assert helper_sum["extra_items"] == 1
+    assert helper_sum["by_bucket"] == {"label_cu": 1}
+
+
+def test_removed_friend_set_to_reader_and_promoted_friend_stay_free():
+    friend = SimpleNamespace(
+        id=SYNTH_FRIEND_ID, email="friend@example.test", display_name="Friend User", access_level="friend"
+    )
+    grade_rows = [
+        # Historical untagged row (no grader_level)
+        (
+            f"user:{SYNTH_FRIEND_ID}",
+            "taste_arena_duel",
+            "fr_old",
+            "10:20",
+            "interesting",
+            {"deck_mode": "friends_round"},
+            FROZEN_UTC,
+            1,
+        ),
+        # New tagged row
+        (
+            f"user:{SYNTH_FRIEND_ID}",
+            "taste_arena_duel",
+            "fr_new",
+            "30:40",
+            "interesting",
+            {"deck_mode": "friends_round", "grader_level": "friend"},
+            FROZEN_UTC,
+            2,
+        ),
+    ]
+    db = _make_db([friend], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    with _patch_stores(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+
+        # Remove friend by switching access_level -> reader
+        friend.access_level = "reader"
+        res = client.get("/api/admin/helper-payouts")
+        assert res.status_code == 200
+        # Zero balance, zero paid history -> hidden from payout list & nothing payable!
+        assert res.json()["helpers"] == []
+        assert res.json()["summary"]["total_owed_cents"] == 0
+
+        # Default rate for reader must be 0
+        assert arena._rate_for_user(arena._default_config(), SYNTH_FRIEND_ID, "reader") == 0
+
+        # Promote friend -> labeler with historical untagged key frozen in free_grade_keys
+        store[arena.profile_identity(SYNTH_FRIEND_ID)] = DurableEnvelope.build(
+            identity=arena.profile_identity(SYNTH_FRIEND_ID),
+            schema_version=arena.PROFILE_SCHEMA_VERSION,
+            payload={**arena._default_profile(), "free_grade_keys": ["taste_arena_duel:fr_old:10:20"]},
+            source="taste_arena",
+        )
+        friend.access_level = "labeler"
+        res2 = client.get("/api/admin/helper-payouts").json()
+        promoted = next(h for h in res2["helpers"] if h["user_id"] == SYNTH_FRIEND_ID)
+        assert promoted["total_items"] == 2
+        assert promoted["free_items"] == 2
+        assert promoted["extra_items"] == 0
+        assert promoted["owed_cents"] == 0
+
+
+def test_bidirectional_settlement_prevents_double_payment_and_keeps_settled_closed():
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID, email="casey@example.test", display_name="Casey Example", access_level="labeler"
+    )
+    grade_rows = [
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "slate_1",
+            "item_1",
+            "shareable",
+            {},
+            CLOSED_DAY_UTC,
+            1,
+        )
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    # Case A: settle via /admin/access first -> label-inbox sees zero unsettled work and refuses duplicate pay
+    work_id = cu_label_inbox.inbox.fingerprint(["label_triage", "slate_1", "item_1"])
+    store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"] = DurableEnvelope.build(
+        identity=f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}",
+        schema_version=cu_label_inbox.SCHEMA,
+        payload={
+            **cu_label_inbox.inbox.new_book(),
+            "work": [
+                {
+                    "id": work_id,
+                    "kind": "triage",
+                    "day": "2025-06-14",
+                    "plan": "p1",
+                    "check": None,
+                    "over": False,
+                    "elapsed_ms": None,
+                    "catch": None,
+                }
+            ],
+            "schedules": {
+                "p1": {
+                    "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+                    "catch_bonus": "0",
+                    "daily_cap": None,
+                    "minimum_checks": "1",
+                    "recent_checks": "5",
+                    "zero_percent": "50",
+                    "full_percent": "90",
+                    "start_day": "2025-06-01",
+                }
+            },
+        },
+        source="labeling",
+    )
+    with _patch_stores(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+        paid = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={"user_id": SYNTH_HELPER_ID, "amount_cents": 25, "idempotency_key": "unified-1"},
+        )
+        assert paid.status_code == 200
+        assert paid.json()["helper"]["owed_cents"] == 0
+        assert paid.json()["helper"]["lifetime_paid_cents"] == 25
+
+        # Labeling book now has the work_id excluded -> cannot settle again
+        lbook = dict(store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"].payload)
+        ap = store[arena.profile_identity(SYNTH_HELPER_ID)].payload
+        settled_label_cents = cu_label_inbox._exclude_arena_settled_items(lbook, ap)
+        assert lbook["work"] == []
+        assert settled_label_cents == 25
+
+        # Next Arena duel adds +25c cleanly without being erased
+        ap["unpaid_balance_cents"] = 25
+        ap["unpaid_arena_items"] = 1
+        store[arena.profile_identity(SYNTH_HELPER_ID)] = DurableEnvelope.build(
+            identity=arena.profile_identity(SYNTH_HELPER_ID),
+            schema_version=arena.PROFILE_SCHEMA_VERSION,
+            payload=ap,
+            source="taste_arena",
+        )
+        res_next = client.get("/api/admin/helper-payouts").json()
+        row_next = next(h for h in res_next["helpers"] if h["user_id"] == SYNTH_HELPER_ID)
+        assert row_next["owed_cents"] == 25
+        assert row_next["lifetime_paid_cents"] == 25
+
+    # Case B: settle via /grade/label first -> /admin/access shows $0 and doubling rate never reopens it
+    store2, fr2, fp2, fc2 = _fake_store()
+    store2[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"] = DurableEnvelope.build(
+        identity=f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}",
+        schema_version=cu_label_inbox.SCHEMA,
+        payload={
+            **cu_label_inbox.inbox.new_book(),
+            "work": [
+                {
+                    "id": work_id,
+                    "kind": "triage",
+                    "day": "2025-06-14",
+                    "plan": "p1",
+                    "check": None,
+                    "over": False,
+                    "elapsed_ms": None,
+                    "catch": None,
+                }
+            ],
+            "payments": [
+                {
+                    "at": FROZEN_UTC.isoformat(),
+                    "receipt": "rcpt-1",
+                    "amount": {"cents": 25},
+                    "recorded_by": "owner",
+                    "closed_day": "2025-06-14",
+                    "recorded_cents": 25,
+                    "through_cents": 0,
+                }
+            ],
+        },
+        source="labeling",
+    )
+    with _patch_stores(fr2, fp2, fc2):
+        client2 = TestClient(app)
+        ov_b = client2.get("/api/admin/helper-payouts").json()
+        row_b = next(h for h in ov_b["helpers"] if h["user_id"] == SYNTH_HELPER_ID)
+        assert row_b["owed_cents"] == 0
+        assert row_b["lifetime_paid_cents"] == 25
+
+        client2.post("/api/admin/helper-payouts/rate", json={"user_id": SYNTH_HELPER_ID, "rate_cents": 50})
+        ov_b2 = client2.get("/api/admin/helper-payouts").json()
+        row_b2 = next(h for h in ov_b2["helpers"] if h["user_id"] == SYNTH_HELPER_ID)
+        assert row_b2["owed_cents"] == 0
+        assert row_b2["lifetime_paid_cents"] == 25
+
+
+def test_rate_doubling_locks_both_unpaid_arena_and_label_items_equally():
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID, email="casey@example.test", display_name="Casey Example", access_level="labeler"
+    )
+    grade_rows = [
+        # 1 unpaid Arena duel already booked in profile (25c)
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "taste_arena_duel",
+            "duel_1",
+            "1:2",
+            "interesting",
+            {"earned_cents": 25, "deck_mode": "live_pool"},
+            FROZEN_UTC,
+            1,
+        ),
+        # 1 unpaid label item (25c)
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "slate_1",
+            "item_1",
+            "shareable",
+            {},
+            FROZEN_UTC,
+            2,
+        ),
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    store[arena.profile_identity(SYNTH_HELPER_ID)] = DurableEnvelope.build(
+        identity=arena.profile_identity(SYNTH_HELPER_ID),
+        schema_version=arena.PROFILE_SCHEMA_VERSION,
+        payload={
+            **arena._default_profile(),
+            "unpaid_balance_cents": 25,
+            "unpaid_arena_items": 1,
+            "duels_total": 1,
+        },
+        source="taste_arena",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    with _patch_stores(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+        before = next(h for h in client.get("/api/admin/helper-payouts").json()["helpers"] if h["user_id"] == SYNTH_HELPER_ID)
+        assert before["owed_cents"] == 50
+        assert before["items_since_last_paid"] == 2
+
+        # Double rate: existing Arena + Label items BOTH stay locked at 25c (50c total, 2 items)
+        client.post("/api/admin/helper-payouts/rate", json={"user_id": SYNTH_HELPER_ID, "rate_cents": 50})
+        after = next(h for h in client.get("/api/admin/helper-payouts").json()["helpers"] if h["user_id"] == SYNTH_HELPER_ID)
+        assert after["owed_cents"] == 50
+        assert after["items_since_last_paid"] == 2
+
+
+def test_helper_payouts_owner_only_and_rate_validation(monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", "machine-secret-for-test")
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID, email="casey@example.test", display_name="Casey Example", access_level="admin"
+    )
+    db = _make_db([helper], [])
+    _store, fake_read, fake_publish, fake_cas = _fake_store()
+
+    with _patch_stores(fake_read, fake_publish, fake_cas):
+        for bad_level in ("anonymous", "reader", "friend", "labeler", "admin"):
+            client = TestClient(_build_app(db, level=bad_level, user_id=SYNTH_HELPER_ID))
+            assert client.get("/api/admin/helper-payouts").status_code == 403
+            assert client.post("/api/admin/helper-payouts/rate", json={"user_id": SYNTH_HELPER_ID, "rate_cents": 25}).status_code == 403
+            assert client.post("/api/admin/helper-payouts/mark-paid", json={"user_id": SYNTH_HELPER_ID, "amount_cents": 100}).status_code == 403
+
+        owner_client = TestClient(_build_app(db, level="owner", user_id=SYNTH_OWNER_ID))
+        assert owner_client.post("/api/admin/helper-payouts/rate", json={"user_id": SYNTH_HELPER_ID, "rate_cents": -1}).status_code == 422
+        assert owner_client.post("/api/admin/helper-payouts/rate", json={"user_id": SYNTH_HELPER_ID, "rate_cents": 501}).status_code == 422
+        assert owner_client.post("/api/admin/helper-payouts/rate", json={"user_id": SYNTH_HELPER_ID, "rate_cents": 0}).status_code == 200
+
+
+def test_admin_router_exposes_helper_payouts_routes():
+    paths = {r.path for r in admin_routes.router.routes}
+    assert "/helper-payouts" in paths
+    assert "/helper-payouts/rate" in paths
+    assert "/helper-payouts/mark-paid" in paths
+
+
+def test_submit_duel_turn_wallet_includes_unpaid_invite_work():
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID, email="casey@example.test", display_name="Casey Example", access_level="labeler"
+    )
+    # 1 existing unpaid invite-link pair (25c)
+    grade_rows = [
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "taste_arena_duel",
+            "round_1",
+            "100:200",
+            "interesting",
+            {"deck_mode": "friends_round", "grader_level": "labeler"},
+            FROZEN_UTC,
+            1,
+        )
+    ]
+    db = _make_db([helper], grade_rows)
+    db.add = MagicMock()
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+
+    # Seed a pending duel on the profile so submit_duel_turn works cross-worker.
+    card_a = {"id": 1001, "title": "Synthetic market A?", "category": "Tech", "date_line": "Open market", "kind": "binary", "options": [{"label": "Yes", "pct": 60}, {"label": "No", "pct": 40}]}
+    card_b = {"id": 1002, "title": "Synthetic market B?", "category": "Tech", "date_line": "Open market", "kind": "binary", "options": [{"label": "Yes", "pct": 30}, {"label": "No", "pct": 70}]}
+    duel_id = "duel_synth_wallet"
+    store[arena.profile_identity(SYNTH_HELPER_ID)] = DurableEnvelope.build(
+        identity=arena.profile_identity(SYNTH_HELPER_ID),
+        schema_version=arena.PROFILE_SCHEMA_VERSION,
+        payload={
+            **arena._default_profile(),
+            "served_duels": {
+                duel_id: {
+                    "card_a_id": 1001,
+                    "card_b_id": 1002,
+                    "card_a": card_a,
+                    "card_b": card_b,
+                    "is_check": False,
+                    "deck_mode": "live_pool",
+                    "is_practice": False,
+                }
+            },
+            "served_duel_order": [duel_id],
+        },
+        source="taste_arena",
+    )
+
+    app = _build_app(db, level="labeler", user_id=SYNTH_HELPER_ID, email="casey@example.test")
+    with _patch_stores(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+        resp = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": duel_id,
+                "card_a_id": 1001,
+                "card_b_id": 1002,
+                "guess_a": 50,
+                "guess_b": 40,
+                "verdict": "a_better",
+                "play_ms": 2000,
+                "enable_llm_quip": False,
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        wallet = resp.json()["wallet"]
+        # 25c new Arena duel + 25c unpaid invite-link pair = 50c immediately (not 25c)!
+        assert wallet["unpaid_balance_cents"] == 50
+        # Fresh GET /state matches verbatim.
+        state_wallet = client.get("/api/admin/taste-arena/state").json()["wallet"]
+        assert state_wallet["unpaid_balance_cents"] == 50
+
+
+def test_partial_payment_when_second_label_arrives_never_inflates_owed():
+    """Checker #1: confirming the displayed amount for 1 label after a 2nd arrives owes 1, never 3."""
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID, email="casey@example.test", display_name="Casey Example", access_level="labeler"
+    )
+    grade_rows = [
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "t1", "k1", "great", {}, FROZEN_UTC, 1),
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "t1", "k2", "great", {}, FROZEN_UTC + timedelta(minutes=2), 2),
+    ]
+    db = _make_db([helper], grade_rows)
+    _store, fake_read, fake_publish, fake_cas = _fake_store()
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    with _patch_stores(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+        res = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={
+                "user_id": SYNTH_HELPER_ID,
+                "amount_cents": 25,
+                "note": "Displayed amount before second label arrived",
+                "idempotency_key": "casey-partial-1",
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["unpaid_balance_cents"] == 25
+        assert body["helper"]["owed_cents"] == 25
+        assert body["helper"]["lifetime_paid_cents"] == 25
+        assert body["helper"]["items_since_last_paid"] == 1
+
+        # Reload and Arena overview agree verbatim.
+        reloaded = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        assert reloaded["owed_cents"] == 25
+        assert reloaded["lifetime_paid_cents"] == 25
+        ov = client.get("/api/admin/taste-arena/owner/overview").json()["helpers"][0]
+        assert ov["unpaid_balance_cents"] == 25
+
+
+def test_removing_paid_helper_to_reader_preserves_unpaid_earned_work():
+    """Checker #2: default-rate labeler removed to reader retains unpaid invited pick and normal label."""
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID, email="casey@example.test", display_name="Casey Example", access_level="labeler"
+    )
+    grade_rows = [
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "taste_arena_duel",
+            "fr_h",
+            "10:20",
+            "interesting",
+            {"deck_mode": "friends_round", "grader_level": "labeler"},
+            FROZEN_UTC,
+            1,
+        ),
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "t1",
+            "m1",
+            "great",
+            {},
+            FROZEN_UTC + timedelta(minutes=1),
+            2,
+        ),
+    ]
+    db = _make_db([helper], grade_rows)
+    _store, fake_read, fake_publish, fake_cas = _fake_store()
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    with _patch_stores(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+        # Simulate direct role change to reader with no custom rate entry and no payment history.
+        helper.access_level = "reader"
+        body = client.get("/api/admin/helper-payouts").json()
+        assert len(body["helpers"]) == 1
+        row = body["helpers"][0]
+        assert row["owed_cents"] == 50
+        assert row["total_items"] == 2
+        assert row["items_since_last_paid"] == 2
+
+
+def test_label_inbox_cutoff_does_not_drop_pre_plan_or_post_credit_items():
+    """Checker #3a & #3b: exact item-level matching never hides pre-plan triage or later labels."""
+    from app.services import cu_label_inbox as inbox_svc
+
+    pre_plan_row = (
+        f"user:{SYNTH_HELPER_ID}",
+        "label_triage",
+        "pre_1",
+        "item_pre",
+        "great",
+        {},
+        FROZEN_UTC - timedelta(days=5),
+        1,
+    )
+    covered_row = (
+        f"user:{SYNTH_HELPER_ID}",
+        "label_triage",
+        "cov_1",
+        "item_cov",
+        "great",
+        {},
+        FROZEN_UTC,
+        2,
+    )
+    covered_fp = helper_payouts._fingerprint_grade("label_triage", "cov_1", "item_cov")
+    work = helper_payouts.summarize_grade_rows(
+        [pre_plan_row, covered_row], today_pt_iso=FROZEN_DAY_STR
+    )[SYNTH_HELPER_ID]
+
+    # Case 3a: closed_day covers the covered day, NOT the pre-plan triage item.
+    label_payload_closed = {
+        "work": [{"id": covered_fp, "day": FROZEN_DAY_STR}],
+        "credits": [],
+        "payments": [
+            {
+                "at": FROZEN_UTC.isoformat(),
+                "closed_day": FROZEN_DAY_STR,
+                "recorded_cents": 25,
+                "through_cents": 0,
+            }
+        ],
+    }
+    state_closed = helper_payouts.extract_label_settlement_state(label_payload_closed)
+    bal_closed = helper_payouts.compute_unified_balance(
+        profile=arena._default_profile(),
+        work=work,
+        rate_cents=25,
+        label_state=state_closed,
+    )
+    assert bal_closed["owed_cents"] == 25
+    assert bal_closed["unsettled_extra_keys"] == ["label_triage:pre_1:item_pre"]
+
+    # Case 3b: credits-only receipt without closed_day never hides later uncredited labels.
+    label_payload_credits = {
+        "work": [],
+        "credits": [{"id": covered_fp, "day": FROZEN_DAY_STR, "cents": 25}],
+        "payments": [
+            {
+                "at": FROZEN_UTC.isoformat(),
+                "through_cents": 25,
+            }
+        ],
+    }
+    state_credits = helper_payouts.extract_label_settlement_state(label_payload_credits)
+    bal_credits = helper_payouts.compute_unified_balance(
+        profile=arena._default_profile(),
+        work=work,
+        rate_cents=25,
+        label_state=state_credits,
+    )
+    assert bal_credits["owed_cents"] == 25
+    assert bal_credits["unsettled_extra_keys"] == ["label_triage:pre_1:item_pre"]
+
+    # Case 3c: after Access settles a label item, helper's personal Labeling summary shows $0 owed.
+    plan = {
+        "start_day": FROZEN_DAY_STR,
+        "daily_cap": None,
+        "recent_checks": 0,
+        "minimum_checks": 0,
+        "zero_percent": 50,
+        "full_percent": 90,
+        "catch_bonus": "0",
+        "rates": {"triage": "0.25"},
+    }
+    from app.utils.durable_state import checksum_payload
+
+    stamp = checksum_payload(plan)
+    book = {
+        "work": [
+            {
+                "id": covered_fp,
+                "kind": "triage",
+                "day": FROZEN_DAY_STR,
+                "plan": stamp,
+                "check": None,
+                "over": False,
+                "elapsed_ms": 1000,
+                "catch": None,
+            }
+        ],
+        "credits": [],
+        "payments": [],
+        "schedules": {stamp: plan},
+        "signals": {},
+        "active": None,
+    }
+    arena_prof = {
+        **arena._default_profile(),
+        "settled_label_work_ids": [covered_fp],
+        "settled_grade_keys": ["label_triage:cov_1:item_cov"],
+        "arena_settled_label_cents": 25,
+        "recent_payouts": [{"at": FROZEN_UTC.isoformat(), "amount_cents": 25}],
+    }
+    reconciled = inbox_svc._reconcile_personal_summary(
+        book, arena_prof, plan, SYNTH_HELPER_ID, FROZEN_UTC.date()
+    )
+    assert reconciled["earnings"]["unpaid"]["cents"] == 0
+    assert reconciled["earnings"]["all_time"]["cents"] == 25
+    assert reconciled["earning_detail"]["since_payment"]["cents"] == 0
+
+
+def test_partial_confirmation_keeps_owner_and_personal_label_progress_in_sync():
+    """Coordinator: partial payment of 1 item agrees between /admin/access and personal label/progress."""
+    from fastapi import Request
+
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID, email="casey@example.test", display_name="Casey Example", access_level="labeler"
+    )
+    grade_rows = [
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "slate_1",
+            "item_1",
+            "shareable",
+            {},
+            CLOSED_DAY_UTC,
+            1,
+        )
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    work_id = cu_label_inbox.inbox.fingerprint(["label_triage", "slate_1", "item_1"])
+    plan = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-01",
+    }
+    store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"] = DurableEnvelope.build(
+        identity=f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}",
+        schema_version=cu_label_inbox.SCHEMA,
+        payload={
+            **cu_label_inbox.inbox.new_book(),
+            "work": [
+                {
+                    "id": work_id,
+                    "kind": "triage",
+                    "day": "2025-06-14",
+                    "plan": "p1",
+                    "check": None,
+                    "over": False,
+                    "elapsed_ms": None,
+                    "catch": None,
+                }
+            ],
+            "schedules": {"p1": plan},
+        },
+        source="labeling",
+    )
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=plan,
+        source="labeling",
+    )
+
+    def _helper_req() -> Request:
+        req = Request({"type": "http", "headers": [], "query_string": b"", "app": app})
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, SYNTH_HELPER_ID)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, "labeler")
+        return req
+
+    with _patch_stores(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+
+        # Partial confirmation: pay 10c of the 25c item
+        r1 = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={"user_id": SYNTH_HELPER_ID, "amount_cents": 10, "idempotency_key": "part-10"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["helper"]["owed_cents"] == 15
+        assert r1.json()["helper"]["lifetime_paid_cents"] == 10
+
+        # Reload owner view AND personal label/progress
+        owner_row = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        assert owner_row["owed_cents"] == 15
+        assert owner_row["lifetime_earned_cents"] == 25
+
+        pers = asyncio.run(
+            cu_label_inbox.report(db, _helper_req(), personal_only=True)
+        )["personal"]
+        assert pers["earnings"]["unpaid"]["cents"] == 15
+        assert pers["earnings"]["all_time"]["cents"] == 25
+        assert pers["earning_detail"]["since_payment"]["cents"] == 15
+        assert pers["earning_detail"]["ready"]["cents"] == 15
+
+        # Replay stays idempotent
+        r1_dup = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={"user_id": SYNTH_HELPER_ID, "amount_cents": 10, "idempotency_key": "part-10"},
+        )
+        assert r1_dup.status_code == 200
+        assert r1_dup.json()["idempotent_replay"] is True
+        pers_dup = asyncio.run(
+            cu_label_inbox.report(db, _helper_req(), personal_only=True)
+        )["personal"]
+        assert pers_dup["earnings"]["unpaid"]["cents"] == 15
+        assert pers_dup["earnings"]["all_time"]["cents"] == 25
+
+        # Complete the remaining 15c -> both views agree at 0 owed, 25 all-time
+        r2 = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={"user_id": SYNTH_HELPER_ID, "amount_cents": 15, "idempotency_key": "part-15"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["helper"]["owed_cents"] == 0
+        pers_done = asyncio.run(
+            cu_label_inbox.report(db, _helper_req(), personal_only=True)
+        )["personal"]
+        assert pers_done["earnings"]["unpaid"]["cents"] == 0
+        assert pers_done["earnings"]["all_time"]["cents"] == 25
+
+
+def test_earlier_untagged_paid_invite_survives_removal_and_restore():
+    """Checker #2: untagged invite pick saved as labeler stays billable through reader -> labeler."""
+    from fastapi import Request
+    from app.routes import admin as admin_routes
+
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="casey@example.test",
+        display_name="Casey Example",
+        access_level="labeler",
+    )
+    grade_rows = [
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "taste_arena_duel",
+            "old_fr",
+            "11:22",
+            "interesting",
+            {"deck_mode": "friends_round"},  # untagged legacy row
+            FROZEN_UTC,
+            1,
+        )
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    async def _fake_cas_txn(db_arg, env, *, expected_generation=None):
+        return await fake_cas(db_arg, env, expected_generation=expected_generation)
+
+    def _owner_req() -> Request:
+        req = Request({"type": "http", "headers": [], "query_string": b""})
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, SYNTH_OWNER_ID)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, "owner")
+        setattr(req.state, admin_utils.ACCOUNT_USER_EMAIL_STATE_ATTR, "owner@example.test")
+        return req
+
+    with _patch_stores(fake_read, fake_publish, fake_cas), patch(
+        "app.services.durable_snapshots.publish_cas_snapshot_in_txn", _fake_cas_txn
+    ), patch(
+        "app.routes.admin.read_users_label_allowed_categories",
+        AsyncMock(return_value={}),
+    ), patch(
+        "app.routes.admin._check_admin_auth", AsyncMock(return_value=True)
+    ):
+        client = TestClient(app)
+
+        # Custom rate 40c applies prospectively: locks existing untagged pick at 25c,
+        # and a second untagged pick earned under the custom 40c rate accrues 40c (65c total).
+        r_rate = client.post(
+            "/api/admin/helper-payouts/rate",
+            json={"user_id": SYNTH_HELPER_ID, "rate_cents": 40},
+        )
+        assert r_rate.status_code == 200
+        assert r_rate.json()["helper"]["owed_cents"] == 25
+
+        grade_rows.append(
+            (
+                f"user:{SYNTH_HELPER_ID}",
+                "taste_arena_duel",
+                "old_fr_2",
+                "33:44",
+                "interesting",
+                {"deck_mode": "friends_round"},
+                FROZEN_UTC + timedelta(minutes=5),
+                2,
+            )
+        )
+        before_removal = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        assert before_removal["owed_cents"] == 65
+
+        # Remove access -> reader
+        asyncio.run(
+            admin_routes.update_account_access_level(
+                SYNTH_HELPER_ID,
+                admin_routes.AccessLevelUpdateIn(access_level="reader"),
+                _owner_req(),
+                db=db,
+            )
+        )
+        assert helper.access_level == "reader"
+        row_removed = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        assert row_removed["owed_cents"] == 65
+        assert row_removed["free_items"] == 0
+
+        # Restore access -> labeler; must NOT mark either old paid pick free
+        asyncio.run(
+            admin_routes.update_account_access_level(
+                SYNTH_HELPER_ID,
+                admin_routes.AccessLevelUpdateIn(access_level="labeler"),
+                _owner_req(),
+                db=db,
+            )
+        )
+        assert helper.access_level == "labeler"
+        row_restored = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        assert row_restored["owed_cents"] == 65
+        assert row_restored["free_items"] == 0
+        prof = store[arena.profile_identity(SYNTH_HELPER_ID)].payload
+        assert "taste_arena_duel:old_fr:11:22" in prof["paid_grade_keys"]
+        assert "taste_arena_duel:old_fr_2:33:44" in prof["paid_grade_keys"]
+        assert "taste_arena_duel:old_fr:11:22" not in prof["free_grade_keys"]
+        assert "taste_arena_duel:old_fr_2:33:44" not in prof["free_grade_keys"]
+
+
+def test_legacy_hydrated_grading_payment_stays_paid_while_pre_plan_stays_owed():
+    """Checker #3: 16f2ea6685 reconstructed admin payment stays paid without dropping pre-plan triage."""
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="casey@example.test",
+        display_name="Casey Example",
+        access_level="admin",
+    )
+    grade_rows = [
+        # Pre-plan review (before 2025-06-01) -> MUST stay owed
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "pre_s",
+            "p_1",
+            "great",
+            {},
+            datetime(2025, 5, 20, 12, 0, tzinfo=timezone.utc),
+            1,
+        ),
+        # Covered reconstructed admin review (on 2025-06-14) -> already paid
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "cov_s",
+            "c_1",
+            "great",
+            {},
+            CLOSED_DAY_UTC,
+            2,
+        ),
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    plan = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-01",
+    }
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=plan,
+        source="labeling",
+    )
+    store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"] = DurableEnvelope.build(
+        identity=f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}",
+        schema_version=cu_label_inbox.SCHEMA,
+        payload={
+            **cu_label_inbox.inbox.new_book(),
+            "work": [],
+            "credits": [],
+            "payments": [
+                {
+                    "at": FROZEN_UTC.isoformat(),
+                    "receipt": "legacy-rec-1",
+                    "amount": {"cents": 25},
+                    "recorded_by": "owner",
+                    "closed_day": "2025-06-14",
+                    "recorded_cents": 25,
+                    "through_cents": 0,
+                }
+            ],
+        },
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+    with _patch_stores(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+        row = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        assert row["lifetime_paid_cents"] == 25
+        assert row["owed_cents"] == 25
+        assert row["items_since_last_paid"] == 1
+
+
+def test_paid_admin_personal_summary_matches_owner_view_after_partial_pay():
+    """Checker #4: paid admin personal report hydrates saved reviews and agrees with owner view."""
+    from fastapi import Request
+
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="casey@example.test",
+        display_name="Casey Example",
+        access_level="admin",
+    )
+    grade_rows = [
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "s1",
+            "k1",
+            "great",
+            {},
+            CLOSED_DAY_UTC,
+            1,
+        ),
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "s1",
+            "k2",
+            "great",
+            {},
+            CLOSED_DAY_UTC + timedelta(minutes=5),
+            2,
+        ),
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    plan = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-01",
+    }
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=plan,
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    def _admin_req() -> Request:
+        req = Request({"type": "http", "headers": [], "query_string": b"", "app": app})
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, SYNTH_HELPER_ID)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, "admin")
+        return req
+
+    with _patch_stores(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+        paid = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={"user_id": SYNTH_HELPER_ID, "amount_cents": 25, "idempotency_key": "adm-1"},
+        )
+        assert paid.status_code == 200
+        assert paid.json()["helper"]["owed_cents"] == 25
+
+        pers = asyncio.run(
+            cu_label_inbox.report(db, _admin_req(), personal_only=True)
+        )["personal"]
+        assert pers["earnings"]["unpaid"]["cents"] == 25
+        assert pers["earnings"]["all_time"]["cents"] == 50
+        assert pers["earning_detail"]["counted"] == 1
+
+
+@pytest.mark.parametrize("role", ["labeler", "admin"])
+@pytest.mark.parametrize("partial_cents", [5, 10, 20])
+def test_finish_partial_access_payment_in_grading_then_add_new_review(role, partial_cents):
+    """Checker #1 (3755cd971a): closing a partial Access payment via Grading never double-counts."""
+    from fastapi import Request
+
+    remainder = 25 - partial_cents
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="casey@example.test",
+        display_name="Casey Example",
+        access_level=role,
+    )
+    grade_rows = [
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "s1",
+            "k1",
+            "great",
+            {},
+            CLOSED_DAY_UTC,
+            1,
+        )
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    plan = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-01",
+    }
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=plan,
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    def _req(uid: int, level: str) -> Request:
+        req = Request({"type": "http", "headers": [], "query_string": b"", "app": app})
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, uid)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, level)
+        if level == "owner":
+            setattr(req.state, admin_utils.ACCOUNT_USER_EMAIL_STATE_ATTR, "owner@example.test")
+        return req
+
+    async def _fake_cas_txn(db_arg, env, *, expected_generation=None):
+        return await fake_cas(db_arg, env, expected_generation=expected_generation)
+
+    def _fake_helper_accounts(_db):
+        async def _gen():
+            yield SYNTH_HELPER_ID, "Casey Example", role == "labeler"
+        return _gen()
+
+    async def _fake_save(_db, uid, book, ver, now, helper_only=False):
+        return await fake_cas(
+            _db,
+            DurableEnvelope.build(
+                identity=f"{cu_label_inbox.ROOT}{uid}",
+                schema_version=cu_label_inbox.SCHEMA,
+                payload=book,
+                generated_at=now,
+                generation=(ver or 0) + 1,
+                source="labeling",
+            ),
+            expected_generation=ver,
+        )
+
+    with _patch_stores(fake_read, fake_publish, fake_cas), patch(
+        "app.services.cu_label_inbox.publish_cas_snapshot_in_txn", _fake_cas_txn
+    ), patch(
+        "app.services.cu_label_inbox.helper_accounts", _fake_helper_accounts
+    ), patch(
+        "app.services.cu_label_inbox.save", _fake_save
+    ):
+        client = TestClient(app)
+
+        # 1. Partial confirmation via Access mark-paid
+        p1 = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={"user_id": SYNTH_HELPER_ID, "amount_cents": partial_cents, "idempotency_key": f"p-{role}-{partial_cents}"},
+        )
+        assert p1.status_code == 200
+        assert p1.json()["helper"]["owed_cents"] == remainder
+        assert p1.json()["helper"]["lifetime_paid_cents"] == partial_cents
+
+        # 2. Reload all four views -> exact remainder and 25c all-time
+        owner_rep = asyncio.run(cu_label_inbox.report(db, _req(SYNTH_OWNER_ID, "owner")))
+        owner_helper = owner_rep["helpers"][0]
+        assert owner_helper["earnings"]["unpaid"]["cents"] == remainder
+        assert owner_helper["earnings"]["all_time"]["cents"] == 25
+        sid = owner_helper["settlement_id"]
+        assert sid
+
+        # 3. Finish remainder through Grading using its displayed settlement_id
+        asyncio.run(cu_label_inbox.record_paid(db, SYNTH_OWNER_ID, sid))
+
+        acc_after = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        ov_after = client.get("/api/admin/taste-arena/owner/overview").json()["helpers"][0]
+        own_after = asyncio.run(cu_label_inbox.report(db, _req(SYNTH_OWNER_ID, "owner")))["helpers"][0]
+        pers_after = asyncio.run(
+            cu_label_inbox.report(db, _req(SYNTH_HELPER_ID, role), personal_only=True)
+        )["personal"]
+        assert acc_after["owed_cents"] == 0
+        assert acc_after["lifetime_paid_cents"] == 25
+        assert ov_after["unpaid_balance_cents"] == 0
+        assert ov_after["lifetime_paid_cents"] == 25
+        assert own_after["earnings"]["unpaid"]["cents"] == 0
+        assert own_after["earnings"]["all_time"]["cents"] == 25
+        assert pers_after["earnings"]["unpaid"]["cents"] == 0
+        assert pers_after["earnings"]["all_time"]["cents"] == 25
+
+        # 4. Add one new equal review on the current open day (2025-06-15) -> ALL four views show 25c owed and 50c all-time
+        grade_rows.append(
+            (
+                f"user:{SYNTH_HELPER_ID}",
+                "label_triage",
+                "s1",
+                "k2",
+                "great",
+                {},
+                FROZEN_UTC,
+                2,
+            )
+        )
+        acc_new = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        ov_new = client.get("/api/admin/taste-arena/owner/overview").json()["helpers"][0]
+        own_new = asyncio.run(cu_label_inbox.report(db, _req(SYNTH_OWNER_ID, "owner")))["helpers"][0]
+        pers_new = asyncio.run(
+            cu_label_inbox.report(db, _req(SYNTH_HELPER_ID, role), personal_only=True)
+        )["personal"]
+        assert acc_new["owed_cents"] == 25
+        assert acc_new["lifetime_paid_cents"] == 25
+        assert ov_new["unpaid_balance_cents"] == 25
+        assert ov_new["lifetime_paid_cents"] == 25
+        assert own_new["earnings"]["unpaid"]["cents"] == 25
+        assert own_new["earnings"]["all_time"]["cents"] == 50
+        assert pers_new["earnings"]["unpaid"]["cents"] == 25
+        assert pers_new["earnings"]["all_time"]["cents"] == 50
+
+
+def test_legacy_payment_survives_second_grading_confirmation_and_plan_start_edits():
+    """Checker #2 (3755cd971a): earlier 16f2ea6685 receipt stays closed across new receipts and plan edits."""
+    import json
+    from fastapi import Request
+
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="casey@example.test",
+        display_name="Casey Example",
+        access_level="admin",
+    )
+    grade_rows = [
+        # Pre-plan review (before 2025-06-01) -> stays owed even if plan start moves earlier!
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "pre_s",
+            "p_1",
+            "great",
+            {},
+            datetime(2025, 5, 20, 12, 0, tzinfo=timezone.utc),
+            1,
+        ),
+        # Old paid review (2025-06-14) covered by legacy payment P1 -> stays paid forever!
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "old_s",
+            "o_1",
+            "great",
+            {},
+            CLOSED_DAY_UTC,
+            2,
+        ),
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    plan = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-01",
+    }
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=plan,
+        source="labeling",
+    )
+    store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"] = DurableEnvelope.build(
+        identity=f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}",
+        schema_version=cu_label_inbox.SCHEMA,
+        payload={
+            **cu_label_inbox.inbox.new_book(),
+            "work": [],
+            "credits": [],
+            "payments": [
+                {
+                    "at": FROZEN_UTC.isoformat(),
+                    "receipt": "legacy-p1",
+                    "amount": {"cents": 25},
+                    "recorded_by": "owner",
+                    "closed_day": "2025-06-14",
+                    "recorded_cents": 25,
+                    "through_cents": 0,
+                }
+            ],
+        },
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    def _owner_req(body_bytes: bytes = b"") -> Request:
+        async def _recv():
+            return {"type": "http.request", "body": body_bytes, "more_body": False}
+
+        req = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/admin/ranking-eval/label/plan",
+                "headers": [(b"content-type", b"application/json")],
+                "query_string": b"",
+                "app": app,
+            },
+            receive=_recv,
+        )
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, SYNTH_OWNER_ID)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, "owner")
+        setattr(req.state, admin_utils.ACCOUNT_USER_EMAIL_STATE_ATTR, "owner@example.test")
+        return req
+
+    async def _fake_cas_txn(db_arg, env, *, expected_generation=None):
+        return await fake_cas(db_arg, env, expected_generation=expected_generation)
+
+    def _fake_helper_accounts(_db):
+        async def _gen():
+            yield SYNTH_HELPER_ID, "Casey Example", False
+        return _gen()
+
+    async def _fake_save(_db, uid, book, ver, now, helper_only=False):
+        return await fake_cas(
+            _db,
+            DurableEnvelope.build(
+                identity=f"{cu_label_inbox.ROOT}{uid}",
+                schema_version=cu_label_inbox.SCHEMA,
+                payload=book,
+                generated_at=now,
+                generation=(ver or 0) + 1,
+                source="labeling",
+            ),
+            expected_generation=ver,
+        )
+
+    with _patch_stores(fake_read, fake_publish, fake_cas), patch(
+        "app.services.cu_label_inbox.publish_cas_snapshot_in_txn", _fake_cas_txn
+    ), patch(
+        "app.services.cu_label_inbox.helper_accounts", _fake_helper_accounts
+    ), patch(
+        "app.services.cu_label_inbox.save", _fake_save
+    ):
+        client = TestClient(app)
+
+        # 1. Add a 2nd review after upgrade (on 2025-06-15, closed day = yesterday when FROZEN_UTC + 1 day)
+        grade_rows.append(
+            (
+                f"user:{SYNTH_HELPER_ID}",
+                "label_triage",
+                "new_s",
+                "n_1",
+                "great",
+                {},
+                datetime(2025, 6, 15, 10, 0, tzinfo=timezone.utc),
+                3,
+            )
+        )
+        # Advance clock to 2025-06-16 so 2025-06-15 is closed
+        with patch(
+            "app.services.cu_label_inbox.utc_now",
+            return_value=datetime(2025, 6, 16, 20, 0, tzinfo=timezone.utc),
+        ):
+            rep = asyncio.run(cu_label_inbox.report(db, _owner_req()))
+            sid = rep["helpers"][0]["settlement_id"]
+            assert sid
+            asyncio.run(cu_label_inbox.record_paid(db, SYNTH_OWNER_ID, sid))
+
+        acc = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        ov = client.get("/api/admin/taste-arena/owner/overview").json()["helpers"][0]
+        assert acc["lifetime_paid_cents"] == 50
+        assert acc["owed_cents"] == 25  # only pre-plan 2025-05-20
+        assert ov["lifetime_paid_cents"] == 50
+        assert ov["unpaid_balance_cents"] == 25
+
+        # 2. Move plan.start_day FORWARD past 2025-06-14 -> 2025-06-14 STILL stays paid!
+        rep_plan = asyncio.run(cu_label_inbox.report(db, _owner_req()))
+        rev = rep_plan["plan_editor"]["revision"]
+        fwd_plan = {**plan, "start_day": "2025-06-20"}
+        asyncio.run(
+            cu_label_inbox.save_plan(
+                db, _owner_req(json.dumps({"revision": rev, "values": fwd_plan}).encode())
+            )
+        )
+        acc_fwd = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        assert acc_fwd["lifetime_paid_cents"] == 50
+        assert acc_fwd["owed_cents"] == 25
+
+        # 3. Move plan.start_day EARLIER before 2025-05-20 -> pre-plan review STILL stays owed!
+        rep_plan2 = asyncio.run(cu_label_inbox.report(db, _owner_req()))
+        rev2 = rep_plan2["plan_editor"]["revision"]
+        back_plan = {**plan, "start_day": "2025-05-01"}
+        asyncio.run(
+            cu_label_inbox.save_plan(
+                db, _owner_req(json.dumps({"revision": rev2, "values": back_plan}).encode())
+            )
+        )
+        acc_back = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        assert acc_back["lifetime_paid_cents"] == 50
+        assert acc_back["owed_cents"] == 25
+
+
+def test_admin_midnight_back_edit_cannot_be_confirmed_twice():
+    """Checker #1 (b7e1edc84a): editing an admin review across midnight keeps one identity & earned day."""
+    from fastapi import Request
+
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="casey@example.test",
+        display_name="Casey Example",
+        access_level="admin",
+    )
+    # Saved 2025-06-14 23:59 PT (2025-06-15 06:59 UTC), edited 2025-06-15 00:02 PT (07:02 UTC).
+    grade_rows = [
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "s1",
+            "k1",
+            "interesting",
+            {},
+            datetime(2025, 6, 15, 6, 59, tzinfo=timezone.utc),
+            1,
+        ),
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "s1",
+            "k1",
+            "great",
+            {},
+            datetime(2025, 6, 15, 7, 2, tzinfo=timezone.utc),
+            2,
+        ),
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    plan = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-01",
+    }
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=plan,
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    def _req(uid: int, level: str) -> Request:
+        req = Request({"type": "http", "headers": [], "query_string": b"", "app": app})
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, uid)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, level)
+        if level == "owner":
+            setattr(req.state, admin_utils.ACCOUNT_USER_EMAIL_STATE_ATTR, "owner@example.test")
+        return req
+
+    async def _fake_cas_txn(db_arg, env, *, expected_generation=None):
+        return await fake_cas(db_arg, env, expected_generation=expected_generation)
+
+    def _fake_helper_accounts(_db):
+        async def _gen():
+            yield SYNTH_HELPER_ID, "Casey Example", False
+        return _gen()
+
+    async def _fake_save(_db, uid, book, ver, now, helper_only=False):
+        return await fake_cas(
+            _db,
+            DurableEnvelope.build(
+                identity=f"{cu_label_inbox.ROOT}{uid}",
+                schema_version=cu_label_inbox.SCHEMA,
+                payload=book,
+                generated_at=now,
+                generation=(ver or 0) + 1,
+                source="labeling",
+            ),
+            expected_generation=ver,
+        )
+
+    with _patch_stores(fake_read, fake_publish, fake_cas), patch(
+        "app.services.cu_label_inbox.publish_cas_snapshot_in_txn", _fake_cas_txn
+    ), patch(
+        "app.services.cu_label_inbox.helper_accounts", _fake_helper_accounts
+    ), patch(
+        "app.services.cu_label_inbox.save", _fake_save
+    ):
+        client = TestClient(app)
+        # On 2025-06-15 PT, 2025-06-14 is closed and confirmable.
+        with patch(
+            "app.services.cu_label_inbox.utc_now",
+            return_value=datetime(2025, 6, 15, 20, 0, tzinfo=timezone.utc),
+        ):
+            rep = asyncio.run(cu_label_inbox.report(db, _req(SYNTH_OWNER_ID, "owner")))
+            sid = rep["helpers"][0]["settlement_id"]
+            assert sid
+            asyncio.run(cu_label_inbox.record_paid(db, SYNTH_OWNER_ID, sid))
+
+            own_after = asyncio.run(cu_label_inbox.report(db, _req(SYNTH_OWNER_ID, "owner")))["helpers"][0]
+            pers_after = asyncio.run(
+                cu_label_inbox.report(db, _req(SYNTH_HELPER_ID, "admin"), personal_only=True)
+            )["personal"]
+            assert own_after["earnings"]["unpaid"]["cents"] == 0
+            assert own_after["settlement_id"] is None
+            assert pers_after["earnings"]["unpaid"]["cents"] == 0
+
+        # Next day (2025-06-16 PT): still $0 owed, no second confirmation allowed!
+        with patch(
+            "app.services.cu_label_inbox.utc_now",
+            return_value=datetime(2025, 6, 16, 20, 0, tzinfo=timezone.utc),
+        ):
+            own_next = asyncio.run(cu_label_inbox.report(db, _req(SYNTH_OWNER_ID, "owner")))["helpers"][0]
+            pers_next = asyncio.run(
+                cu_label_inbox.report(db, _req(SYNTH_HELPER_ID, "admin"), personal_only=True)
+            )["personal"]
+            acc_next = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+            ov_next = client.get("/api/admin/taste-arena/owner/overview").json()["helpers"][0]
+            assert own_next["earnings"]["unpaid"]["cents"] == 0
+            assert own_next["settlement_id"] is None
+            assert pers_next["earnings"]["unpaid"]["cents"] == 0
+            assert acc_next["owed_cents"] == 0
+            assert acc_next["lifetime_paid_cents"] == 25
+            assert ov_next["unpaid_balance_cents"] == 0
+            assert ov_next["lifetime_paid_cents"] == 25
+
+
+@pytest.mark.parametrize("partial_cents", [5, 10, 20])
+def test_partial_access_payment_tracks_first_item_across_midnight_edit(partial_cents):
+    """Checker #2 (b7e1edc84a): editing A after B keeps partial applied to A across all 4 views."""
+    from fastapi import Request
+
+    remainder = 25 - partial_cents
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="casey@example.test",
+        display_name="Casey Example",
+        access_level="labeler",
+    )
+    # A saved 2025-06-14 23:55 PT (2025-06-15 06:55 UTC), B saved 2025-06-15 00:05 PT (07:05 UTC),
+    # A revised 2025-06-15 00:10 PT (07:10 UTC).
+    grade_rows = [
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "sA", "kA", "interesting", {}, datetime(2025, 6, 15, 6, 55, tzinfo=timezone.utc), 1),
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "sB", "kB", "great", {}, datetime(2025, 6, 15, 7, 5, tzinfo=timezone.utc), 2),
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "sA", "kA", "great", {}, datetime(2025, 6, 15, 7, 10, tzinfo=timezone.utc), 3),
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    plan = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-01",
+    }
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=plan,
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    def _req(uid: int, level: str) -> Request:
+        req = Request({"type": "http", "headers": [], "query_string": b"", "app": app})
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, uid)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, level)
+        if level == "owner":
+            setattr(req.state, admin_utils.ACCOUNT_USER_EMAIL_STATE_ATTR, "owner@example.test")
+        return req
+
+    async def _fake_cas_txn(db_arg, env, *, expected_generation=None):
+        return await fake_cas(db_arg, env, expected_generation=expected_generation)
+
+    def _fake_helper_accounts(_db):
+        async def _gen():
+            yield SYNTH_HELPER_ID, "Casey Example", True
+        return _gen()
+
+    async def _fake_save(_db, uid, book, ver, now, helper_only=False):
+        return await fake_cas(
+            _db,
+            DurableEnvelope.build(
+                identity=f"{cu_label_inbox.ROOT}{uid}",
+                schema_version=cu_label_inbox.SCHEMA,
+                payload=book,
+                generated_at=now,
+                generation=(ver or 0) + 1,
+                source="labeling",
+            ),
+            expected_generation=ver,
+        )
+
+    with _patch_stores(fake_read, fake_publish, fake_cas), patch(
+        "app.services.cu_label_inbox.publish_cas_snapshot_in_txn", _fake_cas_txn
+    ), patch(
+        "app.services.cu_label_inbox.helper_accounts", _fake_helper_accounts
+    ), patch(
+        "app.services.cu_label_inbox.save", _fake_save
+    ):
+        client = TestClient(app)
+        p1 = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={"user_id": SYNTH_HELPER_ID, "amount_cents": partial_cents, "idempotency_key": f"ab-{partial_cents}"},
+        )
+        assert p1.status_code == 200
+        # On 2025-06-15 PT, A is ready (25 - partial) and B is open (25).
+        with patch(
+            "app.services.cu_label_inbox.utc_now",
+            return_value=datetime(2025, 6, 15, 20, 0, tzinfo=timezone.utc),
+        ):
+            own_before = asyncio.run(cu_label_inbox.report(db, _req(SYNTH_OWNER_ID, "owner")))["helpers"][0]
+            assert own_before["earning_detail"]["ready"]["cents"] == remainder
+            sid = own_before["settlement_id"]
+            assert sid
+            asyncio.run(cu_label_inbox.record_paid(db, SYNTH_OWNER_ID, sid))
+
+            acc_after = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+            ov_after = client.get("/api/admin/taste-arena/owner/overview").json()["helpers"][0]
+            own_after = asyncio.run(cu_label_inbox.report(db, _req(SYNTH_OWNER_ID, "owner")))["helpers"][0]
+            pers_after = asyncio.run(
+                cu_label_inbox.report(db, _req(SYNTH_HELPER_ID, "labeler"), personal_only=True)
+            )["personal"]
+            assert acc_after["lifetime_paid_cents"] == 25
+            assert acc_after["owed_cents"] == 25
+            assert ov_after["lifetime_paid_cents"] == 25
+            assert ov_after["unpaid_balance_cents"] == 25
+            assert own_after["earnings"]["all_time"]["cents"] == 50
+            assert own_after["earnings"]["unpaid"]["cents"] == 25
+            assert pers_after["earnings"]["all_time"]["cents"] == 50
+            assert pers_after["earnings"]["unpaid"]["cents"] == 25
+
+
+def test_open_day_partial_does_not_reduce_completed_day_ready():
+    """Open-day partial on B never subtracts from completed-day ready amount for A."""
+    from fastapi import Request
+
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="casey@example.test",
+        display_name="Casey Example",
+        access_level="labeler",
+    )
+    db = _make_db([helper], [])
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    plan = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-01",
+    }
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=plan,
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    def _req(uid: int, level: str) -> Request:
+        req = Request({"type": "http", "headers": [], "query_string": b"", "app": app})
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, uid)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, level)
+        if level == "owner":
+            setattr(req.state, admin_utils.ACCOUNT_USER_EMAIL_STATE_ATTR, "owner@example.test")
+        return req
+
+    book = {
+        "work": [
+            {"id": "wid-a", "kind": "triage", "day": "2025-06-14", "plan": "p1", "check": None, "over": False, "elapsed_ms": None, "catch": None},
+            {"id": "wid-b", "kind": "triage", "day": "2025-06-15", "plan": "p1", "check": None, "over": False, "elapsed_ms": None, "catch": None},
+        ],
+        "credits": [],
+        "payments": [],
+        "schedules": {"p1": plan},
+        "signals": {},
+        "effects": [],
+    }
+    earned = cu_label_inbox.ledger.summary(
+        book, SYNTH_HELPER_ID, "Casey", datetime(2025, 6, 15, 20, 0, tzinfo=timezone.utc).date(), True, current=plan
+    )
+    arena_prof = {
+        "arena_partial_label_by_key": {"label_triage:sB:kB": 10},
+        "arena_partial_label_items": {"label_triage:sB:kB": {"cents": 10, "work_ids": ["wid-b"]}},
+        "recent_payouts": [],
+    }
+    cu_label_inbox._apply_arena_settlement_to_summary(
+        earned,
+        arena_prof,
+        0,
+        work_book=book,
+        today=datetime(2025, 6, 15, 20, 0, tzinfo=timezone.utc).date(),
+    )
+    assert earned["earning_detail"]["ready"]["cents"] == 25
+    assert earned["earning_detail"]["since_payment"]["cents"] == 40
+    assert earned["earnings"]["today"]["cents"] == 15
+
+
+def test_legacy_paid_admin_review_stays_paid_after_role_switch_to_labeler():
+    """Checker #3 (b7e1edc84a): legacy hydrated receipt remains settled after admin -> labeler + new work."""
+    from fastapi import Request
+
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="casey@example.test",
+        display_name="Casey Example",
+        access_level="labeler",
+    )
+    old_day = datetime(2025, 6, 14, 18, 0, tzinfo=timezone.utc)
+    new_day = datetime(2025, 6, 15, 18, 0, tzinfo=timezone.utc)
+    grade_rows = [
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "s1", "old1", "great", {}, old_day, 1),
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "s2", "new1", "great", {}, new_day, 2),
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    plan = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-01",
+    }
+    plan_stamp = cu_label_inbox.ledger.checksum_payload(plan)
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=plan,
+        source="labeling",
+    )
+    # Legacy paid receipt from admin era (no settled_grade_fps) + new labeler work row.
+    new_wid = cu_label_inbox.inbox.fingerprint(["label_triage", "s2", "new1"])
+    store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"] = DurableEnvelope.build(
+        identity=f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}",
+        schema_version=cu_label_inbox.SCHEMA,
+        payload={
+            **cu_label_inbox.inbox.new_book(),
+            "schedules": {plan_stamp: plan},
+            "work": [
+                {"id": new_wid, "kind": "triage", "day": "2025-06-15", "plan": plan_stamp, "check": None, "over": False, "elapsed_ms": None, "catch": None},
+            ],
+            "payments": [
+                {
+                    "at": "2025-06-15T08:00:00+00:00",
+                    "receipt": "legacy-rcpt-1",
+                    "amount": {"cents": 25},
+                    "recorded_by": "owner",
+                    "closed_day": "2025-06-14",
+                    "recorded_cents": 25,
+                    "through_cents": 0,
+                }
+            ],
+        },
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    def _req(uid: int, level: str) -> Request:
+        req = Request({"type": "http", "headers": [], "query_string": b"", "app": app})
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, uid)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, level)
+        if level == "owner":
+            setattr(req.state, admin_utils.ACCOUNT_USER_EMAIL_STATE_ATTR, "owner@example.test")
+        return req
+
+    async def _fake_cas_txn(db_arg, env, *, expected_generation=None):
+        return await fake_cas(db_arg, env, expected_generation=expected_generation)
+
+    def _fake_helper_accounts(_db):
+        async def _gen():
+            yield SYNTH_HELPER_ID, "Casey Example", True
+        return _gen()
+
+    async def _fake_save(_db, uid, book, ver, now, helper_only=False):
+        return await fake_cas(
+            _db,
+            DurableEnvelope.build(
+                identity=f"{cu_label_inbox.ROOT}{uid}",
+                schema_version=cu_label_inbox.SCHEMA,
+                payload=book,
+                generated_at=now,
+                generation=(ver or 0) + 1,
+                source="labeling",
+            ),
+            expected_generation=ver,
+        )
+
+    with _patch_stores(fake_read, fake_publish, fake_cas), patch(
+        "app.services.cu_label_inbox.publish_cas_snapshot_in_txn", _fake_cas_txn
+    ), patch(
+        "app.services.cu_label_inbox.helper_accounts", _fake_helper_accounts
+    ), patch(
+        "app.services.cu_label_inbox.save", _fake_save
+    ):
+        client = TestClient(app)
+        acc = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        ov = client.get("/api/admin/taste-arena/owner/overview").json()["helpers"][0]
+        assert acc["owed_cents"] == 25
+        assert acc["lifetime_paid_cents"] == 25
+        assert ov["unpaid_balance_cents"] == 25
+        assert ov["lifetime_paid_cents"] == 25
+
+        with patch(
+            "app.services.cu_label_inbox.utc_now",
+            return_value=datetime(2025, 6, 16, 20, 0, tzinfo=timezone.utc),
+        ):
+            own = asyncio.run(cu_label_inbox.report(db, _req(SYNTH_OWNER_ID, "owner")))["helpers"][0]
+            sid = own["settlement_id"]
+            assert own["earning_detail"]["ready"]["cents"] == 25
+            assert sid
+            asyncio.run(cu_label_inbox.record_paid(db, SYNTH_OWNER_ID, sid))
+
+        acc2 = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        ov2 = client.get("/api/admin/taste-arena/owner/overview").json()["helpers"][0]
+        assert acc2["owed_cents"] == 0
+        assert acc2["lifetime_paid_cents"] == 50
+        assert ov2["unpaid_balance_cents"] == 0
+        assert ov2["lifetime_paid_cents"] == 50
+
+
+@pytest.mark.parametrize("new_role", ["reader", "friend"])
+def test_save_plan_start_day_succeeds_for_former_admin_now_reader_or_friend(new_role):
+    """Checker #4 (b7e1edc84a): save_plan updates start_day when a past grader is now reader/friend."""
+    import json
+    from fastapi import Request
+
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="casey@example.test",
+        display_name="Casey Example",
+        access_level=new_role,
+        deletion_retry_at=None,
+    )
+    old_day = datetime(2025, 6, 14, 18, 0, tzinfo=timezone.utc)
+    grade_rows = [
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "s1", "old1", "great", {}, old_day, 1),
+    ]
+    db = _make_db([helper], grade_rows)
+    # Minimal SQLAlchemy execute support for save()'s past_user + RankingGrade history lookup.
+    orig_exec = db.execute
+
+    async def _exec_with_history(stmt):
+        txt = str(stmt)
+        if "users.access_level !=" in txt:
+            return _FakeScalarResult([SYNTH_HELPER_ID])
+        if "ranking_grades.id" in txt and "LIMIT" in txt.upper():
+            return _FakeScalarResult([1])
+        return await orig_exec(stmt)
+
+    db.execute = _exec_with_history
+
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    plan = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-01",
+    }
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=plan,
+        source="labeling",
+    )
+    store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"] = DurableEnvelope.build(
+        identity=f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}",
+        schema_version=cu_label_inbox.SCHEMA,
+        payload={
+            **cu_label_inbox.inbox.new_book(),
+            "payments": [
+                {
+                    "at": "2025-06-15T08:00:00+00:00",
+                    "receipt": "legacy-rcpt-role",
+                    "amount": {"cents": 25},
+                    "recorded_by": "owner",
+                    "closed_day": "2025-06-14",
+                    "recorded_cents": 25,
+                    "through_cents": 0,
+                }
+            ],
+        },
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    def _owner_req(body: bytes = b"") -> Request:
+        async def _receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        req = Request(
+            {
+                "type": "http",
+                "path": "/api/admin/ranking/label/plan",
+                "headers": [(b"content-type", b"application/json")],
+                "query_string": b"",
+                "app": app,
+            },
+            receive=_receive,
+        )
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, SYNTH_OWNER_ID)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, "owner")
+        setattr(req.state, admin_utils.ACCOUNT_USER_EMAIL_STATE_ATTR, "owner@example.test")
+        return req
+
+    async def _fake_cas_txn(db_arg, env, *, expected_generation=None):
+        return await fake_cas(db_arg, env, expected_generation=expected_generation)
+
+    def _fake_helper_accounts(_db):
+        async def _gen():
+            yield SYNTH_HELPER_ID, "Casey Example", False
+        return _gen()
+
+    with _patch_stores(fake_read, fake_publish, fake_cas), patch(
+        "app.services.cu_label_inbox.publish_cas_snapshot_in_txn", _fake_cas_txn
+    ), patch(
+        "app.services.cu_label_inbox.helper_accounts", _fake_helper_accounts
+    ):
+        rep_plan = asyncio.run(cu_label_inbox.report(db, _owner_req()))
+        rev = rep_plan["plan_editor"]["revision"]
+        new_plan = {**plan, "start_day": "2025-06-20"}
+        res = asyncio.run(
+            cu_label_inbox.save_plan(
+                db, _owner_req(json.dumps({"revision": rev, "values": new_plan}).encode())
+            )
+        )
+        assert res == {"status": "ok"}
+        saved_book = store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"].payload
+        assert saved_book["payments"][0]["legacy_plan_start_day"] == "2025-06-01"

@@ -89,6 +89,28 @@ async def save(
             .with_for_update(read=True)
         )
     ).scalar_one_or_none()
+    if actor is None and helper_only:
+        past_user = (
+            await db.execute(
+                select(User.id)
+                .where(
+                    User.id == uid,
+                    User.deletion_retry_at.is_(None),
+                    User.access_level != "owner",
+                )
+                .with_for_update(read=True)
+            )
+        ).scalar_one_or_none()
+        if past_user is not None:
+            has_history = (
+                await db.execute(
+                    select(RankingGrade.id)
+                    .where(RankingGrade.grader == f"user:{uid}")
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if has_history is not None:
+                actor = past_user
     if actor is None:
         raise HTTPException(409, "This labeling account is unavailable.")
     stamp = max(generation_for(now), (version or 0) + 1)
@@ -301,9 +323,10 @@ async def submit(
                     elapsed_ms=body.elapsed_ms,
                 )
             if not expert:
-                extra["earning_detail"] = ledger.summary(
-                    book, uid, "You", day, False, current=plan
-                )["earning_detail"]
+                arena_profile = await _load_arena_profile_for_label(db, uid)
+                reconciled = _reconcile_personal_summary(book, arena_profile, plan, uid, day)
+                if "earning_detail" in reconciled:
+                    extra["earning_detail"] = reconciled["earning_detail"]
     if new_grade is not None:
         surface, grade = new_grade
         row_item = book["active"]["items"][body.position - 1]
@@ -380,12 +403,330 @@ def _utc_dt(value: Any) -> datetime:
     return utc_now()
 
 
+async def _load_arena_profile_with_gen_for_label(
+    db: AsyncSession, uid: int, *, fail_closed: bool = False
+) -> tuple[dict[str, Any], int | None]:
+    """Read unified settlement keys and CAS generation recorded via Access & Invites / Arena."""
+    from app.services import taste_arena_service as arena
+
+    try:
+        read = await read_snapshot(
+            db,
+            arena.profile_identity(uid),
+            expected_version=arena.PROFILE_SCHEMA_VERSION,
+            max_age_s=arena.PROFILE_MAX_AGE_S,
+        )
+        if read.missing:
+            return {}, None
+        if read.ok and read.envelope and isinstance(read.envelope.payload, dict):
+            return read.envelope.payload, int(read.envelope.generation)
+    except Exception:  # noqa: BLE001
+        if fail_closed:
+            raise HTTPException(
+                503, "Could not verify unified payment status. Try again."
+            ) from None
+        return {}, None
+    if fail_closed:
+        raise HTTPException(
+            503, "Could not verify unified payment status. Try again."
+        )
+    return {}, None
+
+
+async def _load_arena_profile_for_label(
+    db: AsyncSession, uid: int, *, fail_closed: bool = False
+) -> dict[str, Any]:
+    """Read unified settlement keys recorded via Access & Invites / Arena."""
+    payload, _gen = await _load_arena_profile_with_gen_for_label(
+        db, uid, fail_closed=fail_closed
+    )
+    return payload
+
+
+def _stamp_legacy_hydrated_start_day(book: dict, start_day: str) -> bool:
+    """Freeze ``plan.start_day`` onto legacy hydrated Grading payments before edits or new receipts."""
+    if not start_day:
+        return False
+    changed = False
+    for payment in book.get("payments") or []:
+        if not isinstance(payment, dict):
+            continue
+        if (
+            payment.get("closed_day")
+            and not payment.get("settled_grade_fps")
+            and not payment.get("legacy_plan_start_day")
+        ):
+            try:
+                rec = int(payment.get("recorded_cents", 0) or 0)
+            except (TypeError, ValueError):
+                rec = 0
+            amt = payment.get("amount")
+            try:
+                amt_cents = int(amt.get("cents", 0) or 0) if isinstance(amt, dict) else 0
+            except (TypeError, ValueError):
+                amt_cents = 0
+            if rec > 0 or amt_cents > 0:
+                payment["legacy_plan_start_day"] = start_day
+                changed = True
+    return changed
+
+
+def _exclude_arena_settled_items(work_book: dict, arena_profile: dict) -> int:
+    """Drop post-cutoff Labeling rows already settled via ``/admin/access``; return settled cents."""
+    if not arena_profile:
+        return 0
+    from app.services.helper_payouts import _label_cid_to_grade_key
+
+    settled_ids = {str(x) for x in (arena_profile.get("settled_label_work_ids") or []) if x}
+    settled_gkeys = {str(x) for x in (arena_profile.get("settled_grade_keys") or []) if x}
+    settled_label_cents = max(0, int(arena_profile.get("arena_settled_label_cents", 0) or 0))
+    if not settled_ids and not settled_gkeys:
+        return settled_label_cents
+
+    cid_to_gkey = _label_cid_to_grade_key(work_book)
+    payments = work_book.get("payments") if isinstance(work_book.get("payments"), list) else []
+    last = payments[-1] if payments and isinstance(payments[-1], dict) else {}
+    closed_day = str(last.get("closed_day") or "")
+    try:
+        through_cents = max(0, int(last.get("through_cents", 0) or 0)) if last else 0
+    except (TypeError, ValueError):
+        through_cents = 0
+
+    def _is_settled(rid: str) -> bool:
+        return bool(rid) and (rid in settled_ids or cid_to_gkey.get(rid, "") in settled_gkeys)
+
+    if work_book.get("work"):
+        kept_work = []
+        for row in work_book["work"]:
+            rid = str(row.get("id") or "")
+            rday = str(row.get("day") or "")
+            # Always keep rows already settled by label-inbox so historical totals stay exact.
+            if closed_day and rday and rday <= closed_day:
+                kept_work.append(row)
+                continue
+            if not _is_settled(rid):
+                kept_work.append(row)
+        work_book["work"] = kept_work
+
+    if work_book.get("credits"):
+        kept_credits = []
+        running_cents = 0
+        for row in work_book["credits"]:
+            rid = str(row.get("id") or "")
+            try:
+                row_cents = max(0, int(row.get("cents", 0) or 0))
+            except (TypeError, ValueError):
+                row_cents = 0
+            running_cents += row_cents
+            if through_cents > 0 and running_cents <= through_cents:
+                kept_credits.append(row)
+                continue
+            if not _is_settled(rid):
+                kept_credits.append(row)
+        work_book["credits"] = kept_credits
+
+    return settled_label_cents
+
+
+def _partial_arena_label_cents(arena_profile: dict) -> int:
+    raw = arena_profile.get("arena_partial_label_by_key")
+    if not isinstance(raw, dict):
+        return 0
+    total = 0
+    for val in raw.values():
+        try:
+            total += max(0, int(val or 0))
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
+def _apply_arena_settlement_to_summary(
+    earned: dict[str, Any],
+    arena_profile: dict,
+    settled_label_cents: int,
+    *,
+    work_book: dict | None = None,
+    today: Any = None,
+) -> None:
+    if not isinstance(earned.get("earnings"), dict):
+        return
+    partial_label_cents = _partial_arena_label_cents(arena_profile)
+    if settled_label_cents <= 0 and partial_label_cents <= 0:
+        return
+    if settled_label_cents > 0:
+        earned["earnings"]["all_time"] = {
+            "cents": int(earned["earnings"]["all_time"]["cents"]) + settled_label_cents
+        }
+    if partial_label_cents > 0:
+        ready_partial_cents = partial_label_cents
+        open_partial_cents = 0
+        if work_book is not None and today is not None and work_book.get("work"):
+            from app.services.helper_payouts import _label_cid_to_grade_key
+
+            effective_today_iso = ledger._posting_day(work_book, today).isoformat()
+            closed_day = str(
+                (work_book.get("payments") or [{}])[-1].get("closed_day") or ""
+            )
+            ready_wids = {
+                str(r.get("id") or "")
+                for r in work_book["work"]
+                if isinstance(r, dict)
+                and str(r.get("day") or "") > closed_day
+                and str(r.get("day") or "") < effective_today_iso
+            }
+            open_wids = {
+                str(r.get("id") or "")
+                for r in work_book["work"]
+                if isinstance(r, dict)
+                and str(r.get("day") or "") >= effective_today_iso
+            }
+            cid_to_gkey = _label_cid_to_grade_key(work_book)
+            gkey_to_cids: dict[str, list[str]] = {}
+            for cid, gkey in cid_to_gkey.items():
+                gkey_to_cids.setdefault(gkey, []).append(cid)
+            raw_by_key = arena_profile.get("arena_partial_label_by_key") or {}
+            raw_items = arena_profile.get("arena_partial_label_items") or {}
+            ready_partial_cents = 0
+            open_partial_cents = 0
+            for gkey, raw_val in raw_by_key.items():
+                try:
+                    cval = max(0, int(raw_val or 0))
+                except (TypeError, ValueError):
+                    continue
+                if cval <= 0:
+                    continue
+                info = raw_items.get(gkey) if isinstance(raw_items, dict) else None
+                wids = set(
+                    str(w) for w in ((info or {}).get("work_ids") or []) if w
+                ) | set(gkey_to_cids.get(str(gkey), ()))
+                if open_wids.intersection(wids) and not ready_wids.intersection(wids):
+                    open_partial_cents += cval
+                else:
+                    ready_partial_cents += cval
+
+        if isinstance(earned["earnings"].get("unpaid"), dict):
+            earned["earnings"]["unpaid"] = {
+                "cents": max(0, int(earned["earnings"]["unpaid"]["cents"]) - partial_label_cents)
+            }
+        if isinstance(earned["earnings"].get("since_payment"), dict):
+            earned["earnings"]["since_payment"] = {
+                "cents": max(
+                    0, int(earned["earnings"]["since_payment"]["cents"]) - partial_label_cents
+                )
+            }
+        if open_partial_cents > 0:
+            if isinstance(earned["earnings"].get("today"), dict):
+                earned["earnings"]["today"] = {
+                    "cents": max(
+                        0, int(earned["earnings"]["today"]["cents"]) - open_partial_cents
+                    )
+                }
+            if isinstance(earned["earnings"].get("week"), dict):
+                earned["earnings"]["week"] = {
+                    "cents": max(
+                        0, int(earned["earnings"]["week"]["cents"]) - open_partial_cents
+                    )
+                }
+        if isinstance(earned.get("earning_detail"), dict):
+            detail = earned["earning_detail"]
+            if isinstance(detail.get("since_payment"), dict):
+                detail["since_payment"] = {
+                    "cents": max(0, int(detail["since_payment"]["cents"]) - partial_label_cents)
+                }
+            if isinstance(detail.get("ready"), dict):
+                new_ready = max(0, int(detail["ready"]["cents"]) - ready_partial_cents)
+                detail["ready"] = {"cents": new_ready}
+                if new_ready == 0 and "settlement_id" in earned:
+                    earned["settlement_id"] = None
+    arena_payouts = arena_profile.get("recent_payouts") or []
+    if arena_payouts and isinstance(arena_payouts[-1], dict) and arena_payouts[-1].get("at"):
+        prior_at = earned["earnings"].get("last_paid_at")
+        earned["earnings"]["last_paid_at"] = (
+            max(prior_at, arena_payouts[-1]["at"]) if prior_at else arena_payouts[-1]["at"]
+        )
+
+
+def _fallback_schedule(book: dict, plan: dict | None) -> dict | None:
+    if plan is not None:
+        return plan
+    schedules = book.get("schedules")
+    if isinstance(schedules, dict) and schedules:
+        return list(schedules.values())[-1]
+    return None
+
+
+def _reconcile_personal_summary(
+    book: dict,
+    arena_profile: dict,
+    plan: dict | None,
+    uid: int,
+    today: Any,
+    *,
+    pre_excluded_settled_cents: int | None = None,
+    had_original_work: bool | None = None,
+    had_original_credits: bool | None = None,
+) -> dict[str, Any]:
+    if pre_excluded_settled_cents is None:
+        work_book = deepcopy(book)
+        settled_label_cents = _exclude_arena_settled_items(work_book, arena_profile)
+        orig_work = bool(book.get("work"))
+        orig_credits = bool(book.get("credits"))
+    else:
+        work_book = book
+        settled_label_cents = pre_excluded_settled_cents
+        orig_work = bool(work_book.get("work")) if had_original_work is None else had_original_work
+        orig_credits = bool(work_book.get("credits")) if had_original_credits is None else had_original_credits
+
+    if work_book.get("work") or (
+        orig_work and settled_label_cents > 0
+    ) or (not orig_credits and ledger.applicable(plan, today)):
+        eff_plan = plan if work_book.get("work") else _fallback_schedule(work_book, plan)
+        if eff_plan is not None:
+            earned = ledger.summary(work_book, uid, "You", today, False, current=eff_plan)
+            _apply_arena_settlement_to_summary(
+                earned,
+                arena_profile,
+                settled_label_cents,
+                work_book=work_book,
+                today=today,
+            )
+            return earned
+    if orig_credits and not work_book.get("credits") and settled_label_cents > 0:
+        last = work_book["payments"][-1] if work_book.get("payments") else {}
+        prior_through = int(last.get("through_cents", 0) or 0)
+        arena_payouts = arena_profile.get("recent_payouts") or []
+        paid_candidates = [
+            v
+            for v in (
+                last.get("at"),
+                arena_payouts[-1].get("at") if arena_payouts and isinstance(arena_payouts[-1], dict) else None,
+            )
+            if isinstance(v, str) and v
+        ]
+        return {
+            "earnings": {
+                "today": {"cents": 0},
+                "week": {"cents": 0},
+                "all_time": {"cents": prior_through + settled_label_cents},
+                "since_payment": {"cents": 0},
+                "unpaid": {"cents": 0},
+                "last_paid_at": max(paid_candidates) if paid_candidates else None,
+                "by_kind": [],
+            }
+        }
+    return {}
+
+
 async def _hydrate_stored_grades(
     db: AsyncSession,
     uid: int,
     book: dict,
     plan: dict | None,
     today: Any,
+    *,
+    settled_grade_keys: set[str] | None = None,
+    settled_work_ids: set[str] | None = None,
 ) -> bool:
     """Replay any stored RankingGrade rows missing from book['work'] (e.g. admin helpers prior to ledger recording)."""
     if not ledger.applicable(plan, today):
@@ -395,10 +736,22 @@ async def _hydrate_stored_grades(
     ).scalars().all()
     if not rows:
         return False
+    from app.services.helper_payouts import dedup_surface_family, is_skipped_grade
+
     rows = sorted(rows, key=lambda r: (_utc_dt(r.graded_at), r.id or 0))
-    known_ids = {r["id"] for r in book.get("work", ())} | {
-        r["id"] for r in book.get("credits", ())
-    }
+    known_ids = (
+        {r["id"] for r in book.get("work", ())}
+        | {r["id"] for r in book.get("credits", ())}
+        | set(settled_work_ids or ())
+        | {
+            str(fp)
+            for payment in (book.get("payments") or ())
+            if isinstance(payment, dict)
+            for fp in (payment.get("settled_grade_fps") or ())
+            if fp
+        }
+    )
+    skip_grade_keys = set(settled_grade_keys or ())
     signals_by_bkp = {
         (sig.get("batch"), sig.get("key"), sig.get("position")): (cid, sig)
         for cid, sig in (book.get("signals") or {}).items()
@@ -410,14 +763,51 @@ async def _hydrate_stored_grades(
         for idx, item in enumerate(active.get("items") or [])
     }
 
+    collapsed: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in rows:
+        dkey = (
+            dedup_surface_family(row.surface or ""),
+            str(row.slate_id or ""),
+            str(row.item_key or ""),
+        )
+        row_is_skip = (
+            row.surface == inbox.PASS
+            or is_skipped_grade(row.surface or "", str(row.grade or ""), row.served_card_json)
+        )
+        entry = collapsed.get(dkey)
+        if entry is None:
+            collapsed[dkey] = {
+                "latest": row,
+                "earned_at": None if row_is_skip else row.graded_at,
+                "first_id": row.id or 0,
+            }
+        else:
+            entry["latest"] = row
+            if entry["earned_at"] is None and not row_is_skip:
+                entry["earned_at"] = row.graded_at
+                entry["first_id"] = row.id or 0
+
     changed = False
     start_day = (plan or {}).get("start_day") or ""
     closed_day = (book.get("payments") or [{}])[-1].get("closed_day", "")
     has_live_work = bool(book.get("work"))
-    for row in rows:
-        if row.surface == inbox.PASS or str(row.grade or "").strip().lower() == "skip":
+    ordered_entries = sorted(
+        collapsed.values(),
+        key=lambda e: (_utc_dt(e["earned_at"] or e["latest"].graded_at), e["first_id"]),
+    )
+    for entry in ordered_entries:
+        row = entry["latest"]
+        if row.surface == inbox.PASS or is_skipped_grade(
+            row.surface or "", str(row.grade or ""), row.served_card_json
+        ):
             continue
-        row_day = _utc_dt(row.graded_at).astimezone(inbox.PT).date().isoformat()
+        earned_at = entry["earned_at"] or row.graded_at
+        if skip_grade_keys:
+            from app.services.helper_payouts import canonical_grade_key
+
+            if canonical_grade_key(row.surface, row.slate_id or "", row.item_key or "") in skip_grade_keys:
+                continue
+        row_day = _utc_dt(earned_at).astimezone(inbox.PT).date().isoformat()
         if start_day and row_day < start_day:
             continue
         if closed_day and row_day <= closed_day:
@@ -489,7 +879,7 @@ async def _hydrate_stored_grades(
                 identity=identity,
                 kind=kind,
                 correct=correct,
-                now=_utc_dt(row.graded_at),
+                now=_utc_dt(earned_at),
                 plan=plan,
                 elapsed_ms=None,
                 catch=catch,
@@ -542,12 +932,35 @@ async def report(
     personal = inbox.progress(book, uid, "You", today)
     role = account_access_level(request)
     local = practice.catalog(request) is not None
-    if role == "labeler" and not local:
+    if role in {"labeler", "admin"} and not local:
         plan, _ = await read_plan(db)
-        if book.get("work") or (not book["credits"] and ledger.applicable(plan, today)):
-            personal.update(
-                ledger.summary(book, uid, "You", today, False, current=plan)
+        arena_profile = await _load_arena_profile_for_label(db, uid)
+        personal_book = deepcopy(book)
+        settled_label_cents = _exclude_arena_settled_items(personal_book, arena_profile)
+        await _hydrate_stored_grades(
+            db,
+            uid,
+            personal_book,
+            plan,
+            today,
+            settled_grade_keys=set(arena_profile.get("settled_grade_keys") or ()),
+            settled_work_ids=set(arena_profile.get("settled_label_work_ids") or ()),
+        )
+        if personal_book.get("work") or book.get("work") or book.get("credits") or (
+            not book["credits"] and ledger.applicable(plan, today)
+        ):
+            reconciled = _reconcile_personal_summary(
+                personal_book,
+                arena_profile,
+                plan,
+                uid,
+                today,
+                pre_excluded_settled_cents=settled_label_cents,
+                had_original_work=bool(book.get("work")),
+                had_original_credits=bool(book.get("credits")),
             )
+            if reconciled:
+                personal.update(reconciled)
     # Avoid reading other accounts at all on the personal screen. Local
     # practice also stays private when an older client omits the flag.
     if personal_only or local:
@@ -566,11 +979,28 @@ async def report(
             if can_assign:
                 summary["guess_ideas"] = ideas_editor(other, label, book, version)
             work_book = deepcopy(book)
-            await _hydrate_stored_grades(db, other, work_book, plan, today)
+            arena_profile = await _load_arena_profile_for_label(db, other)
+            settled_label_cents = _exclude_arena_settled_items(work_book, arena_profile)
+            await _hydrate_stored_grades(
+                db,
+                other,
+                work_book,
+                plan,
+                today,
+                settled_grade_keys=set(arena_profile.get("settled_grade_keys") or ()),
+                settled_work_ids=set(arena_profile.get("settled_label_work_ids") or ()),
+            )
             if work_book.get("work") or (
                 not work_book["credits"] and ledger.applicable(plan, today)
             ):
                 earned = ledger.summary(work_book, other, label, today, True, current=plan)
+                _apply_arena_settlement_to_summary(
+                    earned,
+                    arena_profile,
+                    settled_label_cents,
+                    work_book=work_book,
+                    today=today,
+                )
                 if book.get("work"):
                     earned["catches"] = await _pending_notes(db, other, earned["catches"])
                 else:
@@ -663,6 +1093,9 @@ async def save_terms(db: AsyncSession, request: Request, owner: int) -> dict:
 
 
 async def record_paid(db: AsyncSession, owner: int, receipt: str) -> dict[str, str]:
+    from app.services import taste_arena_service as arena
+    from app.services.helper_payouts import _label_cid_to_grade_key
+
     now = utc_now()
     today = now.astimezone(inbox.PT).date()
     plan, _ = await read_plan(db)
@@ -671,7 +1104,19 @@ async def record_paid(db: AsyncSession, owner: int, receipt: str) -> dict[str, s
             continue
         book, version = await load(db, uid)
         work_book = deepcopy(book)
-        await _hydrate_stored_grades(db, uid, work_book, plan, today)
+        arena_profile, arena_gen = await _load_arena_profile_with_gen_for_label(
+            db, uid, fail_closed=True
+        )
+        _exclude_arena_settled_items(work_book, arena_profile)
+        await _hydrate_stored_grades(
+            db,
+            uid,
+            work_book,
+            plan,
+            today,
+            settled_grade_keys=set(arena_profile.get("settled_grade_keys") or ()),
+            settled_work_ids=set(arena_profile.get("settled_label_work_ids") or ()),
+        )
         try:
             if work_book.get("work"):
                 changed = ledger.settle(
@@ -682,7 +1127,104 @@ async def record_paid(db: AsyncSession, owner: int, receipt: str) -> dict[str, s
         except ValueError:
             continue
         if changed:
-            book.setdefault("payments", []).append(deepcopy(work_book["payments"][-1]))
+            payment_rec = deepcopy(work_book["payments"][-1])
+            closed_day = str(payment_rec.get("closed_day") or "")
+            settled_fps: list[str] = []
+            if closed_day and work_book.get("work"):
+                settled_fps = sorted(
+                    str(r["id"])
+                    for r in work_book["work"]
+                    if isinstance(r, dict)
+                    and r.get("id")
+                    and str(r.get("day") or "") <= closed_day
+                )
+                if settled_fps:
+                    payment_rec["settled_grade_fps"] = settled_fps
+            if settled_fps:
+                settled_fp_set = set(settled_fps)
+                cid_to_gkey = _label_cid_to_grade_key(work_book)
+                settled_gkey_matches = {cid_to_gkey[wid] for wid in settled_fps if wid in cid_to_gkey}
+                raw_partial_items = arena_profile.get("arena_partial_label_items")
+                raw_partial_by_key = arena_profile.get("arena_partial_label_by_key")
+                matched_partials: dict[str, tuple[int, list[str]]] = {}
+                if isinstance(raw_partial_items, dict):
+                    for gkey, info in raw_partial_items.items():
+                        if not isinstance(info, dict):
+                            continue
+                        wids = [str(w) for w in (info.get("work_ids") or []) if w]
+                        if gkey in settled_gkey_matches or settled_fp_set.intersection(wids):
+                            try:
+                                cval = max(0, int(info.get("cents", 0) or 0))
+                            except (TypeError, ValueError):
+                                cval = 0
+                            if cval > 0:
+                                matched_partials[str(gkey)] = (cval, wids)
+                if isinstance(raw_partial_by_key, dict):
+                    for gkey, raw_c in raw_partial_by_key.items():
+                        if gkey in matched_partials:
+                            continue
+                        if gkey in settled_gkey_matches:
+                            try:
+                                cval = max(0, int(raw_c or 0))
+                            except (TypeError, ValueError):
+                                cval = 0
+                            if cval > 0:
+                                matched_partials[str(gkey)] = (cval, [])
+                if matched_partials:
+                    already_paid_partial = sum(v[0] for v in matched_partials.values())
+                    if isinstance(payment_rec.get("amount"), dict):
+                        payment_rec["amount"] = {
+                            "cents": max(
+                                0, int(payment_rec["amount"].get("cents", 0)) - already_paid_partial
+                            )
+                        }
+                    if "recorded_cents" in payment_rec:
+                        payment_rec["recorded_cents"] = max(
+                            0, int(payment_rec.get("recorded_cents", 0)) - already_paid_partial
+                        )
+                    updated_arena = arena._normalize_profile(
+                        deepcopy(arena_profile), today_str=today.isoformat()
+                    )
+                    p_by_key = dict(updated_arena.get("arena_partial_label_by_key") or {})
+                    p_items = dict(updated_arena.get("arena_partial_label_items") or {})
+                    booked = dict(updated_arena.get("booked_extra_rates") or {})
+                    s_keys = set(updated_arena.get("settled_grade_keys") or [])
+                    s_wids = set(updated_arena.get("settled_label_work_ids") or [])
+                    for gkey, (_cval, wids) in matched_partials.items():
+                        p_by_key.pop(gkey, None)
+                        p_items.pop(gkey, None)
+                        booked.pop(gkey, None)
+                        s_keys.add(gkey)
+                        s_wids.update(wids)
+                    updated_arena["arena_partial_label_by_key"] = p_by_key
+                    updated_arena["arena_partial_label_items"] = p_items
+                    updated_arena["booked_extra_rates"] = booked
+                    updated_arena["settled_grade_keys"] = sorted(s_keys)
+                    updated_arena["settled_label_work_ids"] = sorted(s_wids)
+                    updated_arena["arena_settled_label_cents"] = (
+                        int(updated_arena.get("arena_settled_label_cents", 0) or 0)
+                        + already_paid_partial
+                    )
+                    arena_env = DurableEnvelope.build(
+                        identity=arena.profile_identity(uid),
+                        schema_version=arena.PROFILE_SCHEMA_VERSION,
+                        payload=updated_arena,
+                        generated_at=now,
+                        generation=arena._next_generation(arena_gen, now),
+                        source="taste_arena",
+                    )
+                    cas_res = await publish_cas_snapshot_in_txn(
+                        db, arena_env, expected_generation=arena_gen
+                    )
+                    if cas_res["status"] != "ok":
+                        await db.rollback()
+                        raise HTTPException(
+                            503,
+                            "Could not sync partial payment settlement. Refresh and try again.",
+                        )
+            if plan and plan.get("start_day"):
+                _stamp_legacy_hydrated_start_day(book, str(plan["start_day"]))
+            book.setdefault("payments", []).append(payment_rec)
             await save(db, uid, book, version, now, helper_only=True)
             await commit_answer(db)
         return {"status": "ok"}
@@ -832,6 +1374,13 @@ async def save_plan(db: AsyncSession, request: Request) -> dict:
         raise HTTPException(
             503, "Could not save the settings.", headers=terms.PRIVATE_HEADERS
         )
+    if before is not None and values.get("start_day") != before.get("start_day"):
+        old_start = str(before.get("start_day") or "")
+        if old_start:
+            async for uid, _label, _can_assign in helper_accounts(db):
+                helper_book, helper_ver = await load(db, uid)
+                if _stamp_legacy_hydrated_start_day(helper_book, old_start):
+                    await save(db, uid, helper_book, helper_ver, now, helper_only=True)
     await commit_answer(db)
     return {"status": "ok"}
 
@@ -940,6 +1489,8 @@ async def ordinary_credit(db, request, body, item, grade) -> dict:
             await db.flush()
             catch = dict(grade=grade.id, answer=answer)
         identity = inbox.fingerprint([grade.surface, grade.slate_id, grade.item_key])
+        if not book.get("work") and plan.get("start_day"):
+            _stamp_legacy_hydrated_start_day(book, str(plan["start_day"]))
         if ledger.record(
             book,
             identity=identity,
@@ -951,5 +1502,7 @@ async def ordinary_credit(db, request, body, item, grade) -> dict:
             catch=catch,
         ):
             await save(db, uid, book, version, now, helper_only=True)
-    info = ledger.summary(book, uid, "You", today, False, current=plan)
+    arena_profile = await _load_arena_profile_for_label(db, uid)
+    reconciled = _reconcile_personal_summary(book, arena_profile, plan, uid, today)
+    info = reconciled if "earning_detail" in reconciled else ledger.summary(book, uid, "You", today, False, current=plan)
     return {"earning_detail": info["earning_detail"]}

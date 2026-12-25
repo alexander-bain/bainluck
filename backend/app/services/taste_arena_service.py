@@ -338,7 +338,18 @@ def _default_profile() -> dict[str, Any]:
         "daily_counts": {},
         "earned_today_cents": 0,
         "unpaid_balance_cents": 0,
+        "unpaid_arena_items": 0,
         "lifetime_paid_cents": 0,
+        "extra_credited_items": 0,
+        "legacy_label_paid_cents": 0,
+        "settled_grade_keys": [],
+        "booked_extra_rates": {},
+        "free_grade_keys": [],
+        "paid_grade_keys": [],
+        "settled_label_work_ids": [],
+        "arena_settled_label_cents": 0,
+        "arena_partial_label_by_key": {},
+        "arena_partial_label_items": {},
         "last_active_at": None,
         "mood": "curious",
         "last_quip": "Two cards, zero spoilers. Guess first, judge second.",
@@ -366,6 +377,20 @@ def _normalize_profile(raw: Any, *, today_str: str) -> dict[str, Any]:
         base["daily_counts"] = {}
     if not isinstance(base["recent_payouts"], list):
         base["recent_payouts"] = []
+    if not isinstance(base["settled_grade_keys"], list):
+        base["settled_grade_keys"] = []
+    if not isinstance(base["booked_extra_rates"], dict):
+        base["booked_extra_rates"] = {}
+    if not isinstance(base["free_grade_keys"], list):
+        base["free_grade_keys"] = []
+    if not isinstance(base["paid_grade_keys"], list):
+        base["paid_grade_keys"] = []
+    if not isinstance(base["settled_label_work_ids"], list):
+        base["settled_label_work_ids"] = []
+    if not isinstance(base["arena_partial_label_by_key"], dict):
+        base["arena_partial_label_by_key"] = {}
+    if not isinstance(base["arena_partial_label_items"], dict):
+        base["arena_partial_label_items"] = {}
     if not isinstance(base["check_duel_ids"], list):
         base["check_duel_ids"] = []
     if not isinstance(base["served_duels"], dict):
@@ -431,14 +456,37 @@ def _rate_for_user(config: dict[str, Any], user_id: int, level: str) -> int:
     key = str(int(user_id))
     if key in rates:
         try:
-            return max(MIN_RATE_CENTS, min(MAX_RATE_CENTS, int(rates[key])))
+            raw_rate = int(rates[key])
+            if raw_rate == 0:
+                return 0
+            return max(MIN_RATE_CENTS, min(MAX_RATE_CENTS, raw_rate))
         except (TypeError, ValueError):
             pass
-    if level == "owner":
+    norm_level = str(level or "").strip().lower()
+    if norm_level in ("labeler", "admin"):
+        return max(
+            MIN_RATE_CENTS,
+            min(MAX_RATE_CENTS, int(config.get("default_rate_cents", DEFAULT_HELPER_RATE_CENTS))),
+        )
+    if norm_level == "owner":
         return max(
             MIN_RATE_CENTS,
             min(MAX_RATE_CENTS, int(config.get("owner_rate_cents", DEFAULT_OWNER_RATE_CENTS))),
         )
+    # Non-helper roles (friend, reader, etc.) default to $0 unless explicitly overridden.
+    return 0
+
+
+def _fallback_earned_rate_for_user(
+    config: dict[str, Any], user_id: int, level: str
+) -> Optional[int]:
+    """Default rate for already-earned billable work when a helper is removed to ``reader``."""
+    rates = config.get("helper_rates") if isinstance(config.get("helper_rates"), dict) else {}
+    if str(int(user_id)) in rates:
+        return None
+    norm_level = str(level or "").strip().lower()
+    if norm_level in ("labeler", "admin", "owner"):
+        return None
     return max(
         MIN_RATE_CENTS,
         min(MAX_RATE_CENTS, int(config.get("default_rate_cents", DEFAULT_HELPER_RATE_CENTS))),
@@ -566,16 +614,42 @@ def format_wallet(profile: dict[str, Any], *, rate_cents: int) -> dict[str, Any]
 async def get_arena_state(
     db: AsyncSession, *, user_id: int, level: str
 ) -> dict[str, Any]:
+    from app.services import helper_payouts
+
     day = today_pt_str()
     profile = await load_profile(db, user_id, today_str=day)
     config = await load_config(db)
     rate_cents = _rate_for_user(config, user_id, level)
+    wallet = format_wallet(profile, rate_cents=rate_cents)
+    if int(user_id) > 0 and level != "owner":
+        raw_free = {str(k) for k in (profile.get("free_grade_keys") or []) if k}
+        raw_paid = {str(k) for k in (profile.get("paid_grade_keys") or []) if k} | {
+            str(k) for k in (profile.get("booked_extra_rates") or {}).keys() if k
+        }
+        work_by_uid = await helper_payouts.load_work_summaries(
+            db,
+            user_ids=[int(user_id)],
+            user_levels={int(user_id): str(level or "reader").lower()},
+            free_grade_keys_by_uid={int(user_id): raw_free} if raw_free else None,
+            paid_grade_keys_by_uid={int(user_id): raw_paid} if raw_paid else None,
+            today_pt_iso=day,
+        )
+        label_state = await helper_payouts.load_label_inbox_settlement_state(db, int(user_id))
+        balance = helper_payouts.compute_unified_balance(
+            profile=profile,
+            work=work_by_uid.get(int(user_id)) or {},
+            rate_cents=rate_cents,
+            label_state=label_state,
+            earned_fallback_rate_cents=_fallback_earned_rate_for_user(config, int(user_id), level),
+        )
+        wallet["unpaid_balance_cents"] = balance["owed_cents"]
+        wallet["lifetime_paid_cents"] = balance["lifetime_paid_cents"]
     last_turn = profile.get("last_turn")
     has_last = isinstance(last_turn, dict) and bool(last_turn.get("duel_id"))
     return {
         "user_id": int(user_id),
         "clover": format_clover_state(profile),
-        "wallet": format_wallet(profile, rate_cents=rate_cents),
+        "wallet": wallet,
         "is_owner": level == "owner",
         "has_previous_duel": has_last,
     }
@@ -2946,6 +3020,7 @@ async def submit_duel_turn(
                 duels_total = int(profile.get("duels_total", 0))
                 earned_today_cents = int(profile.get("earned_today_cents", 0))
                 unpaid_balance_cents = int(profile.get("unpaid_balance_cents", 0))
+                unpaid_arena_items = int(profile.get("unpaid_arena_items", 0) or 0)
                 checks_seen = int(profile.get("checks_seen", 0))
                 checks_attentive = int(profile.get("checks_attentive", 0))
                 # Preserve original first-play timing evidence across revisions.
@@ -2990,6 +3065,9 @@ async def submit_duel_turn(
                 )
                 unpaid_balance_cents = (
                     int(profile.get("unpaid_balance_cents", 0)) + earned_cents
+                )
+                unpaid_arena_items = int(profile.get("unpaid_arena_items", 0) or 0) + (
+                    1 if earned_cents > 0 else 0
                 )
 
                 first_play_ms = safe_play_ms
@@ -3054,6 +3132,7 @@ async def submit_duel_turn(
                     "daily_counts": daily_counts,
                     "earned_today_cents": earned_today_cents,
                     "unpaid_balance_cents": unpaid_balance_cents,
+                    "unpaid_arena_items": unpaid_arena_items,
                     "last_active_at": now_iso,
                     "mood": mood,
                     "last_quip": turn_quip,
@@ -3175,10 +3254,36 @@ async def submit_duel_turn(
                 raise DurableWriteError("Could not save Taste Arena turn") from exc
 
             _PENDING_DUELS.pop(duel_id, None)
+            wallet = format_wallet(profile, rate_cents=rate_cents)
+            if int(user_id) > 0 and level != "owner":
+                from app.services import helper_payouts
+
+                raw_free = {str(k) for k in (profile.get("free_grade_keys") or []) if k}
+                raw_paid = {str(k) for k in (profile.get("paid_grade_keys") or []) if k} | {
+                    str(k) for k in (profile.get("booked_extra_rates") or {}).keys() if k
+                }
+                work_by_uid = await helper_payouts.load_work_summaries(
+                    db,
+                    user_ids=[int(user_id)],
+                    user_levels={int(user_id): str(level or "reader").lower()},
+                    free_grade_keys_by_uid={int(user_id): raw_free} if raw_free else None,
+                    paid_grade_keys_by_uid={int(user_id): raw_paid} if raw_paid else None,
+                    today_pt_iso=day,
+                )
+                label_state = await helper_payouts.load_label_inbox_settlement_state(db, int(user_id))
+                balance = helper_payouts.compute_unified_balance(
+                    profile=profile,
+                    work=work_by_uid.get(int(user_id)) or {},
+                    rate_cents=rate_cents,
+                    label_state=label_state,
+                    earned_fallback_rate_cents=_fallback_earned_rate_for_user(config, int(user_id), level),
+                )
+                wallet["unpaid_balance_cents"] = balance["owed_cents"]
+                wallet["lifetime_paid_cents"] = balance["lifetime_paid_cents"]
             return {
                 **result_snapshot,
                 "clover_state": format_clover_state(profile),
-                "wallet": format_wallet(profile, rate_cents=rate_cents),
+                "wallet": wallet,
             }
 
         raise DurableWriteError("Concurrent update conflict; please retry")
@@ -3246,6 +3351,8 @@ async def get_owner_overview(db: AsyncSession) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         pass
 
+    from app.services import helper_payouts
+
     config = await load_config(db)
     helpers: list[dict[str, Any]] = []
     try:
@@ -3258,10 +3365,47 @@ async def get_owner_overview(db: AsyncSession) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         users = []
 
+    user_levels: dict[int, str] = {}
+    profiles_by_uid: dict[int, dict[str, Any]] = {}
+    free_keys_by_uid: dict[int, set[str]] = {}
+    paid_keys_by_uid: dict[int, set[str]] = {}
     for user in users:
         uid = int(user.id)
-        level = str(getattr(user, "access_level", "labeler") or "labeler").lower()
-        profile = await load_profile(db, uid, today_str=day)
+        user_levels[uid] = str(getattr(user, "access_level", "labeler") or "labeler").lower()
+        prof = await load_profile(db, uid, today_str=day)
+        profiles_by_uid[uid] = prof
+        raw_free = prof.get("free_grade_keys") or []
+        if raw_free:
+            free_keys_by_uid[uid] = {str(k) for k in raw_free if k}
+        raw_paid = {str(k) for k in (prof.get("paid_grade_keys") or []) if k} | {
+            str(k) for k in (prof.get("booked_extra_rates") or {}).keys() if k
+        }
+        if raw_paid:
+            paid_keys_by_uid[uid] = raw_paid
+
+    work_by_uid = await helper_payouts.load_work_summaries(
+        db,
+        user_ids=[int(u.id) for u in users if getattr(u, "id", None) is not None],
+        user_levels=user_levels,
+        free_grade_keys_by_uid=free_keys_by_uid,
+        paid_grade_keys_by_uid=paid_keys_by_uid,
+        today_pt_iso=day,
+    )
+
+    for user in users:
+        uid = int(user.id)
+        level = user_levels[uid]
+        profile = profiles_by_uid[uid]
+        rate_cents = _rate_for_user(config, uid, level)
+        work = work_by_uid.get(uid) or {}
+        label_state = await helper_payouts.load_label_inbox_settlement_state(db, uid)
+        balance = helper_payouts.compute_unified_balance(
+            profile=profile,
+            work=work,
+            rate_cents=rate_cents,
+            label_state=label_state,
+            earned_fallback_rate_cents=_fallback_earned_rate_for_user(config, uid, level),
+        )
         daily_counts = profile.get("daily_counts") or {}
         duels_7d = sum(
             int(v) for k, v in daily_counts.items() if k in week_days
@@ -3277,14 +3421,14 @@ async def get_owner_overview(db: AsyncSession) -> dict[str, Any]:
                 "display_name": (getattr(user, "display_name", None) or "").strip() or mask_email(user.email),
                 "email_masked": mask_email(user.email),
                 "access_level": level,
-                "duels_today": int(profile.get("duels_today", 0)),
-                "duels_7d": duels_7d,
-                "duels_total": int(profile.get("duels_total", 0)),
+                "duels_today": max(int(profile.get("duels_today", 0)), int(work.get("items_today", 0))),
+                "duels_7d": max(duels_7d, int(work.get("items_7d", 0))),
+                "duels_total": max(int(profile.get("duels_total", 0)), int(work.get("total_items", 0))),
                 "attentiveness_pct": attentiveness_pct,
-                "rate_cents": _rate_for_user(config, uid, level),
-                "unpaid_balance_cents": int(profile.get("unpaid_balance_cents", 0)),
-                "lifetime_paid_cents": int(profile.get("lifetime_paid_cents", 0)),
-                "last_active_at": profile.get("last_active_at"),
+                "rate_cents": rate_cents,
+                "unpaid_balance_cents": balance["owed_cents"],
+                "lifetime_paid_cents": balance["lifetime_paid_cents"],
+                "last_active_at": balance["last_active_at"],
                 "payouts": list(profile.get("recent_payouts", []))[-5:],
             }
         )
@@ -3306,13 +3450,100 @@ async def get_owner_overview(db: AsyncSession) -> dict[str, Any]:
     }
 
 
+async def _lock_unsettled_extra_rates(
+    db: AsyncSession, *, helper_user_id: int, old_rate: int, level: str
+) -> None:
+    """Stamp ``old_rate`` onto any currently unsettled extra items so a rate change is prospective."""
+    from app.services import helper_payouts
+
+    day = today_pt_str()
+    async with _get_user_lock(helper_user_id):
+        for _attempt in range(_CAS_MAX_RETRIES):
+            profile, expected_gen = await load_profile_with_generation(
+                db, helper_user_id, today_str=day
+            )
+            raw_free = {str(k) for k in (profile.get("free_grade_keys") or []) if k}
+            raw_paid = {str(k) for k in (profile.get("paid_grade_keys") or []) if k} | {
+                str(k) for k in (profile.get("booked_extra_rates") or {}).keys() if k
+            }
+            work_by_uid = await helper_payouts.load_work_summaries(
+                db,
+                user_ids=[int(helper_user_id)],
+                user_levels={int(helper_user_id): level},
+                free_grade_keys_by_uid={int(helper_user_id): raw_free} if raw_free else None,
+                paid_grade_keys_by_uid={int(helper_user_id): raw_paid} if raw_paid else None,
+                today_pt_iso=day,
+            )
+            work = work_by_uid.get(int(helper_user_id)) or {}
+            label_state = await helper_payouts.load_label_inbox_settlement_state(
+                db, int(helper_user_id)
+            )
+            balance = helper_payouts.compute_unified_balance(
+                profile=profile,
+                work=work,
+                rate_cents=old_rate,
+                label_state=label_state,
+            )
+            booked = dict(profile.get("booked_extra_rates") or {})
+            changed = False
+            for gkey in balance["unsettled_extra_keys"]:
+                if gkey not in booked:
+                    booked[gkey] = int(old_rate)
+                    changed = True
+            if not changed:
+                return
+            profile["booked_extra_rates"] = booked
+            now_dt = datetime.now(timezone.utc)
+            envelope = DurableEnvelope.build(
+                identity=profile_identity(helper_user_id),
+                schema_version=PROFILE_SCHEMA_VERSION,
+                payload=profile,
+                generated_at=now_dt,
+                generation=_next_generation(expected_gen, now_dt),
+                source="taste_arena",
+            )
+            res = await publish_cas_snapshot(
+                db, envelope, expected_generation=expected_gen
+            )
+            if res["status"] == STATUS_CAS_MISS:
+                continue
+            if res["status"] not in PUBLISH_STATUS_DURABLE:
+                raise DurableWriteError("Could not lock existing item rates")
+            return
+
+
 async def update_helper_rate(
-    db: AsyncSession, *, helper_user_id: int, rate_cents: int
+    db: AsyncSession,
+    *,
+    helper_user_id: int,
+    rate_cents: int,
+    allow_zero: bool = False,
 ) -> dict[str, Any]:
-    bounded = max(MIN_RATE_CENTS, min(MAX_RATE_CENTS, int(rate_cents)))
+    raw = int(rate_cents)
+    if allow_zero and raw == 0:
+        bounded = 0
+    else:
+        bounded = max(MIN_RATE_CENTS, min(MAX_RATE_CENTS, raw))
     async with _CONFIG_LOCK:
         for _attempt in range(_CAS_MAX_RETRIES):
             config, expected_gen = await load_config_with_generation(db)
+            level = "labeler"
+            try:
+                u_row = (
+                    await db.execute(select(User).where(User.id == int(helper_user_id)))
+                ).scalar_one_or_none()
+                if u_row is not None:
+                    level = str(getattr(u_row, "access_level", "labeler") or "labeler").lower()
+            except Exception:  # noqa: BLE001 — mock sessions without users rows
+                pass
+            old_rate = _rate_for_user(config, int(helper_user_id), level)
+            if old_rate != bounded:
+                await _lock_unsettled_extra_rates(
+                    db,
+                    helper_user_id=int(helper_user_id),
+                    old_rate=old_rate,
+                    level=level,
+                )
             helper_rates = dict(config.get("helper_rates") or {})
             helper_rates[str(int(helper_user_id))] = bounded
             config["helper_rates"] = helper_rates
@@ -3353,6 +3584,8 @@ async def mark_helper_paid(
     owner_user_id: int,
     idempotency_key: Optional[str] = None,
 ) -> dict[str, Any]:
+    from app.services import helper_payouts
+
     if amount_cents <= 0:
         raise ValueError("Payout amount must be positive")
     clean_idem_key = (idempotency_key or "").strip()[:80] or None
@@ -3362,8 +3595,44 @@ async def mark_helper_paid(
             profile, expected_gen = await load_profile_with_generation(
                 db, helper_user_id, today_str=day
             )
-            unpaid = int(profile.get("unpaid_balance_cents", 0))
-            lifetime = int(profile.get("lifetime_paid_cents", 0))
+            config = await load_config(db)
+            level = "labeler"
+            try:
+                u_row = (
+                    await db.execute(select(User).where(User.id == int(helper_user_id)))
+                ).scalar_one_or_none()
+                if u_row is not None:
+                    level = str(getattr(u_row, "access_level", "labeler") or "labeler").lower()
+            except Exception:  # noqa: BLE001 — mock sessions without users rows
+                pass
+            rate_cents = _rate_for_user(config, int(helper_user_id), level)
+            raw_free = {str(k) for k in (profile.get("free_grade_keys") or []) if k}
+            raw_paid = {str(k) for k in (profile.get("paid_grade_keys") or []) if k} | {
+                str(k) for k in (profile.get("booked_extra_rates") or {}).keys() if k
+            }
+            work_by_uid = await helper_payouts.load_work_summaries(
+                db,
+                user_ids=[int(helper_user_id)],
+                user_levels={int(helper_user_id): level},
+                free_grade_keys_by_uid={int(helper_user_id): raw_free} if raw_free else None,
+                paid_grade_keys_by_uid={int(helper_user_id): raw_paid} if raw_paid else None,
+                today_pt_iso=day,
+            )
+            work = work_by_uid.get(int(helper_user_id)) or {}
+            label_state = await helper_payouts.load_label_inbox_settlement_state(
+                db, int(helper_user_id)
+            )
+            balance = helper_payouts.compute_unified_balance(
+                profile=profile,
+                work=work,
+                rate_cents=rate_cents,
+                label_state=label_state,
+                earned_fallback_rate_cents=_fallback_earned_rate_for_user(
+                    config, int(helper_user_id), level
+                ),
+            )
+            unpaid = balance["owed_cents"]
+            lifetime = balance["lifetime_paid_cents"]
             payouts = list(profile.get("recent_payouts", []))
             if clean_idem_key:
                 prior = next(
@@ -3391,7 +3660,11 @@ async def mark_helper_paid(
                 raise ValueError("Payout amount exceeds unpaid balance")
             paid_cents = int(amount_cents)
             new_unpaid = unpaid - paid_cents
-            new_lifetime = lifetime + paid_cents
+            base_unpaid = max(0, int(profile.get("unpaid_balance_cents", 0) or 0))
+            pay_from_base = min(base_unpaid, paid_cents)
+            new_base_unpaid = base_unpaid - pay_from_base
+            new_base_lifetime = int(profile.get("lifetime_paid_cents", 0) or 0) + paid_cents
+            new_lifetime = new_base_lifetime + int(balance["label_book_paid_cents"])
             now_dt = datetime.now(timezone.utc)
             record: dict[str, Any] = {
                 "at": now_dt.isoformat(),
@@ -3402,8 +3675,84 @@ async def mark_helper_paid(
             if clean_idem_key:
                 record["idempotency_key"] = clean_idem_key
             payouts.append(record)
-            profile["unpaid_balance_cents"] = new_unpaid
-            profile["lifetime_paid_cents"] = new_lifetime
+            profile["unpaid_balance_cents"] = new_base_unpaid
+            profile["lifetime_paid_cents"] = new_base_lifetime
+            if new_base_unpaid == 0:
+                profile["unpaid_arena_items"] = 0
+            elif pay_from_base > 0:
+                eff_rate = max(1, rate_cents or int(config.get("default_rate_cents", DEFAULT_HELPER_RATE_CENTS)))
+                profile["unpaid_arena_items"] = max(
+                    1, int(profile.get("unpaid_arena_items", 0) or 0) - (pay_from_base // eff_rate)
+                )
+
+            settled_keys = set(profile.get("settled_grade_keys") or [])
+            booked_rates = dict(profile.get("booked_extra_rates") or {})
+            settled_label_ids = set(profile.get("settled_label_work_ids") or [])
+            partial_label_by_key: dict[str, int] = {}
+            for pk, pv in (profile.get("arena_partial_label_by_key") or {}).items():
+                if not pk:
+                    continue
+                try:
+                    partial_label_by_key[str(pk)] = max(0, int(pv or 0))
+                except (TypeError, ValueError):
+                    continue
+            partial_label_items: dict[str, dict[str, Any]] = {}
+            for pk, pv in (profile.get("arena_partial_label_items") or {}).items():
+                if not pk or not isinstance(pv, dict):
+                    continue
+                try:
+                    cents_val = max(0, int(pv.get("cents", 0) or 0))
+                except (TypeError, ValueError):
+                    continue
+                wids = sorted({str(w) for w in (pv.get("work_ids") or []) if w})
+                partial_label_items[str(pk)] = {"cents": cents_val, "work_ids": wids}
+            newly_settled_label_cents = 0
+            rem = paid_cents - pay_from_base
+            for item in balance.get("unsettled_extra_items_detail") or []:
+                gkey = item["key"]
+                item_rate = max(0, int(item["rate_cents"]))
+                is_label = bool(item.get("is_label"))
+                if rem <= 0:
+                    booked_rates.setdefault(gkey, item_rate)
+                elif rem >= item_rate:
+                    rem -= item_rate
+                    settled_keys.add(gkey)
+                    booked_rates.pop(gkey, None)
+                    if is_label:
+                        fp = item.get("fingerprint") or ""
+                        if fp:
+                            settled_label_ids.add(fp)
+                        for wid in item.get("label_work_ids") or []:
+                            if wid:
+                                settled_label_ids.add(str(wid))
+                        prior_partial = partial_label_by_key.pop(gkey, 0)
+                        partial_label_items.pop(gkey, None)
+                        newly_settled_label_cents += prior_partial + item_rate
+                else:
+                    booked_rates[gkey] = item_rate - rem
+                    if is_label:
+                        partial_label_by_key[gkey] = partial_label_by_key.get(gkey, 0) + rem
+                        item_wids = sorted(
+                            {
+                                *(str(w) for w in (item.get("label_work_ids") or ()) if w),
+                                *([str(item["fingerprint"])] if item.get("fingerprint") else []),
+                            }
+                        )
+                        partial_label_items[gkey] = {
+                            "cents": partial_label_by_key[gkey],
+                            "work_ids": item_wids,
+                        }
+                    rem = 0
+            profile["settled_grade_keys"] = sorted(settled_keys)
+            profile["booked_extra_rates"] = booked_rates
+            profile["settled_label_work_ids"] = sorted(settled_label_ids)
+            profile["arena_partial_label_by_key"] = partial_label_by_key
+            profile["arena_partial_label_items"] = partial_label_items
+            if newly_settled_label_cents > 0:
+                profile["arena_settled_label_cents"] = (
+                    int(profile.get("arena_settled_label_cents", 0) or 0)
+                    + newly_settled_label_cents
+                )
             profile["recent_payouts"] = payouts[-_MAX_PAYOUT_IDEM_KEYS:]
             envelope = DurableEnvelope.build(
                 identity=profile_identity(helper_user_id),
