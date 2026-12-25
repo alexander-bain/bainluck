@@ -273,7 +273,14 @@ function RodeoGame({
   }, [card.id, dealt, revealing]);
 
   const lock = useCallback(() => {
-    const play: RodeoPlay = { cardId: card.id, topic: card.topic, answer: card.answer, guess };
+    const play: RodeoPlay = {
+      cardId: card.id,
+      topic: card.topic,
+      answer: card.answer,
+      guess,
+      // #16675: the card's market travels with the play, so the saved answer names it.
+      ...(card.marketId !== undefined ? { marketId: card.marketId } : {}),
+    };
     const miss = missOf(play);
     const cardSafe = isSafe(miss);
     const nextPlays = [...plays, play];

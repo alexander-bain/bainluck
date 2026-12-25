@@ -94,6 +94,12 @@ export interface RodeoPlay {
   topic: RodeoTopic;
   answer: number;
   guess: number;
+  /**
+   * The market the card was about, as the server sent it with the card (#16675). A
+   * served card's id holds the CARD's number, never the market's, so this is the only
+   * place the market is kept. Absent on the page's own cards and on older plays.
+   */
+  marketId?: string | number;
 }
 
 export function missOf(play: Pick<RodeoPlay, "answer" | "guess">): number {

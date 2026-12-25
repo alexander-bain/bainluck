@@ -30,6 +30,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from app.utils.friends_round import PAIRS_PER_ROUND
+from app.utils.guess_served_cards import bank_card_number
 
 #: What a random guess gets on the calls counted here.
 LUCK_PERCENT = 50
@@ -639,9 +640,6 @@ def wheelhouse_topics(summary: Mapping[str, Any]) -> list[str]:
     return order
 
 
-#: A Rodeo or Showdown card as it is served and saved: "srv-4501" is CARD 4501.
-_BANK_CARD = re.compile(r"^srv-(\d+)$", re.IGNORECASE)
-
 #: One thing a saved answer was about: ("card", n) for a Rodeo-bank card, whose
 #: market has to be looked up, or ("market", n) for a market named outright.
 PlayedRef = tuple[str, int]
@@ -650,19 +648,21 @@ PlayedRef = tuple[str, int]
 def played_refs(answers: Iterable[Mapping[str, Any]]) -> list[PlayedRef]:
     """What these saved answers were about, newest first, each named once.
 
-    The website saves a Rodeo or Showdown answer under its card id ("srv-4501") and
-    puts that same number in the answer's market field. That number is a row of the
-    card bank, NOT a market: the market is whatever that card points to, and the two
-    numbers are unrelated. Reading it as a market would let a market the person has
-    just played be offered back to them, and would hide an unrelated market that
-    happens to share the number. So a bank card is always returned as a card, and
-    only an answer that is not a bank card may name its market directly.
+    A Rodeo or Showdown answer is saved under its card id ("srv-4501"). Until #16675
+    the website also put that card number in the answer's market field, and rows
+    saved then still hold it. A card number is a row of the card bank, NOT a market:
+    the market is whatever that card points to, and the two numbers are unrelated.
+    Reading it as a market would let a market the person has just played be offered
+    back to them, and would hide an unrelated market that happens to share the
+    number. Since #16675 the save writes the real market there, but a reader cannot
+    tell an old row from a new one, so a bank card is always returned as a card and
+    looked up; only an answer that is not a bank card names its market directly.
     """
     refs: list[PlayedRef] = []
     for answer in answers:
-        card = _BANK_CARD.match(str(answer.get("card_id") or "").strip())
-        if card:
-            refs.append(("card", int(card.group(1))))
+        card = bank_card_number(answer.get("card_id"))
+        if card is not None:
+            refs.append(("card", card))
             continue
         market = _whole(answer.get("market_id"))
         if market is not None and market > 0:
