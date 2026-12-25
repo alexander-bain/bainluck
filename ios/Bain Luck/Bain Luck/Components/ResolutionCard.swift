@@ -140,6 +140,10 @@ struct NativeFeedEndCard: View {
     /// text in case someone answers the compiler with a literal.
     let phase: NativeFeedRefreshPhase
 
+    /// #14346: the server's sentence for a reader whose hidden sports leave few cards.
+    var hiddenSportsNotice: String? = nil
+    var onReviewInterests: (() -> Void)? = nil
+
     /// Pure copy rule, unit-tested (#1773).
     ///
     /// This card renders at the BOTTOM of the Discover feed, where
@@ -204,6 +208,9 @@ struct NativeFeedEndCard: View {
                 .font(.caption)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
+            if let hiddenSportsNotice, !hiddenSportsNotice.isEmpty {
+                hiddenSportsLine(hiddenSportsNotice)
+            }
             if let onRefresh {
                 Button(action: onRefresh) {
                     HStack(spacing: 6) {
@@ -245,5 +252,25 @@ struct NativeFeedEndCard: View {
                 .stroke(Color.barTrack.opacity(0.45), lineWidth: 1)
         )
         .noteReviewPromptTrouble12304(when: phase == .failed)
+    }
+
+    private func hiddenSportsLine(_ notice: String) -> some View {
+        VStack(spacing: 2) {
+            Text(notice)
+                .font(.caption)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let onReviewInterests {
+                Button(action: onReviewInterests) {
+                    Text("Review Your Interests")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.blue)
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("discover-review-interests-14346")
+            }
+        }
     }
 }
