@@ -8,7 +8,7 @@ import argparse
 import gzip
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 from zipfile import ZipFile
@@ -20,6 +20,7 @@ from app.utils.discover_cu_ladders import build_cu_ladders
 from app.utils.discover_cu_targets import (
     MEASURES,
     _agrees,
+    _monotone,
     _pair,
     _target,
     build_cu_targets,
@@ -60,8 +61,8 @@ def build(rows, reviews, now):
 
 
 def coverage(rows, reviews, now):
-    """Intersect the frame-first and literal-title pools. The loose bound
-    ignores CU, identity, siblings and venue group. It is never a card count.
+    """Report losses by stage. Neither ceiling is a count of valid cards.
+    Never supply synthetic subjects, review flags or generation timestamps.
     """
     counts = {k: Counter() for k in MEASURES}
     by_id = {}
@@ -71,7 +72,7 @@ def coverage(rows, reviews, now):
             raise ValueError("Repeated profile")
         by_id[mid] = review["profile"]
     open_ids = {identifier(row) for row, _, _ in markets(rows, now)}
-    priced = Counter()
+    curves = defaultdict(list)
     for row in rows:
         mid = identifier(row)
         profile = by_id.get(mid, {})
@@ -104,7 +105,9 @@ def coverage(rows, reviews, now):
             c["matching_measure"] += 1
             if _agrees(t, row, profile):
                 c["matching_frame"] += 1
-        if mid in open_ids and _pair(row, now):
+        pair = _pair(row, now) if mid in open_ids else None
+        curves[t.curve].append((t, row, pair, profile))
+        if pair:
             c["quoted_titles"] += 1
             if not measure:
                 c["quoted_missing_frame"] += 1
@@ -112,9 +115,34 @@ def coverage(rows, reviews, now):
                 c["quoted_unresolved"] += 1
             if not measure and profile.get("subject_resolved") is not True:
                 c["quoted_missing_both"] += 1
-            priced[t.measure, t.period, t.label, instant(row["resolution_date"])] += 1
-    for (measure, *_), size in priced.items():
-        counts[measure]["ceiling_without_cu"] += size // 3
+
+    # Even perfect registry coverage cannot mend a missing or crossed
+    # sibling quote. Group before looking at CU to bound the price supply.
+    priced = Counter()
+    agreed = Counter()
+    for curve in curves.values():
+        if not all(pair for _, _, pair, _ in curve):
+            continue
+        if not _monotone([(t, pair[0]) for t, _, pair, _ in curve]):
+            continue
+        for t, row, _, profile in curve:
+            group = (
+                t.measure,
+                t.period,
+                t.label,
+                instant(row["resolution_date"]),
+                t.event_key(row.get("group_id")),
+            )
+            priced[group] += 1
+            if _agrees(t, row, profile):
+                agreed[group] += 1
+    for group, size in priced.items():
+        if size >= 3:
+            bucket = counts[group[0]]
+            bucket["price_groups"] += 1
+            bucket["grouped_contracts"] += size
+            bucket["ceiling_without_cu"] += size // 3
+            bucket["ceiling_with_matching_frames"] += agreed[group] // 3
     return counts
 
 

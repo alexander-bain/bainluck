@@ -361,3 +361,21 @@ def test_replay_keeps_unreviewed_members_out_of_totals():
     assert report["cards"] == report["verified"] == report["distinct_links"] == 0
     assert report["coverage"]["goals"]["ceiling_without_cu"] == 1
     assert all(not review["verified"] for review in reviews)
+
+
+def test_price_ceiling_rejects_bad_sibling_even_without_a_profile():
+    coverage = run_path(
+        str(
+            Path(__file__).parent
+            / "fixtures/visual_comparisons_16554/cu_target_replay.py"
+        )
+    )["coverage"]
+    rows, reviews = example("points")
+    before = coverage(rows, reviews[:-1], NOW)["points"]
+    assert before["price_groups"] == before["ceiling_without_cu"] == 1
+    assert before["ceiling_with_matching_frames"] == 0
+    sibling = deepcopy(rows[-1])
+    sibling.update(id=25, name=sibling["name"].replace("80+", "90+"), volume_24h=0)
+    after = coverage(rows + [sibling], reviews, NOW)["points"]
+    assert after["quoted_titles"] == 3
+    assert after["ceiling_without_cu"] == 0

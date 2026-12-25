@@ -52,6 +52,13 @@ class Target(NamedTuple):
     cutoff: datetime | None = None
 
     @property
+    def curve(self):
+        return self.measure, self.metric, self.period, key(self.name)
+
+    def event_key(self, event: str):
+        return event if self.measure in ("goals", "points", "nomination") else None
+
+    @property
     def strike(self):
         if self.value is None:
             return Decimal(0)
@@ -315,16 +322,14 @@ class Point(NamedTuple):
     event: str
 
 
-def _monotone(points: list[Point]) -> bool:
+def _monotone(pairs: list[tuple[Target, Record]]) -> bool:
     # Finishing in the top 10 is easier than finishing in the top 4.
     ordered = sorted(
-        points,
-        key=lambda p: p.target.strike,
-        reverse=points[0].target.measure == "ranking",
+        pairs, key=lambda pair: pair[0].strike, reverse=pairs[0][0].measure == "ranking"
     )
-    return len({p.target.strike for p in ordered}) == len(ordered) and all(
-        left.quote[field] >= right.quote[field]
-        for left, right in zip(ordered, ordered[1:])
+    return len({t.strike for t, _ in ordered}) == len(ordered) and all(
+        left[field] >= right[field]
+        for (_, left), (_, right) in zip(ordered, ordered[1:])
         for field in ("current_probability", "current_yes_bid", "current_yes_ask")
     )
 
@@ -388,7 +393,7 @@ def build_cu_targets(
         t = _target(text(row.get("name")))
         if not t:
             continue
-        curve = (t.measure, t.metric, t.period, key(t.name))
+        curve = t.curve
         required[curve] += 1
         mid = identifier(row)
         if (
@@ -464,12 +469,12 @@ def build_cu_targets(
             or len(points) != required[curve]
             or len({p.entity for p in points}) != 1
             or len({p.scope for p in points}) != 1
-            or not _monotone(points)
+            or not _monotone([(p.target, p.quote) for p in points])
         ):
             continue
         for p in points:
             t = p.target
-            event = p.event if t.measure in ("goals", "points", "nomination") else None
+            event = t.event_key(p.event)
             groups[(p.scope, t.measure, t.period, t.label, event)].append(p)
     cards = []
     for points in groups.values():
