@@ -16,6 +16,7 @@ from app.services import get_db
 from app.utils.discover_award_counts import build_award_counts
 from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_football_wins import build_football_wins
+from app.utils.discover_image_policy import _load_verified_register
 from app.utils.discover_ladders import build_ladder_cards
 from app.utils.discover_opening_weekends import build_opening_weekends
 from app.utils.discover_podium import build_podium_cards
@@ -129,6 +130,27 @@ def _quotes(
     )
 
 
+def _agent_marks(rows: list[dict]) -> None:
+    # Only the exact AI lab question has this interpretation. A song or
+    # film with the same title must never inherit an organization's mark.
+    register = _load_verified_register()
+    keys = {"Anthropic": "anthropic-pbc", "OpenAI": "openai-inc"}
+    for row in rows:
+        name = row["name"]
+        if name not in keys:
+            continue
+        entry = register.get("key:" + keys[name])
+        if (
+            entry
+            and register.get(name.lower()) is entry
+            and entry["kind"] == "organization"
+            and entry["url"].startswith(
+                "https://thumb.wikimedia.org/wikipedia/commons/thumb/"
+            )
+        ):
+            row["logo_url"] = entry["url"]
+
+
 def _cards(
     quotes,
     now: datetime,
@@ -206,6 +228,7 @@ def _cards(
         if card["kind"] == "podium":
             card["title"] = markets[0]["name"]
             if card["list"].startswith("ai agent end of "):
+                _agent_marks(card["rows"])
                 month = card["list"].removeprefix("ai agent end of ").title()
                 card["title"] = f"Who leads in AI agents at the end of {month}?"
         card["expires_at"] = min(

@@ -1,8 +1,10 @@
+import Image from "next/image";
 import Link from "next/link";
 import { ArrowUpRight, ChartColumn, Clapperboard, ListOrdered, PlayCircle, Trophy } from "lucide-react";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { readerStamp } from "@/lib/readerClock";
 import styles from "./comparisons.module.css";
+import podium from "./podium.module.css";
 import { AwardCountCard, type AwardCount } from "./AwardCountCard";
 import { FootballWinsTable, type FootballWins } from "./FootballWinsTable";
 import { SeasonTotalsCard, type SeasonTotal } from "./SeasonTotalsCard";
@@ -16,7 +18,8 @@ type Podium = Base & {
   kind: "podium";
   title: string;
   market_ids: string[];
-  rows: { name: string; outcome_ids: string[]; probabilities: number[] }[];
+  field_highs?: number[];
+  rows: { name: string; logo_url?: string; outcome_ids: string[]; probabilities: number[] }[];
 };
 type OpeningWeekend = Base & {
   kind: "opening_weekend";
@@ -45,9 +48,18 @@ export function comparisonId(card: Comparison) {
 const month = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 
 function RankTable({ card }: { card: Podium }) {
-  const best = card.market_ids.map((_, col) => Math.max(...card.rows.map(row => row.probabilities[col])));
+  // Rows are selected by first-place chance. The highest price for another
+  // position might be outside the table. Older responses get neutral cells.
+  const highs = card.field_highs ?? [];
+  const outside = highs.flatMap((high, i) =>
+    high > 0 && card.rows.every(row => row.probabilities[i] < high)
+      ? [`#${i + 1} at ${formatProbabilityPercent(high)}`] : []
+  );
   return (
-    <table className={styles.table} aria-label="Chance of finishing in each position">
+    <table className={styles.table + " " + podium.ranks} aria-label="Chance of finishing in each position">
+      {outside.length > 0 && (
+        <caption>{outside.length === 1 ? "Top chance" : "Top chances"} outside the table · {outside.join(" · ")}</caption>
+      )}
       <thead>
         <tr>
           <th scope="col">Contender</th>
@@ -63,16 +75,35 @@ function RankTable({ card }: { card: Podium }) {
       <tbody>
         {card.rows.map(row => (
           <tr key={row.outcome_ids.join("/")}>
-            <th scope="row">{row.name}</th>
+            <th scope="row">
+              <span className={podium.contender}>
+                {row.logo_url?.startsWith("https://thumb.wikimedia.org/wikipedia/commons/thumb/") && (
+                  <Image
+                    unoptimized
+                    key={row.logo_url}
+                    src={row.logo_url}
+                    alt=""
+                    width={20}
+                    height={20}
+                    onError={event => { event.currentTarget.hidden = true; }}
+                  />
+                )}
+                {row.name}
+              </span>
+            </th>
             {row.probabilities.map((p, index) => (
               <td key={row.outcome_ids[index]}>
                 <Link
                   href={`/futures/${card.market_ids[index]}`}
                   prefetch={false}
-                  aria-label={`${row.name}, rank ${index + 1}, ${formatProbabilityPercent(p)}`}
-                  className={p > 0 && p === best[index] ? styles.leader : undefined}
+                  aria-label={`${row.name}, rank ${index + 1}, ${formatProbabilityPercent(p)}` +
+                    (p > 0 && p === highs[index] ? ", highest chance" : "")}
+                  className={p > 0 && p === highs[index] ? styles.leader : undefined}
                 >
                   {formatProbabilityPercent(p)}
+                  <span aria-hidden className={podium.scale}>
+                    <span style={{ width: p * 100 + "%" }} />
+                  </span>
                 </Link>
               </td>
             ))}
@@ -175,7 +206,7 @@ function LadderChart({ card }: { card: Ladder }) {
 function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
   if (card.kind === "podium") {
     return { Icon: ListOrdered, section: "Podium", title: card.title,
-      detail: "Chance of finishing first, second or third." };
+      detail: "Chance of each finish · Sorted by first place" };
   }
   if (card.kind === "football_wins") {
     return { Icon: Trophy, section: "Sports", title: "Who gets to 10 wins?",
