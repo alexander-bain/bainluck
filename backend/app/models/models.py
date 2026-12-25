@@ -1778,9 +1778,23 @@ class Entity(Base):
         back_populates="entity", cascade="all, delete-orphan"
     )
 
+    # #13903: one row per (kind, external_ref). Declared here as well as in the
+    # migration (`uq_entity_kind_ref_13903`) so `--autogenerate` does not emit a
+    # revision that drops it. Partial: a row need not have an anchor (a team
+    # folded in from `teams` has none); two rows may not share one. The catalog
+    # loader's `ON CONFLICT (kind, external_ref) WHERE external_ref IS NOT NULL`
+    # names exactly this index and is refused without it.
     __table_args__ = (
         Index("ix_entities_kind_sport_key", "kind", "sport_key"),
         Index("ix_entities_date_window", "date_window_start", "date_window_end"),
+        Index(
+            "uq_entities_kind_external_ref",
+            "kind",
+            "external_ref",
+            unique=True,
+            postgresql_where=text("external_ref IS NOT NULL"),
+            sqlite_where=text("external_ref IS NOT NULL"),
+        ),
     )
 
 
