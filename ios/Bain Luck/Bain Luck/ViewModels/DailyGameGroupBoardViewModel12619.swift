@@ -161,7 +161,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         }
         defer { if currentRequest == requestNumber { isRefreshing = false } }
         do {
-            let board = try await loader(groupCode, requestedDay)
+            let board = try await askAgainIfCalledOff { [loader] in try await loader(groupCode, requestedDay) }
             guard currentRequest == requestNumber else { return }
             let confirmed = confirmedSelfSnapshots[Self.snapshotKey(groupCode: groupCode, day: requestedDay)]
                 ?? snapshotStore.confirmedSelfSnapshot(groupCode: groupCode, dayPT: requestedDay)

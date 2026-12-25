@@ -59,7 +59,7 @@ struct PoliticsView: View {
         #endif
         .onAppear { AnalyticsService.trackScreen(name: "politics", type: "politics") }
         .task { await viewModel.load() }
-        .refreshable { await viewModel.load() }
+        .pullToRefresh { await viewModel.load() }
     }
 
     // MARK: - Main content
