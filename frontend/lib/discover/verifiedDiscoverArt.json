@@ -4730,6 +4730,217 @@
       "author": "Bain Luck (map outline: Natural Earth)",
       "license": "Natural Earth outline data: public domain; finished map: Bain Luck",
       "source_page": "https://www.naturalearthdata.com/about/terms-of-use/"
+    },
+    {
+      "entity_key": "bryce-young-nfl",
+      "aliases": [
+        "Bryce Young"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4685720,
+      "verified_subject": "Bryce Young, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4685720.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4685720"
+    },
+    {
+      "entity_key": "patrick-mahomes-nfl",
+      "aliases": [
+        "Patrick Mahomes"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 3139477,
+      "verified_subject": "Patrick Mahomes, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/3139477.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/3139477"
+    },
+    {
+      "entity_key": "jaxon-smith-njigba-nfl",
+      "aliases": [
+        "Jaxon Smith-Njigba"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4430878,
+      "verified_subject": "Jaxon Smith-Njigba, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4430878.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4430878"
+    },
+    {
+      "entity_key": "jahmyr-gibbs-nfl",
+      "aliases": [
+        "Jahmyr Gibbs"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4429795,
+      "verified_subject": "Jahmyr Gibbs, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4429795.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4429795"
+    },
+    {
+      "entity_key": "jamarr-chase-nfl",
+      "aliases": [
+        "Ja'Marr Chase"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4362628,
+      "verified_subject": "Ja'Marr Chase, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4362628.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4362628"
+    },
+    {
+      "entity_key": "ceedee-lamb-nfl",
+      "aliases": [
+        "CeeDee Lamb"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4241389,
+      "verified_subject": "CeeDee Lamb, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4241389.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4241389"
+    },
+    {
+      "entity_key": "dak-prescott-nfl",
+      "aliases": [
+        "Dak Prescott"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 2577417,
+      "verified_subject": "Dak Prescott, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/2577417.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/2577417"
+    },
+    {
+      "entity_key": "amon-ra-st-brown-nfl",
+      "aliases": [
+        "Amon-Ra St. Brown"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4374302,
+      "verified_subject": "Amon-Ra St. Brown, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4374302.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4374302"
+    },
+    {
+      "entity_key": "christian-mccaffrey-nfl",
+      "aliases": [
+        "Christian McCaffrey"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 3117251,
+      "verified_subject": "Christian McCaffrey, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/3117251.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/3117251"
+    },
+    {
+      "entity_key": "james-cook-iii-nfl",
+      "aliases": [
+        "James Cook III",
+        "James Cook"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4379399,
+      "verified_subject": "James Cook III, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4379399.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4379399"
+    },
+    {
+      "entity_key": "trae-young-nba",
+      "aliases": [
+        "Trae Young"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "basketball",
+      "espn_nba_id": 4277905,
+      "verified_subject": "Trae Young, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4277905.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4277905"
+    },
+    {
+      "entity_key": "davion-mitchell-nba",
+      "aliases": [
+        "Davion Mitchell"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "basketball",
+      "espn_nba_id": 4278053,
+      "verified_subject": "Davion Mitchell, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4278053.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4278053"
+    },
+    {
+      "entity_key": "jrue-holiday-nba",
+      "aliases": [
+        "Jrue Holiday"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "basketball",
+      "espn_nba_id": 3995,
+      "verified_subject": "Jrue Holiday, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/3995.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/3995"
+    },
+    {
+      "entity_key": "connor-mcdavid-nhl",
+      "aliases": [
+        "Connor McDavid"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "hockey",
+      "espn_nhl_id": 3895074,
+      "verified_subject": "Connor McDavid, NHL player",
+      "url": "https://a.espncdn.com/i/headshots/nhl/players/full/3895074.png",
+      "credit": "ESPN NHL",
+      "source_page": "https://www.espn.com/nhl/player/_/id/3895074"
+    },
+    {
+      "entity_key": "leon-draisaitl-nhl",
+      "aliases": [
+        "Leon Draisaitl"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "hockey",
+      "espn_nhl_id": 3114727,
+      "verified_subject": "Leon Draisaitl, NHL player",
+      "url": "https://a.espncdn.com/i/headshots/nhl/players/full/3114727.png",
+      "credit": "ESPN NHL",
+      "source_page": "https://www.espn.com/nhl/player/_/id/3114727"
     }
   ]
 }
