@@ -74,9 +74,18 @@ export function comparisonId(card: Comparison) {
 
 const month = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 
+const wnbaCrests = new Map([
+  ["Indiana", "ind"], ["Las Vegas", "lv"], ["Minnesota", "min"], ["New York", "ny"],
+]);
+
 function rowArt(card: Podium | Milestones, row: Podium["rows"][number]) {
   const mark = row.mark;
   if (!mark || card.source !== "kalshi") return null;
+  if (card.kind === "milestones" && /^WNBA postseason · [0-9]{4}$/.test(card.title)) {
+    if (card.by_subject || card.subject !== "Team" || card.section !== "Playoffs" || mark.kind !== "crest") return null;
+    const team = wnbaCrests.get(row.name);
+    return team && mark.url === `https://a.espncdn.com/i/teamlogos/wnba/500/${team}.png` ? mark.url : null;
+  }
   if (mark.kind === "crest" && /^https:\/\/a\.espncdn\.com\/(?:i\/teamlogos\/(?:ncaa|soccer)\/500\/[1-9]\d*\.png|guid\/8df51f32-296a-31ef-913b-cd0845841945\/logos\/default\.png)$/.test(mark.url)) {
     return mark.url;
   }

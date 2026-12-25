@@ -27,6 +27,20 @@ _CLUBS = {
     ("ARS", "Arsenal"): "/i/teamlogos/soccer/500/359.png",
     ("MCI", "Manchester City"): "/i/teamlogos/soccer/500/382.png",
     ("LFC", "Liverpool"): "/i/teamlogos/soccer/500/364.png",
+    # Verified UCL images in data/groupings/machinery_subject_art.json.
+    # Use Kalshi codes here. MUN means Manchester United on these contracts.
+    ("BAR", "Barcelona"): "/i/teamlogos/soccer/500/83.png",
+    ("RMA", "Real Madrid"): "/i/teamlogos/soccer/500/86.png",
+    ("PSG", "PSG"): "/i/teamlogos/soccer/500/160.png",
+    ("BMU", "Bayern Munich"): "/i/teamlogos/soccer/500/132.png",
+}
+# Exact WNBA slugs and logo_large in sports_series_game_order_9602 and
+# sports_upcoming_imminent_mnf_9489. The same city can play in several leagues.
+_WNBA = {
+    ("IND", "Indiana"): "/i/teamlogos/wnba/500/ind.png",
+    ("LV", "Las Vegas"): "/i/teamlogos/wnba/500/lv.png",
+    ("MIN", "Minnesota"): "/i/teamlogos/wnba/500/min.png",
+    ("NY", "New York"): "/i/teamlogos/wnba/500/ny.png",
 }
 _CRESTS = {
     "KXNCAAMBTOPAPRANK": _SCHOOLS,
@@ -99,6 +113,8 @@ def _field_mark(row, fields, register):
         return _portrait("nba", code, row["name"], register)
     if series == {"KXUCLROUND", "KXUCLTOP8"}:
         crests = _CLUBS
+    elif len(fields) == 3 and series == {"KXWNBAPLAYOFF", "KXWNBASEMIFINAL", "KXWNBAFINAL"}:
+        crests = _WNBA
     elif series == {"KXNCAAMBBIGEASTQUAL", "KXNCAAMBCONF1SEED"}:
         crests = _SCHOOLS
     elif len(series) == 1:
