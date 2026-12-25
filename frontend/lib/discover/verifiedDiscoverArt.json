@@ -5285,6 +5285,300 @@
       "url": "https://a.espncdn.com/i/headshots/nhl/players/full/4233563.png",
       "credit": "ESPN NHL",
       "source_page": "https://www.espn.com/nhl/player/_/id/4233563"
+    },
+    {
+      "entity_key": "bhayshul-tuten-nfl",
+      "aliases": [
+        "Bhayshul Tuten"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4882093,
+      "verified_subject": "Bhayshul Tuten, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4882093.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4882093"
+    },
+    {
+      "entity_key": "brenton-strange-nfl",
+      "aliases": [
+        "Brenton Strange"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4430539,
+      "verified_subject": "Brenton Strange, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4430539.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4430539"
+    },
+    {
+      "entity_key": "brian-thomas-jr-nfl",
+      "aliases": [
+        "Brian Thomas Jr."
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4432773,
+      "verified_subject": "Brian Thomas Jr., NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4432773.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4432773"
+    },
+    {
+      "entity_key": "c-j-stroud-nfl",
+      "aliases": [
+        "C.J. Stroud"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4432577,
+      "verified_subject": "C.J. Stroud, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4432577.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4432577"
+    },
+    {
+      "entity_key": "cam-little-nfl",
+      "aliases": [
+        "Cam Little"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4686361,
+      "verified_subject": "Cam Little, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4686361.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4686361"
+    },
+    {
+      "entity_key": "chris-rodriguez-jr-nfl",
+      "aliases": [
+        "Chris Rodriguez Jr."
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4362619,
+      "verified_subject": "Chris Rodriguez Jr., NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4362619.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4362619"
+    },
+    {
+      "entity_key": "dallas-goedert-nfl",
+      "aliases": [
+        "Dallas Goedert"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 3121023,
+      "verified_subject": "Dallas Goedert, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/3121023.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/3121023"
+    },
+    {
+      "entity_key": "dalton-kincaid-nfl",
+      "aliases": [
+        "Dalton Kincaid"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4385690,
+      "verified_subject": "Dalton Kincaid, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4385690.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4385690"
+    },
+    {
+      "entity_key": "dalton-schultz-nfl",
+      "aliases": [
+        "Dalton Schultz"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 3117256,
+      "verified_subject": "Dalton Schultz, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/3117256.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/3117256"
+    },
+    {
+      "entity_key": "david-montgomery-nfl",
+      "aliases": [
+        "David Montgomery"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4035538,
+      "verified_subject": "David Montgomery, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4035538.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4035538"
+    },
+    {
+      "entity_key": "dawson-knox-nfl",
+      "aliases": [
+        "Dawson Knox"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 3930086,
+      "verified_subject": "Dawson Knox, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/3930086.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/3930086"
+    },
+    {
+      "entity_key": "dj-moore-nfl",
+      "aliases": [
+        "DJ Moore"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 3915416,
+      "verified_subject": "DJ Moore, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/3915416.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/3915416"
+    },
+    {
+      "entity_key": "jake-elliott-nfl",
+      "aliases": [
+        "Jake Elliott"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 3050478,
+      "verified_subject": "Jake Elliott, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/3050478.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/3050478"
+    },
+    {
+      "entity_key": "jakobi-meyers-nfl",
+      "aliases": [
+        "Jakobi Meyers"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 3916433,
+      "verified_subject": "Jakobi Meyers, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/3916433.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/3916433"
+    },
+    {
+      "entity_key": "jalen-hurts-nfl",
+      "aliases": [
+        "Jalen Hurts"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4040715,
+      "verified_subject": "Jalen Hurts, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4040715.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4040715"
+    },
+    {
+      "entity_key": "khalil-shakir-nfl",
+      "aliases": [
+        "Khalil Shakir"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4373678,
+      "verified_subject": "Khalil Shakir, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4373678.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4373678"
+    },
+    {
+      "entity_key": "makai-lemon-nfl",
+      "aliases": [
+        "Makai Lemon"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4870795,
+      "verified_subject": "Makai Lemon, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4870795.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4870795"
+    },
+    {
+      "entity_key": "nico-collins-nfl",
+      "aliases": [
+        "Nico Collins"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4258173,
+      "verified_subject": "Nico Collins, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4258173.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4258173"
+    },
+    {
+      "entity_key": "parker-washington-nfl",
+      "aliases": [
+        "Parker Washington"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4432620,
+      "verified_subject": "Parker Washington, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4432620.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4432620"
+    },
+    {
+      "entity_key": "ray-davis-nfl",
+      "aliases": [
+        "Ray Davis"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4429501,
+      "verified_subject": "Ray Davis, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4429501.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4429501"
+    },
+    {
+      "entity_key": "woody-marks-nfl",
+      "aliases": [
+        "Woody Marks"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4429059,
+      "verified_subject": "Woody Marks, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4429059.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4429059"
     }
   ]
 }
