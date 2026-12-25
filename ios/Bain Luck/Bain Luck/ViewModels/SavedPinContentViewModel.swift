@@ -138,7 +138,7 @@ final class SavedPinContentViewModel: ObservableObject {
 
     init(client: APIClient = .shared) {
         lookup = { await SavedPinContentViewModel.lookupPin($0, client: client, fresh: false) }
-        reread = { await SavedPinContentViewModel.lookupPin($0, client: client, fresh: true) }
+        reread = { await SavedPinContentViewModel.lookupPin($0, client: client, fresh: false) }
     }
 
     /// One lookup for both reads.
