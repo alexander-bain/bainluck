@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -22,11 +23,45 @@ logger = logging.getLogger(__name__)
 UPCOMING_HORIZON_HOURS = 12
 RECENT_LIVE_LOOKBACK_HOURS = 1
 RECENT_COMPLETED_LOOKBACK_HOURS = 12
-MAX_CANDIDATE_EVENTS = 60
+MAX_CANDIDATE_EVENTS = 120
 MAX_WARMS_PER_RUN = 20
 DEADLINE_SECONDS = 35.0
 PER_EVENT_TIMEOUT_SECONDS = 10.0
 SCHEDULED_REFRESH_AGE_SECONDS = 240.0
+UNCACHEABLE_COOLDOWN_SECONDS = 900.0
+MAX_UNCACHEABLE_MEMO = 2048
+
+_uncacheable_until: "OrderedDict[tuple[int, str], float]" = OrderedDict()
+
+
+def _reset_for_tests() -> None:
+    _uncacheable_until.clear()
+
+
+def _in_nightly_settlement_window(now_utc: datetime) -> bool:
+    """Pause warming during the 10:31+13m UTC nightly settlement sweep."""
+    utc = now_utc.astimezone(timezone.utc) if now_utc.tzinfo else now_utc.replace(tzinfo=timezone.utc)
+    return utc.hour == 10 and 30 <= utc.minute <= 44
+
+
+def _is_memoized_uncacheable(event_id: int, event_status: str, mono_now: float) -> bool:
+    key = (int(event_id), str(event_status or "").lower())
+    expires_at = _uncacheable_until.get(key)
+    if expires_at is None:
+        return False
+    if mono_now >= expires_at:
+        _uncacheable_until.pop(key, None)
+        return False
+    _uncacheable_until.move_to_end(key)
+    return True
+
+
+def _record_uncacheable(event_id: int, event_status: str, mono_now: float) -> None:
+    key = (int(event_id), str(event_status or "").lower())
+    _uncacheable_until[key] = mono_now + UNCACHEABLE_COOLDOWN_SECONDS
+    _uncacheable_until.move_to_end(key)
+    while len(_uncacheable_until) > MAX_UNCACHEABLE_MEMO:
+        _uncacheable_until.popitem(last=False)
 
 #: #12529 — sport-level market lists (`season_market_discovery`). The step used to
 #: take 25 sports in no order and redo every list older than 5 minutes, so each
@@ -83,6 +118,20 @@ async def _warm_related_futures(
     smd.NOBODY_WAITS.set(True)  # no list older than an hour for the pages built here
     started = time.monotonic()
     now = datetime.now(timezone.utc)
+    if _in_nightly_settlement_window(now):
+        return {
+            "terminal": "complete",
+            "skipped_settlement_window": True,
+            "candidates": 0,
+            "warmed": 0,
+            "discovery_warmed": 0,
+            "discovery_skipped_fresh": 0,
+            "skipped_fresh": 0,
+            "skipped_uncacheable": 0,
+            "failed": 0,
+            "budget_exhausted": False,
+            "duration_s": round(time.monotonic() - started, 2),
+        }
     sync_rc = rc if rc is not None else await asyncio.to_thread(rfc.get_client)
 
     try:
@@ -154,6 +203,10 @@ async def _warm_related_futures(
             skipped_fresh += 1
             continue
 
+        if _is_memoized_uncacheable(event_id, event_status, time.monotonic()):
+            skipped_uncacheable += 1
+            continue
+
         cached_body, cache_state = await asyncio.to_thread(
             rfc.read, event_id, rc=sync_rc
         )
@@ -172,6 +225,7 @@ async def _warm_related_futures(
                     )
                     events_route._strip_related_futures_american_odds(response)
                     if not cacheable:
+                        _record_uncacheable(event_id, event_status, time.monotonic())
                         skipped_uncacheable += 1
                         continue
                     await events_route._publish_related_futures(

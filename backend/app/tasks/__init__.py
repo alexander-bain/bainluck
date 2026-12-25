@@ -11822,12 +11822,21 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(minute="4,19,34,49"),
         "options": {"queue": "background"},
     },
-    # #14074 — pre-warm live & near-upcoming event `/related-futures` slots
-    # outside the 10:31+13m nightly settlement sweep window.
+    # #14074 / 900 A — pre-warm live & near-upcoming event `/related-futures`
+    # slots every 2 minutes across the whole day except the 10:30–10:44 UTC
+    # (2:30–2:44 AM PT on Dec 25) nightly settlement sweep window (G8 == 18).
     "warm-related-futures": {
         "task": "app.tasks.warm_related_futures",
-        "schedule": crontab(minute="2,7,12,17,22,27,47,52,57"),
-        "options": {"queue": "background", "expires": 240},
+        "schedule": crontab(minute="*/2", hour="0-9,11-23"),
+        "options": {"queue": "background", "expires": 110},
+    },
+    "warm-related-futures-hour-10": {
+        "task": "app.tasks.warm_related_futures",
+        "schedule": crontab(
+            minute="0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,46,48,50,52,54,56,58",
+            hour="10",
+        ),
+        "options": {"queue": "background", "expires": 110},
     },
 }
 
