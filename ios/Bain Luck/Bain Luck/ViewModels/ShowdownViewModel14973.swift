@@ -87,6 +87,7 @@ final class ShowdownViewModel14973: ObservableObject {
 
     @Published private(set) var phase: Phase
     @Published private(set) var bank: [RodeoCard14919]
+    @Published private(set) var selectedCardCount: Int
     @Published var typedNames: [String]
     @Published private(set) var seats: [ShowdownSeat14919]
     @Published private(set) var cards: [RodeoCard14919]
@@ -130,7 +131,9 @@ final class ShowdownViewModel14973: ObservableObject {
         self.linkService = linkService
         self.linkStore = linkStore
         let sanitizedInitialBank = initialBank.map(RodeoRules14919.sanitizedCards)
-        self.bank = sanitizedInitialBank ?? []
+        let resolvedInitialBank = sanitizedInitialBank ?? []
+        self.bank = resolvedInitialBank
+        self.selectedCardCount = ShowdownRules14919.defaultRoundLength(bankCount: resolvedInitialBank.count)
         self.readAt = initialReadAt
         self.typedNames = ["", ""]
         self.seats = []
@@ -144,7 +147,7 @@ final class ShowdownViewModel14973: ObservableObject {
         self.savedLinkRounds = linkStore.allRounds()
         if let initialPhase {
             self.phase = initialPhase
-        } else if let sanitizedInitialBank, sanitizedInitialBank.count >= ShowdownRules14919.cardsPerRound {
+        } else if let sanitizedInitialBank, sanitizedInitialBank.count >= ShowdownRules14919.minimumCardsPerRound {
             self.phase = .setup
         } else if sanitizedInitialBank != nil {
             self.phase = .failed(ShowdownCopy14973.notEnoughCardsMessage)
@@ -161,8 +164,8 @@ final class ShowdownViewModel14973: ObservableObject {
               (1...ShowdownRules14919.maxPlayers).contains(state.names.count),
               state.seats.count == state.names.count + 1,
               state.guesses.count == state.names.count,
-              state.luckGuesses.count == ShowdownRules14919.cardsPerRound,
-              deck.positions.count == ShowdownRules14919.cardsPerRound,
+              ShowdownRules14919.roundLengthOptions.contains(deck.positions.count),
+              state.luckGuesses.count == deck.positions.count,
               deck.positions.indices.contains(state.index),
               deck.positions.allSatisfy(deck.bank.indices.contains),
               state.history.count == state.index + (state.revealed ? 2 : 1),
@@ -172,6 +175,7 @@ final class ShowdownViewModel14973: ObservableObject {
             return
         }
 
+        let savedCount = deck.positions.count
         let validBank = RodeoRules14919.sanitizedCards(deck.bank)
         let rawCards = deck.positions.map { deck.bank[$0] }
         let protectedEnd = state.revealed ? (state.index + 1) : state.index
@@ -181,7 +185,8 @@ final class ShowdownViewModel14973: ObservableObject {
             guard RodeoRules14919.hasReadableWords(rawCards[idx].prompt) else {
                 clearRound()
                 bank = validBank
-                if validBank.count >= ShowdownRules14919.cardsPerRound {
+                syncSelectedCardCountToBank()
+                if validBank.count >= ShowdownRules14919.minimumCardsPerRound {
                     readAt = deck.readAt
                     phase = .setup
                 }
@@ -193,10 +198,10 @@ final class ShowdownViewModel14973: ObservableObject {
             rawCards.compactMap { RodeoRules14919.hasReadableWords($0.prompt) ? $0.id : nil }
         )
         var resolvedCards: [RodeoCard14919] = []
-        resolvedCards.reserveCapacity(ShowdownRules14919.cardsPerRound)
+        resolvedCards.reserveCapacity(savedCount)
         var droppedAny = false
 
-        for slot in 0..<ShowdownRules14919.cardsPerRound {
+        for slot in 0..<savedCount {
             if let clean = RodeoRules14919.sanitizedCard(rawCards[slot]) {
                 resolvedCards.append(clean)
             } else {
@@ -212,7 +217,8 @@ final class ShowdownViewModel14973: ObservableObject {
                 else {
                     clearRound()
                     bank = validBank
-                    if validBank.count >= ShowdownRules14919.cardsPerRound {
+                    syncSelectedCardCountToBank()
+                    if validBank.count >= ShowdownRules14919.minimumCardsPerRound {
                         readAt = deck.readAt
                         phase = .setup
                     }
@@ -225,7 +231,7 @@ final class ShowdownViewModel14973: ObservableObject {
 
         var repairedBank = validBank
         var repairedPositions: [Int] = []
-        repairedPositions.reserveCapacity(ShowdownRules14919.cardsPerRound)
+        repairedPositions.reserveCapacity(savedCount)
         for card in resolvedCards {
             if let existingIndex = repairedBank.firstIndex(where: { $0.id == card.id }) {
                 repairedPositions.append(existingIndex)
@@ -237,6 +243,7 @@ final class ShowdownViewModel14973: ObservableObject {
 
         roundID = deck.id
         bank = repairedBank
+        selectedCardCount = savedCount
         readAt = deck.readAt
         cards = resolvedCards
         typedNames = state.names
@@ -333,8 +340,16 @@ final class ShowdownViewModel14973: ObservableObject {
         secondHistory.count > 1 ? secondHistory[secondHistory.count - 2] : nil
     }
 
+    var availableCardCounts: [Int] {
+        ShowdownRules14919.availableRoundLengths(bankCount: bank.count)
+    }
+
+    var activeRoundCardCount: Int {
+        cards.isEmpty ? selectedCardCount : cards.count
+    }
+
     var cardsRemainForBoard: Bool {
-        phase == .guess || currentIndex + 1 < ShowdownRules14919.cardsPerRound
+        phase == .guess || currentIndex + 1 < activeRoundCardCount
     }
 
     var showSecondChanceColumn: Bool {
@@ -412,6 +427,10 @@ final class ShowdownViewModel14973: ObservableObject {
         ShowdownRules14919.unseenCount(bankIds: bank.map(\.id), seenIds: seenIds) >= ShowdownRules14919.cardsPerRound
     }
 
+    var hasEnoughUnseenAfterRound: Bool {
+        ShowdownRules14919.unseenCount(bankIds: bank.map(\.id), seenIds: seenIds) >= selectedCardCount
+    }
+
     var canAddPlayer: Bool {
         typedNames.count < ShowdownRules14919.maxPlayers
     }
@@ -467,7 +486,8 @@ final class ShowdownViewModel14973: ObservableObject {
 
     @MainActor
     func loadIfNeeded() async {
-        if bank.count >= ShowdownRules14919.cardsPerRound {
+        if bank.count >= ShowdownRules14919.minimumCardsPerRound {
+            syncSelectedCardCountToBank()
             if case .loading = phase {
                 phase = .setup
             }
@@ -486,11 +506,12 @@ final class ShowdownViewModel14973: ObservableObject {
         do {
             let response = try await cardsFetcher()
             let validCards = RodeoRules14919.sanitizedCards(response.cards)
-            guard validCards.count >= ShowdownRules14919.cardsPerRound else {
+            guard validCards.count >= ShowdownRules14919.minimumCardsPerRound else {
                 phase = .failed(ShowdownCopy14973.notEnoughCardsMessage)
                 return
             }
             bank = validCards
+            syncSelectedCardCountToBank()
             readAt = response.readAt
             phase = .setup
         } catch {
@@ -500,6 +521,18 @@ final class ShowdownViewModel14973: ObservableObject {
     }
 
     // MARK: - Setup Actions
+
+    func selectCardCount(_ count: Int) {
+        guard availableCardCounts.contains(count) else { return }
+        selectedCardCount = count
+    }
+
+    private func syncSelectedCardCountToBank() {
+        let available = availableCardCounts
+        if !available.contains(selectedCardCount) {
+            selectedCardCount = ShowdownRules14919.defaultRoundLength(bankCount: bank.count)
+        }
+    }
 
     func addPlayer() {
         guard canAddPlayer else { return }
@@ -518,8 +551,17 @@ final class ShowdownViewModel14973: ObservableObject {
 
     // MARK: - Gameplay Actions
 
-    func startRound() {
-        guard bank.count >= ShowdownRules14919.cardsPerRound else { return }
+    func startRound(cardCount: Int? = nil) {
+        let requestedCount = cardCount ?? selectedCardCount
+        let count: Int
+        if availableCardCounts.contains(requestedCount) {
+            count = requestedCount
+        } else {
+            count = ShowdownRules14919.defaultRoundLength(bankCount: bank.count)
+        }
+        guard count >= ShowdownRules14919.minimumCardsPerRound, bank.count >= count else { return }
+        selectedCardCount = count
+
         let resolvedNames = ShowdownRules14919.tableNames(typedNames)
         var freshSeats = resolvedNames.map {
             ShowdownSeat14919(name: $0, misses: [], isLuck: false)
@@ -530,15 +572,16 @@ final class ShowdownViewModel14973: ObservableObject {
             cards: bank,
             seenIds: seenIds,
             priorRoundCards: cards,
+            count: count,
             random: randomSource
         )
         let dealtCards = dealtIndices.compactMap { idx in
             (idx >= 0 && idx < bank.count) ? bank[idx] : nil
         }
-        guard dealtCards.count == ShowdownRules14919.cardsPerRound else { return }
+        guard dealtCards.count == count else { return }
 
         let drawnLuck = ShowdownRules14919.drawPureLuckRound(
-            count: ShowdownRules14919.cardsPerRound,
+            count: count,
             random: randomSource
         )
         seenIds = seenStore.appendSeenIds([dealtCards[0].id])
@@ -555,7 +598,7 @@ final class ShowdownViewModel14973: ObservableObject {
         )
         let initial = ShowdownRules14919.placeChancesByCards(
             seats: freshSeats,
-            remaining: ShowdownRules14919.cardsPerRound,
+            remaining: count,
             answers: bankAnswers,
             random: ShowdownRules14919.seededChanceRandom(roundKey: roundKey, card: 0),
             rounds: winChanceRounds
@@ -593,7 +636,7 @@ final class ShowdownViewModel14973: ObservableObject {
             )
         }
         seats = updatedSeats
-        let remaining = max(0, ShowdownRules14919.cardsPerRound - (currentIndex + 1))
+        let remaining = max(0, activeRoundCardCount - (currentIndex + 1))
         let roundKey = ShowdownRules14919.roundKey(
             cardIds: cards.map(\.id),
             fallbackId: roundID?.uuidString ?? "round"
@@ -613,7 +656,7 @@ final class ShowdownViewModel14973: ObservableObject {
 
     func advanceAfterReveal() {
         guard phase == .reveal else { return }
-        if currentIndex + 1 < ShowdownRules14919.cardsPerRound {
+        if currentIndex + 1 < activeRoundCardCount {
             currentIndex += 1
             seenIds = seenStore.appendSeenIds([cards[currentIndex].id])
             guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: humanPlayerCount)
@@ -625,9 +668,26 @@ final class ShowdownViewModel14973: ObservableObject {
         }
     }
 
+    func quitRound() {
+        guard phase == .guess || phase == .reveal else { return }
+        clearRound()
+        seats = []
+        cards = []
+        currentIndex = 0
+        guesses = []
+        luckGuesses = []
+        history = []
+        secondHistory = []
+        linkFallbackNotice = nil
+        syncSelectedCardCountToBank()
+        refreshSavedLinkRounds()
+        phase = .setup
+    }
+
     func returnToSetup() {
         clearRound()
         linkFallbackNotice = nil
+        syncSelectedCardCountToBank()
         refreshSavedLinkRounds()
         phase = .setup
     }
@@ -668,12 +728,12 @@ final class ShowdownViewModel14973: ObservableObject {
             pendingLinkCreateKey = UUID().uuidString
             if bank.count >= ShowdownRules14919.cardsPerRound {
                 linkFallbackNotice = ShowdownLinkCopy15350.linkFallbackToLocalNote
-                startRound()
+                startRound(cardCount: ShowdownRules14919.cardsPerRound)
             } else {
                 await loadBank()
                 if bank.count >= ShowdownRules14919.cardsPerRound {
                     linkFallbackNotice = ShowdownLinkCopy15350.linkFallbackToLocalNote
-                    startRound()
+                    startRound(cardCount: ShowdownRules14919.cardsPerRound)
                 }
             }
         }

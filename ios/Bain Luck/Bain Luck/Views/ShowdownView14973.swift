@@ -7,6 +7,7 @@ struct ShowdownView14973: View {
     @StateObject private var cardRatingController: DailyGameCardRatingController15018
     @StateObject private var sharePlayVM: ShowdownSharePlayViewModel15250
     @ObservedObject private var sharePlayCoordinator: ShowdownSharePlayCoordinator15250
+    @State private var confirmQuitRound = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -110,8 +111,25 @@ struct ShowdownView14973: View {
                 .frame(maxWidth: 520, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            .onChange(of: vm.phase) { _, _ in
+            .onChange(of: vm.phase) { _, newPhase in
+                if newPhase != .guess && newPhase != .reveal {
+                    confirmQuitRound = false
+                }
                 proxy.scrollTo("showdownTopAnchor", anchor: .top)
+            }
+            .confirmationDialog(
+                ShowdownCopy14973.quitConfirmTitle,
+                isPresented: $confirmQuitRound,
+                titleVisibility: .visible
+            ) {
+                Button(ShowdownCopy14973.quitConfirmAction, role: .destructive) {
+                    vm.quitRound()
+                }
+                .accessibilityIdentifier("showdown14973.confirmQuit")
+                Button(ShowdownCopy14973.quitCancelAction, role: .cancel) {}
+                    .accessibilityIdentifier("showdown14973.cancelQuit")
+            } message: {
+                Text(ShowdownCopy14973.quitConfirmMessage)
             }
             .onChange(of: vm.currentIndex) { _, _ in
                 proxy.scrollTo("showdownTopAnchor", anchor: .top)
@@ -180,7 +198,7 @@ struct ShowdownView14973: View {
 
     private var headerSection: some View {
         VStack(spacing: 4) {
-            Text(isSharePlaySessionViewActive ? ShowdownSharePlayCopy15250.sharePlayTagline : ShowdownCopy14973.tagline)
+            Text(isSharePlaySessionViewActive ? ShowdownSharePlayCopy15250.sharePlayTagline : ShowdownCopy14973.tagline(cardCount: vm.activeRoundCardCount))
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .multilineTextAlignment(.center)
@@ -246,14 +264,14 @@ struct ShowdownView14973: View {
 
     private var setupPanel: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(ShowdownCopy14973.cardRuleLine)
+            Text(ShowdownCopy14973.cardRuleLine(cardCount: vm.selectedCardCount))
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("showdown14973.ruleLine")
 
             VStack(alignment: .leading, spacing: 6) {
-                bulletRow(ShowdownCopy14973.setupBulletAllTenCards)
+                bulletRow(ShowdownCopy14973.setupBulletAllCards(count: vm.selectedCardCount))
                 bulletRow(ShowdownCopy14973.setupBulletPureLuckRandom)
                 bulletRow(ShowdownCopy14973.setupBulletPace)
             }
@@ -325,6 +343,10 @@ struct ShowdownView14973: View {
                 }
             }
 
+            if !vm.availableCardCounts.isEmpty {
+                cardCountSelector
+            }
+
             if showsSharePlayEntryCard {
                 ShowdownSharePlayEntryCard15250(
                     errorMessage: sharePlayCoordinator.lastErrorMessage
@@ -333,7 +355,7 @@ struct ShowdownView14973: View {
                 }
             }
 
-            primaryActionButton(title: ShowdownCopy14973.dealTenCardsButton) {
+            primaryActionButton(title: ShowdownCopy14973.dealCardsButton(count: vm.selectedCardCount)) {
                 vm.startRound()
             }
             .accessibilityIdentifier("showdown14973.start")
@@ -402,6 +424,54 @@ struct ShowdownView14973: View {
         .accessibilityIdentifier("showdown14973.setup")
     }
 
+    private var cardCountSelector: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(ShowdownCopy14973.howManyCardsHeading)
+                .font(.headline)
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("showdown14973.cardCountHeading")
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(vm.availableCardCounts, id: \.self) { count in
+                        cardCountOptionButton(count)
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ForEach(vm.availableCardCounts, id: \.self) { count in
+                        cardCountOptionButton(count)
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("showdown14973.cardCountSelector")
+    }
+
+    private func cardCountOptionButton(_ count: Int) -> some View {
+        let isSelected = vm.selectedCardCount == count
+        return Button {
+            vm.selectCardCount(count)
+        } label: {
+            Text(ShowdownCopy14973.cardCountOptionLabel(count))
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(isSelected ? DS.cardBg : DS.textPrimary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .padding(.horizontal, 12)
+                .background(isSelected ? DS.textPrimary : DS.cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(isSelected ? DS.textPrimary : DS.border, lineWidth: 1.5)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("showdown14973.cardCountOption.\(count)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
     private func bulletRow(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Text("•")
@@ -427,7 +497,7 @@ struct ShowdownView14973: View {
                 .accessibilityIdentifier("showdown14973.linkFallbackNotice")
         }
 
-        Text(ShowdownCopy14973.cardProgressLabel(current: vm.currentIndex + 1, total: ShowdownRules14919.cardsPerRound))
+        Text(ShowdownCopy14973.cardProgressLabel(current: vm.currentIndex + 1, total: vm.activeRoundCardCount))
             .font(.headline.weight(.bold))
             .foregroundStyle(DS.textPrimary)
             .frame(maxWidth: .infinity)
@@ -527,7 +597,7 @@ struct ShowdownView14973: View {
                 }
                 .padding(.vertical, 6)
 
-                let nextTitle = vm.currentIndex + 1 < ShowdownRules14919.cardsPerRound
+                let nextTitle = vm.currentIndex + 1 < vm.activeRoundCardCount
                     ? ShowdownCopy14973.nextCardButton
                     : ShowdownCopy14973.seeWhoWonButton
                 primaryActionButton(title: nextTitle) {
@@ -566,6 +636,12 @@ struct ShowdownView14973: View {
             .frame(maxWidth: .infinity)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
+
+        secondaryActionButton(title: ShowdownCopy14973.quitGameButton) {
+            confirmQuitRound = true
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityIdentifier("showdown14973.quit")
     }
 
     // MARK: - Final
@@ -578,14 +654,14 @@ struct ShowdownView14973: View {
                     PureLuckFaceView716A(pose: vm.finalPureLuckPose, size: 48)
                         .accessibilityIdentifier("showdown14973.finalLuckFace")
                 }
-                Text(ShowdownCopy14973.finalHeadline(winners: vm.cardWinners))
+                Text(ShowdownCopy14973.finalHeadline(winners: vm.cardWinners, totalCards: vm.activeRoundCardCount))
                     .font(.title2.weight(.heavy))
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("showdown14973.finalHeadline")
             }
 
-            Text(ShowdownCopy14973.cardRuleLine)
+            Text(ShowdownCopy14973.cardRuleLine(cardCount: vm.activeRoundCardCount))
                 .font(.subheadline)
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -599,7 +675,7 @@ struct ShowdownView14973: View {
                     .accessibilityIdentifier("showdown14973.finalTiebreakNote")
             }
 
-            if let sharedNote = ShowdownCopy14973.sharedCardNote(standings: vm.cardStandings) {
+            if let sharedNote = ShowdownCopy14973.sharedCardNote(standings: vm.cardStandings, totalCards: vm.activeRoundCardCount) {
                 Text(sharedNote)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DS.textPrimary)
@@ -615,7 +691,7 @@ struct ShowdownView14973: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("showdown14973.luckWonNote")
 
-                    Text(ShowdownCopy14973.pureLuckGuessesLine(vm.luckGuesses))
+                    Text(ShowdownCopy14973.pureLuckGuessesLine(vm.luckGuesses, totalCards: vm.activeRoundCardCount))
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
@@ -639,9 +715,9 @@ struct ShowdownView14973: View {
                 )
             }
 
-            let playAgainTitle = vm.hasTenUnseenAfterRound
-                ? ShowdownCopy14973.playAgainNewCardsButton
-                : ShowdownCopy14973.playAgainMoreCardsButton
+            let playAgainTitle = vm.hasEnoughUnseenAfterRound
+                ? ShowdownCopy14973.playAgainNewCardsButton(count: vm.selectedCardCount)
+                : ShowdownCopy14973.playAgainMoreCardsButton(count: vm.selectedCardCount)
             primaryActionButton(title: playAgainTitle) {
                 vm.startRound()
             }
