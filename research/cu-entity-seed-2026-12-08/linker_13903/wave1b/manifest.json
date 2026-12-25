@@ -1,0 +1,260 @@
+{
+ "built_on_commit": "9008aa7424e3a7cab3d7ac466fc5f853bbe2a94f",
+ "batches": {
+  "track_a_b1_b2": "cu13903:wave1b-20261225",
+  "wave_2_catalog": "cu13903:wave2-20261225",
+  "the_one_links_file": "cu13903:wave1-20261225"
+ },
+ "files": {
+  "wave1b/holders.csv": {
+   "what": "the read-only production read (Step 0)",
+   "sha256": "335732e45694697a5bb5f715211f90ab19070753e315bf426c2b36fd9800c400",
+   "rows": 10390
+  },
+  "wave1b/track_a_promote.jsonl": {
+   "what": "Track A: existing entity id -> public id",
+   "sha256": "29ce493a5d6f51ec1d971537d731ecafb96062bdeb26c0367932e91732bbccda",
+   "rows": 652
+  },
+  "wave1b/cu13903_catalog_wave1b_b1.jsonl.gz": {
+   "what": "Track B1: catalog rows under a free fuller name",
+   "sha256": "78f6ac80eaced1b509c3f88c00288b60fd563f9cacd53845e283b8da874b51da",
+   "rows": 21
+  },
+  "wave1b/cu13903_catalog_wave1b_b2_no_alias.jsonl.gz": {
+   "what": "Track B2: catalog rows with no_alias",
+   "sha256": "af5732d9e41a923fc7179d2d06f5058ceba88606102864cf6bbd74998c0571aa",
+   "rows": 171
+  },
+  "wave1b/track_c_left_alone.jsonl": {
+   "what": "Track C: rows left alone, with the reason",
+   "sha256": "885db7037ea169b944326fcd620e28b3be8a4ee7419bd107e79942a43f5fb67c",
+   "rows": 526
+  },
+  "wave1b/wave_1_entities_beside_an_older_row.jsonl": {
+   "what": "Wave 1 entities that look like a second copy of an older row",
+   "sha256": "06f24dddb9693166775eab9dce86fac6643892f66c9f795f9127c50d7b2fa98c",
+   "rows": 112
+  },
+  "wave1b/grade_sheet_track_a_promote.jsonl": {
+   "what": "the blind Track A sheet",
+   "sha256": "bf763193d8771ae36b48def71248818249aaab2de75b55b2844d4406c9d5cfaa",
+   "rows": 300
+  },
+  "wave1b/GRADING-track-a.md": {
+   "what": "how to grade it",
+   "sha256": "304778c082a2e5c715bfb34351ce3f119fcfe786d9aaf53e59cb22f1152d9759"
+  },
+  "wave1b/rehearsal.json": {
+   "what": "the private rehearsal's results",
+   "sha256": "71c3a2e2a98c185d530dd7b5b088228e5899af02dc42b9783fb8eb39f9631f21"
+  },
+  "wave2/cu13903_catalog_wave2.jsonl.gz": {
+   "what": "Wave 2 catalog",
+   "sha256": "bf147ee6b6e8237020daa4927556a84d3e69667fc9a3ba71343bc26e1d2a763b",
+   "rows": 252
+  },
+  "wave2/cu13903_links_wave1_plus_wave2.jsonl.gz": {
+   "what": "the one links file for Wave 1, 1b and 2",
+   "sha256": "be2856c60810f29278915804fe507171864352669519c8d8f4c9eed95cb65d06",
+   "rows": 77017
+  },
+  "export/cu13903_catalog_wave1.jsonl.gz": {
+   "what": "Wave 1 catalog, as loaded",
+   "sha256": "498580543d6dbabb9b9bd827e31307f003379059d0be6e1ef1528a7e1a442e15",
+   "rows": 7844
+  },
+  "wave1b_plan.py": {
+   "what": "this tool",
+   "sha256": "43e31c077502c7e4d1e5d633e61e5cf0b334e8c2f13e815b5e5656f2b19abcde"
+  },
+  "wave1b_rehearsal.py": {
+   "what": "the rehearsal",
+   "sha256": "cd8384c77fa39e26613c97ec2c9141c06abad32ceb073895482a6f7b5b6b76dd"
+  }
+ },
+ "tracks": {
+  "A": {
+   "rows": 652,
+   "ties": 6631
+  },
+  "B1": {
+   "rows": 21,
+   "ties": 323
+  },
+  "B2": {
+   "rows": 171,
+   "ties": 8407
+  },
+  "C": {
+   "rows": 526,
+   "ties": 4733
+  }
+ },
+ "by_track_and_reason": {
+  "A | anchor to the one row of its kind": {
+   "rows": 652,
+   "ties": 6631
+  },
+  "B1 | another kind holds its name; its fuller name is free": {
+   "rows": 21,
+   "ties": 323
+  },
+  "B2 | another kind holds its only name": {
+   "rows": 171,
+   "ties": 8407
+  },
+  "C | held out by reading: the tie itself is wrong or mixed": {
+   "rows": 11,
+   "ties": 74
+  },
+  "C | one is the women's side and one the men's": {
+   "rows": 4,
+   "ties": 89
+  },
+  "C | our own entity: it has no public id to give the row": {
+   "rows": 125,
+   "ties": 635
+  },
+  "C | several registry rows of its kind hold the name": {
+   "rows": 208,
+   "ties": 2772
+  },
+  "C | the item's record names no sport": {
+   "rows": 1,
+   "ties": 1
+  },
+  "C | the row is another sport's": {
+   "rows": 13,
+   "ties": 126
+  },
+  "C | the row sits in another country's league": {
+   "rows": 3,
+   "ties": 16
+  },
+  "C | the row still has same-name copies in its sport (promote would refuse)": {
+   "rows": 3,
+   "ties": 95
+  },
+  "C | the row's own name is another (the shared name is recorded on the wrong team or person)": {
+   "rows": 14,
+   "ties": 64
+  },
+  "C | the same tournament is already filed under a sister kind": {
+   "rows": 3,
+   "ties": 15
+  },
+  "C | two rows of the file share the name and the kind": {
+   "rows": 141,
+   "ties": 846
+  }
+ },
+ "rehearsal": {
+  "wave_1_reproduced": {
+   "entities": 6474,
+   "markets": 18474,
+   "ties": 56240,
+   "the_wave_1_file_again_would_make": 0,
+   "rows_skipped_by_reason": {
+    "already_loaded": 6474,
+    "name_held_by_another_kind": 340,
+    "name_held_by_the_same_kind": 867,
+    "name_shared_inside_the_file": 163
+   }
+  },
+  "the one links file, as is": {
+   "entities_made": 0,
+   "names_added": 0,
+   "held_names_that_changed_hands": 0,
+   "new_same_name_pairs_in_one_sport": 0,
+   "ties_added": 47,
+   "markets_that_gained": 28,
+   "markets_that_lost_a_tie": 0
+  },
+  "Track A: promote": {
+   "entities_made": 0,
+   "names_added": 0,
+   "held_names_that_changed_hands": 0,
+   "new_same_name_pairs_in_one_sport": 0,
+   "ties_added": 0,
+   "markets_that_gained": 0,
+   "markets_that_lost_a_tie": 0
+  },
+  "Track A: its ties": {
+   "entities_made": 0,
+   "names_added": 0,
+   "held_names_that_changed_hands": 0,
+   "new_same_name_pairs_in_one_sport": 0,
+   "ties_added": 6631,
+   "markets_that_gained": 1881,
+   "markets_that_lost_a_tie": 0
+  },
+  "B1: catalog": {
+   "entities_made": 21,
+   "names_added": 21,
+   "held_names_that_changed_hands": 0,
+   "new_same_name_pairs_in_one_sport": 0,
+   "ties_added": 0,
+   "markets_that_gained": 0,
+   "markets_that_lost_a_tie": 0
+  },
+  "B1: its ties": {
+   "entities_made": 0,
+   "names_added": 0,
+   "held_names_that_changed_hands": 0,
+   "new_same_name_pairs_in_one_sport": 0,
+   "ties_added": 323,
+   "markets_that_gained": 146,
+   "markets_that_lost_a_tie": 0
+  },
+  "B2: a loader without no_alias": {
+   "rows_read": 171,
+   "refused": 170,
+   "made": 1,
+   "why": {
+    "name_held_by_another_kind": 170
+   }
+  },
+  "wave_2_catalog": {
+   "rows_read": 252,
+   "entities_made": 168,
+   "names_made": 171,
+   "rows_skipped_by_reason": {
+    "name_held_by_another_kind": 3,
+    "name_held_by_the_same_kind": 43,
+    "name_shared_inside_the_file": 38
+   }
+  },
+  "Wave 2: catalog": {
+   "entities_made": 168,
+   "names_added": 171,
+   "held_names_that_changed_hands": 0,
+   "new_same_name_pairs_in_one_sport": 0,
+   "ties_added": 0,
+   "markets_that_gained": 0,
+   "markets_that_lost_a_tie": 0
+  },
+  "Wave 2: its ties": {
+   "entities_made": 0,
+   "names_added": 0,
+   "held_names_that_changed_hands": 0,
+   "new_same_name_pairs_in_one_sport": 0,
+   "ties_added": 425,
+   "markets_that_gained": 127,
+   "markets_that_lost_a_tie": 0
+  },
+  "totals": {
+   "entities_with_a_public_or_own_ref_from_this_work": 7316,
+   "markets_with_ties": 19629,
+   "ties": 63666
+  },
+  "undo": "Wave 2 and Wave 1b taken back: every entity, ref and name as before; the links batch taken back: no ties left",
+  "backend_has_no_alias": false
+ },
+ "waits_on": [
+  "an independent grade of the Track A sheet at 98%",
+  "the no_alias loader option on master (Track B2 only)",
+  "a production dry run of each step (reads only)",
+  "the owner's line for each real run"
+ ]
+}

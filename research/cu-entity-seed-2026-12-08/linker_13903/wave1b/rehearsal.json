@@ -1,0 +1,102 @@
+{
+ "wave_1_reproduced": {
+  "entities": 6474,
+  "markets": 18474,
+  "ties": 56240,
+  "the_wave_1_file_again_would_make": 0,
+  "rows_skipped_by_reason": {
+   "already_loaded": 6474,
+   "name_held_by_another_kind": 340,
+   "name_held_by_the_same_kind": 867,
+   "name_shared_inside_the_file": 163
+  }
+ },
+ "the one links file, as is": {
+  "entities_made": 0,
+  "names_added": 0,
+  "held_names_that_changed_hands": 0,
+  "new_same_name_pairs_in_one_sport": 0,
+  "ties_added": 47,
+  "markets_that_gained": 28,
+  "markets_that_lost_a_tie": 0
+ },
+ "Track A: promote": {
+  "entities_made": 0,
+  "names_added": 0,
+  "held_names_that_changed_hands": 0,
+  "new_same_name_pairs_in_one_sport": 0,
+  "ties_added": 0,
+  "markets_that_gained": 0,
+  "markets_that_lost_a_tie": 0
+ },
+ "Track A: its ties": {
+  "entities_made": 0,
+  "names_added": 0,
+  "held_names_that_changed_hands": 0,
+  "new_same_name_pairs_in_one_sport": 0,
+  "ties_added": 6631,
+  "markets_that_gained": 1881,
+  "markets_that_lost_a_tie": 0
+ },
+ "B1: catalog": {
+  "entities_made": 21,
+  "names_added": 21,
+  "held_names_that_changed_hands": 0,
+  "new_same_name_pairs_in_one_sport": 0,
+  "ties_added": 0,
+  "markets_that_gained": 0,
+  "markets_that_lost_a_tie": 0
+ },
+ "B1: its ties": {
+  "entities_made": 0,
+  "names_added": 0,
+  "held_names_that_changed_hands": 0,
+  "new_same_name_pairs_in_one_sport": 0,
+  "ties_added": 323,
+  "markets_that_gained": 146,
+  "markets_that_lost_a_tie": 0
+ },
+ "B2: a loader without no_alias": {
+  "rows_read": 171,
+  "refused": 170,
+  "made": 1,
+  "why": {
+   "name_held_by_another_kind": 170
+  }
+ },
+ "wave_2_catalog": {
+  "rows_read": 252,
+  "entities_made": 168,
+  "names_made": 171,
+  "rows_skipped_by_reason": {
+   "name_held_by_another_kind": 3,
+   "name_held_by_the_same_kind": 43,
+   "name_shared_inside_the_file": 38
+  }
+ },
+ "Wave 2: catalog": {
+  "entities_made": 168,
+  "names_added": 171,
+  "held_names_that_changed_hands": 0,
+  "new_same_name_pairs_in_one_sport": 0,
+  "ties_added": 0,
+  "markets_that_gained": 0,
+  "markets_that_lost_a_tie": 0
+ },
+ "Wave 2: its ties": {
+  "entities_made": 0,
+  "names_added": 0,
+  "held_names_that_changed_hands": 0,
+  "new_same_name_pairs_in_one_sport": 0,
+  "ties_added": 425,
+  "markets_that_gained": 127,
+  "markets_that_lost_a_tie": 0
+ },
+ "totals": {
+  "entities_with_a_public_or_own_ref_from_this_work": 7316,
+  "markets_with_ties": 19629,
+  "ties": 63666
+ },
+ "undo": "Wave 2 and Wave 1b taken back: every entity, ref and name as before; the links batch taken back: no ties left",
+ "backend_has_no_alias": false
+}

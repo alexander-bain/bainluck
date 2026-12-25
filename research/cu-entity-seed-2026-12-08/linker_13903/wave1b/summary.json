@@ -1,0 +1,120 @@
+{
+ "holders_csv_rows": 10390,
+ "registry_rows": 9072,
+ "names_held": 8545,
+ "what_the_loader_says_of_the_wave_1_file": {
+  "rows_read": 7844,
+  "entities_to_make": 0,
+  "names_to_make": 0,
+  "rows_skipped": 7844,
+  "rows_skipped_by_reason": {
+   "already_loaded": 6474,
+   "name_held_by_another_kind": 340,
+   "name_held_by_the_same_kind": 867,
+   "name_shared_inside_the_file": 163
+  },
+  "names_dropped": 0,
+  "names_dropped_by_reason": {}
+ },
+ "held_back": {
+  "rows": 1370,
+  "ties": 20094
+ },
+ "tracks": {
+  "A": {
+   "rows": 652,
+   "ties": 6631
+  },
+  "B1": {
+   "rows": 21,
+   "ties": 323
+  },
+  "B2": {
+   "rows": 171,
+   "ties": 8407
+  },
+  "C": {
+   "rows": 526,
+   "ties": 4733
+  }
+ },
+ "by_track_and_reason": {
+  "A | anchor to the one row of its kind": {
+   "rows": 652,
+   "ties": 6631
+  },
+  "B1 | another kind holds its name; its fuller name is free": {
+   "rows": 21,
+   "ties": 323
+  },
+  "B2 | another kind holds its only name": {
+   "rows": 171,
+   "ties": 8407
+  },
+  "C | held out by reading: the tie itself is wrong or mixed": {
+   "rows": 11,
+   "ties": 74
+  },
+  "C | one is the women's side and one the men's": {
+   "rows": 4,
+   "ties": 89
+  },
+  "C | our own entity: it has no public id to give the row": {
+   "rows": 125,
+   "ties": 635
+  },
+  "C | several registry rows of its kind hold the name": {
+   "rows": 208,
+   "ties": 2772
+  },
+  "C | the item's record names no sport": {
+   "rows": 1,
+   "ties": 1
+  },
+  "C | the row is another sport's": {
+   "rows": 13,
+   "ties": 126
+  },
+  "C | the row sits in another country's league": {
+   "rows": 3,
+   "ties": 16
+  },
+  "C | the row still has same-name copies in its sport (promote would refuse)": {
+   "rows": 3,
+   "ties": 95
+  },
+  "C | the row's own name is another (the shared name is recorded on the wrong team or person)": {
+   "rows": 14,
+   "ties": 64
+  },
+  "C | the same tournament is already filed under a sister kind": {
+   "rows": 3,
+   "ties": 15
+  },
+  "C | two rows of the file share the name and the kind": {
+   "rows": 141,
+   "ties": 846
+  }
+ },
+ "track_a_by_kind": {
+  "competition": 5,
+  "team": 232,
+  "person": 415
+ },
+ "track_a_rows_whose_name_another_kind_holds_too": 146,
+ "of_several_rows_hold_the_name": {
+  "exactly_one_of_them_passes_every_track_a_test": {
+   "rows": 112,
+   "ties": 1125
+  },
+  "all_of_them_are_same_name_copies_in_one_sport": {
+   "rows": 0,
+   "ties": 0
+  }
+ },
+ "wave_1_entities_that_sit_beside_an_older_row": {
+  "rows": 112,
+  "ties": 3863
+ },
+ "grade_sheet_rows": 300
+}
