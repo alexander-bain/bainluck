@@ -1096,7 +1096,7 @@
     },
     {
       "canonical": "feed_card_trust_contract",
-      "cases": 205,
+      "cases": 208,
       "domain": "event-page-trust",
       "members": [
         {
@@ -1327,7 +1327,7 @@
               "unit": "mutants"
             }
           ],
-          "cases": 23,
+          "cases": 26,
           "last_result": null,
           "name": "market_born_duplicate_drain_mutations"
         },
