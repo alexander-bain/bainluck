@@ -78,10 +78,10 @@ names with no item (661 distinct before it ran):
 
 | What happens to a name | Distinct names |
 |---|---|
-| Stays in the look-up queue | 492 |
-| Added to the queue as a part of a compound ("Aperture", by Harry Styles) | 27 |
+| Stays in the look-up queue | 497 |
+| Added to the queue as a part of a compound ("Aperture", by Harry Styles) | 22 |
 | **Look-up queue** | **519** |
-| Leaves: dropped with a reason, or a compound taken apart | 167 |
+| Leaves: dropped with a reason, or a compound taken apart | 162 |
 | Leaves: now linked by the corrected ticker rule (MU, COIN) | 2 |
 
 Dropped by rule, most first: a word the market uses about itself ("Both Teams", "Spread",
