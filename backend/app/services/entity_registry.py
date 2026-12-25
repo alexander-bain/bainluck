@@ -21,9 +21,12 @@ so seeding lives here in Python, not in the migration.
 
 from __future__ import annotations
 
+import gzip
+import json
 import logging
 import re
-from typing import Iterable, Optional
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Optional
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -50,6 +53,32 @@ KIND_PERSON = "person"
 KIND_EVENT_CONCEPT = "event_concept"
 KIND_COMPETITION = "competition"
 ENTITY_KINDS = frozenset({KIND_TEAM, KIND_PERSON, KIND_EVENT_CONCEPT, KIND_COMPETITION})
+
+# Kinds the catalog loader (#13903) adds. ``ENTITY_KINDS`` stays the four the
+# seeds and the matching engine know; nothing that reads it changes behaviour.
+KIND_ORGANISATION = "organisation"
+KIND_PLACE = "place"
+KIND_CREATIVE_WORK = "creative_work"
+CATALOG_KINDS = ENTITY_KINDS | {KIND_ORGANISATION, KIND_PLACE, KIND_CREATIVE_WORK}
+
+# The enrichment prompt names a mention's type with its own short words
+# (``team|person|org|place|work|event``) and keeps an entity ref only when the
+# entity's kind equals that type. A reader that compares the two must go
+# through this map, or every organisation, place and work is dropped.
+_MENTION_TYPE_BY_KIND = {
+    KIND_TEAM: "team",
+    KIND_PERSON: "person",
+    KIND_ORGANISATION: "org",
+    KIND_PLACE: "place",
+    KIND_CREATIVE_WORK: "work",
+    KIND_EVENT_CONCEPT: "event",
+    KIND_COMPETITION: "event",
+}
+
+
+def mention_type_for_kind(kind: Optional[str]) -> Optional[str]:
+    """The enrichment's word for an entity kind, or None for a kind it has no word for."""
+    return _MENTION_TYPE_BY_KIND.get(kind or "")
 
 # Alias types (typed provenance — see EntityAlias docstring).
 ALIAS_CANONICAL = "canonical"
@@ -816,3 +845,662 @@ async def registry_counts(session: AsyncSession) -> dict[str, int]:
         "aliases_total": int(total_aliases),
         **{f"kind_{k}": v for k, v in by_kind.items()},
     }
+
+
+# ---------------------------------------------------------------------------
+# Catalog loader (#13903) — public items and our own entities, from a file
+# ---------------------------------------------------------------------------
+# The seeds above read the product's own tables. This loader reads a catalog
+# FILE built offline (research/…/linker_13903): public items the linker tied to
+# a market, and entities of our own for names no public item was found for.
+#
+# Three rules shape everything below.
+#
+# 1. **Nothing that resolves today may stop resolving.** ``resolve_aliases``
+#    returns nothing for a name two entities share ("ambiguity is unresolved,
+#    not a guess"). Loading a place called "Georgia" beside the team "Georgia"
+#    would silently turn a working name into an unresolved one. So a name an
+#    entity already in the registry carries is NOT loaded: it is reported, for a
+#    person to rule. If the name is the row's own main name the whole row is
+#    skipped, because an entity nobody can reach by its name is noise.
+# 2. **Some names are never tied by name alone.** ``MUST_NOT_LINK_BY_NAME`` is
+#    the epic's list (#13897): its first entry, George Russell, is an F1 driver
+#    and a musician. No row may put such a name into the registry.
+# 3. **Every row can be taken back.** An entity carries
+#    ``entity_metadata.loaded_by = "cu13903:<batch>"`` and its names carry
+#    ``source = "cu13903:<batch>"``. ``remove_catalog_batch`` undoes one batch.
+#
+# The decision is a pure function (``plan_catalog_load``) so the guards are
+# tested without a database. ``seed_from_catalog`` only reads the registry's
+# state for the names in the file, calls the planner, and writes what it says.
+# ``dry_run`` is the default everywhere: writing is opt-in.
+CATALOG_TAG_PREFIX = "cu13903"
+MUST_NOT_LINK_BY_NAME = frozenset({"george russell"})
+
+_PUBLIC_REF = re.compile(r"^wikidata:Q[1-9][0-9]*$")
+_OWN_REF = re.compile(r"^(?:bl|person):[^\s]+(?: [^\s]+)*$")
+_BATCH = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+
+# Why a row or a name was not loaded. The strings are the report's keys.
+SKIP_INVALID = "invalid_row"
+SKIP_DUPLICATE = "same_ref_twice_in_file"
+SKIP_LOADED = "already_loaded"
+SKIP_MUST_NOT = "must_not_link_by_name"
+SKIP_IN_FILE = "name_shared_inside_the_file"
+SKIP_OTHER_KIND = "name_held_by_another_kind"
+SKIP_SAME_KIND = "name_held_by_the_same_kind"
+
+_PUBLIC_CONFIDENCE = (1.0, 1.0, 0.9)  # entity, its main name, its other names
+_OWN_CONFIDENCE = (0.7, 0.7, 0.6)  # lower, so a public item wins any tie
+
+
+def catalog_tag(batch: str) -> str:
+    """``cu13903:<batch>``: the undo tag on every row one load makes."""
+    if not isinstance(batch, str) or not _BATCH.match(batch):
+        raise ValueError(
+            "a batch is 1-32 lower-case letters, digits or hyphens, e.g. '20261226-a'"
+        )
+    return f"{CATALOG_TAG_PREFIX}:{batch}"
+
+
+def public_ref(public_id: str) -> str:
+    """``Q42`` or ``wikidata:Q42`` -> ``wikidata:Q42``; anything else is refused."""
+    text = (public_id or "").strip()
+    if re.fullmatch(r"Q[1-9][0-9]*", text):
+        text = f"wikidata:{text}"
+    if not _PUBLIC_REF.match(text):
+        raise ValueError("a public id looks like 'Q42' or 'wikidata:Q42'")
+    return text
+
+
+@dataclass(frozen=True)
+class Holder:
+    """An entity already in the registry that carries a name the file also has."""
+
+    entity_id: int
+    kind: str
+    external_ref: Optional[str]
+
+
+@dataclass
+class PlannedEntity:
+    """One entity the load will make, with the names that survived the guards."""
+
+    kind: str
+    name: str
+    ref: str
+    provisional: bool
+    sport_key: Optional[str]
+    names: list[str]
+    metadata: dict[str, Any]
+
+
+@dataclass
+class CatalogPlan:
+    """What a load would do. Plain data: safe to log, compare and test."""
+
+    create: list[PlannedEntity] = field(default_factory=list)
+    skipped: list[dict[str, Any]] = field(default_factory=list)
+    names_dropped: list[dict[str, Any]] = field(default_factory=list)
+    rows_read: int = 0
+
+    def summary(self) -> dict[str, Any]:
+        """Counts for the task result. Loud on purpose: zero is a result, and it is said."""
+        by_reason: dict[str, int] = {}
+        for item in self.skipped:
+            by_reason[item["why"]] = by_reason.get(item["why"], 0) + 1
+        dropped: dict[str, int] = {}
+        for item in self.names_dropped:
+            dropped[item["why"]] = dropped.get(item["why"], 0) + 1
+        return {
+            "rows_read": self.rows_read,
+            "entities_to_make": len(self.create),
+            "names_to_make": sum(len(e.names) for e in self.create),
+            "rows_skipped": len(self.skipped),
+            "rows_skipped_by_reason": dict(sorted(by_reason.items())),
+            "names_dropped": len(self.names_dropped),
+            "names_dropped_by_reason": dict(sorted(dropped.items())),
+        }
+
+
+def _clean_names(row: dict[str, Any]) -> list[str]:
+    """The row's main name first, then its other names, one per normalised form."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in [row.get("name"), *(row.get("names") or [])]:
+        if not isinstance(raw, str):
+            continue
+        text = raw.strip()
+        norm = normalize_alias(text)
+        if text and norm and norm not in seen:
+            seen.add(norm)
+            out.append(text[:300])
+    return out
+
+
+def _row_problem(row: Any) -> Optional[str]:
+    """Why a catalog row cannot be read at all, or None."""
+    if not isinstance(row, dict):
+        return "not an object"
+    kind, ref, name = row.get("kind"), row.get("ref"), row.get("name")
+    if kind not in CATALOG_KINDS:
+        return f"kind {kind!r} is not a catalog kind"
+    if not isinstance(name, str) or not normalize_alias(name):
+        return "no name"
+    if not isinstance(ref, str) or len(ref) > 200:
+        return "no ref, or one longer than the column"
+    provisional = bool(row.get("provisional"))
+    if provisional and not _OWN_REF.match(ref):
+        return "an entity of our own needs a 'bl:' or 'person:' ref"
+    if not provisional and not _PUBLIC_REF.match(ref):
+        return "a public item needs a 'wikidata:Q…' ref"
+    if row.get("names") is not None and not isinstance(row.get("names"), list):
+        return "names is not a list"
+    return None
+
+
+def plan_catalog_load(
+    rows: Iterable[Any],
+    *,
+    holders: dict[str, list[Holder]],
+    loaded_refs: set[tuple[str, str]],
+) -> CatalogPlan:
+    """Decide, without touching a database, what a catalog file may load.
+
+    ``holders`` maps a normalised name to the entities that already carry it;
+    ``loaded_refs`` is the ``(kind, external_ref)`` pairs already in the
+    registry. Both are a snapshot taken by the caller for the names and refs in
+    the file (never the whole alias table: it does not fit the worker).
+
+    The same file planned twice against the state the first load left makes
+    nothing the second time.
+    """
+    plan = CatalogPlan()
+    readable: list[dict[str, Any]] = []
+    refs_in_file: set[tuple[str, str]] = set()
+    for row in rows:
+        plan.rows_read += 1
+        problem = _row_problem(row)
+        if problem:
+            plan.skipped.append(
+                {"why": SKIP_INVALID, "detail": problem, "row": plan.rows_read}
+            )
+            continue
+        key = (row["kind"], row["ref"])
+        if key in refs_in_file:
+            plan.skipped.append(
+                {"why": SKIP_DUPLICATE, "ref": row["ref"], "name": row["name"]}
+            )
+            continue
+        refs_in_file.add(key)
+        readable.append(row)
+
+    # A name two rows of the file share is ambiguous the moment both are loaded.
+    carriers: dict[str, set[str]] = {}
+    for row in readable:
+        if (row["kind"], row["ref"]) in loaded_refs:
+            continue
+        for name in _clean_names(row):
+            carriers.setdefault(normalize_alias(name), set()).add(row["ref"])
+
+    for row in readable:
+        kind, ref = row["kind"], row["ref"]
+        if (kind, ref) in loaded_refs:
+            plan.skipped.append({"why": SKIP_LOADED, "ref": ref, "name": row["name"]})
+            continue
+        kept: list[str] = []
+        main_blocked: Optional[dict[str, Any]] = None
+        for position, name in enumerate(_clean_names(row)):
+            norm = normalize_alias(name)
+            others = [h for h in holders.get(norm, ()) if h.external_ref != ref]
+            why: Optional[str] = None
+            detail: dict[str, Any] = {}
+            if norm in MUST_NOT_LINK_BY_NAME:
+                why = SKIP_MUST_NOT
+            elif len(carriers.get(norm, ())) > 1:
+                why = SKIP_IN_FILE
+                detail = {"refs": sorted(carriers[norm])}
+            elif any(h.kind != kind for h in others):
+                why = SKIP_OTHER_KIND
+                detail = {"held_by": sorted({(h.entity_id, h.kind) for h in others})}
+            elif others:
+                why = SKIP_SAME_KIND
+                detail = {"held_by": sorted({(h.entity_id, h.kind) for h in others})}
+            if why is None:
+                kept.append(name)
+                continue
+            dropped = {"why": why, "ref": ref, "kind": kind, "name": name, **detail}
+            if position == 0:
+                main_blocked = dropped
+                break
+            plan.names_dropped.append(dropped)
+        if main_blocked is not None:
+            # The row's own name cannot be loaded: nothing of the row is.
+            plan.skipped.append(main_blocked)
+            continue
+        provisional = bool(row.get("provisional"))
+        metadata: dict[str, Any] = {"provisional": provisional}
+        for key in ("scope", "typed_by", "group", "catalog_source"):
+            if row.get(key):
+                metadata[key] = row[key]
+        if isinstance(row.get("first_markets"), list):
+            metadata["first_markets"] = [int(m) for m in row["first_markets"][:10]]
+        plan.create.append(
+            PlannedEntity(
+                kind=kind,
+                name=row["name"].strip()[:300],
+                ref=ref,
+                provisional=provisional,
+                sport_key=row.get("sport_key") or None,
+                names=kept,
+                metadata=metadata,
+            )
+        )
+    return plan
+
+
+def read_catalog(path: str) -> list[Any]:
+    """Read a catalog file: one JSON object per line, ``.gz`` or plain."""
+    opener = gzip.open if str(path).endswith(".gz") else open
+    rows: list[Any] = []
+    with opener(path, "rt", encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                rows.append(json.loads(line))
+    return rows
+
+
+_SNAPSHOT_CHUNK = 500
+_WRITE_CHUNK = 200
+
+
+def _chunks(items: list, size: int) -> Iterable[list]:
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+async def _registry_snapshot(
+    session: AsyncSession, norms: set[str], refs: set[str]
+) -> tuple[dict[str, list[Holder]], set[tuple[str, str]]]:
+    """Who already carries these names, and which of these refs already exist.
+
+    Indexed look-ups in chunks. ``entity_aliases`` is never preloaded (the
+    background dyno is 512 MB; see ``_resolve_entity_refs``), and nothing but
+    plain values leaves this function (gotcha #6).
+    """
+    holders: dict[str, list[Holder]] = {}
+    for chunk in _chunks(sorted(norms), _SNAPSHOT_CHUNK):
+        result = await session.execute(
+            select(EntityAlias.alias_norm, Entity.id, Entity.kind, Entity.external_ref)
+            .join(Entity, Entity.id == EntityAlias.entity_id)
+            .where(EntityAlias.alias_norm.in_(chunk))
+        )
+        for norm, entity_id, kind, external_ref in result:
+            holder = Holder(int(entity_id), str(kind), external_ref)
+            if holder not in holders.setdefault(norm, []):
+                holders[norm].append(holder)
+    loaded: set[tuple[str, str]] = set()
+    for chunk in _chunks(sorted(refs), _SNAPSHOT_CHUNK):
+        result = await session.execute(
+            select(Entity.kind, Entity.external_ref).where(
+                Entity.external_ref.in_(chunk)
+            )
+        )
+        for kind, external_ref in result:
+            loaded.add((str(kind), str(external_ref)))
+    return holders, loaded
+
+
+def _entity_insert(batch: list[PlannedEntity], tag: str):
+    """One insert for a batch of entities.
+
+    ``ON CONFLICT (kind, external_ref) DO NOTHING`` needs the unique index the
+    migration adds (outline step 2). Until that index exists Postgres refuses
+    this statement, so a real load cannot run before the migration: by design.
+    """
+    values = []
+    for entity in batch:
+        entity_conf = (_OWN_CONFIDENCE if entity.provisional else _PUBLIC_CONFIDENCE)[0]
+        values.append(
+            {
+                "kind": entity.kind,
+                "canonical_name": entity.name,
+                "sport_key": entity.sport_key,
+                "external_ref": entity.ref,
+                "confidence": entity_conf,
+                "entity_metadata": {**entity.metadata, "loaded_by": tag},
+            }
+        )
+    return (
+        pg_insert(Entity)
+        .values(values)
+        .on_conflict_do_nothing(
+            index_elements=[Entity.kind, Entity.external_ref],
+            index_where=Entity.external_ref.isnot(None),
+        )
+        .returning(Entity.id, Entity.kind, Entity.external_ref)
+    )
+
+
+def _alias_insert(
+    made: dict[tuple[str, str], int], batch: list[PlannedEntity], tag: str
+):
+    """One insert for the names of the entities this batch really made."""
+    values = []
+    for entity in batch:
+        entity_id = made.get((entity.kind, entity.ref))
+        if entity_id is None:
+            continue  # another run made it first: its names are that run's
+        _, main_conf, other_conf = (
+            _OWN_CONFIDENCE if entity.provisional else _PUBLIC_CONFIDENCE
+        )
+        for position, name in enumerate(entity.names):
+            values.append(
+                {
+                    "entity_id": entity_id,
+                    "alias": name,
+                    "alias_norm": normalize_alias(name)[:300],
+                    "alias_type": (
+                        ALIAS_CANONICAL if position == 0 else ALIAS_COMMON_NAME
+                    ),
+                    "source": tag,
+                    "confidence": main_conf if position == 0 else other_conf,
+                }
+            )
+    if not values:
+        return None
+    return (
+        pg_insert(EntityAlias)
+        .values(values)
+        .on_conflict_do_nothing(constraint="uq_entity_alias_norm_type_source")
+    )
+
+
+async def _apply_catalog_plan(
+    session: AsyncSession, plan: CatalogPlan, tag: str
+) -> dict[str, int]:
+    """Write a plan: entities, then their names, one commit per batch."""
+    stats = {"entities_made": 0, "names_made": 0, "entities_made_by_another_run": 0}
+    for batch in _chunks(plan.create, _WRITE_CHUNK):
+        result = await session.execute(_entity_insert(batch, tag))
+        made = {
+            (str(kind), str(ref)): int(entity_id) for entity_id, kind, ref in result
+        }
+        stats["entities_made"] += len(made)
+        stats["entities_made_by_another_run"] += len(batch) - len(made)
+        names = _alias_insert(made, batch, tag)
+        if names is not None:
+            name_result = await session.execute(names)
+            stats["names_made"] += int(name_result.rowcount or 0)
+        await session.commit()
+    return stats
+
+
+async def seed_from_catalog(
+    session: AsyncSession,
+    path: str,
+    *,
+    batch: str,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Load a catalog file into the registry. Reads and reports by default.
+
+    Each line of the file is one entity::
+
+        {"kind": "person", "name": "Viktor Hovland", "ref": "wikidata:Q56184515",
+         "names": ["Viktor Hovland"], "provisional": false}
+        {"kind": "person", "name": "Lexi Stephens", "ref": "bl:person:the voice season 30:lexi stephens",
+         "provisional": true, "scope": "the voice season 30", "typed_by": "a show-and-season pattern",
+         "group": "the voice season 30 | entertainment", "first_markets": [70001]}
+
+    With ``dry_run=True`` (the default) it reads the registry, plans, and
+    returns the plan's counts and what it skipped. Nothing is written. With
+    ``dry_run=False`` it writes the plan in batches and commits each.
+
+    Idempotent: a row whose ``(kind, ref)`` is already in the registry is
+    skipped, so a second run makes zero. See the section comment above for the
+    name guards and the undo tag.
+    """
+    tag = catalog_tag(batch)
+    rows = read_catalog(path)
+    norms: set[str] = set()
+    refs: set[str] = set()
+    for row in rows:
+        if _row_problem(row) is None:
+            refs.add(row["ref"])
+            norms.update(normalize_alias(n) for n in _clean_names(row))
+    holders, loaded = await _registry_snapshot(session, norms, refs)
+    plan = plan_catalog_load(rows, holders=holders, loaded_refs=loaded)
+    result: dict[str, Any] = {
+        "batch": tag,
+        "dry_run": dry_run,
+        **plan.summary(),
+        # A person rules on these, so the names are in the result itself. Capped:
+        # the full list is the planner's, and a caller that wants it plans directly.
+        "skipped_sample": plan.skipped[:50],
+        "names_dropped_sample": plan.names_dropped[:50],
+    }
+    if dry_run:
+        result["entities_made"] = 0
+        result["names_made"] = 0
+        return result
+    result.update(await _apply_catalog_plan(session, plan, tag))
+    return result
+
+
+async def promote(
+    session: AsyncSession,
+    entity_id: int,
+    public_id: str,
+    *,
+    batch: str,
+    names: Iterable[str] = (),
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Give an entity of our own the public id a later look-up found for it.
+
+    The row keeps its id, so every market that points at it stays valid. Its
+    old ref and confidence are kept in ``entity_metadata`` (``former_refs``,
+    ``former_confidence``) so the promotion can be taken back, ``provisional``
+    is cleared, and the public item's ``names`` are added under the same guards
+    as a load (a name another entity carries, or a must-not name, is not added;
+    a name the entity already carries is left as it is).
+
+    Refused, and nothing written, when the entity is missing, already holds a
+    different public id, or another row already holds this public id. Joining
+    two rows is a separate step (it has to repoint the markets that point at
+    the emptied row) and is not done here.
+
+    Returns the decision; with ``dry_run=True`` (the default) it only decides.
+    """
+    from sqlalchemy import update
+
+    tag = catalog_tag(batch)
+    ref = public_ref(public_id)
+    row = (
+        await session.execute(
+            select(
+                Entity.id,
+                Entity.kind,
+                Entity.external_ref,
+                Entity.entity_metadata,
+                Entity.confidence,
+            ).where(Entity.id == entity_id)
+        )
+    ).first()
+    result: dict[str, Any] = {
+        "entity_id": int(entity_id),
+        "public_ref": ref,
+        "dry_run": dry_run,
+    }
+    if row is None:
+        return {**result, "status": "not_found"}
+    _, kind, old_ref, metadata, old_confidence = row
+    metadata = dict(metadata or {})
+    if kind not in CATALOG_KINDS:
+        return {
+            **result,
+            "status": "refused",
+            "why": f"kind {kind!r} is not promotable",
+        }
+    if old_ref == ref:
+        return {**result, "status": "already_promoted"}
+    if old_ref and _PUBLIC_REF.match(old_ref):
+        return {**result, "status": "refused", "why": "already holds another public id"}
+    holder = (
+        await session.execute(
+            select(Entity.id).where(Entity.external_ref == ref, Entity.id != entity_id)
+        )
+    ).scalar_one_or_none()
+    if holder is not None:
+        return {**result, "status": "conflict", "held_by": int(holder)}
+
+    wanted: list[str] = []
+    seen: set[str] = set()
+    for raw in names:
+        norm = normalize_alias(raw) if isinstance(raw, str) else ""
+        if norm and norm not in seen:
+            seen.add(norm)
+            wanted.append(raw.strip()[:300])
+    holders, _ = await _registry_snapshot(session, seen, set())
+    add: list[str] = []
+    dropped: list[dict[str, Any]] = []
+    for name in wanted:
+        norm = normalize_alias(name)
+        if any(h.entity_id == int(entity_id) for h in holders.get(norm, ())):
+            continue  # the entity already carries this name
+        others = holders.get(norm, ())
+        if norm in MUST_NOT_LINK_BY_NAME:
+            dropped.append({"name": name, "why": SKIP_MUST_NOT})
+        elif any(h.kind != kind for h in others):
+            dropped.append({"name": name, "why": SKIP_OTHER_KIND})
+        elif others:
+            dropped.append({"name": name, "why": SKIP_SAME_KIND})
+        else:
+            add.append(name)
+
+    former = [r for r in metadata.get("former_refs") or [] if isinstance(r, str)]
+    if old_ref and old_ref not in former:
+        former.append(old_ref)
+    new_metadata = {
+        **metadata,
+        "provisional": False,
+        "former_refs": former,
+        "former_confidence": float(old_confidence) if old_confidence is not None else None,
+        "promoted_by": tag,
+    }
+    result.update(
+        {
+            "status": "would_promote" if dry_run else "promoted",
+            "former_ref": old_ref,
+            "names_to_add": add,
+            "names_dropped": dropped,
+        }
+    )
+    if dry_run:
+        return result
+    # Core update with the whole JSON value (gotcha #4: no ORM assignment for JSONB).
+    await session.execute(
+        update(Entity)
+        .where(Entity.id == entity_id)
+        .values(
+            external_ref=ref,
+            confidence=_PUBLIC_CONFIDENCE[0],
+            entity_metadata=new_metadata,
+        )
+    )
+    added = 0
+    for name in add:
+        if await add_alias(
+            session,
+            int(entity_id),
+            name,
+            ALIAS_COMMON_NAME,
+            source=tag,
+            confidence=_PUBLIC_CONFIDENCE[2],
+        ):
+            added += 1
+    result["names_added"] = added
+    await session.commit()
+    return result
+
+
+async def remove_catalog_batch(
+    session: AsyncSession, *, batch: str, dry_run: bool = True
+) -> dict[str, Any]:
+    """Take one batch back: what it loaded, the names it added, what it promoted.
+
+    * entities whose ``entity_metadata.loaded_by`` is the batch's tag are
+      deleted (their names go with them);
+    * names with ``source`` equal to the tag on entities the batch did NOT make
+      (added by ``promote``) are deleted;
+    * entities the batch promoted get their former ref back and are marked
+      provisional again.
+
+    Counts only, unless ``dry_run=False``.
+    """
+    from sqlalchemy import delete, update
+
+    tag = catalog_tag(batch)
+    loaded_by = Entity.entity_metadata["loaded_by"].astext
+    promoted_by = Entity.entity_metadata["promoted_by"].astext
+    loaded_ids = [
+        int(i)
+        for (i,) in await session.execute(select(Entity.id).where(loaded_by == tag))
+    ]
+    promoted = [
+        (int(i), dict(md or {}))
+        for i, md in await session.execute(
+            select(Entity.id, Entity.entity_metadata).where(promoted_by == tag)
+        )
+        if int(i) not in set(loaded_ids)
+    ]
+    stray_names = int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(EntityAlias)
+                .where(
+                    EntityAlias.source == tag,
+                    EntityAlias.entity_id.notin_(loaded_ids or [0]),
+                )
+            )
+        ).scalar_one()
+    )
+    result: dict[str, Any] = {
+        "batch": tag,
+        "dry_run": dry_run,
+        "entities_loaded_by_batch": len(loaded_ids),
+        "names_added_to_other_entities": stray_names,
+        "promotions_by_batch": len(promoted),
+    }
+    if dry_run:
+        return result
+    for entity_id, metadata in promoted:
+        former = [r for r in metadata.get("former_refs") or [] if isinstance(r, str)]
+        restored = former.pop() if former else None
+        metadata.pop("promoted_by", None)
+        confidence = metadata.pop("former_confidence", None)
+        await session.execute(
+            update(Entity)
+            .where(Entity.id == entity_id)
+            .values(
+                external_ref=restored,
+                confidence=_OWN_CONFIDENCE[0] if confidence is None else confidence,
+                entity_metadata={
+                    **metadata,
+                    "provisional": True,
+                    "former_refs": former,
+                },
+            )
+        )
+    await session.execute(
+        delete(EntityAlias).where(
+            EntityAlias.source == tag, EntityAlias.entity_id.notin_(loaded_ids or [0])
+        )
+    )
+    for chunk in _chunks(loaded_ids, _SNAPSHOT_CHUNK):
+        await session.execute(delete(Entity).where(Entity.id.in_(chunk)))
+    await session.commit()
+    result["removed"] = True
+    return result

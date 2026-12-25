@@ -143,6 +143,61 @@ async def canonicalize_entities_impl(dry_run: bool = False) -> dict:
         return result
 
 
+def catalog_path(name: str) -> str:
+    """The catalog file ``name`` under ``backend/data``, and nowhere else.
+
+    The task takes a file name from its caller. It must not become a way to
+    read an arbitrary file on the dyno, so the name is resolved inside
+    ``backend/data`` and anything that lands outside it is refused."""
+    from pathlib import Path
+
+    root = (Path(__file__).resolve().parents[2] / "data").resolve()
+    target = (root / name).resolve()
+    if root != target and root not in target.parents:
+        raise ValueError("a catalog file must sit under backend/data")
+    if target.suffix not in {".jsonl", ".gz"}:
+        raise ValueError("a catalog file is .jsonl or .jsonl.gz")
+    return str(target)
+
+
+async def seed_catalog_impl(
+    name: str, batch: str, dry_run: bool = True, write_marker: bool = True
+) -> dict:
+    """Load a catalog file into the entity registry (#13903). Dry run by default.
+
+    Wraps :func:`entity_registry.seed_from_catalog`, which holds the guards: a
+    name an entity already carries is not loaded, a must-not name is never
+    loaded, and every row carries the batch's undo tag. A dry run reads the
+    registry and returns what a load WOULD do; the only row it writes is its
+    own ``seed_diag:catalog`` result marker (dyno stdout is unreachable, so the
+    marker is how the counts are read back). Pass ``write_marker=False`` for a
+    run that must write nothing at all.
+
+    Not scheduled and not exposed by a route: it runs only when someone calls
+    it, and a real load (``dry_run=False``) is the owner's line."""
+    from app.services.entity_registry import registry_counts, seed_from_catalog
+
+    path = catalog_path(name)
+    async with get_task_session() as session:
+        result: dict = {"file": name, "before": await registry_counts(session)}
+        try:
+            result.update(
+                await seed_from_catalog(session, path, batch=batch, dry_run=dry_run)
+            )
+            result["after"] = await registry_counts(session)
+            result["ok"] = True
+        except Exception:
+            await session.rollback()
+            result["ok"] = False
+            result["error"] = traceback.format_exc()[-4000:]
+            if write_marker:
+                await _write_seed_marker(session, "seed_diag:catalog", result)
+            raise
+        if write_marker:
+            await _write_seed_marker(session, "seed_diag:catalog", result)
+        return result
+
+
 # #12042: the matchup backfill walks Polymarket groups in `group_id` order, a
 # bounded batch at a time, and stops on a time budget. It used to load every
 # Polymarket row (1.72M on Nov 11) into one Python list through OFFSET pages and
