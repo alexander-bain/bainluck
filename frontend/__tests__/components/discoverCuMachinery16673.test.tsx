@@ -27,12 +27,14 @@ const host = document.createElement("div");
 const savedFetch = global.fetch;
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
+  jest.spyOn(Date, "now").mockReturnValue(Date.parse("2032-01-01T12:00:00Z"));
   flags.IS_REACT_ACT_ENVIRONMENT = true;
   root = createRoot(host);
 });
 afterEach(() => {
   act(() => root.unmount());
   flags.IS_REACT_ACT_ENVIRONMENT = initial;
+  jest.restoreAllMocks();
   global.fetch = savedFetch;
   mockQuery = "";
 });
@@ -40,7 +42,7 @@ afterEach(() => {
 type Table = Extract<Comparison, {kind: "milestones"}>;
 const table: Table = {
   kind: "milestones", source: "kalshi", subject: "Team", cu: "threshold",
-  title: "Wins · 2032", section: "Thresholds", expires_at: "2099-01-01T00:00:00Z", oldest_quote: null,
+  title: "Wins · 2032", section: "Thresholds", expires_at: "2032-01-01T13:00:00Z", oldest_quote: null,
   by_subject: true, market_ids: ["1", "2", "3", "4", "5", "6"],
   columns: ["≥ 5 wins", "≥ 7 wins"], field_highs: [.88, .55],
   rows: ["Eastmere", "Aster Vale", "Lakehaven"].map((name, i) => ({
