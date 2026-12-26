@@ -470,7 +470,10 @@ async def build_profile(
     raw = writer._json_from_llm_response(content)
     slot_drops: dict[str, str] = {}
     frame, drop = writer.sanitize_cu_frame(
-        raw.get("frame"), title=row["name"] or "", slot_drops=slot_drops
+        raw.get("frame"),
+        title=row["name"] or "",
+        slot_drops=slot_drops,
+        settles_on=row["resolution_date"],
     )
     mentions = writer.clean_entity_mentions(raw.get("entities"))
     async with get_task_session(engine=engine) as db, db.begin():

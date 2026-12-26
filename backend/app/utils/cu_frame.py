@@ -21,6 +21,13 @@ Literal presence is an ANTI-HALLUCINATION check, not a semantic one. "Pan Am
 ``measure`` slot, not this predicate. The check's job is only to guarantee that
 every number in the frame came out of the title.
 
+**The window (#16673).** ``window_date`` is a date or a season the title states, at
+the precision the title gives. The model was asked to copy it and never did: on
+Dec 25 2026 none of 15,609 stored profiles had one. It answers in the form
+``2026-12-31``, which titles do not use, and usually with the settlement date printed
+in the prompt. So code reads the title, and the model's answer only says which date is
+meant when a title states several.
+
 **Grounding markers (#1809, gotcha #53 discipline).** An unresolved subject is
 written as an explicit ``unresolved:<string>`` marker and a market with no
 entities at all as ``unresolved:__none__``. Never a silent empty: "the registry
@@ -31,9 +38,10 @@ coverage gap from a resolver bug.
 
 from __future__ import annotations
 
+import calendar
 import math
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Iterable
 
 FRAME_SLOTS = ("measure", "comparator", "value", "unit", "horizon_kind", "window_date")
@@ -146,8 +154,29 @@ _WINDOW_DATE_FORMATS = (
     ("%b %d %Y", "%Y-%m-%d"),
     ("%B %Y", "%Y-%m"),
     ("%b %Y", "%Y-%m"),
+    ("%d %B %Y", "%Y-%m-%d"),
+    ("%d %b %Y", "%Y-%m-%d"),
 )
 _MONTH_DAY_FORMATS = ("%B %d", "%b %d")
+# "2026-27", "2026–27" and "2026-2027". Consecutive years only: "2026-08" is a month.
+_SEASON = re.compile(r"((?:19|20|21)[0-9]{2})[-–]((?:19|20|21)?[0-9]{2})")
+# "before 1 July 2027", but not "win 10 March 2027 games" or "top 10 December 2026".
+_DAY_BEFORE_MONTH = re.compile(
+    r"\b(?:on|by|before|until|till|after|since|through|from|to)\s+(?:the\s+)?"
+    r"([0-9]{1,2}(?:st|nd|rd|th)?\s+)$",
+    re.IGNORECASE,
+)
+_QUARTER_BEFORE = re.compile(r"\bQ[1-4]\s+$", re.IGNORECASE)
+_DEADLINE_BEFORE = re.compile(
+    r"\b(?:before|by|until|till|through|after|since|ahead of|prior to|(?:end|start) of)"
+    r"\s+(?:the\s+)?$",
+    re.IGNORECASE,
+)
+# How long after its window a market may still settle. A stated day or month settles
+# within weeks; a season or a year can wait for a yearly report.
+_SETTLES_BEFORE = timedelta(days=7)
+_SETTLES_AFTER_DAY = timedelta(days=92)
+_SETTLES_AFTER_YEAR = timedelta(days=366)
 
 
 def normalize_measure(value: Any) -> str | None:
@@ -199,21 +228,27 @@ def _supplied(raw: Any) -> bool:
     return raw is not None and (not isinstance(raw, str) or raw.strip().lower() not in _NULL_TOKENS)
 
 
-def _normalize_window_date(raw: Any, title: str) -> str | None:
-    """Keep only a date stated in the title, at the precision it gives."""
-    if not isinstance(raw, str) or len(raw) > 40:
-        return None
-    token = raw.strip()
-    if not value_appears_in_title(token, title):
-        return None
+def _is_season(window: str) -> bool:
+    """"2026-27" is a season; "2026-08" is a month and "--12-31" a day without a year."""
+    return bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}", window)) and int(window[5:]) > 12
+
+
+def _stored_window(token: str) -> str | None:
+    """One written date or season in its stored form, at the precision it was written."""
+    season = _SEASON.fullmatch(token)
+    if season and int(season[2][-2:]) > 12:
+        start, end = int(season[1]), season[2]
+        follows = end == str(start + 1) if len(end) == 4 else int(end) == (start + 1) % 100
+        return f"{start}-{end[-2:]}" if follows else None
     token = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", token, flags=re.IGNORECASE)
     token = re.sub(r"(?<=[A-Za-z])\.(?=\s)", "", token)
     token = re.sub(r"\bSept\b", "Sep", token, flags=re.IGNORECASE)
     for source_format, target_format in _WINDOW_DATE_FORMATS:
         try:
-            return datetime.strptime(token, source_format).strftime(target_format)
+            parsed = datetime.strptime(token, source_format)
         except ValueError:
             continue
+        return parsed.strftime(target_format) if 1900 <= parsed.year < 2200 else None
     for source_format in _MONTH_DAY_FORMATS:
         try:
             # Use a leap year to validate month and day without inventing a year.
@@ -223,15 +258,107 @@ def _normalize_window_date(raw: Any, title: str) -> str | None:
     return None
 
 
-def _title_without_dates(title: str) -> str:
-    def keep_quantified_year(match: re.Match) -> str:
-        if match.string[:match.start()].rstrip().endswith(_CURRENCY_SIGNS):
-            return match[0]
-        if _AFTER_YEAR_UNIT.match(match.string, match.end()):
-            return match[0]
-        return " "
+def _title_windows(title: str) -> list[tuple[int, str | None]]:
+    """Where the title states a date or a season, and its stored form (None: unreadable)."""
+    found: list[tuple[int, str | None]] = []
+    for match in _TITLE_DATES.finditer(title):
+        start = match.start()
+        day = _DAY_BEFORE_MONTH.search(title, 0, start) if match[0][-4:].isdigit() else None
+        if day and match[0][0].isalpha() and len(match[0].split()) == 2:
+            start = day.start(1)
+        found.append((start, _stored_window(title[start:match.end()])))
+    rest = _TITLE_DATES.sub(lambda match: " " * len(match[0]), title)
+    for match in _BARE_YEAR.finditer(rest):
+        if not _is_an_amount(match):
+            found.append((match.start(), match[0]))
+    return sorted(found, key=lambda item: item[0])
 
-    return _BARE_YEAR.sub(keep_quantified_year, _TITLE_DATES.sub(" ", title))
+
+def _window_days(window: str, near: date) -> tuple[date, date]:
+    """The first and last day of a stored window; a day without a year is the one nearest."""
+    if window.startswith("--"):
+        month, day = int(window[2:4]), int(window[5:])
+        years = range(near.year - 4, near.year + 5)  # February 29 needs a leap year
+        days = [date(y, month, day) for y in years if day <= calendar.monthrange(y, month)[1]]
+        nearest = min(days, key=lambda each: abs(each - near))
+        return nearest, nearest
+    if len(window) == 10:
+        return date.fromisoformat(window), date.fromisoformat(window)
+    year = int(window[:4])
+    if _is_season(window):
+        return date(year, 7, 1), date(year + 1, 6, 30)
+    if len(window) == 7:
+        month = int(window[5:])
+        return date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
+    return date(year, 1, 1), date(year, 12, 31)
+
+
+def _normalize_window_date(raw: Any, title: str) -> str | None:
+    """Keep only a date or season stated in the title: as stored, or in the title's words."""
+    if not isinstance(raw, str) or len(raw) > 40:
+        return None
+    token = raw.strip()
+    stated = {window for _, window in _title_windows(title)}
+    if token in stated:
+        return token
+    meant = _stored_window(token)
+    if meant is None or meant in stated:
+        return meant
+    if not value_appears_in_title(token, title):
+        return None
+    # A year out of "March 2027" is coarse and true. Out of "2026-27" it is neither.
+    cut = any(window and _is_season(window) and token in window for window in stated)
+    return None if cut else meant
+
+
+def _window_to_write(answer: Any, title: str, settles_on: date) -> str | None:
+    """The title's own date or season, for a writer that knows when the market settles.
+
+    Settling around it is what tells a window from a number that only looks like one: a
+    club founded in 1911, or a season a team qualifies for before it starts. When a title
+    states several, the model's answer says which: the one its day falls in.
+    """
+    stated = {window for _, window in _title_windows(title)}
+    if not stated or None in stated:
+        return None
+    if len(stated) > 1:
+        meant = _stored_window(answer.strip()) if isinstance(answer, str) else None
+        if meant is None or len(meant) != 10:
+            return None
+        day = date.fromisoformat(meant)
+        holding = [w for w in stated if _window_days(w, day)[0] <= day <= _window_days(w, day)[1]]
+        return holding[0] if len(holding) == 1 else None
+    (window,) = stated
+    first, last = _window_days(window, settles_on)
+    long = len(window) == 4 or _is_season(window)
+    latest = last + (_SETTLES_AFTER_YEAR if long else _SETTLES_AFTER_DAY)
+    return window if first - _SETTLES_BEFORE <= settles_on <= latest else None
+
+
+def _stated_horizon(title: str, window: str) -> str | None:
+    """The horizon the title's own words settle: a season it plays through, or a quarter."""
+    before = [title[:at] for at, stated in _title_windows(title) if stated == window]
+    if len(before) != 1:
+        return None
+    quarter = _QUARTER_BEFORE.search(before[0]) if len(window) == 4 else None
+    lead = before[0][:quarter.start()] if quarter else before[0]
+    if _DEADLINE_BEFORE.search(lead):
+        return None
+    return "quarterly" if quarter else "annual" if _is_season(window) else None
+
+
+def _is_an_amount(match: re.Match) -> bool:
+    """Is this bare year a quantity instead, as in "$2050" or "2000 points"?"""
+    return bool(
+        match.string[:match.start()].rstrip().endswith(_CURRENCY_SIGNS)
+        or _AFTER_YEAR_UNIT.match(match.string, match.end())
+    )
+
+
+def _title_without_dates(title: str) -> str:
+    return _BARE_YEAR.sub(
+        lambda match: match[0] if _is_an_amount(match) else " ", _TITLE_DATES.sub(" ", title)
+    )
 
 
 def value_appears_in_title(value: str, title: str) -> bool:
@@ -291,7 +418,11 @@ def unit_appears_in_title(unit: str, title: str) -> bool:
 
 
 def sanitize_cu_frame(
-    raw: Any, *, title: str | None, slot_drops: dict[str, str] | None = None
+    raw: Any,
+    *,
+    title: str | None,
+    slot_drops: dict[str, str] | None = None,
+    settles_on: date | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Validate the LLM's frame against the title.
 
@@ -300,6 +431,10 @@ def sanitize_cu_frame(
     a dropped frame carries the reason it was dropped so the writer can count
     invariant violations apart from frames the model simply did not emit. The
     optional slot log records rejected inputs on an otherwise valid frame.
+
+    ``settles_on`` is the venue's settlement date, given by a writer. With it the title
+    supplies the window itself. Without it a stored window is kept or refused, never
+    changed.
     """
     if raw is None:
         return None, DROP_ABSENT
@@ -336,6 +471,15 @@ def sanitize_cu_frame(
         "horizon_kind": normalize_horizon_kind(raw.get("horizon_kind")),
         "window_date": _normalize_window_date(raw.get("window_date"), title_text),
     }
+    if settles_on is not None:
+        if isinstance(settles_on, datetime):
+            settles_on = settles_on.date()
+        written = _window_to_write(raw.get("window_date"), title_text, settles_on)
+        frame["window_date"] = written or frame["window_date"]
+        if frame["window_date"]:
+            stated = _stated_horizon(title_text, frame["window_date"])
+            if stated and (stated == "quarterly" or frame["horizon_kind"] is None):
+                frame["horizon_kind"] = stated
     if slot_drops is not None:
         for slot in ("comparator", "horizon_kind", "window_date"):
             if frame[slot] is None and _supplied(raw.get(slot)):

@@ -1777,6 +1777,8 @@ async def enrich_cu_v2_profiles(limit: int = 125):
         # second is an invariant violation, and collapsing them would hide a
         # regression in the prompt behind an honest coverage gap.
         "frames_written": 0,
+        # #16673: none of 15,609 profiles had a window and no run said so.
+        "frames_with_window": 0,
         "frames_absent": 0,
         "frames_dropped_literal": 0,
         "frames_dropped_shape": 0,
@@ -1993,10 +1995,12 @@ async def enrich_cu_v2_profiles(limit: int = 125):
                 # dropped WHOLE and the rest of the profile still written.
                 frame_slot_drops: dict[str, str] = {}
                 frame, frame_drop = sanitize_cu_frame(
-                    raw.get("frame"), title=item["name"] or "", slot_drops=frame_slot_drops
+                    raw.get("frame"), title=item["name"] or "", slot_drops=frame_slot_drops,
+                    settles_on=settlement_at,
                 )
                 if frame is not None:
                     stats["frames_written"] += 1
+                    stats["frames_with_window"] += frame["window_date"] is not None
                 elif frame_drop == CU_FRAME_DROP_ABSENT:
                     stats["frames_absent"] += 1
                 elif frame_drop in (
