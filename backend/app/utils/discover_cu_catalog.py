@@ -13,6 +13,7 @@ from app.utils.futures_liveness import (
 
 _MAX_MARKETS = 4096
 _MAX_ROWS = 24000
+_MAX_SIBLINGS = 32768
 
 
 async def read_cu_catalog(db, now):
@@ -28,6 +29,7 @@ async def read_cu_catalog(db, now):
             market.external_id,
             market.name,
             market.category,
+            market.llm_sport_category,
             market.group_id,
             market.market_type,
             market.mutually_exclusive,
@@ -122,7 +124,31 @@ async def read_cu_catalog(db, now):
             teams[row["team_id"]] = dict(
                 id=row["team_id"], logo_url_large=row["logo_url_large"], logo_url=row["logo_url"]
             )
-    return list(parents.values()), entities, teams
+    # The projection above deliberately excludes incomplete parents. Never
+    # let that narrow an otherwise displayable curve. Fetch only the labels
+    # needed to veto an incomplete group, never their outcomes or metadata.
+    sources = set()
+    for m in parents.values():
+        profile = m["market_metadata"][DISCOVER_LLM_METADATA_KEY]
+        frame = profile.get("frame") if isinstance(profile, dict) else None
+        if isinstance(frame, dict) and frame.get("window_date"):
+            sources.add(m["source"])
+    excluded = []
+    if sources:
+        query = (
+            select(market.source, market.name, market.group_id, market.status)
+            .where(
+                market.source.in_(sources),
+                market.status == "open",
+                market.event_id.is_(None),
+                market.id.not_in(parents.keys()),
+            )
+            .limit(_MAX_SIBLINGS + 1)
+        )
+        excluded = (await db.execute(query)).mappings().all()
+        if len(excluded) > _MAX_SIBLINGS:
+            return None
+    return list(parents.values()), entities, teams, excluded
 
 
 def cu_additions(catalog, cards, now):
@@ -131,4 +157,7 @@ def cu_additions(catalog, cards, now):
         for card in cards
         for mid in (card.get("market_ids") or [r["market_id"] for r in card["rows"]])
     }
-    return build_cu_comparisons(*catalog, as_of=now, reserved_market_ids=reserved).cards
+    parents, entities, teams, excluded = catalog
+    return build_cu_comparisons(
+        parents, entities, teams, as_of=now, reserved_market_ids=reserved, excluded_parents=excluded
+    ).cards

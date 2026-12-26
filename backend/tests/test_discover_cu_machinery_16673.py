@@ -266,7 +266,8 @@ def test_generic_art_requires_exact_entity_and_kind(monkeypatch):
     )
 
 
-def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch):
+@pytest.mark.parametrize("gap", ["none", "claim", "field", "overflow"])
+def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch, gap):
     entries = sample()
 
     def db_result(rows):
@@ -290,7 +291,12 @@ def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch):
     parents = db_result([response(m) for m in entries])
     legs = db_result([o for m in entries for o in m["outcomes"]])
     links = db_result([dict(e, team_id=None) for e in ENTITIES.values()])
-    query = AsyncMock(side_effect=[plain] * 9 + [parents, legs, links])
+    missing = dict(source="kalshi", status="open", name="wins 16 2032", group_id="different")
+    if gap == "field":
+        missing.update(name="Different question", group_id="fiction-award_result")
+    sizes = {"none": 0, "claim": 1, "field": 1, "overflow": 32769}
+    excluded = db_result([missing] * sizes[gap])
+    query = AsyncMock(side_effect=[plain] * 9 + [parents, legs, links, excluded])
     app = FastAPI()
     app.include_router(route.router)
     app.dependency_overrides[route.get_db] = lambda: Mock(execute=query)
@@ -309,11 +315,19 @@ def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch):
         assert client.get(incomplete).json()["cards"] == baseline
         assert query.await_count == 5
         cards = client.get(url + "&cu=1").json()["cards"]
-    assert query.await_count == 12
+    assert query.await_count == 13
     assert cards[0] == baseline[0]
-    assert {x["cu"] for x in cards[1:]} == {"threshold", "field"}
+    assert {x["cu"] for x in cards[1:]} == {
+        "none": {"threshold", "field"},
+        "claim": {"field"},
+        "field": {"threshold"},
+        "overflow": set(),
+    }[gap]
     assert all("61" not in x["market_ids"] for x in cards[1:])
-    for call in query.await_args_list[-3:]:
+    last = query.await_args_list[-1].args[0]
+    assert set(last.selected_columns.keys()) == {"source", "group_id", "name", "status"}
+    assert "market_metadata" not in str(last)
+    for call in query.await_args_list[-4:]:
         assert str(call.args[0].compile(dialect=postgresql.dialect())).startswith("SELECT")
 
 
@@ -498,3 +512,85 @@ def test_writer_date_round_trip_preserves_exact_day_and_links(literal, horizon):
         m["name"] = "wins 10 " + wrong
         rejected = build(items)
         assert not rejected.cards and rejected.market_rejections == {"missing_window": 1}
+
+
+@pytest.mark.parametrize("gap", ["profile", "frame", "window", "links", "reserved"])
+def test_extra_stale_rung_cannot_disappear_during_binding(gap):
+    items = sample()[:15]
+    other = market(13, 16)
+    other["group_id"] = "separate-parent"
+    leg(other, 1, 0.09)
+    other["outcomes"][0]["last_updated"] -= timedelta(hours=13)
+    assert build(items + [other]).group_rejections == {"quote_age": 1}
+    meta = other["market_metadata"]
+    if gap == "profile":
+        del meta[DISCOVER_LLM_METADATA_KEY]
+    elif gap == "frame":
+        del meta[DISCOVER_LLM_METADATA_KEY]["frame"]
+    elif gap == "window":
+        del meta[DISCOVER_LLM_METADATA_KEY]["frame"]["window_date"]
+    elif gap == "links":
+        del meta[ENTITY_LINKS_METADATA_KEY]
+    for rows in (items + [other], [other] + items[::-1]):
+        result = build(rows, reserved=["13"] if gap == "reserved" else ())
+        assert result.group_rejections == {"unbound_sibling": 1}
+        assert not result.cards
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"source": "polymarket"},
+        {"name": "wins 16 2033"},
+        {"name": "losses 16 2032"},
+        {"status": "closed"},
+        {"event_id": 9},
+        {"name": "Juniper Bay wins 16 2032"},
+    ],
+)
+def test_unbound_unrelated_parent_does_not_block_a_curve(change):
+    rows = sample()[:15]
+    extra = market(13, 16)
+    extra["market_metadata"] = {}
+    extra.update(change)
+    assert build(rows + [extra]).cards == build(rows).cards
+
+
+def test_incomplete_third_rank_cannot_shrink_to_two():
+    ranks = sample()[15:18]
+    assert build(ranks[:2]).cards
+    ranks[-1]["market_metadata"] = {}
+    assert build(ranks).group_rejections == {"unbound_sibling": 1}
+
+
+def test_same_measure_cannot_hide_a_different_sport_or_statistic():
+    rows = sample()[:15]
+    for m in rows:
+        actor = NAMES[m["id"] // 10 - 1]
+        m.update(name=actor + " home " + m["name"], llm_sport_category="fiction")
+    assert build(rows).cards
+    for m in rows[:3]:
+        m["llm_sport_category"] = "another"
+    assert build(rows).group_rejections == {"mixed_sports": 1}
+    for m in rows[:3]:
+        m["llm_sport_category"] = "fiction"
+        m["name"] = m["name"].replace("home", "away")
+    for sequence in (rows, reversed(rows)):
+        assert build(sequence).group_rejections == {"mixed_wording": 1}
+
+
+def test_league_link_alone_does_not_identify_the_subject():
+    leagues = {i: dict(e, kind="competition") for i, e in ENTITIES.items()}
+    items = sample()[:15]
+    result = build_cu_comparisons(items, leagues, {}, as_of=NOW, reserved_market_ids=[])
+    assert not result.cards and result.market_rejections == {"ambiguous_subject": 15}
+    for m in items:
+        m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["subject_entity_id"] = m["id"] // 10
+    assert build_cu_comparisons(items, leagues, {}, as_of=NOW, reserved_market_ids=[]).cards
+
+
+def test_a_longer_name_is_not_the_linked_subject():
+    rows = sample()[:15]
+    for m in rows:
+        m["name"] = NAMES[m["id"] // 10 - 1] + "shire " + m["name"]
+    assert build(rows).group_rejections == {"ambiguous_subject": 1}
