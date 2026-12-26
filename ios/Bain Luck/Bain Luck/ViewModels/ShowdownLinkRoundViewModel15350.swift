@@ -101,7 +101,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
            !saved.nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let savedName = saved.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
             self.typedNickname = String(savedName.prefix(ShowdownRules14919.maxNameLength))
-            self.hasExplicitNicknameEdit = !(saved.nicknameWasAutomatic ?? false)
+            self.hasExplicitNicknameEdit = Self.savedNicknameIsExplicit(saved)
         } else if !trimmedInitial.isEmpty {
             self.typedNickname = String(trimmedInitial.prefix(ShowdownRules14919.maxNameLength))
             self.hasExplicitNicknameEdit = isExplicitInitialNickname
@@ -384,7 +384,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             createKey = saved.createKey
             if !saved.nickname.isEmpty {
                 typedNickname = saved.nickname
-                hasExplicitNicknameEdit = !(saved.nicknameWasAutomatic ?? false)
+                hasExplicitNicknameEdit = Self.savedNicknameIsExplicit(saved)
             } else if !hasExplicitNicknameEdit {
                 let freshAuto = automaticNicknameProvider().trimmingCharacters(in: .whitespacesAndNewlines)
                 typedNickname = String(freshAuto.prefix(ShowdownRules14919.maxNameLength))
@@ -504,7 +504,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             currentIndex = max(0, min(saved.draftIndex, max(0, validCards.count - 1)))
             if !saved.nickname.isEmpty {
                 typedNickname = saved.nickname
-                hasExplicitNicknameEdit = !(saved.nicknameWasAutomatic ?? false)
+                hasExplicitNicknameEdit = Self.savedNicknameIsExplicit(saved)
             } else {
                 hasExplicitNicknameEdit = false
             }
@@ -652,6 +652,25 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
     }
 
     // MARK: - Local State
+
+    private static func isNumberedPlayerPlaceholder(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard lower.hasPrefix("player ") else { return false }
+        let suffix = lower.dropFirst("player ".count)
+        return !suffix.isEmpty && suffix.allSatisfy(\.isASCII) && suffix.allSatisfy(\.isNumber)
+    }
+
+    private static func savedNicknameIsExplicit(_ saved: ShowdownLinkSavedRound15350) -> Bool {
+        let trimmed = saved.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if let wasAuto = saved.nicknameWasAutomatic {
+            return !wasAuto
+        }
+        // Pre-upgrade records lacked `nicknameWasAutomatic` and saved `"Player N"` after a
+        // blank submission; treat legacy numbered placeholders as automatic while keeping
+        // genuine chosen names explicit.
+        return !isNumberedPlayerPlaceholder(trimmed)
+    }
 
     private func applyResultState(_ state: ShowdownLinkRoundState15350) {
         loadGeneration &+= 1
