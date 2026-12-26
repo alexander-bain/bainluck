@@ -659,3 +659,60 @@ def test_only_the_shared_quantity_slot_can_hide_a_sibling():
     assert compare(rows + [extra]).group_rejections == {"unbound_sibling": 1}
     # Without the other two levels there is no evidence which 14 is the quantity.
     assert compare(rows[2::3]).group_rejections == {"ambiguous_rung": 1}
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("measure", ["wins", "goals", "points", "touchdowns"])
+def test_one_count_can_veto_but_never_supply_a_rung(source, measure):
+    rows = sample()[:15]
+    for m in rows:
+        value = m["id"] % 10 + 2
+        team = NAMES[m["id"] // 10 - 1]
+        m.update(source=source, name=f"{team} at least {value} {measure} by March 14, 2032")
+        m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"].update(
+            measure=measure,
+            unit=measure,
+            value=value,
+            window_date="2032-03-14",
+            horizon_kind="daily",
+        )
+    (expected,) = build(rows).cards
+    assert len(expected["market_ids"]) == 15
+    extra = market(13, 1)
+    singular = f"Lakehaven at least 1 {measure[:-1]} by March 14, 2032"
+    extra.update(source=source, name=singular, market_metadata={}, group_id="other")
+    for seq in (rows + [extra], [extra] + rows[::-1]):
+        out = build(seq)
+        assert not out.cards and out.group_rejections == {"unbound_sibling": 1}
+
+    for name in (
+        singular.replace("14,", "18,"),
+        singular.replace("Lakehaven", "Lakehaven City"),
+        singular.replace("1 ", "11 "),
+        singular.replace(" by ", " margin by "),
+        singular.replace(measure[:-1], "unit"),
+    ):
+        extra["name"] = name
+        assert build(rows + [extra]).cards == [expected]
+
+
+def test_a_linked_one_count_cannot_disappear_into_a_different_unit():
+    rows = sample()[:15]
+    ones = []
+    for m in rows:
+        actor = NAMES[m["id"] // 10 - 1]
+        m["name"] = f"{actor} {m['id']%10+2}+ wins in 2032"
+        m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"]["value"] = m["id"] % 10 + 2
+    for i, actor in enumerate(NAMES, 1):
+        m = market(i * 10 + 3, 1)
+        m["name"] = f"{actor} 1+ win in 2032"
+        m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"]["unit"] = "win"
+        leg(m, i, 0.85)
+        ones.append(m)
+    assert build(ones).cards and build(rows).cards
+    ones[0]["outcomes"][0]["last_updated"] -= timedelta(hours=13)
+    assert build(rows + ones).group_rejections == {"split_unit": 2}
+    assert not build(rows + [ones[0]]).cards
+    ones[0]["outcomes"][0]["last_updated"] = NOW
+    rows[0]["market_metadata"] = {}
+    assert build(ones + [rows[0]]).group_rejections == {"unbound_sibling": 1}

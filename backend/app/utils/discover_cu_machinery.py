@@ -502,10 +502,29 @@ def _claim_signatures(entries, entities):
     return signatures[common.pop()]
 
 
+def _count_counterpart(signature, measure, unit):
+    """Look for a split count only to veto a table, never to supply a cell."""
+    # Only the exact CU count noun next to the quantity can lose a trailing
+    # s. Do not stem names, time periods, arbitrary units or other words.
+    if not measure.isalpha() or not measure.endswith("s") or unit not in (measure, measure[:-1]):
+        return None
+    source, left, right = signature
+    gap = "+ " if right.startswith("+ ") else " "
+    label = gap + unit
+    if not right.startswith(label):
+        return None
+    tail = right[len(label) :]
+    if tail and not (tail[0].isspace() or tail[0] in "?.,!"):
+        return None
+    alternate = measure[:-1] if unit == measure else measure
+    return source, left, gap + alternate + tail
+
+
 def _group_vetoes(groups, rejected, entities):
     """An unbound sibling cannot be made safe by omitting it before _book."""
     fields = defaultdict(set)
     curves = defaultdict(set)
+    singles = defaultdict(set)
     blocked = {}
     for key, entries in groups.items():
         first = entries[0][0]
@@ -513,15 +532,33 @@ def _group_vetoes(groups, rejected, entities):
             fields[first["source"], first["group_id"]].add(key)
             continue
         try:
+            _, _, _, _, measure, unit, *_ = key
             for signature in _claim_signatures(entries, entities):
                 curves[signature].add(key)
+                if other := _count_counterpart(signature, measure, unit):
+                    if unit == measure:
+                        source, left, right = other
+                        singles[source, left + "1" + right].add(key)
+                    else:
+                        curves[other].add(key)
         except Rejected as exc:
             blocked[key] = str(exc)
+    # A linked singular may have bound under a separate unit. Neither
+    # partial group may bypass validation of the other group's book.
+    if singles:
+        for key, entries in groups.items():
+            for m, level, _ in entries:
+                if level == 1 and m["market_type"] != "field":
+                    for other in singles.get((m["source"], m["name"]), ()):
+                        blocked[key] = blocked[other] = "split_unit"
     for m in rejected:
         if m.get("status") != "open" or m.get("event_id") is not None:
             continue
         if _text(m.get("source")) and _text(m.get("group_id")):
             for key in fields.get((m["source"], m["group_id"]), ()):
+                blocked[key] = "unbound_sibling"
+        if singles and _text(m.get("source")) and _text(m.get("name")):
+            for key in singles.get((m["source"], m["name"]), ()):
                 blocked[key] = "unbound_sibling"
         if curves:
             for signature in _rung_signatures(m):
