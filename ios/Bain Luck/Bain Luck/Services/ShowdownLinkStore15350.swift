@@ -8,6 +8,7 @@ nonisolated struct ShowdownLinkStore15350: Sendable {
     static let defaultKey = "bl_15350_showdown_link_rounds"
     static let messagesAppGroupIdentifier = "group.com.bainluck.Bain-Luck"
     static let messagesStorageKey = "bl_15351_messages_showdown_rounds"
+    static let signedInNicknameKey = "bl_15351_signed_in_player_nickname"
     static let maxRetainedRounds = 12
     static let maxAgeSeconds: TimeInterval = 35 * 24 * 3600
 
@@ -26,6 +27,44 @@ nonisolated struct ShowdownLinkStore15350: Sendable {
 
     static func messagesSharedDefaults() -> UserDefaults {
         UserDefaults(suiteName: messagesAppGroupIdentifier) ?? .standard
+    }
+
+    /// Extracts a clean first-name nickname safe for Showdown seats (excluding `"you"` / `"pure luck"`).
+    static func cleanSignedInFirstName(_ displayName: String?) -> String? {
+        let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty,
+              trimmed.lowercased() != "you",
+              trimmed.lowercased() != ShowdownRules14919.pureLuck.lowercased(),
+              let firstToken = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) else {
+            return nil
+        }
+        let capped = String(firstToken.prefix(ShowdownRules14919.maxNameLength))
+        guard DailyGameChallengeLink639A.isAllowedNicknameChars(capped),
+              let cleaned = DailyGameChallengeLink639A.cleanNickname(capped) else {
+            return nil
+        }
+        let lowered = cleaned.lowercased()
+        guard lowered != "you", lowered != ShowdownRules14919.pureLuck.lowercased() else {
+            return nil
+        }
+        return cleaned
+    }
+
+    static func syncSignedInDisplayName(
+        _ displayName: String?,
+        defaults: UserDefaults = ShowdownLinkStore15350.messagesSharedDefaults()
+    ) {
+        if let cleaned = cleanSignedInFirstName(displayName) {
+            defaults.set(cleaned, forKey: signedInNicknameKey)
+        } else {
+            defaults.removeObject(forKey: signedInNicknameKey)
+        }
+    }
+
+    static func signedInPlayerNickname(
+        defaults: UserDefaults = ShowdownLinkStore15350.messagesSharedDefaults()
+    ) -> String? {
+        cleanSignedInFirstName(defaults.string(forKey: signedInNicknameKey))
     }
 
     static func messagesShared(

@@ -30,7 +30,10 @@ final class MessagesViewController: MSMessagesAppViewController {
                 }
             }
             var linkOK = false
-            if insertLink {
+            // MSMessage.url already provides Apple's built-in fallback link on devices
+            // without the extension. Only insert a plain-text web URL when bubble
+            // insertion fails, so recipients stay inside Messages instead of opening Safari.
+            if insertLink && !bubbleOK {
                 linkOK = await withCheckedContinuation { continuation in
                     conversation.insertText(prepared.composerURL.absoluteString) { error in
                         continuation.resume(returning: error == nil)

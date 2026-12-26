@@ -41,6 +41,9 @@ final class AuthManager: ObservableObject {
                 )
             }
             #endif
+            #if os(iOS)
+            ShowdownLinkStore15350.syncSignedInDisplayName(user?.displayName)
+            #endif
             let userId = user.map { String($0.id) }
             activeFeedUserId = userId
             Task { await APIClient.shared.setFeedCacheIdentity(userId: userId) }
@@ -673,6 +676,9 @@ final class AuthManager: ObservableObject {
     /// the persisted last-known id so the next launch starts clean. A no-op when
     /// there was no optimistic identity to clear (genuine anonymous launch).
     private func clearOptimisticSignedInIdentity() {
+        #if os(iOS)
+        ShowdownLinkStore15350.syncSignedInDisplayName(nil)
+        #endif
         guard activeFeedUserId != nil else { return }
         activeFeedUserId = nil
         Task { await APIClient.shared.setFeedCacheIdentity(userId: nil) }
@@ -689,6 +695,9 @@ final class AuthManager: ObservableObject {
     }
 
     private func clearStoredAuth() {
+        #if os(iOS)
+        ShowdownLinkStore15350.syncSignedInDisplayName(nil)
+        #endif
         #if os(iOS) && canImport(ActivityKit)
         // This also covers rejected cold restore, where user was never published.
         GameActivityRegistrationCoordinator.shared.invalidateSession()

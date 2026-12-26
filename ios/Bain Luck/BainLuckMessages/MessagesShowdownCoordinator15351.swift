@@ -143,6 +143,7 @@ final class MessagesShowdownCoordinator15351: ObservableObject {
             MessagesShowdownTelemetryBridge15351.record(.started, phase: .invite, defaults: defaults)
             let createdVM = ShowdownLinkRoundViewModel15350(
                 preloadedCreation: created,
+                initialNickname: ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults) ?? "",
                 initialCreateKey: activeCreateKey,
                 service: service,
                 store: store
@@ -186,6 +187,7 @@ final class MessagesShowdownCoordinator15351: ObservableObject {
 
         let vm = ShowdownLinkRoundViewModel15350(
             roundCode: roundCode,
+            initialNickname: ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults) ?? "",
             service: service,
             store: store
         )
@@ -289,24 +291,14 @@ final class MessagesShowdownCoordinator15351: ObservableObject {
             )
         }
 
-        if totalBubble && totalLink {
+        if totalBubble || totalLink {
             partialInsertProgress.removeValue(forKey: insertKey)
             needsInsertRetry = false
-            composerFeedback = "Added to your message. Tap Send to deliver."
+            composerFeedback = totalBubble
+                ? "Added to your message. Tap Send to deliver."
+                : "Added a round link to your message. Tap Send to deliver."
             onRequestPresentationStyle?(.compact)
             return true
-        }
-
-        if totalBubble || totalLink {
-            partialInsertProgress[insertKey] = PartialInsertProgress(
-                bubbleInserted: totalBubble,
-                linkInserted: totalLink
-            )
-            needsInsertRetry = true
-            composerFeedback = totalBubble
-                ? "Round card added, but the web link could not be inserted. Tap Try again to finish."
-                : "Web link added, but the round card could not be inserted. Tap Try again to finish."
-            return false
         }
 
         needsInsertRetry = true

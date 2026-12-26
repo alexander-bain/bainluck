@@ -1057,23 +1057,73 @@ final class MessagesShowdown15351Tests: XCTestCase {
         XCTAssertTrue(styles.isEmpty)
         XCTAssertTrue(MessagesShowdownTelemetryBridge15351.load(from: defaults).isEmpty)
 
-        // 2. Bubble succeeds, link fails -> partial retry stays expanded, share counted once
+        // 2. Bubble succeeds (without duplicate link text) -> completes immediately, compacts, counts share once
         let secondOK = await coord.insertPreparedMessage(for: state)
-        XCTAssertFalse(secondOK)
-        XCTAssertTrue(coord.needsInsertRetry)
+        XCTAssertTrue(secondOK)
+        XCTAssertFalse(coord.needsInsertRetry)
         XCTAssertEqual(insertAttempts[1].bubble, true)
         XCTAssertEqual(insertAttempts[1].link, true)
-        XCTAssertTrue(styles.isEmpty)
-        XCTAssertEqual(MessagesShowdownTelemetryBridge15351.load(from: defaults).count, 2)
-
-        // 3. Retry requests ONLY link (never duplicates bubble), succeeds & compacts without double telemetry
-        let thirdOK = await coord.insertPreparedMessage(for: state)
-        XCTAssertTrue(thirdOK)
-        XCTAssertFalse(coord.needsInsertRetry)
-        XCTAssertEqual(insertAttempts[2].bubble, false)
-        XCTAssertEqual(insertAttempts[2].link, true)
         XCTAssertEqual(styles, [.compact])
         XCTAssertEqual(MessagesShowdownTelemetryBridge15351.load(from: defaults).count, 2)
+
+        // 3. On a different round, fallback link succeeds when bubble fails -> still completes cleanly
+        let fallbackState = Self.makeState(roundCode: "insertFallback2", seatCount: 1, viewerSeat: 1)
+        let thirdOK = await coord.insertPreparedMessage(for: fallbackState)
+        XCTAssertTrue(thirdOK)
+        XCTAssertFalse(coord.needsInsertRetry)
+        XCTAssertEqual(insertAttempts[2].bubble, true)
+        XCTAssertEqual(insertAttempts[2].link, true)
+        XCTAssertEqual(styles, [.compact, .compact])
+        XCTAssertEqual(MessagesShowdownTelemetryBridge15351.load(from: defaults).count, 4)
+    }
+
+    func testSignedInDisplayNameSyncsFirstNameViaAppGroupAndClearsOnSignOut() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        ShowdownLinkStore15350.syncSignedInDisplayName("Jordan Example", defaults: defaults)
+        XCTAssertEqual(ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults), "Jordan")
+
+        // Reserved names are ignored and clear any stale nickname.
+        ShowdownLinkStore15350.syncSignedInDisplayName("You", defaults: defaults)
+        XCTAssertNil(ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults))
+
+        ShowdownLinkStore15350.syncSignedInDisplayName("Pure Luck", defaults: defaults)
+        XCTAssertNil(ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults))
+
+        // Sync again and confirm coordinator prefills a new round's nickname.
+        ShowdownLinkStore15350.syncSignedInDisplayName("Jordan Example", defaults: defaults)
+        defaults.set(true, forKey: "test.signedin.switch")
+        let killSwitch = MessagesShowdownKillSwitch15351(
+            defaults: defaults,
+            key: "test.signedin.switch",
+            fetcher: { req in
+                let resp = HTTPURLResponse(url: req.url ?? MessagesShowdownKillSwitch15351.remoteURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"enabled":true}"#.utf8), resp)
+            }
+        )
+        let service = MockService15351()
+        service.createResult = .success(
+            ShowdownLinkRoundCreateResponse15350(
+                roundCode: "signedIn01",
+                sharePath: "/guess/showdown/r/signedIn01",
+                cards: Self.makePublicCards(withAnswers: false),
+                createdAt: "2026-12-12T14:00:00Z",
+                expiresAt: "2026-12-19T14:00:00Z"
+            )
+        )
+        let coord = MessagesShowdownCoordinator15351(
+            service: service,
+            store: ShowdownLinkStore15350(defaults: defaults),
+            killSwitch: killSwitch,
+            defaults: defaults
+        )
+        await coord.startNewRound(requestExpand: false)
+        XCTAssertEqual(coord.activeRoundViewModel?.typedNickname, "Jordan")
+
+        // Sign out clears the shared nickname so the next guest starts blank.
+        ShowdownLinkStore15350.syncSignedInDisplayName(nil, defaults: defaults)
+        XCTAssertNil(ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults))
     }
 
     func testUnansweredExpiryRefusalPurgeAndNoReplayOnLaterGrant() {

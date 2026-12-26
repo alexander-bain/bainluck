@@ -80,7 +80,18 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         self.service = service ?? APIClient.shared
         self.store = store ?? ShowdownLinkStore15350()
         #endif
-        self.typedNickname = String(initialNickname.prefix(ShowdownRules14919.maxNameLength))
+        let resolvedInitialNickname: String = {
+            let trimmed = initialNickname.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return String(trimmed.prefix(ShowdownRules14919.maxNameLength))
+            }
+            #if os(iOS)
+            return ShowdownLinkStore15350.signedInPlayerNickname() ?? ""
+            #else
+            return ""
+            #endif
+        }()
+        self.typedNickname = resolvedInitialNickname
         self.createKey = initialCreateKey
 
         if let created = preloadedCreation {
