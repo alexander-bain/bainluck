@@ -234,3 +234,70 @@ it("cannot build a decimal from two rank cutoffs on a mixed shelf", async () => 
   filter("Top 10");
   expect(dialog.querySelectorAll("li")).toHaveLength(1);
 });
+
+function temperature(id: number, unit: string) {
+  const card = thresholdCard(id, ["10", "11"].map(n => "≥ " + n + " " + unit));
+  card.title = "High temperature · 2030";
+  card.subject = "Place";
+  card.rows[0].name = "Cedar Falls";
+  return card;
+}
+
+it("keeps a copied unit with the number even when a place supplies its letters", async () => {
+  await mount([temperature(11, "°F"), temperature(12, "°C")]);
+  const dialog = host.querySelector("dialog")!;
+  dialog.close = jest.fn();
+  const target = host.querySelectorAll("article")[1];
+  target.parentElement!.scrollTo = jest.fn();
+  for (const query of ["≥ 11 °C", "11°C", "≥ 11 °C Cedar Falls"]) {
+    filter(query);
+    expect(dialog.querySelectorAll("li")).toHaveLength(1);
+    expect(dialog.querySelector("li")?.textContent).toContain("≥ 11 °C");
+  }
+  enter();
+  expect(document.activeElement).toBe(target);
+});
+
+it("stays in the directory if the requested unit is absent", async () => {
+  await mount([temperature(11, "°F"), filmPodium("7", ["North", "West", "East", "Fern"])]);
+  const dialog = host.querySelector("dialog")!;
+  dialog.close = jest.fn();
+  host.querySelector("article")!.parentElement!.scrollTo = jest.fn();
+  for (const query of ["≥ 11 °C", "11°C", "≥ 11 C", "11 C", "≥ 11 $", "$11", "≥ 11%"]) {
+    filter(query);
+    enter();
+    expect(dialog.querySelector("li")).toBeNull();
+    expect(dialog.close).not.toHaveBeenCalled();
+  }
+});
+
+it("keeps prefixed amounts out of rank tables and jumps only for the right currency", async () => {
+  const podium = filmPodium("7", ["North", "West", "East", "Fern"]);
+  await mount([
+    { ...podium, title: "AP poll", rank_type: "top", columns: [5, 10, 25] },
+    thresholdCard(11, ["≥ 10.75 EUR", "≥ 11.25 EUR"]),
+    thresholdCard(12, ["≥ 10.75 USD", "≥ 11.25 USD"]),
+  ]);
+  const dialog = host.querySelector("dialog")!;
+  dialog.close = jest.fn();
+  const target = host.querySelectorAll("article")[2];
+  target.parentElement!.scrollTo = jest.fn();
+  for (const query of ["$10.25", "≥ $10.25", "≥$10.25", "US$10.25", "≤ $10.75", "$10.75 EUR"]) {
+    filter(query);
+    enter();
+    expect(dialog.querySelector("li")).toBeNull();
+    expect(dialog.close).not.toHaveBeenCalled();
+  }
+  for (const query of ["Top 10", "Top 10 AP", "AP Top 25"]) {
+    filter(query);
+    expect(dialog.querySelectorAll("li")).toHaveLength(1);
+    expect(dialog.querySelector("strong")?.textContent).toBe("AP poll");
+  }
+  for (const query of ["$10.75", "≥ $10.75", ">=US$10.75 East Bay"]) {
+    filter(query);
+    expect(dialog.querySelectorAll("li")).toHaveLength(1);
+    expect(dialog.querySelector("li")?.textContent).toContain("≥ 10.75 USD");
+  }
+  enter();
+  expect(document.activeElement).toBe(target);
+});

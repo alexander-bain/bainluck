@@ -4,44 +4,67 @@ export function readableThreshold(text: string) {
   return text.replace(/^[<>≤≥] -?\d{4,}/, part => part.replace(/\B(?=(\d{3})+$)/g, ","));
 }
 
-// Keep the complete amount together before the directory splits search
-// words on punctuation. Compare strings so decimals and big integers survive.
-const amount = /(^|\s)(?:([<>]=?|[≤≥])\s*)?([-−+]?\d(?:[\d,.]*\d)?(?:\s*%)?)(?=[,.]?(?:\s|$))/g;
+// Parse the query once, before punctuation gets stripped by the word filter.
+// USD is the server's canonical unit for both $ and US$.
+const amount = /(^|\s)(?:([<>]=?|[≤≥])\s*)?(?:([-−+]?)(US\$|\p{Sc})\s*)?([-−+]?\d(?:[\d,.]*\d)?)(?=[,.]?(?:\s|$)|[%°])/gu;
 
-// On a mixed shelf the other cards still need the whole printed amount.
-// In particular, Top 10 and Top 25 cannot supply the two halves of 10.25.
-export function explicitAmounts(query: string) {
-  return Array.from(query.matchAll(amount), match => match[0].trim())
-    .filter(text => !/^\d+$/.test(text));
+function unitOf(label: string) {
+  return label.endsWith("%") ? "%" : label.split(" ").slice(2).join(" ");
 }
 
-export function filterThresholds(query: string, columns: string[]) {
-  const matched = new Set<string>();
-  let valid = true;
-  const rest = query.replace(amount, (token, space, sign, value) => {
+// A printed unit can be several words. Recognize symbols and unit codes
+// even if no table offers that unit. A place like Cedar cannot supply °C.
+function suffixOf(tail: string, units: string[], bare: boolean) {
+  const symbol = /^(?:%|°\p{L}*|\p{Sc}|\p{Lu}{1,3})(?=\s|$|[,.])/u.exec(tail)?.[0];
+  const printed = units.find(unit => tail.startsWith(unit) && /^(?:[\s,.]|$)/.test(tail.slice(unit.length)));
+  // An unmarked integer followed by an acronym can be a topic like “Top 10 AP”.
+  if (!printed && bare && symbol && /^\p{Lu}{2,3}$/u.test(symbol)) return undefined;
+  return printed ?? symbol;
+}
+
+export function thresholdSearch(query: string, labels: string[]) {
+  const units = [...new Set(labels.map(unitOf).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const amounts = Array.from(query.matchAll(amount), match => {
+    const [token, space, sign, prefixSign, currency, digits] = match;
+    const start = match.index + space.length;
+    const end = match.index + token.length;
+    const tail = query.slice(end).trimStart();
+    const suffix = suffixOf(tail, units, /^\d+$/.test(token.trim()));
+    const stop = suffix ? query.length - tail.length + suffix.length : end;
+    const text = query.slice(start, stop);
+    const prefix = currency === "$" || currency === "US$" ? "USD" : currency;
     const direction = sign === ">=" ? "≥" : sign === "<=" ? "≤" : sign;
-    const number = value.replace("−", "-").replace(/\s+/g, "");
-    const column = columns.find(label => {
-      const [op, raw] = label.split(" ");
-      if (direction && direction !== op) return false;
-      const displayed = readableThreshold(label).split(" ")[1];
-      return [raw, displayed].some(n => n === number || n?.replace(/%$/, "") === number);
-    });
-    if (!column) {
-      // A bare integer can still be part of the title or a contender's name.
-      if (!direction && /^\d+$/.test(value)) return token;
-      valid = false;
-      return space;
-    }
-    matched.add(readableThreshold(column));
-    return space;
+    const number = ((prefixSign || "") + digits).replace("−", "-");
+    return { start, stop, text, prefix, suffix, direction, number };
   });
-  if (!valid) return null;
-  return {
-    rest,
-    labels: [...matched].join(" · "),
-    // Only units belong in the ordinary word filter. An integer part
-    // from one column must never combine with a fraction from another.
-    units: columns.map(label => label.split(" ").slice(2).join(" ")),
-  };
+
+  // On a mixed shelf, Top 10 and Top 25 cannot supply two halves of $10.25.
+  const explicit = amounts.map(a => a.text).filter(text => !/^\d+$/.test(text));
+
+  function filter(columns: string[]) {
+    const matched = new Set<string>();
+    let rest = "";
+    let cursor = 0;
+    for (const a of amounts) {
+      const column = columns.find(label => {
+        const [op, raw] = label.split(" ");
+        const unit = unitOf(label);
+        if (a.direction && a.direction !== op) return false;
+        if ((a.prefix && a.prefix !== unit) || (a.suffix && a.suffix !== unit)) return false;
+        const displayed = readableThreshold(label).split(" ")[1];
+        return [raw, displayed].some(n => n.replace(/%$/, "") === a.number);
+      });
+      if (!column) {
+        // A bare integer can still be a year or part of a name.
+        if (/^\d+$/.test(a.text)) continue;
+        return null;
+      }
+      matched.add(readableThreshold(column));
+      rest += query.slice(cursor, a.start);
+      cursor = a.stop;
+    }
+    return { rest: rest + query.slice(cursor), labels: [...matched].join(" · "), units: columns.map(unitOf) };
+  }
+
+  return { explicit, filter };
 }

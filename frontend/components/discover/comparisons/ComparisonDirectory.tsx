@@ -1,4 +1,4 @@
-import { explicitAmounts, filterThresholds } from "./comparisonThresholds";
+import { thresholdSearch } from "./comparisonThresholds";
 import { ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { comparisonId, rankSection, type Comparison } from "./ComparisonCard";
@@ -72,7 +72,9 @@ export function ComparisonDirectory({ cards, start, end, onChoose, onClose }: {
   }, []);
 
   const words = normalize(query).split(" ").filter(Boolean);
-  const exact = cards.some(hasThresholds) ? explicitAmounts(query) : [];
+  const columns = cards.flatMap(card => card.kind === "milestones" && hasThresholds(card) ? card.columns : []);
+  const thresholdQuery = columns.length ? thresholdSearch(query, columns) : null;
+  const exact = thresholdQuery?.explicit ?? [];
   const results = cards.flatMap((card, index) => {
     const heading = title(card);
     const venue = card.source === "kalshi" ? "Kalshi" : "Polymarket";
@@ -88,8 +90,8 @@ export function ComparisonDirectory({ cards, start, end, onChoose, onClose }: {
     let thresholds = "";
     if (card.kind === "milestones") {
       terms.push(card.section);
-      if (hasThresholds(card)) {
-        const filter = filterThresholds(query, card.columns);
+      if (thresholdQuery && hasThresholds(card)) {
+        const filter = thresholdQuery.filter(card.columns);
         if (!filter) return [];
         search = normalize(filter.rest).split(" ").filter(Boolean);
         terms.push(...filter.units);
