@@ -380,7 +380,22 @@ struct Bain_LuckApp: App {
                     )
                     await DailyGameMorningReminder14725.shared.syncFromDeviceState()
                     await PlayDoorExamplesStore14966.shared.prefetch()
-                    await DailyGameAppOpenCatchUpCall211.runIfNeeded()
+                    await runDailyCatchUpIfNeeded()
+                }
+            }
+            .onChange(of: authManager.isLoading) { _, loading in
+                if !loading {
+                    Task { await runDailyCatchUpIfNeeded() }
+                }
+            }
+            .onChange(of: authManager.user?.id) { _, id in
+                if id != nil {
+                    Task { await runDailyCatchUpIfNeeded() }
+                }
+            }
+            .onChange(of: authManager.activeFeedUserId) { _, id in
+                if id == nil && !authManager.isLoading {
+                    Task { await runDailyCatchUpIfNeeded() }
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
@@ -439,6 +454,19 @@ struct Bain_LuckApp: App {
             // #12304 — an App Store rating, asked once at a calm moment.
             .reviewPrompt12304(navigation: navCoordinator)
     }
+
+    #if os(iOS)
+    @MainActor
+    private func runDailyCatchUpIfNeeded() async {
+        let isAuthPending = authManager.isLoading || (!authManager.isAuthenticated && authManager.activeFeedUserId != nil)
+        await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+            isSignedIn: authManager.isAuthenticated,
+            accountUserID: authManager.user.map { String($0.id) },
+            signedInDisplayName: authManager.user?.displayName,
+            isAuthPending: isAuthPending
+        )
+    }
+    #endif
 
     #if os(macOS)
     /// Keep external notification routing on the eligible focused main scene,

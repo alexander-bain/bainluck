@@ -110,7 +110,7 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
               !trimmed.contains("@"),
               !reserved.contains(trimmed.lowercased()),
               let firstToken = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init),
-              DailyGameChallengeLink639A.isAllowedNicknameChars(firstToken),
+              DailyGameChallengeLink639A.isAllowedUnclippedNicknameChars(firstToken),
               let candidate = DailyGameChallengeLink639A.cleanNickname(firstToken),
               !reserved.contains(candidate.lowercased()) else {
             return ""

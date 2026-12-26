@@ -846,6 +846,217 @@ final class DailyGameBoardParity858ATests: XCTestCase {
         XCTAssertFalse(joined.contains("Your score is on today's board."), joined)
     }
 
+    func testCallerGivenNameAndPrefillRejectLongEmailsAndTwoWordReservedNames() async throws {
+        let edition = try makeEdition()
+        let (defaults, suite) = makeDefaults("CallerEmailValidation")
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+        var postedNicknames: [String] = []
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: { code, sub in
+                postedNicknames.append(sub.nickname)
+                return DailyGameGroupBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    groupCode: code,
+                    entries: [
+                        DailyGameGroupBoardEntry12619(entryId: 1, nickname: sub.nickname, points: 100, stepPoints: [30, 30, 40], stepLabels: ["30", "30", "40"], totalTimeSeconds: 20)
+                    ],
+                    entryId: 1,
+                    entryKey: "k-1"
+                )
+            },
+            playerNumberGenerator: { 4821 }
+        )
+
+        // Direct caller behavior matching DailyGameView12619 & FirstRunChecklistRootView364A.
+        for badDisplayName in ["abcdefghijkl@example.com", "Pure Luck", "abcdefghijkl!#"] {
+            XCTAssertNil(DailyGameChallengeLink639A.givenName(from: badDisplayName), badDisplayName)
+            XCTAssertEqual(store.prefilledChangeName(signedInGivenName: badDisplayName), "", badDisplayName)
+        }
+        XCTAssertEqual(DailyGameChallengeLink639A.givenName(from: "Jordan Lee"), "Jordan")
+        XCTAssertEqual(DailyGameChallengeLink639A.givenName(from: "VeryLongGivenName Example"), "VeryLongGive")
+
+        let longEmailPrefill = store.prefilledChangeName(
+            signedInGivenName: DailyGameChallengeLink639A.givenName(from: "abcdefghijkl@example.com")
+        )
+        _ = await sender.sendFinishedGame(
+            dayPT: edition.day,
+            answers: [0, 2, 70],
+            stepTimes: [5, 5, 5],
+            preferredNickname: longEmailPrefill.isEmpty ? nil : longEmailPrefill,
+            persistPreferredNickname: false,
+            incomingGroupCode: "email12345ab"
+        )
+        XCTAssertEqual(postedNicknames.last, "Player 4821")
+
+        let reservedPrefill = store.prefilledChangeName(
+            signedInGivenName: DailyGameChallengeLink639A.givenName(from: "Pure Luck")
+        )
+        _ = await sender.sendFinishedGame(
+            dayPT: edition.day,
+            answers: [0, 2, 70],
+            stepTimes: [5, 5, 5],
+            preferredNickname: reservedPrefill.isEmpty ? nil : reservedPrefill,
+            persistPreferredNickname: false,
+            incomingGroupCode: "rsv12345abcd"
+        )
+        XCTAssertEqual(postedNicknames.last, "Player 4821")
+
+        let validPrefill = store.prefilledChangeName(
+            signedInGivenName: DailyGameChallengeLink639A.givenName(from: "Jordan Lee")
+        )
+        _ = await sender.sendFinishedGame(
+            dayPT: edition.day,
+            answers: [0, 2, 70],
+            stepTimes: [5, 5, 5],
+            preferredNickname: validPrefill.isEmpty ? nil : validPrefill,
+            persistPreferredNickname: false,
+            incomingGroupCode: "valid12345ab"
+        )
+        XCTAssertEqual(postedNicknames.last, "Jordan")
+        XCTAssertNil(store.boardName, "Inferred signed-in name must not persist to device boardName")
+    }
+
+    func testAppOpenCatchUpUsesCleanFirstNameWhenOfflineFinishMatchesSignedInAccountAndPreservesFallbacks() async throws {
+        let edition = try makeEdition()
+
+        func makeHarness(_ label: String, owner: String?) -> (UserDefaults, String, DailyGameGroupStore12619, DailyGameReturnPing12619, DailyGameBoardAutoSenderCall211, () -> [String]) {
+            let (defaults, suite) = makeDefaults(label)
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            tracker.saveLocalCompletion(
+                DailyGameReturnPing12619.CompletionSnapshot(
+                    dayPT: edition.day,
+                    answers: [0, 2, 70],
+                    timedOutIndices: [],
+                    stepTimes: [5, 5, 5],
+                    accountUserID: owner
+                )
+            )
+            var posted: [String] = []
+            let sender = DailyGameBoardAutoSenderCall211(
+                store: store,
+                tracker: tracker,
+                submitter: { code, sub in
+                    posted.append(sub.nickname)
+                    return DailyGameGroupBoardResponse12619(
+                        day: edition.day,
+                        editionCode: edition.editionCode,
+                        groupCode: code,
+                        entries: [
+                            DailyGameGroupBoardEntry12619(entryId: 1, nickname: sub.nickname, points: 100, stepPoints: [30, 30, 40], stepLabels: ["30", "30", "40"], totalTimeSeconds: 15)
+                        ],
+                        entryId: 1,
+                        entryKey: "k-1"
+                    )
+                },
+                playerNumberGenerator: { 4821 }
+            )
+            return (defaults, suite, store, tracker, sender, { posted })
+        }
+
+        // 1. Auth pending on cold launch holds off; once restored with matching account, posts clean first name without persisting.
+        do {
+            let (defaults, suite, store, tracker, sender, posted) = makeHarness("CatchUpMatch", owner: "acct-42")
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            let pending = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+                dayPT: edition.day,
+                store: store,
+                tracker: tracker,
+                sender: sender,
+                isSignedIn: false,
+                accountUserID: nil,
+                signedInDisplayName: nil,
+                isAuthPending: true,
+                packLoader: { _ in edition }
+            )
+            XCTAssertEqual(pending, .staleIgnored)
+            XCTAssertTrue(posted().isEmpty)
+
+            let outcome = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+                dayPT: edition.day,
+                store: store,
+                tracker: tracker,
+                sender: sender,
+                isSignedIn: true,
+                accountUserID: "acct-42",
+                signedInDisplayName: "Jordan Lee",
+                isAuthPending: false,
+                packLoader: { _ in edition }
+            )
+            if case .sent(_, let nickname, _) = outcome {
+                XCTAssertEqual(nickname, "Jordan")
+            } else {
+                XCTFail("Expected .sent with Jordan, got \(outcome)")
+            }
+            XCTAssertEqual(posted(), ["Jordan"])
+            XCTAssertNil(store.boardName)
+        }
+
+        // 2. Mismatched account falls back to Player NNNN.
+        do {
+            let (defaults, suite, store, tracker, sender, posted) = makeHarness("CatchUpMismatch", owner: "acct-42")
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            _ = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+                dayPT: edition.day,
+                store: store,
+                tracker: tracker,
+                sender: sender,
+                isSignedIn: true,
+                accountUserID: "acct-99",
+                signedInDisplayName: "Devon Park",
+                isAuthPending: false,
+                packLoader: { _ in edition }
+            )
+            XCTAssertEqual(posted(), ["Player 4821"])
+        }
+
+        // 3. Guest reopen falls back to Player NNNN.
+        do {
+            let (defaults, suite, store, tracker, sender, posted) = makeHarness("CatchUpGuest", owner: "acct-42")
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            _ = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+                dayPT: edition.day,
+                store: store,
+                tracker: tracker,
+                sender: sender,
+                isSignedIn: false,
+                accountUserID: nil,
+                signedInDisplayName: nil,
+                isAuthPending: false,
+                packLoader: { _ in edition }
+            )
+            XCTAssertEqual(posted(), ["Player 4821"])
+        }
+
+        // 4. Matching account with email display name falls back to Player NNNN.
+        do {
+            let (defaults, suite, store, tracker, sender, posted) = makeHarness("CatchUpEmail", owner: "acct-42")
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            _ = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+                dayPT: edition.day,
+                store: store,
+                tracker: tracker,
+                sender: sender,
+                isSignedIn: true,
+                accountUserID: "acct-42",
+                signedInDisplayName: "abcdefghijkl@example.com",
+                isAuthPending: false,
+                packLoader: { _ in edition }
+            )
+            XCTAssertEqual(posted(), ["Player 4821"])
+        }
+    }
+
     // MARK: - Helpers
 
     private func mountView<V: View>(_ view: V, height: CGFloat = 2400) -> (host: UIViewController, window: UIWindow, tearDown: () -> Void) {

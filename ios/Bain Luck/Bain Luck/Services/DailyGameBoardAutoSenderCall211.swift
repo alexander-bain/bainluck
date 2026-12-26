@@ -246,6 +246,7 @@ final class DailyGameBoardAutoSenderCall211 {
         pack: DailyGamePack12619,
         dayPT: String? = nil,
         preferredNickname: String? = nil,
+        persistPreferredNickname: Bool = true,
         incomingGroupCode: String? = nil,
         expectedPackVersion: String? = nil
     ) async -> DailyGameBoardSendOutcomeCall211 {
@@ -285,6 +286,7 @@ final class DailyGameBoardAutoSenderCall211 {
             answers: normalizedAnswers,
             stepTimes: normalizedStepTimes,
             preferredNickname: preferredNickname,
+            persistPreferredNickname: persistPreferredNickname,
             incomingGroupCode: incomingGroupCode,
             packVersion: saved.packVersion
         )
