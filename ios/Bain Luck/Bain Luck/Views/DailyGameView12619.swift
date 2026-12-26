@@ -2801,9 +2801,9 @@ struct DailyGameView12619: View {
             : "on \(DailyGameCopy12619.formattedBoardDay(currentBoardDayPT ?? ""))"
         ZStack(alignment: .leading) {
             if dynamicTypeSize.isAccessibilitySize {
-                Text("You are 2nd of 99 today.\nEveryone today")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
+                Text("1st\n2nd\n3rd")
+                    .font(.subheadline.weight(.bold))
+                    .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .hidden()
                     .accessibilityHidden(true)
@@ -2819,6 +2819,8 @@ struct DailyGameView12619: View {
                         Text("You are \(DailyGamePublicBoardLogic12619.ordinal(me.rank)) of \(board.totalCount) \(noun).")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DS.textPrimary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                            .minimumScaleFactor(0.75)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(minHeight: 44, alignment: .leading)
                             .accessibilityIdentifier("dailyGame12619.groupDayRankLine")
@@ -2826,6 +2828,8 @@ struct DailyGameView12619: View {
                         Text(DailyGameCopy12619.firstToPlayLine(dayPT: currentBoardDayPT, isToday: vm.isShowingTodaysDaily))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DS.textPrimary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                            .minimumScaleFactor(0.75)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(minHeight: 44, alignment: .leading)
                             .accessibilityIdentifier("dailyGame12619.firstToPlayToday")
@@ -2847,6 +2851,9 @@ struct DailyGameView12619: View {
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(DS.blueReadable)
                                 .underline()
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                                .minimumScaleFactor(0.75)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .buttonStyle(.plain)
                         .frame(minHeight: 44, alignment: .leading)

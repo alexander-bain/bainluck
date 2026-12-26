@@ -229,8 +229,9 @@ final class DailyGameBoards15024Tests: XCTestCase {
         XCTAssertEqual(tracker.seenNicknames, ["Player 4821", "Player 7319"])
         XCTAssertEqual(retried.nickname, "Player 7319")
 
-        // Call 186: Signed-in person with a given name ("Alex") and no saved boardName still
-        // auto-adds as "Player XXXX", while "Change name" opens pre-filled with "Alex".
+        // Signed-in person with a given name ("Jordan") and no saved boardName:
+        // - Direct autoAddFinishedScore without preferredNickname still uses "Player XXXX"
+        //   while prefilledChangeName returns "Jordan".
         let (signedDefaults, signedSuite) = makeDefaults("SignedIn")
         defer { signedDefaults.removePersistentDomain(forName: signedSuite) }
         let signedStore = DailyGameGroupStore12619(defaults: signedDefaults)
@@ -254,7 +255,7 @@ final class DailyGameBoards15024Tests: XCTestCase {
         )
         XCTAssertTrue(signedResult.posted)
         XCTAssertEqual(signedResult.nickname, "Player 6420")
-        XCTAssertEqual(signedStore.prefilledChangeName(signedInGivenName: "Alex"), "Alex")
+        XCTAssertEqual(signedStore.prefilledChangeName(signedInGivenName: "Jordan"), "Jordan")
 
         #if os(iOS)
         let editionJSON = """
@@ -279,123 +280,228 @@ final class DailyGameBoards15024Tests: XCTestCase {
         }
         """
         let edition = try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(editionJSON.utf8))
-        let (viewDefaults, viewSuite) = makeDefaults("Call186View")
-        defer { viewDefaults.removePersistentDomain(forName: viewSuite) }
-        let pingTracker = DailyGameReturnPing12619(defaults: viewDefaults, sender: nil)
-        let viewStore = DailyGameGroupStore12619(defaults: viewDefaults)
-        pingTracker.saveLocalCompletion(
-            DailyGameReturnPing12619.CompletionSnapshot(dayPT: "2026-12-07", answers: [0], timedOutIndices: [])
-        )
-        let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: pingTracker, runClockLoop: false)
-        await gameVM.load()
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
 
-        var viewSubmittedNicknames: [String] = []
-        let viewSubmitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
-            viewSubmittedNicknames.append(submission.nickname)
-            return DailyGameGroupBoardResponse12619(
-                day: "2026-12-07",
-                editionCode: "4M",
-                groupCode: code,
-                entries: [
-                    DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5)
-                ],
-                entryId: 1,
-                entryKey: "k-1"
+        // 1) Mounted signed-in view with clean first name ("Jordan") defaults to "Jordan" without
+        // saving an explicit device boardName or showing the unnamed stand-in rename card.
+        do {
+            let (viewDefaults, viewSuite) = makeDefaults("FirstNameDefaultView")
+            defer { viewDefaults.removePersistentDomain(forName: viewSuite) }
+            let pingTracker = DailyGameReturnPing12619(defaults: viewDefaults, sender: nil)
+            let viewStore = DailyGameGroupStore12619(defaults: viewDefaults)
+            pingTracker.saveLocalCompletion(
+                DailyGameReturnPing12619.CompletionSnapshot(dayPT: "2026-12-07", answers: [0], timedOutIndices: [])
             )
-        }
-        let boardVM = DailyGameGroupBoardViewModel12619(
-            loader: { code, _ in
-                DailyGameGroupBoardResponse12619(
+            let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: pingTracker, runClockLoop: false)
+            await gameVM.load()
+
+            var viewSubmittedNicknames: [String] = []
+            let viewSubmitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
+                viewSubmittedNicknames.append(submission.nickname)
+                return DailyGameGroupBoardResponse12619(
                     day: "2026-12-07",
                     editionCode: "4M",
                     groupCode: code,
-                    entries: viewSubmittedNicknames.enumerated().map { idx, name in
-                        DailyGameGroupBoardEntry12619(entryId: idx + 1, nickname: name, points: 10, totalTimeSeconds: 5)
-                    }
+                    entries: [
+                        DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5)
+                    ],
+                    entryId: 1,
+                    entryKey: "k-1"
                 )
-            },
-            submitter: viewSubmitter
-        )
-        let boardAutoSender = DailyGameBoardAutoSenderCall211(
-            store: viewStore,
-            tracker: pingTracker,
-            submitter: viewSubmitter
-        )
+            }
+            let boardVM = DailyGameGroupBoardViewModel12619(
+                loader: { code, _ in
+                    DailyGameGroupBoardResponse12619(
+                        day: "2026-12-07",
+                        editionCode: "4M",
+                        groupCode: code,
+                        entries: viewSubmittedNicknames.enumerated().map { idx, name in
+                            DailyGameGroupBoardEntry12619(entryId: idx + 1, nickname: name, points: 10, totalTimeSeconds: 5)
+                        }
+                    )
+                },
+                submitter: viewSubmitter
+            )
+            let boardAutoSender = DailyGameBoardAutoSenderCall211(
+                store: viewStore,
+                tracker: pingTracker,
+                submitter: viewSubmitter
+            )
 
-        let view = NavigationStack {
-            DailyGameView12619(
-                vm: gameVM,
-                isSignedIn: true,
-                playerName: "Alex",
-                groupCode: nil,
-                groupBoardVM: boardVM,
-                groupStore: viewStore,
-                boardAutoSender: boardAutoSender
+            let view = NavigationStack {
+                DailyGameView12619(
+                    vm: gameVM,
+                    isSignedIn: true,
+                    playerName: "Jordan",
+                    groupCode: nil,
+                    groupBoardVM: boardVM,
+                    groupStore: viewStore,
+                    boardAutoSender: boardAutoSender
+                )
+            }
+            .environment(\.colorScheme, .light)
+            .environment(\.horizontalSizeClass, .compact)
+
+            let previousKey = scene.windows.first { $0.isKeyWindow }
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+            let host = hostForMeasurement(view.frame(width: 390, height: 844), at: .large)
+            let window = UIWindow(windowScene: scene)
+            window.frame = bounds
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                host.dismiss(animated: false)
+                window.isHidden = true
+                window.rootViewController = nil
+                previousKey?.makeKey()
+            }
+
+            func pumpUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+                let deadline = Date().addingTimeInterval(timeout)
+                while Date() < deadline {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                    if condition() { return true }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                return condition()
+            }
+
+            let posted = await pumpUntil { viewSubmittedNicknames.count == 1 }
+            XCTAssertTrue(posted)
+            XCTAssertEqual(viewSubmittedNicknames, ["Jordan"])
+            XCTAssertNil(viewStore.boardName)
+            XCTAssertNil(Self.findTextField(id: "dailyGame15642.unnamedRename.input", in: host.view))
+            XCTAssertFalse(
+                DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+                    .joined(separator: " ")
+                    .contains("You are on this group's board as")
             )
         }
-        .environment(\.colorScheme, .light)
-        .environment(\.horizontalSizeClass, .compact)
 
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
-        let previousKey = scene.windows.first { $0.isKeyWindow }
-        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let host = hostForMeasurement(view.frame(width: 390, height: 844), at: .large)
-        let window = UIWindow(windowScene: scene)
-        window.frame = bounds
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer {
-            host.dismiss(animated: false)
-            window.isHidden = true
-            window.rootViewController = nil
-            previousKey?.makeKey()
-        }
+        // 2) Collision on "Jordan" falls back to a "Player XXXX" stand-in, shows the blank
+        // inline rename field, and tapping Send prefills "What should we call you?" with "Jordan".
+        do {
+            let (viewDefaults, viewSuite) = makeDefaults("FirstNameCollisionView")
+            defer { viewDefaults.removePersistentDomain(forName: viewSuite) }
+            let pingTracker = DailyGameReturnPing12619(defaults: viewDefaults, sender: nil)
+            let viewStore = DailyGameGroupStore12619(defaults: viewDefaults)
+            pingTracker.saveLocalCompletion(
+                DailyGameReturnPing12619.CompletionSnapshot(dayPT: "2026-12-07", answers: [0], timedOutIndices: [])
+            )
+            let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: pingTracker, runClockLoop: false)
+            await gameVM.load()
 
-        func pumpUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
-            let deadline = Date().addingTimeInterval(timeout)
-            while Date() < deadline {
-                host.view.setNeedsLayout()
-                host.view.layoutIfNeeded()
-                if condition() { return true }
-                try? await Task.sleep(nanoseconds: 50_000_000)
+            var viewSubmittedNicknames: [String] = []
+            let viewSubmitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
+                viewSubmittedNicknames.append(submission.nickname)
+                if viewSubmittedNicknames.count == 1 {
+                    throw APIError.httpError(statusCode: 409, body: #"{"detail":"That nickname already finished in this group today."}"#)
+                }
+                return DailyGameGroupBoardResponse12619(
+                    day: "2026-12-07",
+                    editionCode: "4M",
+                    groupCode: code,
+                    entries: [
+                        DailyGameGroupBoardEntry12619(entryId: 1, nickname: "Jordan", points: 12, totalTimeSeconds: 4),
+                        DailyGameGroupBoardEntry12619(entryId: 2, nickname: submission.nickname, points: 10, totalTimeSeconds: 5)
+                    ],
+                    entryId: 2,
+                    entryKey: "k-2"
+                )
             }
-            return condition()
-        }
+            let boardVM = DailyGameGroupBoardViewModel12619(
+                loader: { code, _ in
+                    DailyGameGroupBoardResponse12619(
+                        day: "2026-12-07",
+                        editionCode: "4M",
+                        groupCode: code,
+                        entries: viewSubmittedNicknames.enumerated().map { idx, name in
+                            DailyGameGroupBoardEntry12619(entryId: idx + 1, nickname: name, points: 10, totalTimeSeconds: 5)
+                        }
+                    )
+                },
+                submitter: viewSubmitter
+            )
+            let boardAutoSender = DailyGameBoardAutoSenderCall211(
+                store: viewStore,
+                tracker: pingTracker,
+                submitter: viewSubmitter
+            )
 
-        let posted = await pumpUntil { viewSubmittedNicknames.count == 1 }
-        XCTAssertTrue(posted)
-        XCTAssertTrue(viewSubmittedNicknames.first?.hasPrefix("Player ") == true)
-        XCTAssertNotEqual(viewSubmittedNicknames.first, "Alex")
+            let view = NavigationStack {
+                DailyGameView12619(
+                    vm: gameVM,
+                    isSignedIn: true,
+                    playerName: "Jordan",
+                    groupCode: nil,
+                    groupBoardVM: boardVM,
+                    groupStore: viewStore,
+                    boardAutoSender: boardAutoSender
+                )
+            }
+            .environment(\.colorScheme, .light)
+            .environment(\.horizontalSizeClass, .compact)
 
-        var inlineField: UITextField?
-        let foundInlineField = await pumpUntil {
-            inlineField = Self.findFirstTextField(in: host.view)
-            return inlineField?.accessibilityIdentifier == "dailyGame15642.unnamedRename.input"
-                || DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ").contains("You are on this group's board as")
-        }
-        XCTAssertTrue(foundInlineField)
-        if let tf = Self.findTextField(id: "dailyGame15642.unnamedRename.input", in: host.view) {
-            XCTAssertEqual(tf.text, "", "Inline stand-in rename field starts blank, never prefilled with account name")
-        }
+            let previousKey = scene.windows.first { $0.isKeyWindow }
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+            let host = hostForMeasurement(view.frame(width: 390, height: 844), at: .large)
+            let window = UIWindow(windowScene: scene)
+            window.frame = bounds
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                host.dismiss(animated: false)
+                window.isHidden = true
+                window.rootViewController = nil
+                previousKey?.makeKey()
+            }
 
-        // Tapping Send challenge opens inline "What should we call you?" prefilled with first-word "Alex".
-        var sendControl: NSObject?
-        let foundSend = await pumpUntil {
-            sendControl = Self.findAccessibilityElement(id: "dailyGame12619.challenge.send", in: host.view)
-                ?? Self.findAccessibilityElement(id: DailyGameCopy12619.challengeShareCTA, in: host.view)
-            return sendControl != nil
-        }
-        XCTAssertTrue(foundSend)
-        XCTAssertTrue(try XCTUnwrap(sendControl).accessibilityActivate())
+            func pumpUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+                let deadline = Date().addingTimeInterval(timeout)
+                while Date() < deadline {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                    if condition() { return true }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                return condition()
+            }
 
-        var sendInput: UITextField?
-        let openedAsk = await pumpUntil {
-            sendInput = Self.findTextField(id: "dailyGame15642.sendName.input", in: host.view)
-            return sendInput != nil
+            let posted = await pumpUntil { viewSubmittedNicknames.count >= 2 }
+            XCTAssertTrue(posted)
+            XCTAssertEqual(viewSubmittedNicknames.first, "Jordan")
+            XCTAssertTrue(viewSubmittedNicknames.last?.hasPrefix("Player ") == true)
+
+            var inlineField: UITextField?
+            let foundInlineField = await pumpUntil {
+                inlineField = Self.findFirstTextField(in: host.view)
+                return inlineField?.accessibilityIdentifier == "dailyGame15642.unnamedRename.input"
+                    || DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ").contains("You are on this group's board as")
+            }
+            XCTAssertTrue(foundInlineField)
+            if let tf = Self.findTextField(id: "dailyGame15642.unnamedRename.input", in: host.view) {
+                XCTAssertEqual(tf.text, "", "Inline stand-in rename field starts blank, never prefilled with account name")
+            }
+
+            var sendControl: NSObject?
+            let foundSend = await pumpUntil {
+                sendControl = Self.findAccessibilityElement(id: "dailyGame12619.challenge.send", in: host.view)
+                    ?? Self.findAccessibilityElement(id: DailyGameCopy12619.challengeShareCTA, in: host.view)
+                return sendControl != nil
+            }
+            XCTAssertTrue(foundSend)
+            XCTAssertTrue(try XCTUnwrap(sendControl).accessibilityActivate())
+
+            var sendInput: UITextField?
+            let openedAsk = await pumpUntil {
+                sendInput = Self.findTextField(id: "dailyGame15642.sendName.input", in: host.view)
+                return sendInput != nil
+            }
+            XCTAssertTrue(openedAsk)
+            XCTAssertEqual(try XCTUnwrap(sendInput).text, "Jordan")
         }
-        XCTAssertTrue(openedAsk)
-        XCTAssertEqual(try XCTUnwrap(sendInput).text, "Alex")
         #endif
     }
 
