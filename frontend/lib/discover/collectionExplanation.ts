@@ -120,6 +120,97 @@ function toLiveRows(rows: readonly unknown[]): LiveRow[] {
   return live;
 }
 
+function parentSettlementOverlay(parent: Record<string, unknown>): Record<string, unknown> {
+  const overlay: Record<string, unknown> = {};
+  if (parent.status != null && !LIVE_STATUSES.has(String(parent.status).trim().toLowerCase())) {
+    overlay.status = parent.status;
+  }
+  if (parent.is_settled) overlay.is_settled = parent.is_settled;
+  if (parent.settled) overlay.settled = parent.settled;
+  if (parent.resolution_source) overlay.resolution_source = parent.resolution_source;
+  const sourceMark = asRecord(parent.source_mark);
+  if (sourceMark?.state === "settled") overlay.source_mark = sourceMark;
+  return overlay;
+}
+
+/**
+ * Overlay accepted live quotes from `bundle.items` (updated by `projectPriceGroups`)
+ * onto static roundup / machinery contract rows before checking freshness.
+ */
+export function mergeLiveItemsIntoExplanationRows(
+  contractRows: readonly unknown[],
+  liveItems?: readonly unknown[],
+): unknown[] {
+  if (!Array.isArray(liveItems) || liveItems.length === 0) return [...contractRows];
+  const outcomeById = new Map<string, Record<string, unknown>>();
+  const marketById = new Map<string, Record<string, unknown>>();
+  const eventById = new Map<string, Record<string, unknown>>();
+
+  for (const rawItem of liveItems) {
+    const item = asRecord(rawItem);
+    if (!item) continue;
+    const data = asRecord(item.data);
+    if (!data) continue;
+    const type = String(item.type ?? "").trim().toLowerCase();
+    const itemId = item.id != null ? String(item.id).trim() : "";
+    const dataId = data.id != null ? String(data.id).trim() : "";
+    const parentSettlement = parentSettlementOverlay(data);
+
+    if (type === "event") {
+      if (itemId) eventById.set(itemId, data);
+      if (dataId) eventById.set(dataId, data);
+    } else if (type === "futures" || type === "market") {
+      if (itemId) marketById.set(itemId, data);
+      if (dataId) marketById.set(dataId, data);
+    }
+
+    for (const listKey of ["top_outcomes", "outcomes"] as const) {
+      const list = data[listKey];
+      if (!Array.isArray(list)) continue;
+      for (const rawOutcome of list) {
+        const outcome = asRecord(rawOutcome);
+        if (!outcome) continue;
+        const oid = outcome.id ?? outcome.outcome_id;
+        if (oid == null || String(oid).trim() === "") continue;
+        outcomeById.set(String(oid).trim(), {
+          ...outcome,
+          ...parentSettlement,
+        });
+      }
+    }
+  }
+
+  return contractRows.map((rawRow) => {
+    const row = asRecord(rawRow);
+    if (!row) return rawRow;
+    const oid = row.outcome_id != null ? String(row.outcome_id).trim() : "";
+    const mid = row.market_id != null ? String(row.market_id).trim() : "";
+    const eid = row.event_id != null ? String(row.event_id).trim() : "";
+
+    const liveOutcome = oid ? outcomeById.get(oid) : undefined;
+    const liveMarket = mid ? marketById.get(mid) : undefined;
+    const liveEvent = eid ? eventById.get(eid) : undefined;
+    const primary = liveOutcome ?? liveMarket ?? liveEvent;
+    if (!primary) return rawRow;
+
+    const merged: Record<string, unknown> = {
+      ...row,
+      ...primary,
+      ...(liveMarket ? parentSettlementOverlay(liveMarket) : {}),
+      ...(liveEvent ? parentSettlementOverlay(liveEvent) : {}),
+    };
+    // Preserve contract identity keys when live payload uses generic `id`.
+    if (row.outcome_id != null) merged.outcome_id = row.outcome_id;
+    if (row.market_id != null) merged.market_id = row.market_id;
+    if (row.event_id != null) merged.event_id = row.event_id;
+    // Never let a stale contract rendered_percent mask a newer live probability.
+    if (primary.rendered_percent === undefined && typeof primary.probability === "number") {
+      delete merged.rendered_percent;
+    }
+    return merged;
+  });
+}
+
 function toIdList(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
   return value.map((item) => String(item));

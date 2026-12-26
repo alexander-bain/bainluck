@@ -29,6 +29,8 @@ _MEM_CACHE_MAX_ENTRIES = 256
 _MEM_CACHE_HIT_TTL_S = 300.0
 _MEM_CACHE_MISS_TTL_S = 60.0
 _MEM_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
+_INFLIGHT_SLUGS: set[str] = set()
+_BG_TASKS: set[asyncio.Task[Any]] = set()
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
@@ -111,6 +113,10 @@ def _validate_cache_payload(payload: Any) -> dict[str, Any] | None:
 def clear_explanation_memory_cache_for_tests() -> None:
     """Reset the bounded in-process explanation cache."""
     _MEM_CACHE.clear()
+    _INFLIGHT_SLUGS.clear()
+    for task in list(_BG_TASKS):
+        task.cancel()
+    _BG_TASKS.clear()
 
 
 def _mem_cache_get(slug: str) -> tuple[bool, dict[str, Any] | None]:
@@ -248,3 +254,45 @@ async def prefetch_collection_explanation(
         slug,
         redis_client=redis_client,
     )
+
+
+async def _bg_prefetch(slug: str, *, redis_client: Any = None) -> None:
+    await asyncio.to_thread(
+        read_collection_explanation_sync,
+        slug,
+        redis_client=redis_client,
+    )
+
+
+def schedule_collection_explanation_prefetch(
+    slug: str,
+    *,
+    redis_client: Any = None,
+) -> bool:
+    """Schedule a deduplicated non-blocking cold Redis fetch outside the feed wait.
+
+    Returns ``True`` if a background task was started, ``False`` if already
+    cached, already in flight, or no running asyncio loop exists.
+    """
+    clean_slug = str(slug or "").strip().lower()
+    if not clean_slug:
+        return False
+    hit, _ = _mem_cache_get(clean_slug)
+    if hit or clean_slug in _INFLIGHT_SLUGS:
+        return False
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    _INFLIGHT_SLUGS.add(clean_slug)
+    task = loop.create_task(_bg_prefetch(clean_slug, redis_client=redis_client))
+    _BG_TASKS.add(task)
+
+    def _done(finished: asyncio.Task[Any]) -> None:
+        _INFLIGHT_SLUGS.discard(clean_slug)
+        _BG_TASKS.discard(finished)
+        if not finished.cancelled():
+            finished.exception()
+
+    task.add_done_callback(_done)
+    return True

@@ -341,3 +341,157 @@ def test_publish_written_cache_skips_missing_and_stores_valid():
     assert explanation_cache_key("sample-films") in redis.store
     assert explanation_cache_key("empty-set") not in redis.store
     assert explanation_cache_key("bad-set") not in redis.store
+
+
+def test_switch_off_ignores_cached_on_entry_from_prefetched_shared(monkeypatch):
+    """Exact #16773 Checker repro: ON-encoded shared cache entry cannot leak caption when OFF."""
+    import asyncio
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    clear_explanation_memory_cache_for_tests()
+    rc._roundup_local_cache.clear()
+    caption = _film_caption()
+    members = _members(FILMS, machinery=True)
+
+    async def produce(_db):
+        return members
+
+    producer = rc.RoundupProducer(
+        slug="sample-films-iso",
+        name="Sample films",
+        category="entertainment",
+        kicker="BEST FILM",
+        footer="Blended chance",
+        produce=produce,
+        rule={"producer": "sibling_family"},
+        relations=("same_event",),
+        level="member",
+    )
+
+    monkeypatch.setenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, "true")
+    redis = FakeRedis()
+    assert store_collection_explanation_sync("sample-films-iso", caption, redis_client=redis)
+    assert rc._redis_cache_key("sample-films-iso").endswith(":ce1")
+
+    # Build ON entry (with caption attached on Hub, roundup, and machinery_card).
+    feed_on, page_on = asyncio.run(
+        rc.evaluate_roundup_producer(producer, object(), now=NOW.timestamp(), force_refresh=True)
+    )
+    assert feed_on["data"]["roundup"]["caption"]["commentary"] == caption["commentary"]
+    assert feed_on["data"]["roundup"]["machinery_card"]["caption"]["commentary"] == caption["commentary"]
+    assert page_on["caption"]["commentary"] == caption["commentary"]
+
+    encoded = rc._encode_roundup_cache_entry(
+        ts=NOW.timestamp(),
+        ttl_s=300.0,
+        stale_ttl_s=600.0,
+        feed_item=feed_on,
+        container_payload=page_on,
+    )
+
+    # Switch explanations OFF, clear local cache, and pass encoded ON entry via prefetched_shared.
+    monkeypatch.delenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, raising=False)
+    rc._roundup_local_cache.clear()
+    assert not rc._redis_cache_key("sample-films-iso").endswith(":ce1")
+
+    import app.utils.container_read_cache as crc
+    import sqlalchemy.ext.asyncio as sqla_async
+
+    class FakeAsyncSession:
+        pass
+
+    monkeypatch.setattr(sqla_async, "AsyncSession", FakeAsyncSession)
+    monkeypatch.setattr(crc, "container_read_cache_enabled", lambda: True)
+
+    async def _no_store(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(rc, "_store_roundup_cache_entry", _no_store)
+
+    feed_off, page_off = asyncio.run(
+        rc.evaluate_roundup_producer(
+            producer,
+            FakeAsyncSession(),
+            now=NOW.timestamp() + 1.0,
+            prefetched_shared=encoded,
+            shared_read_ok=True,
+        )
+    )
+    assert "caption" not in feed_off["data"]["roundup"]
+    assert "caption" not in feed_off["data"]["roundup"]["machinery_card"]
+    assert page_off["caption"] is None
+    rc._roundup_local_cache.clear()
+    clear_explanation_memory_cache_for_tests()
+
+
+def test_cold_redis_miss_never_delays_evaluate_roundup_producer(monkeypatch):
+    """Exact #16773 Checker repro: 20 ms cold Redis miss runs off the producer wait."""
+    import asyncio
+    import time
+
+    clear_explanation_memory_cache_for_tests()
+    rc._roundup_local_cache.clear()
+    caption = _film_caption()
+    redis = FakeRedis()
+    assert store_collection_explanation_sync("sample-films-cold", caption, redis_client=redis)
+    clear_explanation_memory_cache_for_tests()
+
+    reads = 0
+
+    class SlowRedis:
+        def get(self, key: str):
+            nonlocal reads
+            reads += 1
+            time.sleep(0.02)
+            return redis.get(key)
+
+    slow_redis = SlowRedis()
+    from app.utils import collection_explanation_cache as cec
+
+    real_read = cec.read_collection_explanation_sync
+    monkeypatch.setattr(
+        cec,
+        "read_collection_explanation_sync",
+        lambda slug, redis_client=None: real_read(slug, redis_client=slow_redis),
+    )
+    monkeypatch.setenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, "true")
+    members = _members(FILMS, machinery=True)
+
+    async def produce(_db):
+        return members
+
+    producer = rc.RoundupProducer(
+        slug="sample-films-cold",
+        name="Sample films",
+        category="entertainment",
+        kicker="BEST FILM",
+        footer="Blended chance",
+        produce=produce,
+        rule={"producer": "sibling_family"},
+        relations=("same_event",),
+        level="member",
+    )
+
+    async def _run():
+        durations = []
+        for _ in range(3):
+            t0 = time.monotonic()
+            feed, _page = await rc.evaluate_roundup_producer(
+                producer, object(), now=NOW.timestamp(), force_refresh=True
+            )
+            durations.append(time.monotonic() - t0)
+            assert "caption" not in feed["data"]["roundup"]
+        # Wait for the single deduplicated background task to finish.
+        await asyncio.sleep(0.05)
+        warm_feed, warm_page = await rc.evaluate_roundup_producer(
+            producer, object(), now=NOW.timestamp(), force_refresh=True
+        )
+        return durations, warm_feed, warm_page
+
+    durations, warm_feed, warm_page = asyncio.run(_run())
+    assert all(d < 0.01 for d in durations), durations
+    assert reads == 1
+    assert warm_feed["data"]["roundup"]["caption"]["commentary"] == caption["commentary"]
+    assert warm_page["caption"]["commentary"] == caption["commentary"]
+    rc._roundup_local_cache.clear()
+    clear_explanation_memory_cache_for_tests()

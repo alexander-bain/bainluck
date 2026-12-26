@@ -481,4 +481,223 @@ describe("Discover card rendering (#16555)", () => {
     expect(on.host.querySelector("[data-collection-caption]")).toBeNull();
     await on.cleanup();
   });
+
+  test("projectPriceGroups live flip and resolution hide explanation on ordinary and machinery cards", async () => {
+    const { projectPriceGroups } = await import("@/lib/discover/priceRefresh");
+    const origMachinery = process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1;
+    process.env.NEXT_PUBLIC_DISCOVER_COLLECTION_EXPLANATIONS = "true";
+    process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1 = "true";
+    try {
+      const baseBundle = {
+        id: "roundup:best-film-sample",
+        type: "bundle" as const,
+        score: 10,
+        data: {
+          title: "Best film contenders",
+          roundup: { ...baseRoundup, machinery_card: baseMachinery },
+          collection_ref: DEST_REF,
+          items: [
+            {
+              id: 10,
+              type: "futures" as const,
+              score: 1,
+              data: {
+                id: 10,
+                name: "Best film",
+                status: "open",
+                price_observed_at: "2020-06-01T12:00:00Z",
+                top_outcomes: [
+                  { id: 1, name: "Cedar Tide", probability: 0.58, rendered_percent: 58 },
+                  { id: 2, name: "Harbor Song", probability: 0.25, rendered_percent: 25 },
+                  { id: 3, name: "The Long Field", probability: 0.08, rendered_percent: 8 },
+                ],
+              },
+            },
+          ],
+        },
+      };
+
+      const flippedBook = new Map([
+        [
+          "futures-10",
+          {
+            item: {
+              id: 10,
+              type: "futures" as const,
+              score: 1,
+              data: {
+                id: 10,
+                name: "Best film",
+                status: "open",
+                price_observed_at: "2020-06-01T12:05:00Z",
+                top_outcomes: [
+                  { id: 1, name: "Cedar Tide", probability: 0.25, rendered_percent: 25 },
+                  { id: 2, name: "Harbor Song", probability: 0.6, rendered_percent: 60 },
+                  { id: 3, name: "The Long Field", probability: 0.08, rendered_percent: 8 },
+                ],
+              },
+            },
+            receivedAt: Date.parse("2020-06-01T12:05:00Z"),
+          },
+        ],
+      ]);
+
+      const resolvedBook = new Map([
+        [
+          "futures-10",
+          {
+            item: {
+              id: 10,
+              type: "futures" as const,
+              score: 1,
+              data: {
+                id: 10,
+                name: "Best film",
+                status: "resolved",
+                price_observed_at: "2020-06-01T12:06:00Z",
+                top_outcomes: [
+                  { id: 1, name: "Cedar Tide", probability: 0.99, rendered_percent: 99 },
+                  { id: 2, name: "Harbor Song", probability: 0.01, rendered_percent: 1 },
+                  { id: 3, name: "The Long Field", probability: 0.0, rendered_percent: 0 },
+                ],
+              },
+            },
+            receivedAt: Date.parse("2020-06-01T12:06:00Z"),
+          },
+        ],
+      ]);
+
+      for (const [label, book] of [
+        ["flipped", flippedBook],
+        ["resolved", resolvedBook],
+      ] as const) {
+        const projected = projectPriceGroups(
+          [{ type: "single", item: baseBundle as unknown as import("@/lib/types").FeedItem }],
+          book as unknown as import("@/lib/discover/priceRefresh").PriceBook,
+        );
+        const liveBundle = projected[0].item!;
+        const liveItems = (liveBundle.data as { items: import("@/lib/types").FeedItem[] }).items;
+
+        // Machinery card path (slice1 ON).
+        process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1 = "true";
+        const m = renderNode(
+          <RoundupCard
+            title="Best film contenders"
+            contract={{ ...baseRoundup, machinery_card: baseMachinery }}
+            collectionRef={DEST_REF}
+            items={liveItems}
+            bundleId="roundup:best-film-sample"
+            nowMs={NOW_MS}
+            previewOnly
+          />,
+        );
+        expect(
+          m.host.querySelector('[data-testid="machinery-collection-explanation"]'),
+        ).toBeNull();
+        await m.cleanup();
+
+        // Ordinary roundup card path (slice1 OFF).
+        delete process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1;
+        const r = renderNode(
+          <RoundupCard
+            title="Best film contenders"
+            contract={baseRoundup}
+            collectionRef={DEST_REF}
+            items={liveItems}
+            bundleId="roundup:best-film-sample"
+            nowMs={NOW_MS}
+            previewOnly
+          />,
+        );
+        expect(
+          r.host.querySelector('[data-testid="roundup-collection-explanation"]'),
+        ).toBeNull();
+        await r.cleanup();
+        expect(label).toBeTruthy();
+      }
+    } finally {
+      if (origMachinery === undefined) {
+        delete process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1;
+      } else {
+        process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1 = origMachinery;
+      }
+    }
+  });
+
+  test("CollectionHub hides explanation when leading outcome source_mark is settled", async () => {
+    forgetAcceptedCollections();
+    process.env.NEXT_PUBLIC_DISCOVER_COLLECTION_EXPLANATIONS = "true";
+    const rawHub = {
+      state: "published",
+      slug: "sample-hub-settled",
+      revision: 1,
+      reason: null,
+      edition: null,
+      container: {
+        id: 16556,
+        slug: "sample-hub-settled",
+        name: "Sample films",
+        kind: "roundup",
+        category: "entertainment",
+        status: "open",
+        window_start: null,
+        window_end: null,
+        parent_container_id: null,
+      },
+      caption: {
+        commentary: FILM_EXPLANATION,
+        no_number_verified: true,
+        figures: [],
+        order: FILM_CAPTION.order,
+        facts_as_of: null,
+      },
+      sections: [
+        {
+          class: "title",
+          title: "Contenders",
+          layout: "field",
+          count: 1,
+          members: [
+            {
+              type: "market",
+              id: 10,
+              event_id: null,
+              destination: { kind: "market", id: 10, web: "/futures/10", api: "/api/futures/10" },
+              card: {
+                id: 10,
+                name: "Best film",
+                market_type: "field",
+                status: "open",
+                source: "both",
+                sources: ["kalshi", "polymarket"],
+                source_count: 2,
+                outcome_count: 3,
+                top_outcomes: [
+                  {
+                    id: 1,
+                    name: "Cedar Tide",
+                    probability: 0.58,
+                    rendered_percent: 58,
+                    source_mark: { state: "settled" },
+                  },
+                  { id: 2, name: "Harbor Song", probability: 0.25, rendered_percent: 25 },
+                  { id: 3, name: "The Long Field", probability: 0.08, rendered_percent: 8 },
+                ],
+                prices_updated_at: "2020-06-01T12:00:00Z",
+              },
+            },
+          ],
+        },
+      ],
+      member_count: 1,
+      withheld: [],
+      withheld_count: 0,
+      children: [],
+      assembled: true,
+    };
+    const parsed = parseCollection(rawHub, rawHub.slug);
+    const rendered = renderNode(<CollectionHub initialHub={parsed} slug={parsed.slug} />);
+    expect(rendered.host.querySelector("[data-collection-caption]")).toBeNull();
+    await rendered.cleanup();
+  });
 });

@@ -22,6 +22,7 @@ import { renderedPercent } from "@/lib/renderedPercent";
 import { withReaderZone } from "@/lib/readerClock";
 import {
   admitDiscoverCollectionExplanation,
+  mergeLiveItemsIntoExplanationRows,
   type FeedCollectionExplanation,
 } from "@/lib/discover/collectionExplanation";
 
@@ -1247,7 +1248,13 @@ export default function MachinerySectionRenderer({
   );
 }
 
-export function MachineryDiscoverCard({ card }: { card: MachineryCardContract }) {
+export function MachineryDiscoverCard({
+  card,
+  items,
+}: {
+  card: MachineryCardContract;
+  items?: readonly unknown[];
+}) {
   const isEventCard =
     card.form_id === "coin_flip_matchups" || card.form_id === "matchup_slate";
   const isLeaderBarsCard = card.form_id === "leader_bars";
@@ -1272,7 +1279,10 @@ export function MachineryDiscoverCard({ card }: { card: MachineryCardContract })
     cardOutcomeRows.some((r) => Boolean((r.art as MachinerySubjectArt | undefined)?.url));
   const longChances =
     card.look === "one_in_n" && !isEventCard ? oneInNRows(cardOutcomeRows) : null;
-  const explanation = admitDiscoverCollectionExplanation(card.caption, card.rows);
+  const explanation = admitDiscoverCollectionExplanation(
+    card.caption,
+    mergeLiveItemsIntoExplanationRows(card.rows, items),
+  );
 
   return (
     <Link

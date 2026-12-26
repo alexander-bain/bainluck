@@ -169,7 +169,7 @@ export function RoundupCard({
     return (
       <div data-testid="roundup-card-slot">
         {renderProposalBadge()}
-        <MachineryDiscoverCard card={contract.machinery_card} />
+        <MachineryDiscoverCard card={contract.machinery_card} items={items} />
         {renderProposalBar()}
         {!previewOnly && (
           <div className="mt-[10px]">
@@ -195,7 +195,10 @@ export function RoundupCard({
   // Recheck explanation fact expiry against the current clock on every render,
   // not the mount-frozen clock used by PriceAgeMark (#16555).
   const explanationNowMs = nowMs ?? Date.now();
-  const { model } = buildRoundupCardModel(title, contract, now, { explanationNowMs });
+  const { model } = buildRoundupCardModel(title, contract, now, {
+    explanationNowMs,
+    liveItems: items,
+  });
   if (!model) return null;
 
   const label = `${model.title}.${model.explanation ? ` ${model.explanation}` : ""} ${model.rows

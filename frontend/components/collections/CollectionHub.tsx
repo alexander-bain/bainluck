@@ -561,6 +561,10 @@ export default function CollectionHub({
             if (outcomes && outcomes.length > 0) {
               return outcomes.map((o): Record<string, unknown> => {
                 const row = o as Record<string, unknown>;
+                const parentMark =
+                  data.source_mark && typeof data.source_mark === "object"
+                    ? (data.source_mark as Record<string, unknown>)
+                    : null;
                 return {
                   outcome_id: row.id ?? row.outcome_id,
                   market_id: member.id,
@@ -570,6 +574,11 @@ export default function CollectionHub({
                   is_winner: row.is_winner,
                   resolution_source: row.resolution_source ?? data.resolution_source,
                   is_settled: row.is_settled ?? data.is_settled,
+                  settled: row.settled ?? data.settled,
+                  source_mark:
+                    parentMark?.state === "settled"
+                      ? data.source_mark
+                      : (row.source_mark ?? data.source_mark),
                 };
               });
             }
@@ -581,7 +590,9 @@ export default function CollectionHub({
               probability: data.probability ?? data.home_probability,
               status: data.status,
               is_settled: data.is_settled,
+              settled: data.settled,
               resolution_source: data.resolution_source,
+              source_mark: data.source_mark,
             }];
           });
           if (!isComparisonOrderStillTrue(cap.order, liveRows, Date.now(), cap.factsAsOf)) {
