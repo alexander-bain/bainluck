@@ -22,11 +22,13 @@ from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
 from app.utils.futures_liveness import (
     BOOK_REFUSED_KEY,
     ENTITY_LINKS_METADATA_KEY,
+    MARKET_SHAPE_METADATA_KEY,
     VENUE_SETTLED_KEY,
     leg_is_graded,
     market_reads_settled,
     served_market_status,
 )
+from app.utils.futures_unsupported_price import market_is_proved_exclusive_field
 
 MAX_AGE = timedelta(hours=12)
 # Minimum precision of a canonical ISO window for one period. Keep the
@@ -117,6 +119,7 @@ def _book(m, now):
         deadlines.append(instant(m["expiration_time"]))
     _require(all(t and t > now for t in deadlines), "closed")
     seen = set()
+    bid_total = ask_total = Decimal(0)
     for o in legs:
         _require(
             _id(o.get("id"))
@@ -141,6 +144,18 @@ def _book(m, now):
         )
         _require(0 < bid <= p <= ask < 1, "bad_book")
         _require(ask - bid <= Decimal("0.10"), "wide_spread")
+        bid_total += bid
+        ask_total += ask
+    # Only a proved, exhaustive single-winner field must admit a total of one.
+    # Count the whole book, including options beyond the six displayed rows.
+    shape = meta.get(MARKET_SHAPE_METADATA_KEY)
+    if m.get("market_type") == "field" and isinstance(shape, dict):
+        relation = shape.get("outcome_relation")
+        _require(relation is None or isinstance(relation, str), "invalid_shape")
+        if market_is_proved_exclusive_field(m["market_type"], meta):
+            count = shape.get("outcome_count")
+            _require(count is None or str(count) == str(len(legs)), "incomplete_field")
+            _require(bid_total <= 1 <= ask_total, "impossible_field")
     return min(deadlines)
 
 

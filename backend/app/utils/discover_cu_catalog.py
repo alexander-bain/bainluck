@@ -8,9 +8,11 @@ from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
 from app.utils.futures_liveness import (
     BOOK_REFUSED_KEY,
     ENTITY_LINKS_METADATA_KEY,
+    MARKET_SHAPE_METADATA_KEY,
     VENUE_SETTLED_KEY,
 )
 
+_FIELD_SHAPE = ("exhaustive", "expected_winners", "outcome_relation", "outcome_count")
 _MAX_MARKETS = 4096
 _MAX_ROWS = 24000
 _MAX_SIBLINGS = 32768
@@ -21,6 +23,7 @@ async def read_cu_catalog(db, now):
     market = FuturesMarket
     meta = market.market_metadata
     profile = meta[DISCOVER_LLM_METADATA_KEY]
+    shape = meta[MARKET_SHAPE_METADATA_KEY]
     legacy = meta["cu_profile"]
     query = (
         select(
@@ -39,6 +42,7 @@ async def read_cu_catalog(db, now):
             meta[ENTITY_LINKS_METADATA_KEY].label("links"),
             profile.label("profile"),
             legacy.label("alternate"),
+            *(shape[k].label("shape_" + k) for k in _FIELD_SHAPE),
         )
         .where(
             market.source.in_(("kalshi", "polymarket")),
@@ -67,6 +71,7 @@ async def read_cu_catalog(db, now):
         m["market_metadata"] = {
             DISCOVER_LLM_METADATA_KEY: profile if profile is not None else alternate,
             ENTITY_LINKS_METADATA_KEY: links,
+            MARKET_SHAPE_METADATA_KEY: {k: m.pop("shape_" + k, None) for k in _FIELD_SHAPE},
         }
         m["outcomes"] = []
         parents[m["id"]] = m
