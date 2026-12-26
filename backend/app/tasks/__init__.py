@@ -813,6 +813,7 @@ celery_app.conf.task_routes = {
     "app.tasks.stamp_nhl_statpal_fixtures": {"queue": "background"},
     "app.tasks.stamp_mlb_statpal_fixtures": {"queue": "background"},
     "app.tasks.heartbeat": {"queue": "realtime"},
+    "app.tasks.check_dnpl_alert": {"queue": "realtime"},
     # #10090 — the `events` GIN flush; reasoning at its beat entry.
     "app.tasks.flush_events_gin_pending_lists": {"queue": "realtime"},
     "app.tasks.transition_event_statuses": {"queue": "realtime"},
@@ -8940,6 +8941,21 @@ def heartbeat():
         return {"status": "error", "error": str(e)}
 
 
+@celery_app.task(name="app.tasks.check_dnpl_alert")
+def check_dnpl_alert():
+    """Evaluate DNPL live-preview health + minute receipts independently (#14652)."""
+    from app.utils.dnpl_alert_monitor import (
+        read_active_live_markets_by_venue,
+        run_dnpl_alert_check,
+    )
+    try:
+        return run_dnpl_alert_check(
+            read_active_live_markets=read_active_live_markets_by_venue,
+        )
+    except Exception as e:
+        return {"status": "error", "error": str(e)}
+
+
 @celery_app.task(name="app.tasks.transition_event_statuses")
 def transition_event_statuses():
     """Transition event statuses based on commence_time (no API calls needed).
@@ -9497,6 +9513,10 @@ celery_app.conf.beat_schedule = {
     },
     "heartbeat": {
         "task": "app.tasks.heartbeat",
+        "schedule": 60.0,
+    },
+    "check-dnpl-alert": {
+        "task": "app.tasks.check_dnpl_alert",
         "schedule": 60.0,
     },
     "transition-event-statuses": {
