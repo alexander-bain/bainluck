@@ -503,7 +503,7 @@ def test_missing_art_and_fallback_to_smaller_crest():
     assert art.resolve_entity_art(1, ENTITIES, {}) is None
 
 
-def test_linked_binary_containers_bind_yes_even_when_no_is_first():
+def _binary_claims():
     entries = sample()[:15]
     for m in entries:
         m.update(market_type="container_member", source="polymarket", mutually_exclusive=True)
@@ -519,6 +519,11 @@ def test_linked_binary_containers_bind_yes_even_when_no_is_first():
             current_yes_ask=1 - yes["current_yes_bid"],
         )
         m["outcomes"].insert(0, no)
+    return entries
+
+
+def test_linked_binary_containers_bind_yes_even_when_no_is_first():
+    entries = _binary_claims()
     (card,) = build(entries).cards
     assert card["source"] == "polymarket"
     assert {oid for r in card["rows"] for oid in r["outcome_ids"]} == {
@@ -526,6 +531,60 @@ def test_linked_binary_containers_bind_yes_even_when_no_is_first():
     }
     entries[0]["outcomes"][0]["current_yes_bid"] = None
     assert build(entries).group_rejections == {"missing_quote": 1}
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("label", ["Yes", "Lakehaven", "NO", "Juniper Bay", "Lakehaven Jr"])
+def test_claim_uses_only_the_linked_outcome(monkeypatch, source, label):
+    entries = sample()
+    for m in entries:
+        m["source"] = source
+    leg = entries[0]["outcomes"][0]
+    leg.update(name=label, team_id=101)
+    cards = _shelf(monkeypatch, entries, ENTITIES, [])
+    assert {card["cu"] for card in cards} == (
+        {"threshold", "field"} if label in ("Yes", "Lakehaven") else {"field"}
+    )
+    if label in ("Yes", "Lakehaven"):
+        table = next(card for card in cards if card["cu"] == "threshold")
+        row = next(r for r in table["rows"] if r["entity_id"] == 1)
+        assert (row["cell_markets"][0], row["outcome_ids"][0]) == ("10", "1001")
+    else:
+        assert build(entries[:15]).group_rejections == {"ambiguous_leg": 1}
+
+
+@pytest.mark.parametrize("column", ["current_probability", "current_yes_bid", "current_yes_ask"])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_container_rejects_a_different_book_even_inside_the_spread(column, reverse):
+    entries = _binary_claims()
+    no, yes = entries[0]["outcomes"]
+    if reverse:
+        entries[0]["outcomes"].reverse()
+    step = 0.000001 if column == "current_probability" else 0.0001
+    no[column] += step
+    assert no["current_yes_bid"] < no["current_probability"] < no["current_yes_ask"]
+    assert build(entries).group_rejections == {"inconsistent_pair": 1}
+    no[column] -= step
+    (table,) = build(entries).cards
+    assert any(str(yes["id"]) in row["outcome_ids"] for row in table["rows"])
+
+
+@pytest.mark.parametrize("offset", [-1, 1])
+@pytest.mark.parametrize("index", [0, 2])
+def test_two_independent_quotes_must_admit_a_common_binary_price(offset, index):
+    entries = _binary_claims()
+    for m in entries:
+        m["source"] = "kalshi"
+        m["market_type"] = "claim"
+    no, yes = entries[index]["outcomes"]
+    for delta, expected in [(4, True), (5, False)]:
+        center = 100 - round(yes["current_probability"] * 100) + delta * offset
+        no.update(
+            current_yes_bid=(center - 2) / 100,
+            current_probability=center / 100,
+            current_yes_ask=(center + 2) / 100,
+        )
+        assert bool(build(entries).cards) is expected
 
 
 def test_claim_rejects_a_conflicting_team_link():
@@ -895,6 +954,9 @@ def test_only_the_shared_quantity_slot_can_hide_a_sibling():
     def compare(items):
         return build_cu_comparisons(items, entities, {}, as_of=NOW, reserved_market_ids=[])
 
+    assert compare(rows).group_rejections == {"ambiguous_leg": 1}
+    for m in rows:
+        m["outcomes"][0]["name"] = entities[m["id"] // 10]["canonical_name"]
     expected = compare(rows).cards
     assert len(expected) == 1
     extra = market(13, 14)

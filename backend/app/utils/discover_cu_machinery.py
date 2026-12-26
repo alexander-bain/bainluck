@@ -419,6 +419,48 @@ def _bind(m, entities):
     return key, level, subjects
 
 
+def _claim_leg(m, entity):
+    legs = m["outcomes"]
+    if len(legs) == 1 and m["market_type"] == "claim":
+        # A title link alone cannot turn another subject's outcome into a Yes.
+        name = legs[0].get("name")
+        _require(
+            _text(name)
+            and name.casefold() != "no"
+            and name in ("Yes", entity["canonical_name"]),
+            "ambiguous_leg",
+        )
+        return legs[0]
+    _require(
+        len(legs) == 2
+        and all(_text(o.get("name")) for o in legs)
+        and {o["name"] for o in legs} == {"Yes", "No"},
+        "ambiguous_leg",
+    )
+    yes, no = legs
+    if yes["name"] == "No":
+        yes, no = no, yes
+    # Float transport noise only, below one stored probability or quote increment.
+    epsilon = Decimal("1e-9")
+    # The Polymarket writer records the same book from opposite sides.
+    # Check the stored values. Never derive a missing price from the other leg.
+    if m["source"] == "polymarket":
+        for a, b in (
+            ("current_probability", "current_probability"),
+            ("current_yes_bid", "current_yes_ask"),
+            ("current_yes_ask", "current_yes_bid"),
+        ):
+            _require(
+                abs(_number(yes[a]) + _number(no[b]) - 1) <= epsilon,
+                "inconsistent_pair",
+            )
+    else:
+        bid = _number(yes["current_yes_bid"]) + _number(no["current_yes_bid"])
+        ask = _number(yes["current_yes_ask"]) + _number(no["current_yes_ask"])
+        _require(bid <= 1 + epsilon and ask >= 1 - epsilon, "inconsistent_pair")
+    return yes
+
+
 def _align(m, subjects, entities):
     legs = m["outcomes"]
     if len(subjects) == 1:
@@ -431,16 +473,7 @@ def _align(m, subjects, entities):
                     and entity.get("source_team_id") == o["team_id"],
                     "option_team",
                 )
-        if len(legs) == 1 and m["market_type"] == "claim":
-            _require(_text(legs[0].get("name")) and legs[0]["name"] != "No", "ambiguous_leg")
-            return {subjects[0]: legs[0]}
-        _require(
-            len(legs) == 2
-            and all(_text(o.get("name")) for o in legs)
-            and {o.get("name") for o in legs} == {"Yes", "No"},
-            "ambiguous_leg",
-        )
-        return {subjects[0]: next(o for o in legs if o["name"] == "Yes")}
+        return {subjects[0]: _claim_leg(m, entity)}
     # cu_entity_links.options is a sorted SET, never an outcome-position array.
     _require(len(legs) == len(subjects), "incomplete_field")
     names = {entities[i]["canonical_name"]: i for i in subjects}
