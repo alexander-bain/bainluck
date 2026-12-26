@@ -861,6 +861,9 @@ async def test_asking_for_no_matches_sport_sends_no_statement():
         ("Li", "Xin Lin"),
         ("Xin Li", "Xin Lin"),
         ("A. Marsh", "Bo Marsh"),
+        ("M. Marsh", "Alex Marsh"),  # the initial is not the surname's own
+        ("V. Vale", "Tobin Vale"),
+        ("M Marsh", "Marsh Alex"),
         ("Tobin Vale", "Emil Vale"),
         ("T. V.", "Tobin Vale"),  # initials alone name nobody
         ("", "Tobin Vale"),
@@ -878,6 +881,10 @@ def test_these_two_names_do_not_identify_one_person(ours, theirs):
         ("Alex Marsh", "Alex Marsh"),
         ("T. Vale", "Tobin Vale"),
         ("J.J. Marsh", "JJ Marsh"),
+        ("T. E. Vale", "Tobin Emil Vale"),
+        ("T. E. Vale", "Tobin Vale"),  # a middle initial the other side drops
+        ("M. Marsh", "Mika Marsh"),
+        ("M. Marsh", "Marsh"),  # the side with less says nothing against the initial
         ("Tobin Vale", "Tobin Emil Vale"),
         ("Vale Tobin", "Tobin Vale"),
         ("Wu", "Ru Xi Wu"),
@@ -892,9 +899,7 @@ def test_these_two_names_identify_one_person(ours, theirs):
 
 def test_the_score_rule_is_as_loose_as_it_was():
     """Nothing about the anchor changes: there, a part may still stand for a longer one."""
-    assert names_agree("Marsh", "Tess Marshall") and names_agree(
-        "Alex", "Alexander Marsh"
-    )
+    assert names_agree("Marsh", "Tess Marshall") and names_agree("Tobi", "Tobin Vale")
 
 
 @pytest.mark.parametrize(
@@ -945,6 +950,25 @@ def test_a_surname_two_players_in_the_draw_share_names_neither(ours, tied):
         ("mens-singles", "9021", (101, VALE), (102, MARSH)),
         ("mens-singles", "9022", (150, "Emil Vale"), (111, "Otto Brandt")),
     )
+
+    method, players = _read(ours, board, "tennis_atp_saltmarsh_open")
+
+    assert method is not None, "the match is still anchored"
+    assert (players is not None) is tied
+
+
+@pytest.mark.parametrize(
+    "ours, tied",
+    [
+        (["T. Vale", "M. Marsh"], False),  # M is not Alex
+        (["M. Marsh", "T. Vale"], False),
+        (["T. Vale", "A. Marsh"], True),
+        (["A. Marsh", "T. Vale"], True),
+        (["V. Vale", "A. Marsh"], False),
+    ],
+)
+def test_an_initial_answers_to_the_given_name_not_to_the_surname_again(ours, tied):
+    board = _board(("mens-singles", "9021", (101, VALE), (102, MARSH)))
 
     method, players = _read(ours, board, "tennis_atp_saltmarsh_open")
 

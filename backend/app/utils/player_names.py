@@ -132,7 +132,9 @@ def names_identify(a: Any, b: Any) -> bool:
 
     Here a name-part must be the same WHOLE word on both sides. The one abbreviation
     allowed is a single letter, an initial: ``J.J. Wolf`` is ``JJ Wolf`` and ``T. Vale``
-    is ``Tobin Vale``. As in ``names_agree``, one side may leave parts out (a middle
+    is ``Tobin Vale``. Each part answers to a part of its own, so an initial is the
+    initial of some OTHER part than the surname beside it: ``M. Marsh`` is not
+    ``Alex Marsh``. As in ``names_agree``, one side may leave parts out (a middle
     name, or everything but the surname), the order of the parts is free, and the two
     must share one whole part of real length, or a two-letter surname given alone.
 
@@ -150,7 +152,22 @@ def names_identify(a: Any, b: Any) -> bool:
         return len(short) == 1 and long.startswith(short)
 
     def all_found(parts: frozenset[str], among: frozenset[str]) -> bool:
-        return all(any(same_part(part, other) for other in among) for part in parts)
+        """Every part has a part of its own on the other side: none is used twice.
+
+        Or ``M. Marsh`` would be ``Alex Marsh``, the ``M`` and the ``Marsh`` both
+        finding the one surname.
+        """
+        ordered = sorted(parts, key=lambda part: (-len(part), part))
+
+        def place(at: int, free: frozenset[str]) -> bool:
+            if at == len(ordered):
+                return True
+            return any(
+                same_part(ordered[at], other) and place(at + 1, free - {other})
+                for other in free
+            )
+
+        return place(0, among)
 
     if not (all_found(tokens_a, tokens_b) or all_found(tokens_b, tokens_a)):
         return False
