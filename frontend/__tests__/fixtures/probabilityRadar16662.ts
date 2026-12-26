@@ -1,4 +1,11 @@
-import type { ProbabilityRadar, RadarBiasBucket, RadarTasteTopic, RadarTopicAccuracy } from "@/lib/probabilityRadar";
+import type {
+  ProbabilityRadar,
+  RadarBar,
+  RadarBiasBucket,
+  RadarStep,
+  RadarTasteTopic,
+  RadarTopicAccuracy,
+} from "@/lib/probabilityRadar";
 
 /**
  * Made-up radars for the tests and pictures of #16662, in the shape the server
@@ -40,30 +47,40 @@ const taste = (key: string, label: string, fun: number, cards: number, enough = 
   enough,
 });
 
-const SCREEN = accuracy("screen", "Movies, TV and music", 75, 12);
-const LONG_SHOTS = bucket("long_shots", "Long shots", "under 25%", 14, 9);
-const WORLD = taste("world", "World and money", 9, 11);
+/** The bars of a takeaway about how often somebody is right. */
+const againstACoin = (percent: number): RadarBar[] => [
+  { label: "You", percent, word: "right" },
+  { label: "A coin flip", percent: 50, word: "right" },
+];
+
+const TWO_MORE_PAIRS: RadarStep = { kind: "grade", left: 2, button: "Grade 2 more pairs", href: "/grade" };
+const TODAYS_DAILY: RadarStep = { kind: "daily", left: 1, button: "Play today's Daily", href: "/guess" };
 
 /** Edition 2, four of six pairs toward Edition 3. The issue's own example. */
 export const EDITION_2: ProbabilityRadar = {
   edition: {
     number: 2,
     unlocked_at: "2031-03-04T18:00:00+00:00",
+    takeaway: {
+      title: "You're best at movies, TV and music.",
+      bars: againstACoin(75),
+      basis: "From 12 guesses on movies, TV and music.",
+    },
     scout: {
-      text: "You read Movies, TV and music better than a coin, at 75% over 12 calls. Long shots pull you 14 points above the world's number. World and money cards are your idea of fun.",
+      text: "You know your films better than a coin does. Long shots are another matter: you guess them 14 points too high.",
       written_by: "model",
     },
     accuracy: {
       overall: { picks: 44, percent: 61, vs_luck: 11, enough: true },
       topics: [
-        SCREEN,
+        accuracy("screen", "Movies, TV and music", 75, 12),
         accuracy("tech", "Space and tech", 67, 6),
         accuracy("sports", "Sports", 48, 23),
         accuracy("odd", "Odd stuff", 67, 3, false),
       ],
     },
     bias: [
-      LONG_SHOTS,
+      bucket("long_shots", "Long shots", "under 25%", 14, 9),
       bucket("underdogs", "Underdogs", "25% to 49%", 2, 11),
       bucket("likely", "Likely things", "50% to 74%", -4, 8),
       bucket("favorites", "Favorites", "75% and up", -12, 7),
@@ -72,21 +89,18 @@ export const EDITION_2: ProbabilityRadar = {
       pairs: 12,
       cards: 24,
       percent: 50,
-      topics: [WORLD, taste("screen", "Movies, TV and music", 2, 4), taste("sports", "Sports", 1, 6), taste("tech", "Space and tech", 0, 3, false)],
+      topics: [taste("world", "World and money", 9, 11), taste("screen", "Movies, TV and music", 2, 4), taste("sports", "Sports", 1, 6), taste("tech", "Space and tech", 0, 3, false)],
     },
-    headline: { sharpest: SCREEN, lean: LONG_SHOTS, favorite: WORLD },
-    delta_line: "Since Edition 1: your Sports accuracy moved +9 points (39% to 48%).",
+    delta_line: "Since Edition 1, you went from 39% to 48% right on sports.",
     counts: { game_rounds: 6, daily_rounds: 4, game_picks: 52, graded_pairs: 12 },
   },
   progress: {
     edition: 3,
     earned: false,
     percent: 67,
-    steps: [
-      { kind: "grade", left: 2, words: "grade 2 more pairs", href: "/grade" },
-      { kind: "daily", left: 1, words: "finish today's Daily", href: "/guess" },
-    ],
-    line: "Edition 3 is 67% unlocked. Grade 2 more pairs or finish today's Daily to refresh your scout report.",
+    steps: [TWO_MORE_PAIRS, TODAYS_DAILY],
+    count: "2 pairs to go",
+    line: "You get fresh numbers every 6 pairs.",
   },
   refresh: false,
   wheelhouse: [
@@ -103,11 +117,9 @@ export const LOCKED_FRIEND: ProbabilityRadar = {
     edition: 1,
     earned: false,
     percent: 67,
-    steps: [
-      { kind: "grade", left: 2, words: "grade 2 more pairs", href: "/grade" },
-      { kind: "daily", left: 1, words: "finish today's Daily", href: "/guess" },
-    ],
-    line: "Edition 1 is 67% unlocked. Grade 2 more pairs or finish today's Daily to unlock your scout report.",
+    steps: [TWO_MORE_PAIRS, TODAYS_DAILY],
+    count: "2 pairs to go",
+    line: "Grade 6 pairs to get it.",
   },
   refresh: false,
   wheelhouse: [],
@@ -120,8 +132,9 @@ export const LOCKED_READER: ProbabilityRadar = {
     edition: 1,
     earned: false,
     percent: 0,
-    steps: [{ kind: "daily", left: 1, words: "finish today's Daily", href: "/guess" }],
-    line: "Edition 1 is 0% unlocked. Finish today's Daily to unlock your scout report.",
+    steps: [TODAYS_DAILY],
+    count: "1 game to go",
+    line: "Finish one game to get it.",
   },
   refresh: false,
   wheelhouse: [],
@@ -132,8 +145,13 @@ export const EDITION_1_THIN: ProbabilityRadar = {
   edition: {
     number: 1,
     unlocked_at: "2031-03-04T18:00:00+00:00",
+    takeaway: {
+      title: "You're just getting started.",
+      bars: againstACoin(75),
+      basis: "From 4 guesses so far.",
+    },
     scout: {
-      text: "So far you have called 75% of 4 picks right, where pure luck gets 50%. More picks will sharpen every number here.",
+      text: "You're just getting started. You got 75% right so far, and a coin flip gets 50%.",
       written_by: "plain",
     },
     accuracy: {
@@ -142,7 +160,6 @@ export const EDITION_1_THIN: ProbabilityRadar = {
     },
     bias: [bucket("likely", "Likely things", "50% to 74%", 6, 2, false)],
     taste: { pairs: 0, cards: 0, percent: null, topics: [] },
-    headline: { sharpest: null, lean: null, favorite: null },
     delta_line: null,
     counts: { game_rounds: 1, daily_rounds: 1, game_picks: 5, graded_pairs: 0 },
   },
@@ -150,8 +167,9 @@ export const EDITION_1_THIN: ProbabilityRadar = {
     edition: 2,
     earned: false,
     percent: 0,
-    steps: [{ kind: "game", left: 10, words: "make 10 more game picks in the Rodeo or a Showdown", href: "/guess/rodeo" }],
-    line: "Edition 2 is 0% unlocked. Make 10 more game picks in the Rodeo or a Showdown to refresh your scout report.",
+    steps: [{ kind: "game", left: 10, button: "Play the Rodeo", href: "/guess/rodeo" }],
+    count: "10 guesses to go",
+    line: "You get fresh numbers every 10 guesses.",
   },
   refresh: false,
   wheelhouse: [],

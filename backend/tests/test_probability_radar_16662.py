@@ -335,14 +335,12 @@ async def page(client, who: str = "player") -> dict:
 async def test_nothing_played_is_a_locked_card_with_what_to_do(client, world):
     got = (await read(client)).json()
     assert got["edition"] is None and got["refresh"] is False and got["wheelhouse"] == []
-    assert got["progress"]["line"] == (
-        "Edition 1 is 0% unlocked. Finish today's Daily to unlock your scout report."
-    )
+    progress = got["progress"]
+    assert (progress["count"], progress["line"]) == ("1 game to go", "Finish one game to get it.")
+    assert [step["button"] for step in progress["steps"]] == ["Play today's Daily"]
     friend = (await read(client, "friend")).json()["progress"]
-    assert friend["line"] == (
-        "Edition 1 is 0% unlocked. Grade 6 more pairs or finish today's Daily "
-        "to unlock your scout report."
-    )
+    assert friend["line"] == progress["line"]
+    assert [step["button"] for step in friend["steps"]] == ["Play today's Daily", "Grade 6 pairs"]
     assert world.writes == 0 and world.documents == {}
 
 
@@ -356,6 +354,16 @@ async def test_one_finished_game_round_unlocks_edition_1(client, world):
         "picks": 5, "percent": 100, "vs_luck": 50, "enough": True,
     }
     assert edition["accuracy"]["topics"][0]["label"] == "Movies, TV and music"
+    assert edition["takeaway"] == {
+        "title": "You're good at movies, TV and music.",
+        "bars": [
+            {"label": "You", "percent": 100, "word": "right"},
+            {"label": "A coin flip", "percent": 50, "word": "right"},
+        ],
+        "basis": "From 5 guesses on movies, TV and music.",
+    }
+    # A page opened before the takeaway led the card cannot be drawn without this.
+    assert edition["headline"]["sharpest"]["key"] == "screen"
     # What the edition was made from, for the card to say in plain numbers.
     assert edition["counts"] == {
         "game_rounds": 1, "daily_rounds": 1, "game_picks": 5, "graded_pairs": 0,
@@ -375,7 +383,8 @@ async def test_six_graded_pairs_unlock_edition_1_and_five_do_not(client, world):
     got = await page(client, "friend")
     assert got["edition"] is None
     assert (got["progress"]["percent"], got["progress"]["pairs_done"]) == (83, 5)
-    assert got["progress"]["line"].startswith("Edition 1 is 83% unlocked. Grade 1 more pair or ")
+    assert got["progress"]["count"] == "1 pair to go"
+    assert got["progress"]["steps"][0]["button"] == "Grade 1 more pair"
     world.pairs("friend", 1, verdict="both_great")
     edition = (await page(client, "friend"))["edition"]
     assert edition["number"] == 1
@@ -414,9 +423,7 @@ async def test_a_new_edition_says_what_moved_since_the_last(client, world):
     world.game("player", kind="rodeo", cards=12, topic="Sports", guess=70, answer=80)
     second = (await page(client))["edition"]
     assert second["number"] == 2
-    assert second["delta_line"] == (
-        "Since Edition 1: your Sports accuracy moved +25 points (50% to 75%)."
-    )
+    assert second["delta_line"] == "Since Edition 1, you went from 50% to 75% right on sports."
 
 
 async def test_much_play_between_two_visits_is_one_new_edition_not_five(client, world):
@@ -610,9 +617,21 @@ async def test_the_card_is_whole_when_the_model_fails(client, world, said):
     edition = got["edition"]
     assert edition["scout"]["written_by"] == "plain"
     assert edition["scout"]["text"].startswith(
-        "Your sharpest topic is Movies, TV and music: 100% of 5 calls right"
+        "You're good at movies, TV and music. You get 100% right, and a coin flip gets 50%."
     )
     assert edition["accuracy"]["overall"]["percent"] == 100 and edition["bias"]
+
+
+async def test_an_edition_saved_with_the_old_words_reads_in_the_new_ones(client, world):
+    world.game("player")
+    world.model = [None, None]
+    await page(client)
+    saved = world.edition("player")["scout"]
+    old, saved["text"] = saved["text"], "Your sharpest topic is Movies, TV and music."
+    assert (await read(client)).json()["edition"]["scout"] == {"text": old, "written_by": "plain"}
+    # What a model wrote is read back as it was saved.
+    saved["source"] = "model"
+    assert (await read(client)).json()["edition"]["scout"]["text"] == saved["text"]
 
 
 async def test_a_failed_report_is_tried_once_more_and_then_left_alone(client, world):

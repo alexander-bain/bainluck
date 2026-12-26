@@ -4,10 +4,12 @@
  * after a round of pairs.
  *
  * What these hold down:
- *  - Locked, the card says what is inside and exactly what unlocks it, and never
- *    sends somebody to a page that is closed to them.
- *  - The sentence under the bar is the server's, word for word, on all three pages.
- *  - Numbers from few picks are shown as an early read, never as a strength.
+ *  - Closed, the card says three things: one sentence about this person next to a coin
+ *    flip, how far the next edition is, and one thing to do next. No words that need
+ *    explaining, and never a page that is closed to them.
+ *  - What is left on the bar and the rule under it are the server's, word for word, on
+ *    all three pages.
+ *  - Numbers from few guesses say it is too early to say, never a strength.
  *  - A radar that could not be read says so. It is never drawn as an empty one,
  *    and a signed-out visitor is shown nothing.
  *  - The page asks the server to add an edition only when the read says to.
@@ -23,7 +25,7 @@ import ProbabilityRadarCard, { ProbabilityRadarCardView } from "@/components/rad
 import RadarProgressStrip, { RadarProgressStripView } from "@/components/radar/RadarProgressStrip";
 import { useProbabilityRadar, type RadarState } from "@/hooks/useProbabilityRadar";
 import { ALL_COPY_BANS, FUTURE_PROMISE_BANS, findBannedCopy } from "@/lib/copyBans";
-import { isRadar, leanWords, signedPoints, type ProbabilityRadar } from "@/lib/probabilityRadar";
+import { coinWords, isRadar, leanWords, takeawayOf, type ProbabilityRadar } from "@/lib/probabilityRadar";
 
 import { EDITION_1_THIN, EDITION_2, LOCKED_FRIEND, LOCKED_READER } from "../fixtures/probabilityRadar16662";
 
@@ -80,80 +82,93 @@ const ready = (radar: ProbabilityRadar, unlockedNow: number | null = null): Rada
   unlockedNow,
 });
 
-describe("the card on My Stuff, locked", () => {
-  test("says what is inside, how far along it is, and what unlocks it", () => {
+/** What the closed card's bars say, top to bottom: "You 75% right". */
+const bars = () => Array.from(host.querySelectorAll('[data-testid="radar-bar"]')).map(words);
+/** How many things on the card are drawn as its one big button. */
+const bigButtons = (within: ParentNode) =>
+  Array.from(within.querySelectorAll("a, button")).filter((el) => el.className.includes("bg-text-primary")).map(words);
+
+describe("the card on My Stuff, before the first edition", () => {
+  test("says what it is for, how far along it is, and the one thing to do next", () => {
     draw(<ProbabilityRadarCardView state={ready(LOCKED_FRIEND)} />);
     const card = get("probability-radar-card");
     expect(card.id).toBe("probability-radar");
     expect(words(card.querySelector("h2"))).toBe("Your Probability Radar");
-    const locked = words(get("radar-locked"));
-    for (const name of ["Where you beat pure luck", "Which way you lean", "Your Taste Radar"]) {
-      expect(locked).toContain(name);
-    }
-    expect(words(get("radar-progress-line"))).toBe(
-      "Edition 1 is 67% unlocked. Grade 2 more pairs or finish today's Daily to unlock your scout report.",
-    );
+    expect(words(get("radar-takeaway-title"))).toBe("Can you beat a coin flip?");
+    expect(bars()).toEqual(["You?", "A coin flip50% right"]);
+    expect(words(get("radar-takeaway"))).toContain("This card shows how often your guesses are right");
+    expect(words(get("radar-progress"))).toBe("Your first edition2 pairs to goGrade 6 pairs to get it.");
     expect(bar()?.getAttribute("aria-valuenow")).toBe("67");
-    expect(bar()?.getAttribute("aria-label")).toBe("Edition 1 unlocked");
-    expect(hrefs(get("radar-steps"))).toEqual([
-      ["Grade pairs", "/grade"],
-      ["Today's Daily", "/guess"],
-    ]);
+    expect(bar()?.getAttribute("aria-label")).toBe("Your first edition");
+    expect(bar()?.getAttribute("aria-valuetext")).toBe("2 pairs to go");
+    expect(bigButtons(card)).toEqual(["Grade 2 more pairs"]);
+    expect(words(get("radar-steps"))).toBe("Grade 2 more pairsor play today's Daily");
+    expect(hrefs(get("radar-steps")).map(([, href]) => href)).toEqual(["/grade", "/guess"]);
     // Nothing to open, and no number that was never worked out.
     expect(maybe("radar-open")).toBeNull();
-    expect(maybe("radar-headline")).toBeNull();
     expect(maybe("radar-edition-badge")).toBeNull();
-    expect(maybe("radar-scout-report")).toBeNull();
   });
 
   test("a reader the grading page is closed to is only offered the game", () => {
     draw(<ProbabilityRadarCardView state={ready(LOCKED_READER)} />);
     const card = get("probability-radar-card");
-    expect(words(card)).not.toContain("Your Taste Radar");
-    expect(hrefs(get("radar-steps"))).toEqual([["Today's Daily", "/guess"]]);
-    expect(card.querySelector('a[href="/grade"]')).toBeNull();
-    expect(words(get("radar-progress-line"))).toBe(
-      "Edition 1 is 0% unlocked. Finish today's Daily to unlock your scout report.",
-    );
+    expect(words(card)).not.toMatch(/pairs|grade/i);
+    expect(hrefs(card)).toEqual([["Play today's Daily", "/guess"]]);
+    expect(words(get("radar-progress"))).toBe("Your first edition1 game to goFinish one game to get it.");
   });
 });
 
-describe("the card on My Stuff, unlocked", () => {
-  test("closed: the report, three headline numbers and the bar to the next edition", () => {
+describe("the card on My Stuff, with an edition", () => {
+  test("closed: one sentence, one bar to the next edition, one button", () => {
     draw(<ProbabilityRadarCardView state={ready(EDITION_2)} />);
     expect(words(get("radar-edition-badge"))).toBe("Edition 2");
-    expect(words(get("radar-scout-report"))).toBe(EDITION_2.edition!.scout.text);
-    const headline = words(get("radar-headline"));
-    expect(headline).toContain("Sharpest75%Movies, TV and music");
-    expect(headline).toContain("Your lean+14on long shots");
-    expect(headline).toContain("Most fun82%World and money");
-    expect(words(get("radar-progress-line"))).toBe(EDITION_2.progress.line);
-    expect(bar()?.getAttribute("aria-label")).toBe("Edition 3 unlocked");
-    // The rest waits until it is asked for.
+    expect(words(get("radar-takeaway-title"))).toBe("You're best at movies, TV and music.");
+    expect(bars()).toEqual(["You75% right", "A coin flip50% right"]);
+    expect(words(get("radar-takeaway"))).toContain("From 12 guesses on movies, TV and music.");
+    expect(words(get("radar-progress"))).toBe("Your next edition2 pairs to goYou get fresh numbers every 6 pairs.");
+    expect(bar()?.getAttribute("aria-label")).toBe("Your next edition");
+    expect(bigButtons(get("probability-radar-card"))).toEqual(["Grade 2 more pairs"]);
+    // Every other number waits until it is asked for.
+    expect(words(get("probability-radar-card")).match(/\d+%/g)).toEqual(["75%", "50%"]);
     expect(get("radar-open").getAttribute("aria-expanded")).toBe("false");
     expect(get("radar-details").hidden).toBe(true);
     expect(maybe("radar-accuracy")).toBeNull();
+    expect(maybe("radar-scout-report")).toBeNull();
   });
 
   test("an edition added on this visit is marked new", () => {
     draw(<ProbabilityRadarCardView state={ready(EDITION_2, 2)} />);
-    expect(words(get("radar-edition-badge"))).toBe("New · Edition 2");
+    expect(words(get("radar-edition-badge"))).toBe("New edition");
+  });
+
+  test("the bar that is behind is not drawn as a win", () => {
+    const behind = JSON.parse(JSON.stringify(EDITION_2)) as ProbabilityRadar;
+    behind.edition!.takeaway = { title: "A coin flip is ahead, for now.", bars: [{ label: "You", percent: 30, word: "right" }, { label: "A coin flip", percent: 50, word: "right" }], basis: "From 20 guesses." };
+    const mine = () => host.querySelector('[data-testid="radar-bar"] [style]')!.className;
+    draw(<ProbabilityRadarCardView state={ready(behind)} />);
+    expect(mine()).toContain("bg-accent-warning");
+    draw(<ProbabilityRadarCardView state={ready(EDITION_2)} />);
+    expect(mine()).toContain("bg-accent-brand");
   });
 
   test("open: every number with its count, and what moved since the last edition", () => {
     draw(<ProbabilityRadarCardView state={ready(EDITION_2)} />);
+    expect(words(get("radar-open"))).toContain("See all my numbers");
     click(get("radar-open"));
+    expect(words(get("radar-open"))).toContain("Hide my numbers");
     expect(get("radar-open").getAttribute("aria-expanded")).toBe("true");
     expect(get("radar-open").getAttribute("aria-controls")).toBe(get("radar-details").id);
     expect(get("radar-details").hidden).toBe(false);
 
-    expect(words(get("radar-delta"))).toBe("Since Edition 1: your Sports accuracy moved +9 points (39% to 48%).");
-    expect(words(get("radar-accuracy-screen"))).toBe("Movies, TV and music75%+25 points against luck · 12 picks");
-    expect(words(get("radar-accuracy-sports"))).toBe("Sports48%\u22122 points against luck · 23 picks");
-    expect(words(get("radar-bias-long_shots"))).toBe("Long shots (under 25%)+14You guess 14 points high · 9 picks");
-    expect(words(get("radar-bias-favorites"))).toContain("You guess 12 points low · 7 picks");
-    expect(words(get("radar-bias-underdogs"))).toContain("Within 2 points of the world's number · 11 picks");
-    expect(words(get("radar-taste-world"))).toBe("World and money82%82% likely to enjoy · you picked 9 of 11");
+    expect(words(get("radar-scout-report"))).toBe(EDITION_2.edition!.scout.text);
+    expect(words(get("radar-delta"))).toBe("Since Edition 1, you went from 39% to 48% right on sports.");
+    expect(words(get("radar-accuracy"))).toContain("Right means you picked the likelier side.");
+    expect(words(get("radar-accuracy-screen"))).toBe("Movies, TV and music75%25 points ahead of a coin flip · 12 guesses");
+    expect(words(get("radar-accuracy-sports"))).toBe("Sports48%2 points behind a coin flip · 23 guesses");
+    expect(words(get("radar-bias-long_shots"))).toBe("Long shots14 points too highChance under 25% · 9 guesses");
+    expect(words(get("radar-bias-favorites"))).toBe("Favorites12 points too lowChance 75% and up · 7 guesses");
+    expect(words(get("radar-bias-underdogs"))).toBe("UnderdogsAbout rightChance 25% to 49% · 11 guesses");
+    expect(words(get("radar-taste-world"))).toBe("World and money82%You called 9 of 11 fun");
     expect(hrefs(get("radar-wheelhouse")).map(([, href]) => href)).toEqual([
       "/futures/9101",
       "/futures/9102",
@@ -165,28 +180,57 @@ describe("the card on My Stuff, unlocked", () => {
     expect(maybe("radar-accuracy")).toBeNull();
   });
 
-  test("few picks are an early read, never a strength", () => {
+  test("few guesses say it is too early, never a strength or a lean", () => {
+    draw(<ProbabilityRadarCardView state={ready(EDITION_1_THIN)} startOpen />);
+    expect(words(get("radar-accuracy-sports"))).toBe("Sports100%Too early to say · 2 guesses so far");
+    expect(words(get("radar-bias-likely"))).toBe("Likely thingsToo early to sayChance 50% to 74% · 2 guesses so far");
     draw(<ProbabilityRadarCardView state={ready(EDITION_2)} startOpen />);
-    expect(words(get("radar-accuracy-odd"))).toBe("Odd stuff67%Early read · 3 picks so far");
-    expect(words(get("radar-taste-tech"))).toContain("Early read · 3 cards so far");
-    expect(words(get("radar-taste-tech"))).not.toContain("likely to enjoy");
+    expect(words(get("radar-taste-tech"))).toBe("Space and tech0%Too early to say · 3 cards so far");
   });
 
   test("a first edition from one Daily claims nothing it has not measured", () => {
     draw(<ProbabilityRadarCardView state={ready(EDITION_1_THIN, 1)} startOpen />);
-    const headline = words(get("radar-headline"));
-    expect(headline).toContain("Right so far75%of 4 calls");
-    expect(headline).toContain("Your leanSoonafter 5 slider picks");
-    // Grading is closed to this reader: no taste tile, no taste section, no way in.
-    expect(headline).toContain("Game picks5in your record");
-    expect(headline).not.toContain("Most fun");
+    expect(words(get("radar-takeaway"))).toBe(
+      "You're just getting started.You75% rightA coin flip50% rightFrom 4 guesses so far.",
+    );
+    expect(bigButtons(get("probability-radar-card"))).toEqual(["Play the Rodeo"]);
+    // Grading is closed to this reader: no taste section and no way in.
     expect(maybe("radar-taste")).toBeNull();
     expect(maybe("radar-wheelhouse")).toBeNull();
     expect(maybe("radar-delta")).toBeNull();
     expect(host.querySelector('a[href="/grade"]')).toBeNull();
     expect(words(get("probability-radar-card"))).not.toMatch(/[—–]|NaN|undefined|null/);
-    expect(words(get("radar-scout-report"))).toContain("where pure luck gets 50%");
+    // The plain report only repeats what is already above it.
+    expect(maybe("radar-scout-report")).toBeNull();
   });
+});
+
+describe("a server from before the plain-words card", () => {
+  // The website and the server go live minutes apart.
+  const older = (radar: ProbabilityRadar): ProbabilityRadar => {
+    const copy = JSON.parse(JSON.stringify(radar)) as ProbabilityRadar;
+    delete copy.edition?.takeaway;
+    delete copy.progress.count;
+    copy.progress.steps.forEach((step) => delete step.button);
+    return copy;
+  };
+
+  test("its report leads, with the share done and a button for each way", () => {
+    const radar = older(EDITION_2);
+    expect(isRadar(radar)).toBe(true);
+    draw(<ProbabilityRadarCardView state={ready(radar)} />);
+    expect(words(get("radar-takeaway"))).toBe(EDITION_2.edition!.scout.text);
+    expect(words(get("radar-progress-count"))).toBe("67%");
+    expect(words(get("radar-steps"))).toBe("Grade pairsor play today's Daily");
+  });
+
+  test.each([[undefined], [null], ["You're best at sports."], [{ title: "You're best at sports." }], [{ bars: [] }]])(
+    "a takeaway that is not one (%j) is never drawn",
+    (sent) => {
+      const edition = { ...EDITION_2.edition!, takeaway: sent as never };
+      expect(takeawayOf(edition)).toEqual({ title: edition.scout.text, bars: [], basis: "" });
+    },
+  );
 });
 
 describe("the card when there is nothing to show, or it could not be read", () => {
@@ -204,44 +248,50 @@ describe("the card when there is nothing to show, or it could not be read", () =
     );
     const alert = host.querySelector('[role="alert"]');
     expect(words(alert)).toContain("Could not load your radar. Try again in a minute.");
-    expect(maybe("radar-locked")).toBeNull();
+    expect(maybe("radar-takeaway")).toBeNull();
     expect(bar()).toBeNull();
     click(alert!.querySelector("button")!);
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
-  test("loading: a placeholder that already takes the card's room", () => {
+  test("loading: a placeholder that takes the same room as the closed card", () => {
+    const room = () => get("probability-radar-card").className.match(/\S*min-h-\S+/g);
     draw(<ProbabilityRadarCardView state={{ status: "loading" }} />);
     expect(host.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe("Loading your Probability Radar");
-    expect(get("probability-radar-card").className).toContain("min-h-[34rem]");
     expect(bar()).toBeNull();
+    const waiting = room();
+    expect(waiting).toHaveLength(2);
+    for (const radar of [LOCKED_READER, LOCKED_FRIEND, EDITION_1_THIN, EDITION_2]) {
+      draw(<ProbabilityRadarCardView state={ready(radar)} />);
+      expect(room()).toEqual(waiting);
+    }
   });
 });
 
 describe("the strip after a game and after a round of pairs", () => {
   test.each([
-    ["game", EDITION_2, "You are on Edition 2.", "See your radar"],
-    ["grade", EDITION_2, "You are on Edition 2.", "See your radar"],
-    ["game", LOCKED_READER, "Your scout report is still locked.", "See what is inside"],
-    ["grade", LOCKED_FRIEND, "Your scout report is still locked.", "See what is inside"],
-  ] as const)("after a %s: the bar, the server's sentence and the way to the card", (surface, radar, status, link) => {
+    ["game", EDITION_2, "You're best at movies, TV and music.", "See all my numbers"],
+    ["grade", EDITION_2, "You're best at movies, TV and music.", "See all my numbers"],
+    ["game", LOCKED_READER, "Can you beat a coin flip?", "See your radar"],
+    ["grade", LOCKED_FRIEND, "Can you beat a coin flip?", "See your radar"],
+  ] as const)("after a %s: the takeaway, the bar, the server's words and the way to the card", (surface, radar, status, link) => {
     draw(<RadarProgressStripView surface={surface} state={ready(radar)} />);
     const strip = get(`radar-strip-${surface}`);
     expect(words(strip.querySelector("h2"))).toBe("Your Probability Radar");
     expect(words(get("radar-strip-status", strip))).toBe(status);
+    expect(words(get("radar-progress-count", strip))).toBe(radar.progress.count);
     expect(words(get("radar-progress-line", strip))).toBe(radar.progress.line);
     expect(bar(strip)?.getAttribute("aria-valuenow")).toBe(String(radar.progress.percent));
     expect(hrefs(strip)).toEqual([[link, "/my-stuff#probability-radar"]]);
   });
 
-  test("an edition this game or round just unlocked is announced", () => {
+  test("an edition this game or round just earned is announced, with what it says", () => {
     draw(<RadarProgressStripView surface="grade" state={ready(EDITION_1_THIN, 1)} />);
     const strip = get("radar-strip-grade");
-    expect(words(strip.querySelector("h2"))).toBe("Edition 1 unlocked");
-    expect(words(get("radar-strip-status", strip))).toBe("Your scout report is ready.");
-    expect(hrefs(strip)).toEqual([["Read your scout report", "/my-stuff#probability-radar"]]);
+    expect(words(strip.querySelector("h2"))).toBe("New: Edition 1 of your Probability Radar");
+    expect(words(get("radar-strip-status", strip))).toBe("You're just getting started.");
     // The bar is already the next edition's.
-    expect(words(get("radar-progress-line", strip))).toContain("Edition 2 is 0% unlocked.");
+    expect(words(get("radar-progress", strip))).toContain("Your next edition10 guesses to go");
   });
 
   test.each([
@@ -265,19 +315,23 @@ describe("the strip after a game and after a round of pairs", () => {
   });
 });
 
-describe("the words for a lean", () => {
+describe("the words for a number", () => {
   test.each([
-    [{ points: 14, lean: "high" }, "You guess 14 points high"],
-    [{ points: -1, lean: "low" }, "You guess 1 point low"],
-    [{ points: 2, lean: "close" }, "Within 2 points of the world's number"],
-    [{ points: -1, lean: "close" }, "Within 1 point of the world's number"],
-    [{ points: 0, lean: "close" }, "Right on the world's number"],
-  ] as const)("%j reads %s", (bucket, expected) => {
+    [{ points: 14, lean: "high" }, "14 points too high"],
+    [{ points: -1, lean: "low" }, "1 point too low"],
+    [{ points: 2, lean: "close" }, "About right"],
+    [{ points: 0, lean: "close" }, "About right"],
+  ] as const)("a guess %j reads %s", (bucket, expected) => {
     expect(leanWords(bucket)).toBe(expected);
   });
 
-  test("points always carry their sign", () => {
-    expect([signedPoints(25), signedPoints(-2), signedPoints(0)]).toEqual(["+25", "\u22122", "0"]);
+  test("a topic is ahead of a coin flip, behind it, or even with it", () => {
+    expect([coinWords(25), coinWords(-2), coinWords(1), coinWords(0)]).toEqual([
+      "25 points ahead of a coin flip",
+      "2 points behind a coin flip",
+      "1 point ahead of a coin flip",
+      "Even with a coin flip",
+    ]);
   });
 });
 
@@ -566,18 +620,40 @@ describe("when the strip is shown after a game", () => {
   });
 });
 
-describe("the words on the new pieces", () => {
+describe("the words on the pieces", () => {
+  const pieces = ["RadarBits.tsx", "RadarProgressStrip.tsx", "ProbabilityRadarCard.tsx"];
+  const runsOf = (text: string) =>
+    [...text.matchAll(/"([^"\n]{6,})"|>\s*([^<>{}\n]{6,})\s*<|`([^`\n]{6,})`/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+
+  // A reader found the first card "really confusing" and did not see the point of it.
+  test("none of them need explaining", () => {
+    const needsExplaining = /scout report|unlock|sharpest|\blean\b|pure luck|wheelhouse|taste radar|world's number/i;
+    const states: RadarState[] = [EDITION_2, EDITION_1_THIN, LOCKED_FRIEND, LOCKED_READER].flatMap((radar) => [
+      ready(radar),
+      ready(radar, 1),
+    ]);
+    for (const state of [...states, { status: "loading" } as const]) {
+      draw(
+        <>
+          <ProbabilityRadarCardView state={state} startOpen />
+          <RadarProgressStripView surface="game" state={state} />
+        </>,
+      );
+      expect(words(host)).toContain("Your Probability Radar");
+      expect(words(host)).not.toMatch(needsExplaining);
+    }
+    // The check is awake: a line from the first card is caught.
+    expect("Edition 3 is 67% unlocked. Grade 2 more pairs to refresh your scout report.").toMatch(needsExplaining);
+  });
+
   // The hosted build checks the built website against these rules. This checks the
   // same rules here, without a build: my first draft's "See what it will show" broke
   // the rule against saying what a section WILL do.
   test("break none of the site's copy rules", () => {
     const bans = [...ALL_COPY_BANS, ...FUTURE_PROMISE_BANS];
     const hits: string[] = [];
-    for (const name of ["RadarBits.tsx", "RadarProgressStrip.tsx", "ProbabilityRadarCard.tsx"]) {
-      const text = source(path.join("components", "radar", name));
-      const runs = [...text.matchAll(/"([^"\n]{6,})"|>\s*([^<>{}\n]{6,})\s*<|`([^`\n]{6,})`/g)].map(
-        (m) => m[1] ?? m[2] ?? m[3],
-      );
+    for (const name of pieces) {
+      const runs = runsOf(source(path.join("components", "radar", name)));
       expect(runs.length).toBeGreaterThan(5);
       for (const run of runs) if (findBannedCopy(run, bans).length > 0) hits.push(`${name}: ${run}`);
     }
