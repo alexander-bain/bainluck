@@ -1,0 +1,45 @@
+.compact { overflow-wrap: anywhere; }
+.key {
+  margin-bottom: 6px;
+  border: 1px solid var(--surface-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.key button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 12px;
+  text-align: left;
+  font-size: 14px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.key button + button { border-top: 1px solid var(--surface-border); }
+.key button span:last-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--kit-accent);
+  font-size: 12px;
+}
+.letter {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  background: var(--kit-track);
+  color: var(--kit-secondary);
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 750;
+}
+.key button[aria-pressed=true] { background: color-mix(in srgb, var(--kit-accent) 6%, transparent); }
+.key button[aria-pressed=true] .letter,
+th[aria-sort] .letter {
+  background: var(--kit-accent);
+  color: var(--kit-inverse);
+}
