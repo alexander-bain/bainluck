@@ -45,7 +45,11 @@ type Milestones = Base & {
   by_subject: boolean;
   market_ids: string[];
   field_highs: (number | null)[];
-  rows: Podium["rows"];
+  cu?: "threshold" | "field" | "podium";
+  rows: (Podium["rows"][number] & {
+    cell_markets?: string[];
+    entity_art?: { kind: "portrait" | "poster" | "crest" | "logo"; url: string; credit?: string };
+  })[];
 };
 type OpeningWeekend = Base & {
   kind: "opening_weekend";
@@ -111,7 +115,7 @@ function RankTable({ card }: { card: Podium | Milestones }) {
   const top = !milestones && card.rank_type === "top";
   const team = !milestones && card.rank_type === "team";
   const bySubject = milestones && card.by_subject;
-  const subjects = milestones && card.subject === "City" ? "cities" : milestones ? card.subject.toLowerCase() + "s" : "";
+  const subjects = milestones && card.cu ? "contenders" : milestones && card.subject === "City" ? "cities" : milestones ? card.subject.toLowerCase() + "s" : "";
   const columns = milestones ? card.columns : card.market_ids;
   function label(i: number, spoken = false) {
     if (milestones) return card.columns[i];
@@ -121,10 +125,21 @@ function RankTable({ card }: { card: Podium | Milestones }) {
   }
   // Stable ties keep the server order, even after switching ranks.
   // Bind each subject's own market before sorting the display rows.
-  const rows = card.rows.map((row, i) => ({
-    ...row, market: bySubject ? card.market_ids[i] : null, image: rowArt(card, row),
-    logo: row.logo_url?.startsWith("https://thumb.wikimedia.org/wikipedia/commons/thumb/") ? row.logo_url : null,
-  }));
+  const rows = card.rows.map((row, i) => {
+    const cu = milestones && card.cu;
+    const art = cu && "entity_art" in row ? row.entity_art : undefined;
+    const image = art && /^https:\/\/(?:a\.espncdn\.com|(?:thumb|upload)\.wikimedia\.org|image\.tmdb\.org|static\.tvmaze\.com)\//.test(art.url)
+      ? art.url : null;
+    return {
+      ...row,
+      cells: cu && "cell_markets" in row ? row.cell_markets : undefined,
+      market: bySubject ? card.market_ids[i] : null,
+      image: cu ? image : rowArt(card, row),
+      poster: art?.kind === "poster" || row.mark?.kind === "tmdb_poster",
+      portrait: art?.kind === "portrait" || row.mark?.kind === "portrait",
+      logo: row.logo_url?.startsWith("https://thumb.wikimedia.org/wikipedia/commons/thumb/") ? row.logo_url : null,
+    };
+  });
   if (column) rows.sort((a, b) => b.probabilities[column] - a.probabilities[column]);
 
   // Null keeps a column neutral when the best quote isn't a complete row.
@@ -138,6 +153,14 @@ function RankTable({ card }: { card: Podium | Milestones }) {
       ? [`${label(i)} at ${formatProbabilityPercent(high)}`] : []
   );
   const illustrated = rows.some(row => row.image);
+  const credits = milestones && card.cu ? Array.from(new Set(card.rows.flatMap(row => {
+    const art = row.entity_art;
+    if (!art) return [];
+    if (art.credit) return [art.credit];
+    if (art.url.startsWith("https://a.espncdn.com/")) return ["Images by ESPN"];
+    if (art.url.startsWith("https://image.tmdb.org/")) return ["Images by TMDB"];
+    return [];
+  }))).join(" · ") : null;
   const table = (
     <table className={styles.table + " " + podium.ranks + (illustrated ? " " + podium.illustrated : "") +
       (milestones && columns.length === 2 && illustrated ? " " + podium.pair : "")} aria-label={
@@ -180,10 +203,10 @@ function RankTable({ card }: { card: Podium | Milestones }) {
                     unoptimized
                     key={row.image || row.logo}
                     src={(row.image || row.logo)!}
-                    className={row.mark?.kind === "portrait" ? podium.portrait : undefined}
+                    className={row.portrait ? podium.portrait : undefined}
                     alt=""
                     width={row.image ? 22 : 20}
-                    height={row.image ? (row.mark?.kind === "tmdb_poster" ? 33 : 22) : 20}
+                    height={row.image ? (row.poster ? 33 : 22) : 20}
                     onError={event => { event.currentTarget.hidden = true; }}
                   />
                 )}
@@ -193,7 +216,7 @@ function RankTable({ card }: { card: Podium | Milestones }) {
             {row.probabilities.map((p, index) => (
               <td key={row.outcome_ids[index]}>
                 <Link
-                  href={`/futures/${row.market ?? card.market_ids[index]}`}
+                  href={`/futures/${row.cells?.[index] ?? row.market ?? card.market_ids[index]}`}
                   prefetch={false}
                   aria-label={`${row.name}, ${label(index, true)}, ${formatProbabilityPercent(p)}` +
                     (p > 0 && p === highs[index] ? (milestones ? ", highest chance shown" : ", highest chance") : "")}
@@ -213,7 +236,7 @@ function RankTable({ card }: { card: Podium | Milestones }) {
   );
   return (
     <>
-      <label className={controls.picker}>
+      {columns.length > 1 && <label className={controls.picker}>
         <span className="sr-only">{milestones ? "Sort by chance" : "Sort contenders by finish"}</span>
         <select value={column} onChange={event => setColumn(Number(event.currentTarget.value))}>
           {columns.map((id, index) => (
@@ -221,11 +244,11 @@ function RankTable({ card }: { card: Podium | Milestones }) {
           ))}
         </select>
         <ChevronDown aria-hidden size={17} />
-      </label>
+      </label>}
       {table}
-      {illustrated && (
+      {illustrated && credits !== "" && (
         <div className={podium.credit}>
-          {rows.some(row => row.image && row.mark?.kind === "tmdb_poster") ? "Posters by TMDB" : "Images by ESPN"}
+          {credits ?? (rows.some(row => row.image && row.mark?.kind === "tmdb_poster") ? "Posters by TMDB" : "Images by ESPN")}
         </div>
       )}
     </>
@@ -386,6 +409,12 @@ export function rankSection(card: Podium) {
 function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
   if (card.kind === "milestones") {
     const { section, title } = card;
+    if (card.cu) {
+      const detail = card.cu === "podium" ? "Chance of finishing in each position."
+        : card.columns.length === 1 ? "Chance for each contender."
+        : "Compare the chances at each threshold.";
+      return { Icon: card.cu === "podium" ? ListOrdered : ChartColumn, section, title, detail };
+    }
     if (section === "Weather") {
       return { Icon: CloudRain, section, title, detail: "Chance of snow and chance of rain in each city. Both can happen." };
     }

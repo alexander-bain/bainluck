@@ -1,0 +1,361 @@
+"""Invented, entity-linked books. No clock or network dependency."""
+
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy.dialects import postgresql
+
+from app.routes import discover_comparisons as route
+from app.utils import discover_entity_art as art
+from app.utils.discover_cu_machinery import build_cu_comparisons
+from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
+from app.utils.futures_liveness import BOOK_REFUSED_KEY, ENTITY_LINKS_METADATA_KEY
+
+NOW = datetime(2032, 1, 1, 12, tzinfo=UTC)
+NAMES = ("Lakehaven", "Juniper Bay", "Eastmere", "Port Marlow", "Aster Vale")
+ENTITIES = {
+    i: dict(
+        id=i,
+        canonical_name=name,
+        kind="team",
+        source_team_id=i + 100,
+        sport_key="fiction",
+        slug=None,
+        external_ref=None,
+    )
+    for i, name in enumerate(NAMES, 1)
+}
+TEAMS = {
+    i + 100: dict(id=i + 100, logo_url_large=f"https://a.espncdn.com/invented/{i}.png")
+    for i in ENTITIES
+}
+
+
+def market(mid, level, measure="wins", cmp="gte", options=False):
+    unit = "wins" if measure == "wins" else None
+    m = dict(
+        id=mid,
+        name=f"{measure} {level} 2032",
+        group_id="fiction-" + measure,
+        source="kalshi",
+        market_type="field" if options else "claim",
+        status="open",
+        category="sports",
+        resolution_date=NOW + timedelta(days=90),
+        mutually_exclusive=options,
+        external_id=f"arbitrary-{mid}",
+        market_metadata={
+            DISCOVER_LLM_METADATA_KEY: dict(
+                schema_version=2,
+                frame=dict(
+                    measure=measure,
+                    unit=unit,
+                    comparator=cmp,
+                    horizon_kind="annual",
+                    window_date="2032",
+                    value=level,
+                ),
+            ),
+            ENTITY_LINKS_METADATA_KEY: dict(
+                title=[] if options else [mid // 10],
+                options=list(ENTITIES) if options else [],
+                batch="example",
+            ),
+        },
+        outcomes=[],
+    )
+    return m
+
+
+def leg(m, i, p):
+    m["outcomes"].append(
+        dict(
+            id=m["id"] * 100 + i,
+            external_id=f"x-{m['id']}-{i}",
+            market_id=m["id"],
+            name=NAMES[i - 1],
+            current_probability=p,
+            current_yes_bid=p - 0.02,
+            current_yes_ask=p + 0.02,
+            last_updated=NOW,
+        )
+    )
+
+
+def sample():
+    rows = []
+    for i, curve in enumerate(
+        (
+            (0.68, 0.44, 0.23),
+            (0.77, 0.41, 0.15),
+            (0.56, 0.48, 0.22),
+            (0.64, 0.39, 0.27),
+            (0.59, 0.43, 0.18),
+        ),
+        1,
+    ):
+        for j, p in enumerate(curve):
+            m = market(i * 10 + j, 10 + j * 2)
+            leg(m, i, p)
+            rows.append(m)
+    for rank, probs in enumerate(
+        (
+            (0.36, 0.24, 0.19, 0.12, 0.09),
+            (0.18, 0.29, 0.20, 0.17, 0.16),
+            (0.14, 0.15, 0.23, 0.26, 0.22),
+        ),
+        1,
+    ):
+        m = market(60 + rank, rank, "ranking", "eq", True)
+        for i, p in enumerate(probs, 1):
+            leg(m, i, p)
+        m["outcomes"].reverse()
+        rows.append(m)
+    m = market(70, None, "award_result", None, True)
+    m["name"] = "Harbor Cup winners · 2032"
+    for i, p in enumerate((0.33, 0.26, 0.18, 0.14, 0.09), 1):
+        leg(m, i, p)
+    rows.append(m)
+    return rows
+
+
+def build(rows, reserved=(), teams=None):
+    return build_cu_comparisons(
+        rows, ENTITIES, TEAMS if teams is None else teams, as_of=NOW, reserved_market_ids=reserved
+    )
+
+
+def test_replay_from_cu_only_keeps_every_destination():
+    items = sample()
+    before = deepcopy(items)
+    result = build(items)
+    assert items == before
+    assert result.cards == build(reversed(items)).cards
+    assert len(result.cards) == result.candidates == 3
+    assert {x["cu"] for x in result.cards} == {"podium", "field", "threshold"}
+    assert result.artwork == {"team": 15}
+    cells = {str(o["id"]): o for m in items for o in m["outcomes"]}
+    for c in result.cards:
+        for r in c["rows"]:
+            for mid, oid, p in zip(
+                r["cell_markets"], r["outcome_ids"], r["probabilities"], strict=True
+            ):
+                assert mid in c["market_ids"]
+                assert (
+                    str(cells[oid]["market_id"]),
+                    cells[oid]["name"],
+                    cells[oid]["current_probability"],
+                ) == (mid, r["name"], p)
+            r.pop("entity_art")
+    assert result.cards == build(items, teams={}).cards
+    assert not build(items, reserved=[str(m["id"]) for m in items]).cards
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"last_updated": NOW - timedelta(hours=12)},
+        {"last_updated": NOW + timedelta(seconds=1)},
+        {"current_yes_bid": None},
+        {"current_yes_ask": None},
+        {"current_yes_bid": 0.50},
+        {"current_yes_bid": 0.70},
+        {"current_probability": float("nan")},
+        {"is_winner": True},
+        {"resolution_source": "api_settlement"},
+        {"market_id": 300},
+        {"id": 1101},
+        {"current_probability": 0.44, "current_yes_bid": 0.42, "current_yes_ask": 0.46},
+        {"current_probability": 0.4, "current_yes_bid": 0.38, "current_yes_ask": 0.42},
+    ],
+)
+def test_any_broken_rung_withholds_whole_matrix(patch):
+    items = sample()[:15]
+    items[0]["outcomes"][0].update(patch)
+    assert not build(items).cards
+
+
+def test_no_colliding_or_guessed_destinations():
+    items = sample()[:15]
+    assert not build(items, reserved=["11"]).cards
+    assert not build(items[1:]).cards
+    assert not build(items[:6]).cards
+    items[0]["market_metadata"][BOOK_REFUSED_KEY] = "recorded"
+    assert not build(items).cards
+    items = sample()[15:18]
+    items[0]["outcomes"][0]["name"] += " Jr"
+    assert not build(items).cards
+    items = sample()[15:18]
+    items[0]["outcomes"][0]["team_id"] = 101
+    assert not build(items).cards
+    items = sample()[15:18]
+    items[0]["group_id"] = "different"
+    assert not build(items).cards
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("value", 99),
+        ("unit", "points"),
+        ("measure", "unknown"),
+        ("horizon_kind", None),
+        ("window_date", "2031"),
+        ("comparator", "ne"),
+    ],
+)
+def test_frame_must_be_grounded(key, value):
+    items = sample()[:15]
+    items[0]["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"][key] = value
+    assert not build(items).cards
+
+
+def test_direct_metadata_and_lower_threshold_direction():
+    items = sample()[:15]
+    for m in items:
+        meta = m["market_metadata"]
+        profile = meta["cu_profile"] = meta.pop(DISCOVER_LLM_METADATA_KEY)
+        profile["frame"]["comparator"] = "lt"
+        o = m["outcomes"][0]
+        o.update(
+            current_probability=1 - o["current_probability"],
+            current_yes_bid=1 - o["current_yes_ask"],
+            current_yes_ask=1 - o["current_yes_bid"],
+        )
+    assert build(items).cards[0]["columns"] == ["< 10 wins", "< 12 wins", "< 14 wins"]
+    items[0]["market_metadata"][ENTITY_LINKS_METADATA_KEY]["title"] = [2, 3]
+    assert not build(items).cards
+
+
+def test_generic_art_requires_exact_entity_and_kind(monkeypatch):
+    register = {
+        "key:astrid": dict(kind="person", url="https://thumb.wikimedia.org/invented-a.png"),
+        "key:X:7": dict(kind="organization", url="https://thumb.wikimedia.org/invented-b.png"),
+        "key:film-2030": dict(kind="film", url="https://image.tmdb.org/t/p/w342/synthetic.jpg"),
+    }
+    monkeypatch.setattr(art, "_load_verified_register", lambda: register)
+    monkeypatch.setattr(
+        art,
+        "_subject_index",
+        lambda: {"ember": dict(kind="person", url="https://a.espncdn.com/invented/2.png")},
+    )
+
+    def resolve(kind, slug, ref=None):
+        return art.resolve_entity_art(
+            7, {7: dict(id=7, kind=kind, slug=slug, external_ref=ref)}, {}
+        )
+
+    assert resolve("person", "astrid")["kind"] == "portrait"
+    assert resolve("person", "ember")["kind"] == "portrait"
+    assert resolve("organisation", None, "X:7")["kind"] == "logo"
+    assert resolve("creative_work", "film-2030")["kind"] == "poster"
+    assert resolve("person", "astrid-jr") is None
+    assert resolve("team", "astrid") is None
+    assert resolve("person", "astrid", "X:7") is None
+    assert resolve("person", "film-2030") is None
+    assert (
+        art.resolve_entity_art(
+            1, ENTITIES, {101: dict(id=102, logo_url="https://a.espncdn.com/x.png")}
+        )
+        is None
+    )
+
+
+def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch):
+    entries = sample()
+
+    def db_result(rows):
+        result = Mock()
+        result.mappings.return_value = Mock(all=lambda: rows)
+        result.mappings.return_value.__iter__ = Mock(return_value=iter(rows))
+        return result
+
+    def response(m):
+        data = m.copy()
+        meta = data.pop("market_metadata")
+        data.pop("outcomes")
+        return dict(
+            data,
+            profile=meta[DISCOVER_LLM_METADATA_KEY],
+            alternate=None,
+            links=meta[ENTITY_LINKS_METADATA_KEY],
+        )
+
+    plain = db_result([])
+    parents = db_result([response(m) for m in entries])
+    legs = db_result([o for m in entries for o in m["outcomes"]])
+    links = db_result([dict(e, team_id=None) for e in ENTITIES.values()])
+    query = AsyncMock(side_effect=[plain] * 8 + [parents, legs, links])
+    app = FastAPI()
+    app.include_router(route.router)
+    app.dependency_overrides[route.get_db] = lambda: Mock(execute=query)
+    monkeypatch.setenv("NEXT_PUBLIC_DISCOVER_COMPARISONS", "1")
+    clock = Mock(spec=datetime)
+    clock.now.return_value = NOW
+    monkeypatch.setattr(route, "datetime", clock)
+    baseline = [{"market_ids": ["61"], "expires_at": (NOW + timedelta(hours=1)).isoformat()}]
+    monkeypatch.setattr(route, "_cards", lambda *a, **kw: deepcopy(baseline))
+    url = "/comparisons?kit=1&extended=1&awards=1&seasons=1&football=1&college=1&ranks=1&milestones=1&fields=1&balances=1"
+    with TestClient(app) as client:
+        assert client.get("/comparisons?cu=1").json() == {"cards": []}
+        assert client.get(url).json()["cards"] == baseline
+        assert query.await_count == 4
+        cards = client.get(url + "&cu=1").json()["cards"]
+    assert query.await_count == 11
+    assert cards[0] == baseline[0]
+    assert {x["cu"] for x in cards[1:]} == {"threshold", "field"}
+    assert all("61" not in x["market_ids"] for x in cards[1:])
+    for call in query.await_args_list[-3:]:
+        assert str(call.args[0].compile(dialect=postgresql.dialect())).startswith("SELECT")
+
+
+def test_normalized_month_needs_exact_printed_precision():
+    items = sample()[:15]
+    for m in items:
+        m["name"] = m["name"].replace("2032", "March 2032")
+        m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"].update(
+            horizon_kind="monthly", window_date="2032-03"
+        )
+    assert build(items).cards[0]["title"] == "Wins · 2032-03"
+    items[0]["name"] = items[0]["name"].replace("March", "June")
+    assert not build(items).cards
+
+
+def test_no_implicit_conversions_between_directions_sports_or_venues():
+    for field, value in [("source", "polymarket"), ("category", "other")]:
+        items = sample()[:15]
+        items[0][field] = value
+        assert not build(items).cards
+    items = sample()[:15]
+    items[0]["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"]["comparator"] = "gt"
+    assert not build(items).cards
+    items = sample()[:15]
+    items[0]["market_metadata"][DISCOVER_LLM_METADATA_KEY]["subject_entity_id"] = 2
+    assert not build(items).cards
+
+
+def test_no_unordered_bid_or_ask_even_with_strict_chances():
+    for side in ("current_yes_bid", "current_yes_ask"):
+        items = sample()[:15]
+        a, b = (m["outcomes"][0] for m in items[:2])
+        a.update(current_yes_bid=0.47, current_probability=0.5, current_yes_ask=0.53)
+        b.update(current_yes_bid=0.46, current_probability=0.49, current_yes_ask=0.52)
+        assert build(items).cards
+        b[side] = a[side]
+        assert not build(items).cards
+
+
+def test_missing_art_and_fallback_to_smaller_crest():
+    teams = {
+        101: dict(
+            id=101,
+            logo_url_large="http://example.invalid",
+            logo_url="https://a.espncdn.com/invented/tiny.png",
+        )
+    }
+    assert art.resolve_entity_art(1, ENTITIES, teams)["url"] == teams[101]["logo_url"]
+    assert art.resolve_entity_art(1, ENTITIES, {}) is None

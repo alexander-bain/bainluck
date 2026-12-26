@@ -18,6 +18,7 @@ from app.utils.discover_budget_balances import build_budget_balances
 from app.utils.discover_college_wins import build_college_wins
 from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_comparison_marks import add_comparison_marks
+from app.utils.discover_cu_catalog import cu_additions, read_cu_catalog
 from app.utils.discover_football_wins import build_football_wins
 from app.utils.discover_image_policy import _load_verified_register
 from app.utils.discover_joint_fields import FIELD_PATTERN, build_field_comparisons
@@ -427,6 +428,7 @@ async def discover_comparisons(
     milestones: bool = False,
     fields: bool = False,
     balances: bool = False,
+    cu: bool = False,
 ):
     """Use the existing Kit preview access check until the public rollout."""
     if not kit:
@@ -486,6 +488,19 @@ async def discover_comparisons(
                         balance_quotes.append(row)
                     else:
                         field_quotes.append(row)
+    # Only the complete shelf can supply all the IDs that CU must reserve.
+    catalog = None
+    if (
+        cu
+        and balances
+        and fields
+        and milestones
+        and ranks
+        and include_college
+        and include_awards
+        and len(quotes) <= _MAX_QUOTES
+    ):
+        catalog = await read_cu_catalog(db, datetime.now(UTC))
     now = datetime.now(UTC)
     cards = _cards(
         quotes,
@@ -499,6 +514,8 @@ async def discover_comparisons(
         include_football=include_football,
         include_college=include_college,
     )
+    if catalog is not None:
+        cards.extend(cu_additions(catalog, cards, now))
     if public:
         ttl = min(
             [60]

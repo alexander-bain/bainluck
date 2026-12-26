@@ -1,0 +1,134 @@
+"""Read CU comparisons in bounded batches. No writes or enrichment calls."""
+
+from sqlalchemy import or_, select
+
+from app.models.models import Entity, FuturesMarket, FuturesOutcome, Team
+from app.utils.discover_cu_machinery import build_cu_comparisons
+from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
+from app.utils.futures_liveness import (
+    BOOK_REFUSED_KEY,
+    ENTITY_LINKS_METADATA_KEY,
+    VENUE_SETTLED_KEY,
+)
+
+_MAX_MARKETS = 4096
+_MAX_ROWS = 24000
+
+
+async def read_cu_catalog(db, now):
+    # Do not fetch unrelated metadata, scan the unfiltered outcome table or truncate a book.
+    market = FuturesMarket
+    meta = market.market_metadata
+    profile = meta[DISCOVER_LLM_METADATA_KEY]
+    legacy = meta["cu_profile"]
+    query = (
+        select(
+            market.id,
+            market.source,
+            market.external_id,
+            market.name,
+            market.category,
+            market.group_id,
+            market.market_type,
+            market.mutually_exclusive,
+            market.status,
+            market.resolution_date,
+            market.expiration_time,
+            meta[ENTITY_LINKS_METADATA_KEY].label("links"),
+            profile.label("profile"),
+            legacy.label("alternate"),
+        )
+        .where(
+            market.source.in_(("kalshi", "polymarket")),
+            market.status == "open",
+            market.event_id.is_(None),
+            market.settled_at.is_(None),
+            market.resolution_date > now,
+            or_(market.expiration_time.is_(None), market.expiration_time > now),
+            meta[VENUE_SETTLED_KEY].astext.is_(None),
+            meta[BOOK_REFUSED_KEY].astext.is_(None),
+            meta[ENTITY_LINKS_METADATA_KEY].astext.is_not(None),
+            or_(profile["frame"].astext.is_not(None), legacy["frame"].astext.is_not(None)),
+        )
+        .limit(_MAX_MARKETS + 1)
+    )
+    result = (await db.execute(query)).mappings().all()
+    if not result or len(result) > _MAX_MARKETS:
+        return None
+    parents = {}
+    ids = set()
+    for row in result:
+        m = dict(row)
+        links = m.pop("links")
+        profile = m.pop("profile")
+        alternate = m.pop("alternate")
+        m["market_metadata"] = {
+            DISCOVER_LLM_METADATA_KEY: profile if profile is not None else alternate,
+            ENTITY_LINKS_METADATA_KEY: links,
+        }
+        m["outcomes"] = []
+        parents[m["id"]] = m
+        if isinstance(links, dict):
+            for slot in ("title", "options"):
+                if isinstance(links.get(slot), list):
+                    ids.update(i for i in links[slot] if type(i) is int and 0 < i <= 2147483647)
+    if not ids or len(ids) > _MAX_ROWS:
+        return None
+    leg = FuturesOutcome
+    query = (
+        select(
+            leg.id,
+            leg.external_id,
+            leg.market_id,
+            leg.team_id,
+            leg.name,
+            leg.current_probability,
+            leg.current_yes_bid,
+            leg.current_yes_ask,
+            leg.last_updated,
+            leg.is_winner,
+            leg.resolution_source,
+        )
+        .where(leg.market_id.in_(parents.keys()))
+        .limit(_MAX_ROWS + 1)
+    )
+    outcomes = (await db.execute(query)).mappings().all()
+    if len(outcomes) > _MAX_ROWS:
+        return None
+    for row in outcomes:
+        parents[row["market_id"]]["outcomes"].append(dict(row))
+    query = (
+        select(
+            Entity.id,
+            Entity.kind,
+            Entity.canonical_name,
+            Entity.slug,
+            Entity.sport_key,
+            Entity.source_team_id,
+            Entity.external_ref,
+            Team.id.label("team_id"),
+            Team.logo_url_large,
+            Team.logo_url,
+        )
+        .select_from(Entity)
+        .outerjoin(Team, Entity.source_team_id == Team.id)
+        .where(Entity.id.in_(ids))
+    )
+    entities = {}
+    teams = {}
+    for row in (await db.execute(query)).mappings():
+        entities[row["id"]] = dict(row)
+        if row["team_id"] is not None:
+            teams[row["team_id"]] = dict(
+                id=row["team_id"], logo_url_large=row["logo_url_large"], logo_url=row["logo_url"]
+            )
+    return list(parents.values()), entities, teams
+
+
+def cu_additions(catalog, cards, now):
+    reserved = {
+        mid
+        for card in cards
+        for mid in (card.get("market_ids") or [r["market_id"] for r in card["rows"]])
+    }
+    return build_cu_comparisons(*catalog, as_of=now, reserved_market_ids=reserved).cards
