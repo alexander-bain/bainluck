@@ -301,3 +301,47 @@ it("keeps prefixed amounts out of rank tables and jumps only for the right curre
   enter();
   expect(document.activeElement).toBe(target);
 });
+
+it.each(["R. Vale", "R. J. Vale", "R.J. Vale"])("keeps a rank and the initials in %s in either order", async name => {
+  const draft = filmPodium("7", [name, "West", "East", "Fern"]);
+  await mount([
+    thresholdCard(11, ["≥ 10.75 USD", "≥ 11.25 USD"]),
+    { ...draft, rank_type: "top", columns: [5, 10, 25] },
+  ]);
+  const dialog = host.querySelector("dialog")!;
+  dialog.close = jest.fn();
+  const target = host.querySelectorAll("article")[1];
+  target.parentElement!.scrollTo = jest.fn();
+  for (const query of [name + " Top 10", "Top 10 " + name]) {
+    filter(query);
+    expect(dialog.querySelectorAll("li")).toHaveLength(1);
+    expect(dialog.querySelector("li")?.textContent).toContain(name);
+  }
+  enter();
+  expect(document.activeElement).toBe(target);
+});
+
+it("never jumps to a rank for missing cents and finds a quoted fraction of a dollar", async () => {
+  const draft = filmPodium("7", ["North", "West", "East", "Fern"]);
+  await mount([
+    { ...draft, rank_type: "top", columns: [5, 10, 25] },
+    thresholdCard(11, ["≥ 0.05 USD", "≥ 0.75 USD"]),
+  ]);
+  const dialog = host.querySelector("dialog")!;
+  dialog.close = jest.fn();
+  const target = host.querySelectorAll("article")[1];
+  target.parentElement!.scrollTo = jest.fn();
+  for (const query of ["$0.25", "≥ $0.25", "$.25", "≥ $.25", ">=$.25", ".25", "≤ $.05"]) {
+    filter(query);
+    enter();
+    expect(dialog.querySelector("li")).toBeNull();
+    expect(dialog.close).not.toHaveBeenCalled();
+  }
+  for (const query of ["$0.05", "≥ $0.05", "$.05", "≥ $.05", ">=US$.05"]) {
+    filter(query);
+    expect(dialog.querySelectorAll("li")).toHaveLength(1);
+    expect(dialog.querySelector("li")?.textContent).toContain("≥ 0.05 USD");
+  }
+  enter();
+  expect(document.activeElement).toBe(target);
+});

@@ -6,7 +6,7 @@ export function readableThreshold(text: string) {
 
 // Parse the query once, before punctuation gets stripped by the word filter.
 // USD is the server's canonical unit for both $ and US$.
-const amount = /(^|\s)(?:([<>]=?|[≤≥])\s*)?(?:([-−+]?)(US\$|\p{Sc})\s*)?([-−+]?\d(?:[\d,.]*\d)?)(?=[,.]?(?:\s|$)|[%°])/gu;
+const amount = /(^|\s)(?:([<>]=?|[≤≥])\s*)?(?:([-−+]?)(US\$|\p{Sc})\s*)?([-−+]?\.?\d(?:[\d,.]*\d)?)(?=[,.]?(?:\s|$)|[%°\p{Sc}])/gu;
 
 function unitOf(label: string) {
   return label.endsWith("%") ? "%" : label.split(" ").slice(2).join(" ");
@@ -15,6 +15,7 @@ function unitOf(label: string) {
 // A printed unit can be several words. Recognize symbols and unit codes
 // even if no table offers that unit. A place like Cedar cannot supply °C.
 function suffixOf(tail: string, units: string[], bare: boolean) {
+  if (/^\p{L}\./u.test(tail)) return undefined; // Dotted initials belong to a name.
   const symbol = /^(?:%|°\p{L}*|\p{Sc}|\p{Lu}{1,3})(?=\s|$|[,.])/u.exec(tail)?.[0];
   const printed = units.find(unit => tail.startsWith(unit) && /^(?:[\s,.]|$)/.test(tail.slice(unit.length)));
   // An unmarked integer followed by an acronym can be a topic like “Top 10 AP”.
@@ -29,17 +30,21 @@ export function thresholdSearch(query: string, labels: string[]) {
     const start = match.index + space.length;
     const end = match.index + token.length;
     const tail = query.slice(end).trimStart();
-    const suffix = suffixOf(tail, units, /^\d+$/.test(token.trim()));
+    const bare = /^\d+$/.test(token.trim());
+    const suffix = suffixOf(tail, units, bare);
     const stop = suffix ? query.length - tail.length + suffix.length : end;
     const text = query.slice(start, stop);
     const prefix = currency === "$" || currency === "US$" ? "USD" : currency;
     const direction = sign === ">=" ? "≥" : sign === "<=" ? "≤" : sign;
-    const number = ((prefixSign || "") + digits).replace("−", "-");
-    return { start, stop, text, prefix, suffix, direction, number };
+    const number = ((prefixSign || "") + digits).replace("−", "-").replace(/^(-?)\./, (_, sign) => sign + "0.");
+    // Only explicit numeric notation constrains other card types. Words
+    // after a plain rank still belong to the topic or contender search.
+    const marked = !bare || /^[%°\p{Sc}]/u.test(tail);
+    return { start, stop, text, prefix, suffix, direction, number, marked };
   });
 
   // On a mixed shelf, Top 10 and Top 25 cannot supply two halves of $10.25.
-  const explicit = amounts.map(a => a.text).filter(text => !/^\d+$/.test(text));
+  const explicit = amounts.filter(a => a.marked).map(a => a.text);
 
   function filter(columns: string[]) {
     const matched = new Set<string>();
