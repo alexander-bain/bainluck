@@ -495,7 +495,7 @@ def _claim_signatures(entries, entities):
                 continue
             shape = (_without_subject(left, name), _without_subject(right, name))
             shapes.add(shape)
-            signatures[shape].add((source, left, right))
+            signatures[shape].add(((source, left, right), eid))
         common = shapes if common is None else common & shapes
         _require(common, "mixed_wording")
     _require(len(common) == 1, "ambiguous_rung")
@@ -514,7 +514,7 @@ def _count_counterpart(signature, measure, unit):
     if not right.startswith(label):
         return None
     tail = right[len(label) :]
-    if tail and not (tail[0].isspace() or tail[0] in "?.,!"):
+    if tail and (tail[0].isalnum() or tail[0] == "_"):
         return None
     alternate = measure[:-1] if unit == measure else measure
     return source, left, gap + alternate + tail
@@ -533,12 +533,12 @@ def _group_vetoes(groups, rejected, entities):
             continue
         try:
             _, _, _, _, measure, unit, *_ = key
-            for signature in _claim_signatures(entries, entities):
+            for signature, eid in _claim_signatures(entries, entities):
                 curves[signature].add(key)
                 if other := _count_counterpart(signature, measure, unit):
                     if unit == measure:
                         source, left, right = other
-                        singles[source, left + "1" + right].add(key)
+                        singles[source, left + "1" + right].add((key, eid))
                     else:
                         curves[other].add(key)
         except Rejected as exc:
@@ -547,10 +547,14 @@ def _group_vetoes(groups, rejected, entities):
     # partial group may bypass validation of the other group's book.
     if singles:
         for key, entries in groups.items():
-            for m, level, _ in entries:
-                if level == 1 and m["market_type"] != "field":
-                    for other in singles.get((m["source"], m["name"]), ()):
-                        blocked[key] = blocked[other] = "split_unit"
+            if entries[0][0]["market_type"] == "field":
+                continue
+            for m, level, (eid,) in entries:
+                if level == 1:
+                    # Identical wording can refer to different linked subjects.
+                    for other, subject in singles.get((m["source"], m["name"]), ()):
+                        if eid == subject:
+                            blocked[key] = blocked[other] = "split_unit"
     for m in rejected:
         if m.get("status") != "open" or m.get("event_id") is not None:
             continue
@@ -558,7 +562,7 @@ def _group_vetoes(groups, rejected, entities):
             for key in fields.get((m["source"], m["group_id"]), ()):
                 blocked[key] = "unbound_sibling"
         if singles and _text(m.get("source")) and _text(m.get("name")):
-            for key in singles.get((m["source"], m["name"]), ()):
+            for key, _ in singles.get((m["source"], m["name"]), ()):
                 blocked[key] = "unbound_sibling"
         if curves:
             for signature in _rung_signatures(m):

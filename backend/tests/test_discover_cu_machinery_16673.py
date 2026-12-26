@@ -274,12 +274,7 @@ def _with_deadline(entries, literal):
         m["name"] = f"Will {subject} have at least {frame['value']} wins by {literal}?"
 
 
-@pytest.mark.parametrize("gap", ["none", "claim", "field", "overflow", "other_day", "same_day"])
-def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch, gap):
-    entries = sample()
-    if gap in ("same_day", "other_day"):
-        _with_deadline(entries[:15], "March 14, 2032")
-
+def _shelf(monkeypatch, entries, entities, omissions):
     def db_result(rows):
         result = Mock()
         result.mappings.return_value = Mock(all=lambda: rows)
@@ -300,15 +295,8 @@ def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch, gap):
     plain = db_result([])
     parents = db_result([response(m) for m in entries])
     legs = db_result([o for m in entries for o in m["outcomes"]])
-    links = db_result([dict(e, team_id=None) for e in ENTITIES.values()])
-    missing = dict(source="kalshi", status="open", name="wins 16 2032", group_id="different")
-    if gap == "field":
-        missing.update(name="Different question", group_id="fiction-award_result")
-    if gap == "other_day":
-        missing["name"] = "Will Lakehaven have at least 14 wins by March 18, 2032?"
-    if gap == "same_day":
-        missing["name"] = "Will Lakehaven have at least 16 wins by March 14, 2032?"
-    excluded = db_result([missing] * {"none": 0, "overflow": 32769}.get(gap, 1))
+    links = db_result([dict(e, team_id=None) for e in entities.values()])
+    excluded = db_result(omissions)
     query = AsyncMock(side_effect=[plain] * 9 + [parents, legs, links, excluded])
     app = FastAPI()
     app.include_router(route.router)
@@ -330,7 +318,31 @@ def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch, gap):
         cards = client.get(url + "&cu=1").json()["cards"]
     assert query.await_count == 13
     assert cards[0] == baseline[0]
-    assert {x["cu"] for x in cards[1:]} == {
+    assert all("61" not in x["market_ids"] for x in cards[1:])
+    last = query.await_args_list[-1].args[0]
+    assert set(last.selected_columns.keys()) == {"source", "group_id", "name", "status"}
+    assert "market_metadata" not in str(last)
+    for call in query.await_args_list[-4:]:
+        assert str(call.args[0].compile(dialect=postgresql.dialect())).startswith("SELECT")
+    return cards[1:]
+
+
+@pytest.mark.parametrize("gap", ["none", "claim", "field", "overflow", "other_day", "same_day"])
+def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch, gap):
+    entries = sample()
+    if gap in ("same_day", "other_day"):
+        _with_deadline(entries[:15], "March 14, 2032")
+
+    missing = dict(source="kalshi", status="open", name="wins 16 2032", group_id="different")
+    if gap == "field":
+        missing.update(name="Different question", group_id="fiction-award_result")
+    if gap == "other_day":
+        missing["name"] = "Will Lakehaven have at least 14 wins by March 18, 2032?"
+    if gap == "same_day":
+        missing["name"] = "Will Lakehaven have at least 16 wins by March 14, 2032?"
+    omissions = [missing] * {"none": 0, "overflow": 32769}.get(gap, 1)
+    cards = _shelf(monkeypatch, entries, ENTITIES, omissions)
+    assert {x["cu"] for x in cards} == {
         "none": {"threshold", "field"},
         "claim": {"field"},
         "field": {"threshold"},
@@ -339,14 +351,8 @@ def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch, gap):
         "other_day": {"threshold", "field"},
     }[gap]
     if gap == "other_day":
-        threshold = next(c for c in cards[1:] if c["cu"] == "threshold")
+        threshold = next(c for c in cards if c["cu"] == "threshold")
         assert set(threshold["market_ids"]) == {str(m["id"]) for m in entries[:15]}
-    assert all("61" not in x["market_ids"] for x in cards[1:])
-    last = query.await_args_list[-1].args[0]
-    assert set(last.selected_columns.keys()) == {"source", "group_id", "name", "status"}
-    assert "market_metadata" not in str(last)
-    for call in query.await_args_list[-4:]:
-        assert str(call.args[0].compile(dialect=postgresql.dialect())).startswith("SELECT")
 
 
 def test_normalized_month_needs_exact_printed_precision():
@@ -716,3 +722,69 @@ def test_a_linked_one_count_cannot_disappear_into_a_different_unit():
     ones[0]["outcomes"][0]["last_updated"] = NOW
     rows[0]["market_metadata"] = {}
     assert build(ones + [rows[0]]).group_rejections == {"unbound_sibling": 1}
+
+
+def _count_books(source, *, separate, plus):
+    entities = deepcopy(ENTITIES)
+    for e in entities.values():
+        e["sport_key"] = "basketball"
+    rows = sample()[:15]
+    ones = []
+    for i, name in enumerate(NAMES, 1):
+        eid = i + 10 if separate else i
+        if separate:
+            entities[eid] = dict(
+                entities[i],
+                id=eid,
+                source_team_id=eid + 100,
+                sport_key="baseball",
+                canonical_name=name if i == 1 else f"New {name}",
+            )
+        one = market(eid * 10 + 3, 1)
+        leg(one, i, 0.85)
+        ones.append(one)
+    for m in rows + ones:
+        entity = entities[m["id"] // 10]
+        n = 1 if m["id"] % 10 == 3 else m["id"] % 10 + 2
+        unit = "win" if n == 1 else "wins"
+        quantity = f"{n}+ {unit}" if plus else f"at least {n} {unit}"
+        label = (
+            f"by March 14, 2032 ({quantity})" if not separate else f"{quantity} by March 14, 2032"
+        )
+        m.update(
+            source=source, group_id=entity["sport_key"], name=f"{entity['canonical_name']} {label}"
+        )
+        m["outcomes"][0].update(team_id=entity["source_team_id"], name=entity["canonical_name"])
+        m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"].update(
+            unit=unit, value=n, window_date="2032-03-14", horizon_kind="daily"
+        )
+    return entities, rows, ones
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("plus", [True, False])
+@pytest.mark.parametrize("case", ["missing", "stale", "different_day", "namesakes"])
+def test_shelf_preserves_linked_identity_and_count_boundaries(monkeypatch, source, plus, case):
+    entities, rows, ones = _count_books(source, separate=case == "namesakes", plus=plus)
+    omissions = []
+    expected = []
+    if case == "namesakes":
+        expected = [rows, ones]
+        rows = rows + ones
+    elif case == "stale":
+        ones[0]["outcomes"][0]["last_updated"] -= timedelta(hours=13)
+        rows = rows + ones
+    else:
+        extra = ones[0]
+        if case == "different_day":
+            extra["name"] = extra["name"].replace("14,", "18,")
+            expected = [rows]
+        omissions = [{k: extra[k] for k in ("source", "status", "group_id", "name")}]
+    for order in (rows, rows[::-1]):
+        cards = _shelf(monkeypatch, order, entities, omissions)
+        assert sorted(sorted(c["market_ids"]) for c in cards) == sorted(
+            sorted(str(m["id"]) for m in group) for group in expected
+        )
+        for card in cards:
+            for row in card["rows"]:
+                assert all(int(mid) // 10 == row["entity_id"] for mid in row["cell_markets"])
