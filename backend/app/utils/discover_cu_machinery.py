@@ -1,5 +1,6 @@
 """Entity-grounded CU comparisons for both the reader and a frozen catalog replay."""
 
+from calendar import day_abbr, day_name, month_abbr, month_name
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -193,6 +194,30 @@ def _printed_window_matches(window, title):
     return False
 
 
+# Calendar evidence can only veto a bare year. It never supplies a new
+# window, and the number of days, weeks, months, etc. need not be numeric.
+_CALENDAR_PARTS = {
+    name.upper()
+    for names in (month_name, month_abbr, day_name, day_abbr)
+    for name in names
+    if name
+} | set(
+    "SEPT HOUR HOURS HOURLY DAY DAYS DAILY WEEK WEEKS WEEKLY WEEKEND WEEKENDS "
+    "FORTNIGHT FORTNIGHTS MONTH MONTHS MONTHLY QUARTER QUARTERS QUARTERLY "
+    "HALF HALVES SEMESTER SEMESTERS SPRING SUMMER FALL AUTUMN WINTER".split()
+)
+
+
+def _partial_window(title):
+    """Inspect the whole claim outside its exact linked subject."""
+    tokens = "".join(c if c.isalnum() else " " for c in title).upper().split()
+    if _CALENDAR_PARTS.intersection(tokens):
+        return True
+    codes = {"Q1", "Q2", "Q3", "Q4", "H1", "H2"}
+    tokens += [a + b for a, b in pairwise(tokens) if len(a) == len(b) == 1]
+    return any(t in codes or t[::-1] in codes for t in tokens)
+
+
 def _starts_with_quantity(text, frame):
     """Only the validated number with its own unit can explain a numeric suffix."""
     number = _NUMBER.match(text)
@@ -221,12 +246,43 @@ def _starts_with_quantity(text, frame):
     return False
 
 
+def _period_text(title, subjects, entities):
+    if len(subjects) != 1:
+        return title
+    # Ambiguous names must still reach the group identity check. Dropping
+    # just that subject here could leave a misleading partial ladder.
+    try:
+        before, after = _without_subject(title, entities[subjects[0]]["canonical_name"])
+    except Rejected:
+        return title
+    return title if after is None else before + " " + after
+
+
 def _standalone_year(title, frame):
     """A year-only key must describe the entire printed period."""
     year = frame["window_date"]
-    left, _, right = title.partition(year)
+    left, found, right = title.partition(year)
     # Removing just the proposed year must remove the same date as CU.
-    if _title_without_dates(title) != left + " " + right:
+    if not found or _title_without_dates(title) != left + " " + right:
+        return False
+    if _partial_window(title):
+        return False
+    # The nearest number on either side may be a second year, even
+    # across intervening words. Only the saved threshold can explain it.
+    # A quote marks an abbreviated year even if its digits match the value.
+    short = []
+    for after_year, side in ((False, left), (True, right)):
+        numbers = list(_NUMBER.finditer(side))
+        for number in numbers:
+            digits = number.group().lstrip("+-−")
+            if len(digits) != 2 or not digits.isdecimal():
+                continue
+            if side[: number.start()].rstrip().endswith(("'", "’", "‘", "ʼ")):
+                return False
+            # Earlier numbers can belong to other qualifiers, e.g. a division.
+            if after_year or number is numbers[-1]:
+                short.append(number.group())
+    if short and short != [frame["value"]]:
         return False
     # A dash can introduce either a second year (2032–’33) or the actual
     # threshold (2032 — 15+ points). Never infer a quantity from the digits.
@@ -255,8 +311,6 @@ def _validated_frame(raw, title):
     _require(not drops, "invalid_slots")
     minimum = _MIN_WINDOW_LENGTH.get(frame["horizon_kind"])
     _require(minimum and len(frame["window_date"]) >= minimum, "ambiguous_window")
-    if len(frame["window_date"]) == 4:
-        _require(_standalone_year(title, frame), "ambiguous_window")
     return frame
 
 
@@ -312,6 +366,9 @@ def _bind(m, entities):
     kinds = {(entities[i]["kind"], entities[i].get("sport_key") or "") for i in subjects}
     _require(len(kinds) == 1, "mixed_entities")
     kind, sport = kinds.pop()
+    if len(window) == 4:
+        claim = _period_text(m["name"], subjects, entities)
+        _require(_standalone_year(claim, frame), "ambiguous_window")
     cmp = frame["comparator"]
     measure = frame["measure"]
     level = _level(frame)
@@ -414,22 +471,6 @@ def _column(level, cmp, unit):
     return _SIGNS[cmp] + " " + value + suffix
 
 
-def _short_period(market, subjects, entities):
-    """Look for conflicts with an annual key outside the linked subject."""
-    title = market["name"]
-    if len(subjects) == 1:
-        before, after = _without_subject(title, entities[subjects[0]]["canonical_name"])
-        if after is not None:
-            title = before + " " + after
-    # These are vetoes only. Neither a word nor a code can supply a window.
-    tokens = "".join(c if c.isalnum() else " " for c in title).upper().split()
-    if {"QUARTER", "QUARTERS", "QUARTERLY", "HALF", "HALVES"}.intersection(tokens):
-        return True
-    codes = {"Q1", "Q2", "Q3", "Q4", "H1", "H2"}
-    tokens += [a + b for a, b in pairwise(tokens) if len(a) == len(b) == 1]
-    return any(t in codes or t[::-1] in codes for t in tokens)
-
-
 def _table(key, entries, entities, now, duplicate_legs):
     source, _, kind, _, measure, unit, cmp, horizon, window, group, _ = key
     podium = cmp == "eq"
@@ -437,8 +478,6 @@ def _table(key, entries, entities, now, duplicate_legs):
     deadlines = []
     stamps = []
     for market, level, subjects in entries:
-        if len(window) == 4:
-            _require(not _short_period(market, subjects, entities), "ambiguous_window")
         deadlines.append(_book(market, now))
         for o in market["outcomes"]:
             _require(o["id"] not in duplicate_legs, "duplicate_leg")

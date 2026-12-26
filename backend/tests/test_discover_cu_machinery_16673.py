@@ -500,6 +500,19 @@ def test_shortened_season_cannot_displace_a_disjoint_calendar_year(monkeypatch):
         ("15+ points in the first half of 2032?", False),
         ("15+ points in the 2nd HALF of 2032?", False),
         ("15+ points in the last two quarters of 2032?", False),
+        ("15+ points in the first six months of 2032?", False),
+        ("15+ points in the first three months of 2032?", False),
+        ("15+ points in March of 2032?", False),
+        ("15+ points in the last 4 weeks of 2032?", False),
+        ("15+ points in 2032 (Sept. only)?", False),
+        ("15+ points on the final day of 2032?", False),
+        ("15+ points in 2032 through ’33?", False),
+        ("15+ points in 2032 through 33?", False),
+        ("15+ points in ’31 through 2032?", False),
+        ("15+ points in 31 through 2032?", False),
+        ("in 2032: points 15?", True),
+        ("15+ points in 2032 through 15?", False),
+        ("15+ points in the full calendar year 2032?", True),
         ("15+ points in Q1 2032?", False),
         ("15+ points in 2032 (q4)?", False),
         ("15+ points in 1Q 2032?", False),
@@ -538,10 +551,13 @@ def test_annual_shelf_distinguishes_threshold_from_period(monkeypatch, source, w
         ]
 
 
-def test_annual_shelf_ignores_period_words_in_a_linked_name(monkeypatch):
+@pytest.mark.parametrize(
+    "linked_name", ["Half Moon", "March Vale", "Summer Hill", "Class ’33", "March 2031"]
+)
+def test_annual_shelf_ignores_period_words_in_a_linked_name(monkeypatch, linked_name):
     entities = deepcopy(ENTITIES)
     entries = sample()[:15]
-    entities[1]["canonical_name"] = "Half Moon"
+    entities[1]["canonical_name"] = linked_name
     for m in entries:
         name = entities[m["id"] // 10]["canonical_name"]
         m["name"] = f"{name} {m['name']}"
