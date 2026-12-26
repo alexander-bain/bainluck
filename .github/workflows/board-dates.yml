@@ -1,0 +1,34 @@
+name: board-dates
+
+on:
+  schedule:
+    - cron: "30 18 * * *"
+      timezone: "America/Los_Angeles"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: board-dates
+  cancel-in-progress: false
+
+jobs:
+  apply-dates:
+    if: github.repository == 'alexander-bain/bainluck' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Test board-date parsing and readback
+        run: python3 -m unittest scripts.tests.test_board_dates
+
+      - name: Apply issue 14743 dates and post the result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOARD_DATES_TOKEN: ${{ secrets.BOARD_DATES_TOKEN }}
+        run: python3 scripts/board_dates.py --apply --post-summary
