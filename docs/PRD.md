@@ -1,6 +1,6 @@
 # Bain Luck — Product Requirements Document
 
-*Revised Sat Dec 12, 2026 (Fable, at the owner's request, after version 1.1 was released; work-record links updated Dec 18 under 870: A). Earlier revisions: 2026-08-24, 2026-07-14, 2026-05-15. This document is the product's voice. GitHub Issues are the work record, the launch Project is the planning view, and NOW (#11852) is the short active summary where active priorities appear. The owner's decisions are on the decision log (#12538), sorted by subject in [`STANDING-DECISIONS.md`](STANDING-DECISIONS.md). New here? Read [`START-HERE.md`](START-HERE.md) first.*
+*Revised Fri Dec 25, 2026 (post-1.2 submission refresh). Earlier revisions: 2026-12-12, 2026-08-24, 2026-07-14, 2026-05-15. This document is the product's voice. GitHub Issues are the work record, the launch Project is the planning view, and NOW (#11852) is the short active summary where active priorities appear. The owner's decisions are on the decision log (#12538), sorted by subject in [`STANDING-DECISIONS.md`](STANDING-DECISIONS.md). New here? Read [`START-HERE.md`](START-HERE.md) first.*
 
 ## 1. What Bain Luck is
 
@@ -20,7 +20,7 @@ It is three things, and all three start with the same thought, "what do you thin
 
 **The anti-thesis.** The usual way to learn what the world expects is a betting app that answers while urging you to bet. Bain Luck is the clean room: the same knowledge and no enticement. No odds formats, anywhere, ever.
 
-**Live:** https://bainluck.com · the iPhone app on the App Store (version 1.1) · `/calibration` · `/evals`
+**Live:** https://bainluck.com · the iPhone app on the App Store (version 1.1 live; version 1.2 submitted Dec 25) · `/calibration` · `/evals`
 
 ---
 
@@ -106,7 +106,7 @@ A notification when the day's game is ready (the app's morning reminder). A Live
 
 ### Playing with friends
 
-Showdown: ten cards against someone, on one phone or by a link, with more ways to play on a call and in Messages on the way. A group's own board. A challenge link that carries the day's subjects as half-sentences. Social is a garnish on discovery, never a network.
+Showdown: 5, 10 or 15 cards (with Quit) on one phone in the iPhone app, or ten cards against someone by a link, on a call (SharePlay), or in Messages (`BainLuckMessages`). A group's own board. A challenge link that carries the day's subjects as half-sentences. Social is a garnish on discovery, never a network.
 
 ---
 
@@ -131,7 +131,7 @@ Politics, entertainment, economics, weather: themed dashboards, each with its ow
 What a person follows and pins. Follow takes one tap. A reader who follows something opens the app on My Stuff; a reader with nothing opens on Discover (295: A).
 
 ### Oddly Fun: the games
-The Daily (section 4). The Rodeo: sliders one after another; stay within 20 points of the world's number and the run goes on; your handicap is your average miss. Showdown: ten cards, closest guess takes each. Every game is open to someone not signed in (748: A). A finished game is kept (470: A). The day's public board lists every finished game under an assigned name (744: A). On the website the games live at `/guess`; in the app, on the Play tab.
+The Daily (section 4). The Rodeo: sliders one after another; stay within 20 points of the world's number and the run goes on; your handicap is your average miss. Showdown: 5, 10 or 15 cards (with Quit) on one phone in the iPhone app, or ten cards by a link, SharePlay, or Messages (`BainLuckMessages`); closest guess takes each. Your Probability Radar (#16662) summarizes what you are sharpest at against a coin flip across play and grading. Every game is open to someone not signed in (748: A). A finished game is kept (470: A). The day's public board lists every finished game under an assigned name (744: A). On the website the games live at `/guess`; in the app, on the Play tab.
 
 ### Calibration (`/calibration`)
 The public trust engine: reliability curves over every graded outcome, by source and by category, with sample counts, confidence intervals, small-bucket suppression, examples to click through and a corrections log. The meter is `GET /api/calibration`; prose never repeats its counts. House method: **assume our bug**. A miscalibrated curve is our capture, linkage or grading error until proven otherwise. Methodology and its history: `docs/calibration-methodology-ledger.md`.
@@ -140,14 +140,14 @@ The public trust engine: reliability curves over every graded outcome, by source
 What we have to be good at, how we know, and the number today (priority 2). Definitions, comparison rules and proposed tests live in [`EVALUATIONS.md`](EVALUATIONS.md); dated totals and tracking live on `/evals` and `#14083`.
 
 ### Platforms
-- **iPhone:** the main way in. Version 1.1 carries the games. Live Activities, game alerts and a choice of app icons are in.
+- **iPhone:** the main way in. Version 1.1 is live with the games; version 1.2 (submitted Dec 25) adds Showdown length/Quit, SharePlay, Messages (`BainLuckMessages`), and pull/refresh polish. Live Activities, game alerts and a choice of app icons are in.
 - **Website:** the whole product, the games' shareable front door, and the admin surface.
 - **Apple Watch:** an app for a glance at the games you follow.
 - **iPad and Mac:** the same code; each gets its own pass later.
 - **Where Apple offers a standard piece, we use it** (87: A): Safari's Smart App Banner and Live Activities today, SharePlay next.
 
 ### Admin
-Health tiles, the grading and labeling pages, and deep pages behind each. Detection belongs to sentinels; the owner's judgment is spent on taste and on what ships.
+Six-section layout (Health, Analytics, Content Quality, Data & Matching, Bug Reports, Access & Invites) with health tiles, unified Taste/Labeling grading and balances, and deep pages behind each (#16556). Detection belongs to sentinels; the owner's judgment is spent on taste and on what ships.
 
 ---
 
@@ -155,7 +155,7 @@ Health tiles, the grading and labeling pages, and deep pages behind each. Detect
 
 **Sources:** sportsbooks through The Odds API; Kalshi and Polymarket; ESPN; StatPal; DataGolf; the MLB Stats API; TMDB, Pexels and Wikipedia for pictures.
 
-**Core pieces.** The **event registry** finds or creates one event per real thing; a claim with no id never absorbs another (ruling 048). The **entity registry** and one matching engine tie markets to events. **Aggregation** is a weighted median with staleness decay and a per-source cap; the weights are hand-set and labeled as such, with a fitted replacement specified in `docs/aggregation-weighting-methodology.md`. **Feed ranking** has candidate pools, a quality classifier, caps and bounded personalization. The **live path** shows a new number on an open screen when it arrives, before it is stored, and is never switched off. The **game's machinery** drafts each night's cards, has a second model judge them, keeps spares, and keeps a stand-in set behind them so that a day is never an error. **Content Understanding** profiles what each market is about and links its people, teams and places to known things.
+**Core pieces.** The **event registry** finds or creates one event per real thing; a claim with no id never absorbs another (ruling 048). The **entity registry** (`entities` and `cu_entity_links`, #13903) and one matching engine tie markets to events and named subjects. **Aggregation** is a weighted median with staleness decay and a per-source cap; the weights are hand-set and labeled as such, with a fitted replacement specified in `docs/aggregation-weighting-methodology.md`. **Feed ranking** has candidate pools, a quality classifier, caps and bounded personalization, plus generic CU-linked comparison rendering behind `?kit=1&cu=1` (#16738). The **live path** shows a new number on an open screen when it arrives, before it is stored, and is never switched off. The **game's machinery** drafts each night's cards, has a second model judge them, keeps spares, and keeps a stand-in set behind them so that a day is never an error. **Content Understanding** profiles what each market is about and links its people, teams and places to known things.
 
 **Truth capture.** A venue's own retention is measured, not assumed, and settlement evidence is captured before it expires (`app/utils/kalshi_retention.py`).
 
