@@ -165,6 +165,7 @@ class TestPlanHappyPath:
             "rows_read": 0,
             "entities_to_make": 0,
             "names_to_make": 0,
+            "entities_without_a_name": 0,
             "rows_skipped": 0,
             "rows_skipped_by_reason": {},
             "names_dropped": 0,
@@ -675,11 +676,13 @@ class TestSeedFromCatalog:
     async def test_the_snapshot_asks_only_for_the_files_own_names_and_refs(self, tmp_path):
         session = ScriptedSession()
         await er.seed_from_catalog(session, write_catalog(tmp_path, self.ROWS), batch="b1")
-        names_query, refs_query, former_query = (
+        names_query, refs_query, former_query, unnamed_query = (
             s.compile(dialect=postgresql.dialect()) for s in session.statements
         )
         # one read of the rows a promotion touched, not of the whole table's refs
         assert "entity_metadata ? " in str(former_query)
+        # and one read of the entities that no name leads to
+        assert "entity_metadata ->> " in str(unnamed_query)
         asked_names = next(v for v in names_query.params.values() if isinstance(v, list))
         asked_refs = next(v for v in refs_query.params.values() if isinstance(v, list))
         assert asked_names == ["george russell", "georgia", "v hovland", "viktor hovland"]
@@ -691,6 +694,7 @@ class TestSeedFromCatalog:
                 Result(rows=[("georgia", 11, "team", None)]),
                 Result(rows=[]),
                 Result(rows=[]),  # no promoted rows
+                Result(rows=[]),  # no entity without a name
                 Result(rows=[(900, "person", "wikidata:Q1")]),
                 Result(rowcount=2),
             ]
