@@ -63,7 +63,7 @@ was dropped because the older row held it, and the entity was made all the same.
 Nothing reads these ties by name yet, so no reader sees it. Before anything does, the two rows
 should be joined: the older row takes the public id, the Wave 1 row goes, and the same links file
 moves the ties. `promote` refuses that today because another row holds the id. The list is
-`wave1b/wave_1_entities_beside_an_older_row.jsonl`. Not built here.
+`wave1b/wave_1_entities_beside_an_older_row.jsonl`. The rehearsed plan is in the runbook.
 
 ## The rehearsal
 
@@ -99,6 +99,9 @@ could not see. The other 220 ties wait with 84 skipped rows, and no market loses
 | another kind holds the name | 3 |
 
 ## Order of the production steps (each a dry run first; each real run on the owner's line)
+
+**Use `RUNBOOK-wave1b-wave2.md` and `wave1b_run.py`.** They run these same steps, in this order,
+with every check built in. The runbook also has the plan for the 112 doubles.
 
 1. Track A, after the grade: `promote(session, entity_id, public_ref, batch="wave1b-20261225")`
    for each row of `track_a_promote.jsonl`, less any row graded other than `yes`.

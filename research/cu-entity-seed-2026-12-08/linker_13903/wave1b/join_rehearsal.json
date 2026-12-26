@@ -1,0 +1,60 @@
+{
+ "dry_run": {
+  "would_fold": 111,
+  "waits": 1
+ },
+ "waits": [
+  {
+   "its_name": "North Alabama Lions men's basketball",
+   "older_name": "North Alabama Lions",
+   "older_sport": "basketball_ncaab",
+   "older_row": 848,
+   "made_by_wave_1": 32868,
+   "ties": 15,
+   "copies": [
+    3669
+   ]
+  }
+ ],
+ "entities_removed": 111,
+ "markets_rewritten": 2783,
+ "ties": 72064,
+ "ties_moved": 3848,
+ "markets_reached_by_the_older_name": {
+  "NFL": [
+   0,
+   2117
+  ],
+  "EPL": [
+   0,
+   189
+  ],
+  "Manchester City": [
+   0,
+   94
+  ],
+  "Manchester United": [
+   0,
+   82
+  ],
+  "Liverpool": [
+   0,
+   77
+  ],
+  "Aston Villa": [
+   0,
+   60
+  ],
+  "Chelsea": [
+   0,
+   53
+  ],
+  "Crystal Palace": [
+   0,
+   52
+  ]
+ },
+ "older_names_that_reached_nothing_before": 108,
+ "older_names_that_reach_a_market_after": 110,
+ "undo": "111 copies made again (new ids), every ref, name and tie as before the join"
+}

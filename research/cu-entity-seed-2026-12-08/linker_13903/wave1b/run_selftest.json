@@ -1,0 +1,265 @@
+{
+ "commands": [
+  {
+   "command": "wave1b_run.py plan",
+   "case": "the first command",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load b1 --write",
+   "case": "too early",
+   "exit": 3,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load b2 --write",
+   "case": "too early",
+   "exit": 3,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load wave-2 --write",
+   "case": "too early",
+   "exit": 3,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load track-a",
+   "case": "no --write",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load links",
+   "case": "no --write",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load links --write",
+   "case": "links in the middle of a step",
+   "exit": 3,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load b1 --write",
+   "case": "the next step in the middle of a step",
+   "exit": 3,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load track-a --write",
+   "case": "the rest of a step that was cut off",
+   "exit": 0,
+   "wrote": true
+  },
+  {
+   "command": "wave1b_run.py load track-a --write",
+   "case": "the same step again",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load links",
+   "case": "what the ties would be here",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load b1 --write",
+   "case": "the step",
+   "exit": 0,
+   "wrote": true
+  },
+  {
+   "command": "wave1b_run.py load b1 --write",
+   "case": "the same step again",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load links",
+   "case": "what the ties would be here",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load b2 --write",
+   "case": "the step",
+   "exit": 0,
+   "wrote": true
+  },
+  {
+   "command": "wave1b_run.py load b2 --write",
+   "case": "the same step again",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load links",
+   "case": "what the ties would be here",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load wave-2 --write",
+   "case": "the step",
+   "exit": 0,
+   "wrote": true
+  },
+  {
+   "command": "wave1b_run.py load wave-2 --write",
+   "case": "the same step again",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load links --write",
+   "case": "the ties",
+   "exit": 0,
+   "wrote": true
+  },
+  {
+   "command": "wave1b_run.py load links --write",
+   "case": "the ties again",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py plan",
+   "case": "the plan when all is done",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py undo",
+   "case": "the undo, dry",
+   "exit": 0,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py undo --write",
+   "case": "the undo",
+   "exit": 0,
+   "wrote": true
+  },
+  {
+   "command": "wave1b_run.py plan",
+   "case": "a Track A row took another public id",
+   "exit": 3,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load track-a --write",
+   "case": "a Track A row took another public id",
+   "exit": 3,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py load track-a --write",
+   "case": "another row holds a Track A id",
+   "exit": 3,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py plan",
+   "case": "another kind took a B1 name",
+   "exit": 3,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py plan",
+   "case": "the unique index is missing",
+   "exit": 3,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py plan",
+   "case": "a file that is not the rehearsed one",
+   "exit": 3,
+   "wrote": false
+  },
+  {
+   "command": "wave1b_run.py plan",
+   "case": "and everything still stands",
+   "exit": 0,
+   "wrote": false
+  }
+ ],
+ "ties_at": {
+  "(0, 0, 0)": {
+   "markets": 18481,
+   "ties": 56287
+  },
+  "(652, 0, 0)": {
+   "markets": 19481,
+   "ties": 62918
+  },
+  "(652, 21, 0)": {
+   "markets": 19580,
+   "ties": 63241
+  },
+  "(652, 192, 0)": {
+   "markets": 20806,
+   "ties": 71648
+  },
+  "(652, 192, 168)": {
+   "markets": 20854,
+   "ties": 72064
+  }
+ },
+ "first_plan": {
+  "track-a": {
+   "to_do": 652,
+   "done": 0,
+   "names": 0,
+   "odd": [],
+   "as_rehearsed": true
+  },
+  "b1": {
+   "to_do": 21,
+   "done": 0,
+   "names": 21,
+   "skipped": {},
+   "names_dropped": 0,
+   "odd": [],
+   "as_rehearsed": true
+  },
+  "b2": {
+   "to_do": 171,
+   "done": 0,
+   "names": 0,
+   "skipped": {},
+   "names_dropped": 0,
+   "odd": [],
+   "as_rehearsed": true
+  },
+  "wave-2": {
+   "to_do": 168,
+   "done": 0,
+   "names": 171,
+   "skipped": {
+    "name_held_by_another_kind": 3,
+    "name_held_by_the_same_kind": 43,
+    "name_shared_inside_the_file": 38
+   },
+   "names_dropped": 0,
+   "odd": [],
+   "as_rehearsed": true
+  },
+  "links": {
+   "now": {
+    "markets": 18474,
+    "ties": 56240
+   },
+   "after_every_step": {
+    "markets": 20854,
+    "ties": 72064
+   },
+   "markets_to_write": 9683,
+   "odd": {},
+   "as_rehearsed": true
+  }
+ }
+}
