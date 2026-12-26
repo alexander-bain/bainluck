@@ -21,6 +21,11 @@ from app.utils.futures_liveness import (
 )
 
 MAX_AGE = timedelta(hours=12)
+# Minimum precision of a canonical ISO window for one period. Keep the
+# full grounded date in the key even when a coarser one would suffice.
+# A date cannot distinguish times within a day, or define both ends of
+# a multi-year or unbounded span. Those need richer structured slots.
+_MIN_WINDOW_LENGTH = {"annual": 4, "quarterly": 7, "monthly": 7, "weekly": 10, "daily": 10}
 _SIGNS = {"gt": ">", "gte": "≥", "lt": "<", "lte": "≤", "eq": "="}
 _SCALES = {"k": 3, "m": 6, "b": 9, "t": 12}
 _SUBJECTS = {
@@ -183,6 +188,8 @@ def _validated_frame(raw, title):
     _require(frame["window_date"] and not frame["window_date"].startswith("--"), "missing_window")
     _require(frame["horizon_kind"], "missing_horizon")
     _require(not drops, "invalid_slots")
+    minimum = _MIN_WINDOW_LENGTH.get(frame["horizon_kind"])
+    _require(minimum and len(frame["window_date"]) >= minimum, "ambiguous_window")
     return frame
 
 

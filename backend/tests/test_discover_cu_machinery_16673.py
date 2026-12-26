@@ -410,3 +410,54 @@ def test_a_leader_outside_the_six_displayed_rows_keeps_its_column_neutral():
     assert len(card["rows"]) == 6
     assert len(card["market_ids"]) == 18
     assert {r["entity_id"] for r in card["rows"]} == set(range(1, 7))
+
+
+@pytest.mark.parametrize(
+    "horizon,first,second,date",
+    [
+        ("quarterly", "Q1 2032", "Q2 2032", "2032"),
+        ("monthly", "March 2032", "June 2032", "2032"),
+        ("weekly", "week one 2032-03", "week two 2032-03", "2032-03"),
+        ("daily", "first day 2032-03", "second day 2032-03", "2032-03"),
+        ("intraday", "morning 2032-03-10", "evening 2032-03-10", "2032-03-10"),
+        ("multi_year", "2030 through 2032", "2031 through 2032", "2032"),
+        ("open_ended", "since 2032", "through 2032", "2032"),
+    ],
+)
+def test_mixed_periods_cannot_form_a_curve_on_a_coarse_date(horizon, first, second, date):
+    items = sample()[:15]
+    for i, m in enumerate(items):
+        m["name"] = m["name"].replace("2032", second if i % 3 == 1 else first)
+        m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"].update(
+            horizon_kind=horizon, window_date=date
+        )
+    for sequence in (items, reversed(items)):
+        result = build(sequence)
+        assert not result.cards and not result.candidates
+        assert result.market_rejections == {"ambiguous_window": 15}
+
+
+@pytest.mark.parametrize(
+    "horizon, date", [("quarterly", "2032-03"), ("weekly", "2032-03-10"), ("daily", "2032-03-10")]
+)
+def test_complete_periods_stay_distinct_and_keep_their_links(horizon, date):
+    first = sample()[:15]
+    second = sample()[:15]
+    for n, period in enumerate((first, second)):
+        window = date.replace("-03", "-06") if n else date
+        for m in period:
+            m["name"] = m["name"].replace("2032", window)
+            m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"].update(
+                horizon_kind=horizon, window_date=window
+            )
+            if n:
+                m["id"] += 100
+                m["external_id"] += "-second"
+                o = m["outcomes"][0]
+                o["market_id"] = m["id"]
+                o["id"] += 10000
+                o["external_id"] += "-second"
+    cards = build(reversed(first + second)).cards
+    assert [set(c["market_ids"]) for c in cards] == [
+        {str(m["id"]) for m in period} for period in (first, second)
+    ]
