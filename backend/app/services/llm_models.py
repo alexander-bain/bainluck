@@ -433,6 +433,26 @@ def extract_advisor_iteration_tokens(usage: Any) -> tuple[int, int]:
     return adv_in, adv_out
 
 
+def _usage_field(usage: Any, name: str) -> Any:
+    if isinstance(usage, dict):
+        return usage.get(name)
+    return getattr(usage, name, None)
+
+
+def _optional_nonneg_int(usage: Any, name: str) -> tuple[bool, int]:
+    raw = _usage_field(usage, name)
+    if raw is None:
+        return True, 0
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        return False, 0
+    return True, raw
+
+
+#: Anthropic 5-minute ephemeral prompt-cache multipliers relative to base input price.
+ANTHROPIC_CACHE_WRITE_MULTIPLIER = 1.25
+ANTHROPIC_CACHE_READ_MULTIPLIER = 0.10
+
+
 def estimate_cost_usd(
     model: str,
     usage: Any,
@@ -443,22 +463,40 @@ def estimate_cost_usd(
 
     ``None`` for an unrecorded model or a response with no usable token counts.
     Supports both OpenAI (``prompt_tokens`` / ``completion_tokens``) and
-    Anthropic (``input_tokens`` / ``output_tokens`` plus ``usage.iterations[]``
-    ``advisor_message`` tokens billed at ``advisor_model``'s rate per Call 188).
+    Anthropic (``input_tokens`` / ``output_tokens`` plus optional
+    ``cache_creation_input_tokens`` at 1.25x, ``cache_read_input_tokens`` at
+    0.10x, and ``usage.iterations[]`` ``advisor_message`` tokens billed at
+    ``advisor_model``'s rate per Call 188).
     """
     spec = MODELS.get(model)
     if spec is None or usage is None:
         return None
     prompt = getattr(usage, "prompt_tokens", None)
     completion = getattr(usage, "completion_tokens", None)
+    is_anthropic_usage = False
     if prompt is None and completion is None:
+        is_anthropic_usage = True
         prompt = getattr(usage, "input_tokens", None)
         completion = getattr(usage, "output_tokens", None)
+    if isinstance(prompt, bool) or isinstance(completion, bool):
+        return None
     if not isinstance(prompt, int) or not isinstance(completion, int):
         return None
     if prompt < 0 or completion < 0:
         return None
-    total = (prompt * spec.input_per_m + completion * spec.output_per_m) / 1_000_000
+    cache_write_tok = 0
+    cache_read_tok = 0
+    if is_anthropic_usage or spec.provider == "anthropic":
+        ok_w, cache_write_tok = _optional_nonneg_int(usage, "cache_creation_input_tokens")
+        ok_r, cache_read_tok = _optional_nonneg_int(usage, "cache_read_input_tokens")
+        if not ok_w or not ok_r:
+            return None
+    input_cost_per_m = (
+        prompt
+        + cache_write_tok * ANTHROPIC_CACHE_WRITE_MULTIPLIER
+        + cache_read_tok * ANTHROPIC_CACHE_READ_MULTIPLIER
+    ) * spec.input_per_m
+    total = (input_cost_per_m + completion * spec.output_per_m) / 1_000_000
     adv_in, adv_out = extract_advisor_iteration_tokens(usage)
     if adv_in or adv_out:
         adv_spec = MODELS.get(advisor_model or STRONGEST_MODEL)
