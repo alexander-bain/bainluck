@@ -42312,8 +42312,8 @@ async def get_line_movement_analysis(
                     # AUTHORITY DARK (lane1/045) — the page renders without ESPN
                     # context rather than asserting there are no injuries/news.
                     logger.warning(
-                        f"ESPN authority dark for event {event_id} — rendering "
-                        "without ESPN context"
+                        "ESPN authority dark for event %s — rendering without ESPN context",
+                        str(event_id).replace("\r", "").replace("\n", ""),
                     )
                     ctx = {}
                 if ctx.get("injuries"):
@@ -44030,7 +44030,6 @@ def _read_search_suggestions_state_for_startup() -> str:
 
 async def _warm_pg_pool_on_startup(slots: int = 3) -> str:
     """Pre-open ``slots`` idle PostgreSQL connections concurrently at startup (#13573)."""
-    import asyncio
     from sqlalchemy import text
     from app.services.database import engine as _app_engine
 
