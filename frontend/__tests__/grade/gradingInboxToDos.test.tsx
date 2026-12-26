@@ -14,7 +14,7 @@ import { SWRConfig } from "swr";
 import LabelPage from "@/app/grade/label/page";
 import { areasToward, GRADES_NEEDED, SETS_THAT_COUNT, waitingLine } from "@/app/grade/label/towardChecks";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
-import { fetchEvalsLadderGrades } from "@/lib/api";
+import { fetchEvalsLadderGrades, fetchEvalsSearch } from "@/lib/api";
 import { LADDER_COPY } from "@/lib/evals/copy";
 import { loadWaitingAdminGradingRows } from "@/lib/ranking/otherGradingInbox373";
 
@@ -30,7 +30,9 @@ jest.mock("@/lib/discoverInteractions", () => ({ setDiscoverLearningGate: () => 
 jest.mock("@/lib/adminFetch", () => ({
   ...jest.requireActual("@/lib/adminFetch"), adminFetch: jest.fn(), adminFetchJSON: jest.fn(),
 }));
-jest.mock("@/lib/api", () => ({ ...jest.requireActual("@/lib/api"), fetchEvalsLadderGrades: jest.fn() }));
+jest.mock("@/lib/api", () => ({
+  ...jest.requireActual("@/lib/api"), fetchEvalsLadderGrades: jest.fn(), fetchEvalsSearch: jest.fn(),
+}));
 jest.mock("@/lib/ranking/otherGradingInbox373", () => ({
   OTHER_GRADING_PROBE_TIMEOUT_MS: 2000,
   loadWaitingAdminGradingRows: jest.fn(),
@@ -38,6 +40,7 @@ jest.mock("@/lib/ranking/otherGradingInbox373", () => ({
 
 const read = jest.mocked(adminFetchJSON);
 const counts = jest.mocked(fetchEvalsLadderGrades);
+const scored = jest.mocked(fetchEvalsSearch);
 const screens = jest.mocked(loadWaitingAdminGradingRows);
 
 const set = (batch_id: string, title: string, total_items: number, completed_count: number, more = {}) => ({
@@ -51,6 +54,10 @@ const DONE = set("label-rodeo-pair-v2", "Two ways", 20, 20);
 const grades = (daily: unknown, rodeo: unknown) => ({
   daily_cards: { graded: daily, latest_at: null }, rodeo_cards: { graded: rodeo, latest_at: null }, groupings: { graded: 31, latest_at: null },
 }) as Awaited<ReturnType<typeof fetchEvalsLadderGrades>>;
+/** What /evals can score of 150 practice searches and 50 held back. */
+const searchGrades = (practice: unknown, heldBack: unknown, excluded = 0) => ({
+  as_of: "2024-02-01T00:00:00Z", practice: { searches: 150, graded: practice, excluded }, held_back: { searches: 50, graded: heldBack },
+}) as Awaited<ReturnType<typeof fetchEvalsSearch>>;
 
 let sets: ReturnType<typeof set>[];
 let discover: boolean | null;
@@ -85,6 +92,7 @@ beforeEach(() => {
   discover = true;
   searches = { total: 200, graded: 72 };
   counts.mockReset().mockResolvedValue(grades(164, 58));
+  scored.mockReset().mockResolvedValue(searchGrades(52, 20));
   screens.mockReset().mockResolvedValue({ rows: [], failedCount: 0 });
   jest.mocked(adminFetch).mockReset();
   read.mockReset().mockImplementation(async (path: string) => {
@@ -194,6 +202,28 @@ test("200 grades means a judge can be tested, and never that checks are on", asy
   expect(part("label-toward-checks")?.textContent).not.toMatch(/\b(?:is|are|now|turned?) on\b/i);
 });
 
+test("a finished set of searches is enough only when every one of them can be scored", async () => {
+  searches = { total: 200, graded: 200 };
+  scored.mockResolvedValue(searchGrades(149, 50, 1));
+  await open();
+  const row = () => part("label-toward-searches")?.textContent;
+  expect(row()).toBe(
+    "searches199 of 2001 more to goNothing waiting for this now1 graded search can’t be scored, so it doesn’t count.",
+  );
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  scored.mockResolvedValue(searchGrades(150, 50));
+  await open();
+  expect(row()).toBe("searches200 of 200Enough to test a judge");
+});
+
+test("before the first search is graded there is nothing to read", async () => {
+  searches = { total: 200, graded: 0 };
+  await open();
+  expect(scored).not.toHaveBeenCalled();
+  expect(part("label-toward-searches")?.textContent).toBe("searches0 of 200200 more to goGrade searches");
+});
+
 test("one grade to go reads as one", async () => {
   counts.mockResolvedValue(grades(199, 58));
   await open();
@@ -205,6 +235,8 @@ test("an area with no set waiting says so instead of offering a dead end", async
   await open();
   expect(part("label-toward-daily")?.textContent).toContain("36 more to goNothing waiting for this now");
   expect(part("label-toward-daily")?.querySelector("button, a")).toBeNull();
+  // Daily cards are nearer, but there are none to grade.
+  expect(part("label-nearest-check")?.textContent).toBe("128 more searches until we can test automatic checks");
 });
 
 test.each([
@@ -219,7 +251,7 @@ test.each([
   expect(part("label-toward-checks")?.textContent).not.toContain("0 of 200");
   expect(part("label-toward-searches")).not.toBeNull();
   // Another area may be nearer, so the line at the top does not guess.
-  expect(part("label-nearest-check")).toBeNull();
+  expect(part("label-nearest-check")?.textContent).toBe("How close we are to automatic checks");
   await act(async () => { jest.advanceTimersByTime(30 * 60_000); });
   await act(async () => {
     window.dispatchEvent(new Event("focus"));
@@ -234,10 +266,46 @@ test.each([
   expect(part("label-toward-checks-error")).toBeNull();
 });
 
+test("when the search count fails, the inbox’s own count does not stand in for it, and only it is read again", async () => {
+  searches = { total: 200, graded: 200 };
+  scored.mockRejectedValueOnce(new Error("down"));
+  await open();
+  expect(part("label-toward-checks-error")?.textContent).toContain("Couldn’t load your search count.");
+  expect(part("label-toward-searches")).toBeNull();
+  expect(part("label-toward-daily")).not.toBeNull();
+  await press("Load counts again");
+  await act(async () => { await Promise.resolve(); });
+  expect([counts.mock.calls.length, scored.mock.calls.length]).toEqual([1, 2]);
+  expect(part("label-toward-searches")?.textContent).toContain("72 of 200");
+});
+
+test("when both reads fail it says so once, and one tap reads both again", async () => {
+  counts.mockRejectedValueOnce(new Error("down"));
+  scored.mockResolvedValueOnce(searchGrades(52, undefined));
+  await open();
+  expect(part("label-toward-checks-error")?.textContent).toContain("Couldn’t load your counts.");
+  await press("Load counts again");
+  await act(async () => { await Promise.resolve(); });
+  expect(["daily", "rodeo", "searches"].map((key) => Boolean(part(`label-toward-${key}`)))).toEqual([true, true, true]);
+});
+
 test("the counts are read once a visit, with no timer behind them", async () => {
   await open();
   await act(async () => { jest.advanceTimersByTime(3 * 60 * 60_000); });
-  expect(counts).toHaveBeenCalledTimes(1);
+  expect([counts.mock.calls.length, scored.mock.calls.length]).toEqual([1, 1]);
+});
+
+test("the line at the top is there from the start, so the list does not move when the counts arrive", async () => {
+  let arrive = (_: Awaited<ReturnType<typeof fetchEvalsLadderGrades>>) => {};
+  counts.mockReturnValue(new Promise((done) => { arrive = done; }));
+  await open();
+  const line = part("label-nearest-check")!;
+  expect(line.textContent).toBe("How close we are to automatic checks");
+  expect(part("label-toward-checks")?.textContent).toContain("Loading your counts…");
+  expect(part("label-toward-searches")).toBeNull();
+  await act(async () => arrive(grades(164, 58)));
+  expect(part("label-nearest-check")).toBe(line);
+  expect(line.textContent).toBe("36 more Daily cards until we can test automatic checks");
 });
 
 // ── Who sees what ───────────────────────────────────────────────────────────
@@ -259,6 +327,7 @@ test.each(["labeler", "admin"])("a %s sees their own list, and nothing that is t
   expect(part("label-toward-checks")).toBeNull();
   expect(part("label-nearest-check")).toBeNull();
   expect(counts).not.toHaveBeenCalled();
+  expect(scored).not.toHaveBeenCalled();
 });
 
 // ── The same rules as /evals and the server ─────────────────────────────────
@@ -267,9 +336,10 @@ test("the bars and the sets are the ones /evals and the server use", () => {
   expect(GRADES_NEEDED).toBe(200);
   expect(LADDER_COPY.steps.humanGrades.metWhen).toContain("Two hundred graded items");
   expect(LADDER_COPY.steps.judgeAgreement.metWhen).toContain("eight of ten held-back items");
-  const server = (file: string) => readFileSync(resolve(__dirname, "../../../backend/app", file), "utf8");
-  const ladder = server("routes/evals_ladder.py");
-  const game = /BATCH_GAME_CARDS_TRIAGE = "([^"]+)"/.exec(server("utils/game_cards_label_batch.py"))![1];
+  // Both are listed in .github/ci-backend-to-frontend-tests.txt, so a server change runs this too.
+  const ladder = readFileSync(resolve(__dirname, "../../../backend/app/routes/evals_ladder.py"), "utf8");
+  const batch = readFileSync(resolve(__dirname, "../../../backend/app/utils/game_cards_label_batch.py"), "utf8");
+  const game = /BATCH_GAME_CARDS_TRIAGE = "([^"]+)"/.exec(batch)![1];
   // Daily cards are graded in the game cards set only. Rodeo cards are in that set and in three of their own.
   expect(ladder).toMatch(/slate_id == BATCH_GAME_CARDS_TRIAGE,\s+or_\(\s+RankingGrade\.item_key\.like\("daily:%"\)/);
   expect(SETS_THAT_COUNT.daily).toEqual([game]);

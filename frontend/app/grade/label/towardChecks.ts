@@ -1,4 +1,4 @@
-import type { EvalsLadderGradesResponse } from "@/lib/api";
+import type { EvalsLadderGradesResponse, EvalsSearchSummary } from "@/lib/api";
 
 /**
  * How far each area is from its second step on /evals: 200 graded cards. After that a
@@ -28,6 +28,7 @@ export interface Area {
   needed: number;
   /** What to open to add to this area, if anything is waiting. */
   next: OpenSet | "searches" | null;
+  note?: string;
 }
 
 export const toGo = (area: Area) => Math.max(0, area.needed - area.graded);
@@ -41,9 +42,29 @@ export function readCounts(data?: EvalsLadderGradesResponse): { daily: number; r
   return isCount(daily) && isCount(rodeo) ? { daily, rodeo } : null;
 }
 
+export interface SearchCounts {
+  graded: number;
+  needed: number;
+  /** Graded, but not counted. */
+  unscored: number;
+}
+
+/**
+ * The search grades /evals can score, out of all the searches in the set. A finished set
+ * can hold fewer than it has searches, because a search whose results did not all load is
+ * graded but not scored. Null unless every count is a real one.
+ */
+export function readSearches(data?: EvalsSearchSummary): SearchCounts | null {
+  const { practice, held_back: heldBack } = data ?? {};
+  if (![practice?.graded, practice?.searches, heldBack?.graded, heldBack?.searches].every(isCount)) return null;
+  const needed = practice!.searches + heldBack!.searches;
+  const unscored = isCount(practice!.excluded) ? practice!.excluded : 0;
+  return needed ? { graded: practice!.graded + heldBack!.graded, needed, unscored } : null;
+}
+
 export function areasToward(
   counts: { daily: number; rodeo: number } | null,
-  searches: { graded: number; total: number; left: number } | null,
+  searches: (SearchCounts & { left: number }) | null,
   sets: OpenSet[],
 ): Area[] {
   const first = (ids: readonly string[]) =>
@@ -56,17 +77,20 @@ export function areasToward(
     );
   }
   if (searches) {
+    const { graded, needed, left, unscored } = searches;
     areas.push({
-      key: "searches", one: "search", many: "searches", graded: searches.graded, needed: searches.total,
-      next: searches.left > 0 ? "searches" : null,
+      key: "searches", one: "search", many: "searches", graded, needed, next: left > 0 ? "searches" : null,
+      note: !unscored ? undefined : unscored === 1
+        ? "1 graded search can’t be scored, so it doesn’t count."
+        : `${unscored} graded searches can’t be scored, so they don’t count.`,
     });
   }
   return areas;
 }
 
-/** The unfinished area with the fewest grades to go. */
+/** The area with the fewest grades to go, of those with something to grade now. */
 export function nearest(areas: Area[]): Area | null {
-  return areas.filter((area) => toGo(area) > 0).sort((a, b) => toGo(a) - toGo(b))[0] ?? null;
+  return areas.filter((area) => area.next && toGo(area) > 0).sort((a, b) => toGo(a) - toGo(b))[0] ?? null;
 }
 
 /** "63 to grade in 3 sets, plus a Discover round." Null when the list has nothing to add up. */

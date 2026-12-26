@@ -29,6 +29,7 @@ backend/app/config/league_configs.py -> __tests__/ios/gridColumnPolarityParity77
 backend/app/routes/calibration.py -> __tests__/lib/accuracyPageNoContentStatesSpeakTheNavsWord7765.test.ts
 backend/app/routes/events.py -> __tests__/ios/aScoringRaceStaysVisible5133.test.ts
 backend/app/routes/events.py -> __tests__/lib/wallClockDatedFixtures14091.test.ts
+backend/app/routes/evals_ladder.py -> __tests__/grade/gradingInboxToDos.test.tsx
 backend/app/routes/feed.py -> __tests__/components/forYouCueRenderPaths.test.tsx
 backend/app/routes/feed.py -> __tests__/ios/myStuffAllowedSportKeysParity14107.test.ts
 backend/app/routes/feed_prices.py -> __tests__/ios/aFollowedLeaguesGamesFollowAPull16704.test.ts
@@ -56,6 +57,7 @@ backend/app/utils/discover_bundles.py -> __tests__/components/forYouCueRenderPat
 backend/app/utils/discover_bundles.py -> __tests__/components/shippedCopyBans.test.ts
 backend/app/utils/entity_page_tiers.py -> __tests__/lib/entityPageChrome.test.ts
 backend/app/utils/event_completion.py -> __tests__/lib/railGraceMatchesTheBackend3211.test.ts
+backend/app/utils/game_cards_label_batch.py -> __tests__/grade/gradingInboxToDos.test.tsx
 backend/app/utils/game_market_classification.py -> __tests__/ios/aScoringRaceStaysVisible5133.test.ts
 backend/app/utils/golf_event_format.py -> __tests__/cupBarDifferentiatesItsTwoSides8028.test.tsx
 backend/app/utils/golf_source_mark.py -> __tests__/components/shippedCopyBans.test.ts
