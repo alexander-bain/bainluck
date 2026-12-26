@@ -471,13 +471,76 @@ def _column(level, cmp, unit):
     return _SIGNS[cmp] + " " + value + suffix
 
 
+# Only ordinary question wording and whole-year terms can disappear behind
+# a year-only heading. Unknown qualifiers need more than a bare year.
+_ANNUAL_WORDS = frozenset(
+    "a the in for of over during throughout across all full whole entire calendar "
+    "annual year total end by will would have get make record reach earn score "
+    "hit finish with accumulate post tally".split()
+)
+
+
+def _words(text):
+    return "".join(c if c.isalnum() else " " for c in text.casefold()).split()
+
+
+def _annual_label(claim, level, measure, unit, cmp, year):
+    """Account for the entire claim before shortening it to a measure and year."""
+    # A compact label like 'Home wins 10 2032' has no sentence to interpret.
+    # Preserve its complete label, including any scope, across every rung.
+    parts = claim.rsplit(None, 2)
+    if len(parts) == 3 and parts[2] == year and _NUMBER.fullmatch(parts[1]):
+        label = parts[0].strip()
+        if _level({"value": parts[1]}) == level and _words(label)[-1:] == [unit.casefold()]:
+            if _words(label) != _words(measure):
+                _require(len(label) <= 60, "ambiguous_window")
+                return label
+            return None
+
+    # A trailing attribution belongs to the displayed statistic. Retain
+    # the literal phrase and still validate everything before it.
+    label = None
+    tokens = claim.rstrip(" ?").split()
+    for i, token in enumerate(tokens[1:-1], 1):
+        if token.casefold() == "by" and tokens[i - 1].casefold() == unit.casefold():
+            if year in tokens[:i] and unit == measure and all(t.isalpha() for t in tokens[i + 1 :]):
+                label = " ".join(tokens[i - 1 :]).capitalize()
+                _require(len(label) <= 60, "ambiguous_window")
+                claim = " ".join(tokens[:i])
+                break
+
+    # Mask only a quantity validated by CU. No event names or lists of
+    # sports phases are needed, even when the qualifier precedes the year.
+    def mask(match):
+        token = match.group()
+        return " " if _level({"value": token}) == level else token
+
+    words = _words(_NUMBER.sub(mask, claim.replace(year, " ")))
+    allowed = _ANNUAL_WORDS.union(_words(measure), _words(unit))
+    i = 0
+    while i < len(words):
+        for length in range(min(3, len(words) - i), 0, -1):
+            if normalize_comparator(" ".join(words[i : i + length])) == cmp:
+                i += length
+                break
+        else:
+            _require(words[i] in allowed, "ambiguous_window")
+            i += 1
+    return label
+
+
 def _table(key, entries, entities, now, duplicate_legs):
     source, _, kind, _, measure, unit, cmp, horizon, window, group, _ = key
     podium = cmp == "eq"
     matrix = defaultdict(dict)
     deadlines = []
     stamps = []
+    labels = set()
     for market, level, subjects in entries:
+        if len(window) == 4 and cmp:
+            claim = _period_text(market["name"], subjects, entities)
+            labels.add(_annual_label(claim, level, measure, unit, cmp, window))
+            _require(len(labels) == 1, "ambiguous_window")
         deadlines.append(_book(market, now))
         for o in market["outcomes"]:
             _require(o["id"] not in duplicate_legs, "duplicate_leg")
@@ -537,6 +600,8 @@ def _table(key, entries, entities, now, duplicate_legs):
     if group and not cmp:
         title = entries[0][0]["name"]
     else:
+        if labels:
+            title = labels.pop() or title
         title = f"{title} · {window}"
     return dict(
         kind="milestones",

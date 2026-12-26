@@ -511,8 +511,19 @@ def test_shortened_season_cannot_displace_a_disjoint_calendar_year(monkeypatch):
         ("15+ points in ’31 through 2032?", False),
         ("15+ points in 31 through 2032?", False),
         ("in 2032: points 15?", True),
+        ("in 2032 — 15 or more points by a quarterback?", True),
         ("15+ points in 2032 through 15?", False),
         ("15+ points in the full calendar year 2032?", True),
+        ("score 15+ points in 2032?", True),
+        ("score 15+ points during the entire calendar year 2032?", True),
+        ("score 15+ points in the 2032 season opener?", False),
+        ("score 15+ points in the first game of 2032?", False),
+        ("score 15+ points in the first 3 games of 2032?", False),
+        ("score 15+ points in the 2032 playoffs?", False),
+        ("score 15+ points in the first 6 mos. of 2032?", False),
+        ("in the 2032 exhibition score 15+ points?", False),
+        ("in 2032 score 15+ points in a single contest?", False),
+        ("in the final round score 15+ points in 2032?", False),
         ("15+ points in Q1 2032?", False),
         ("15+ points in 2032 (q4)?", False),
         ("15+ points in 1Q 2032?", False),
@@ -533,7 +544,7 @@ def test_annual_shelf_distinguishes_threshold_from_period(monkeypatch, source, w
         entities[i] = dict(ENTITIES[i], kind="person", source_team_id=None)
         m = market(i * 10, 15, measure="points")
         m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"]["unit"] = "points"
-        m.update(source=source, name=f"{name} {wording}")
+        m.update(source=source, name=f"Will {name} {wording}")
         leg(m, i, 0.8 - i * 0.1)
         entries.append(m)
 
@@ -543,12 +554,25 @@ def test_annual_shelf_distinguishes_threshold_from_period(monkeypatch, source, w
             assert cards == []
             continue
         (card,) = cards
-        assert card["title"] == "Points · 2032"
+        expected = "Points by a quarterback" if "quarterback" in wording else "Points"
+        assert card["title"] == f"{expected} · 2032"
         assert card["market_ids"] == [str(m["id"]) for m in entries]
         assert [(r["entity_id"], r["cell_markets"], r["outcome_ids"]) for r in card["rows"]] == [
             (i, [str(m["id"])], [str(m["outcomes"][0]["id"])])
             for i, m in enumerate(entries, 1)
         ]
+
+
+def test_compact_annual_stat_keeps_its_scope_on_every_rung(monkeypatch):
+    entries = sample()[:15]
+    for m in entries:
+        m["name"] = "Opening match " + m["name"]
+    for order in (entries, entries[::-1]):
+        (card,) = _shelf(monkeypatch, order, ENTITIES, [])
+        assert card["title"] == "Opening match wins · 2032"
+        assert set(card["market_ids"]) == {str(m["id"]) for m in entries}
+    entries[-1]["name"] = entries[-1]["name"].replace("Opening", "Closing")
+    assert _shelf(monkeypatch, entries, ENTITIES, []) == []
 
 
 @pytest.mark.parametrize(
