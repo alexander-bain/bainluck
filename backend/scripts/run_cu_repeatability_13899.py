@@ -162,7 +162,9 @@ def apply_writer_postprocess(
     event_facts = _item_event_facts(item)
 
     frame_slot_drops: dict[str, str] = {}
-    frame, frame_drop = sanitize_cu_frame(raw.get("frame"), title=title, slot_drops=frame_slot_drops)
+    frame, frame_drop = sanitize_cu_frame(
+        raw.get("frame"), title=title, slot_drops=frame_slot_drops, settles_on=settlement_at
+    )
     liveness = _compute_liveness(all_probs, item.get("status"))
     clean_entity_mentions(raw.get("entities"))
 

@@ -694,6 +694,7 @@ def _install_writer_fakes(
     resolved=None,
     resolve_raises=False,
     outcome_names=("Yes",),
+    resolution_date=None,
 ):
     """Wire the writer to fake sessions + a fake LLM. Returns the write session."""
     read_rows = [{
@@ -702,7 +703,7 @@ def _install_writer_fakes(
         "source": "kalshi",
         "status": "open",
         "category": "basketball",
-        "resolution_date": None,
+        "resolution_date": resolution_date,
         "market_metadata": {},
         "outcomes": [{"name": name, "prob": 0.4, "move": 0.0} for name in outcome_names],
     }]
