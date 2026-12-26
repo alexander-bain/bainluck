@@ -266,9 +266,19 @@ def test_generic_art_requires_exact_entity_and_kind(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("gap", ["none", "claim", "field", "overflow"])
+def _with_deadline(entries, literal):
+    for m in entries:
+        frame = m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"]
+        frame.update(window_date="2032-03-14", horizon_kind="daily")
+        subject = NAMES[m["id"] // 10 - 1]
+        m["name"] = f"Will {subject} have at least {frame['value']} wins by {literal}?"
+
+
+@pytest.mark.parametrize("gap", ["none", "claim", "field", "overflow", "other_day", "same_day"])
 def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch, gap):
     entries = sample()
+    if gap in ("same_day", "other_day"):
+        _with_deadline(entries[:15], "March 14, 2032")
 
     def db_result(rows):
         result = Mock()
@@ -294,8 +304,11 @@ def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch, gap):
     missing = dict(source="kalshi", status="open", name="wins 16 2032", group_id="different")
     if gap == "field":
         missing.update(name="Different question", group_id="fiction-award_result")
-    sizes = {"none": 0, "claim": 1, "field": 1, "overflow": 32769}
-    excluded = db_result([missing] * sizes[gap])
+    if gap == "other_day":
+        missing["name"] = "Will Lakehaven have at least 14 wins by March 18, 2032?"
+    if gap == "same_day":
+        missing["name"] = "Will Lakehaven have at least 16 wins by March 14, 2032?"
+    excluded = db_result([missing] * {"none": 0, "overflow": 32769}.get(gap, 1))
     query = AsyncMock(side_effect=[plain] * 9 + [parents, legs, links, excluded])
     app = FastAPI()
     app.include_router(route.router)
@@ -322,7 +335,12 @@ def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch, gap):
         "claim": {"field"},
         "field": {"threshold"},
         "overflow": set(),
+        "same_day": {"field"},
+        "other_day": {"threshold", "field"},
     }[gap]
+    if gap == "other_day":
+        threshold = next(c for c in cards[1:] if c["cu"] == "threshold")
+        assert set(threshold["market_ids"]) == {str(m["id"]) for m in entries[:15]}
     assert all("61" not in x["market_ids"] for x in cards[1:])
     last = query.await_args_list[-1].args[0]
     assert set(last.selected_columns.keys()) == {"source", "group_id", "name", "status"}
@@ -594,3 +612,50 @@ def test_a_longer_name_is_not_the_linked_subject():
     for m in rows:
         m["name"] = NAMES[m["id"] // 10 - 1] + "shire " + m["name"]
     assert build(rows).group_rejections == {"ambiguous_subject": 1}
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize(
+    "literal", ["March 14, 2032", "Mar. 14th, 2032", "3/14/2032", "2032-03-14"]
+)
+def test_threshold_equal_to_day_preserves_the_deadline(source, literal):
+    entries = sample()[:15]
+    _with_deadline(entries, literal)
+    for m in entries:
+        m["source"] = source
+    expected = build(entries).cards
+    assert len(expected) == 1 and len(expected[0]["market_ids"]) == 15
+    extra = market(13, 14)
+    extra.update(source=source, group_id="other", market_metadata={})
+    extra["name"] = entries[2]["name"].replace(literal, literal.replace("14", "18"))
+    for sequence in (entries + [extra], [extra] + entries[::-1]):
+        assert build(sequence).cards == expected
+
+    extra["name"] = entries[2]["name"].replace("14 wins", "16 wins")
+    for sequence in (entries + [extra], [extra] + entries[::-1]):
+        assert build(sequence).group_rejections == {"unbound_sibling": 1}
+
+
+def test_only_the_shared_quantity_slot_can_hide_a_sibling():
+    rows = sample()[:15]
+    entities = deepcopy(ENTITIES)
+    for i, entity in entities.items():
+        entity["canonical_name"] = f"Team {13+i}"
+    for m in rows:
+        actor = entities[m["id"] // 10]["canonical_name"]
+        m["name"] = f"{actor} division 14 " + m["name"]
+
+    def compare(items):
+        return build_cu_comparisons(items, entities, {}, as_of=NOW, reserved_market_ids=[])
+
+    expected = compare(rows).cards
+    assert len(expected) == 1
+    extra = market(13, 14)
+    extra["market_metadata"] = {}
+    for label in ("Team 99 division 14 wins 14 2032", "Team 14 division 18 wins 14 2032"):
+        extra["name"] = label
+        assert compare(rows + [extra]).cards == expected
+    extra["name"] = "Team 14 division 14 wins 16 2032"
+    assert compare(rows + [extra]).group_rejections == {"unbound_sibling": 1}
+    # Without the other two levels there is no evidence which 14 is the quantity.
+    assert compare(rows[2::3]).group_rejections == {"ambiguous_rung": 1}

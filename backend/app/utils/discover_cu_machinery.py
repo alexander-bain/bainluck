@@ -7,7 +7,12 @@ from decimal import Decimal
 from itertools import pairwise
 from types import SimpleNamespace
 
-from app.utils.cu_frame import _NUMBER, _normalize_window_date, sanitize_cu_frame
+from app.utils.cu_frame import (
+    _NUMBER,
+    _normalize_window_date,
+    _title_without_dates,
+    sanitize_cu_frame,
+)
 from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_entity_art import resolve_entity_art
 from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
@@ -371,8 +376,6 @@ def _table(key, entries, entities, now, duplicate_legs):
             _require(level not in matrix[eid], "duplicate_rung")
             matrix[eid][level] = (str(market["id"]), leg)
     _require(len(matrix) >= 3, "too_few_entities")
-    if not group:
-        _check_context(entries, entities)
     _require(len({entities[i]["canonical_name"] for i in matrix}) == len(matrix), "ambiguous_name")
     levels = set().union(*(set(points) for points in matrix.values()))
     _require(all(set(points) == levels for points in matrix.values()), "missing_rung")
@@ -449,18 +452,25 @@ def _rung_signatures(m, level=None):
         return
     # Keep the exact subject, statistic and period. On a bound contract only
     # mask the CU-validated quantity. A rejected contract may have no frame.
+    undated = _title_without_dates(name) if level is not None else None
     for match in _NUMBER.finditer(name):
+        left, right = name[: match.start()], name[match.end() :]
         if level is not None:
             token = match.group()
             if len(token) > 24 or _level({"value": token}) != level:
                 continue
-        yield (m["source"], name[: match.start()], name[match.end() :])
+            # A day or year can equal the threshold. The literal must survive
+            # CU date removal at this position, not just somewhere in the title.
+            if _title_without_dates(left) + token + _title_without_dates(right) != undated:
+                continue
+        yield m["source"], left, right
 
 
 def _without_subject(text, name):
     before, found, after = text.partition(name)
     if not found:
-        return (text,)
+        # Missing subject text must differ from a name at the end (empty suffix).
+        return text, None
     _require(
         not before[-1:].isalnum() and not after[:1].isalnum() and name not in after,
         "ambiguous_subject",
@@ -468,44 +478,55 @@ def _without_subject(text, name):
     return before, after
 
 
-def _check_context(entries, entities):
-    """Veto mixed claims even if CU gave them the same broad measure."""
+def _claim_signatures(entries, entities):
+    """Only the quantity position shared by all claims can identify missing siblings."""
     # People can lack a sport on the registry. Preserve market-level context.
     sport = entries[0][0].get("llm_sport_category")
     common = None
+    signatures = defaultdict(set)
     for m, level, (eid,) in entries:
         _require(m.get("llm_sport_category") == sport, "mixed_sports")
         # Only an exact, already linked subject and the validated number may
         # vary. Keep qualifiers such as the particular statistic verbatim.
         name = entities[eid]["canonical_name"]
-        shapes = {
-            (_without_subject(left, name), _without_subject(right, name))
-            for _, left, right in _rung_signatures(m, level)
-        }
+        shapes = set()
+        for source, left, right in _rung_signatures(m, level):
+            if name in m["name"] and name not in left and name not in right:
+                continue
+            shape = (_without_subject(left, name), _without_subject(right, name))
+            shapes.add(shape)
+            signatures[shape].add((source, left, right))
         common = shapes if common is None else common & shapes
         _require(common, "mixed_wording")
+    _require(len(common) == 1, "ambiguous_rung")
+    return signatures[common.pop()]
 
 
-def _incomplete_groups(groups, rejected):
+def _group_vetoes(groups, rejected, entities):
     """An unbound sibling cannot be made safe by omitting it before _book."""
     fields = defaultdict(set)
     curves = defaultdict(set)
+    blocked = {}
     for key, entries in groups.items():
-        for m, level, _ in entries:
-            if m["market_type"] == "field":
-                fields[m["source"], m["group_id"]].add(key)
-            elif level is not None:
-                for signature in _rung_signatures(m, level):
-                    curves[signature].add(key)
-    blocked = set()
+        first = entries[0][0]
+        if first["market_type"] == "field":
+            fields[first["source"], first["group_id"]].add(key)
+            continue
+        try:
+            for signature in _claim_signatures(entries, entities):
+                curves[signature].add(key)
+        except Rejected as exc:
+            blocked[key] = str(exc)
     for m in rejected:
         if m.get("status") != "open" or m.get("event_id") is not None:
             continue
         if _text(m.get("source")) and _text(m.get("group_id")):
-            blocked.update(fields.get((m["source"], m["group_id"]), ()))
+            for key in fields.get((m["source"], m["group_id"]), ()):
+                blocked[key] = "unbound_sibling"
         if curves:
             for signature in _rung_signatures(m):
-                blocked.update(curves.get(signature, ()))
+                for key in curves.get(signature, ()):
+                    blocked[key] = "unbound_sibling"
     return blocked
 
 
@@ -552,10 +573,12 @@ def build_cu_comparisons(
             result.market_rejections[str(exc)] += 1
             rejected.append(m)
     result.candidates = len(groups)
-    incomplete = _incomplete_groups(groups, rejected) if groups and rejected else set()
+    vetoes = _group_vetoes(groups, rejected, entities) if groups else {}
     for key, entries in sorted(groups.items()):
+        if key in vetoes:
+            result.group_rejections[vetoes[key]] += 1
+            continue
         try:
-            _require(key not in incomplete, "unbound_sibling")
             card = _table(key, entries, entities, now, duplicate_legs)
             _require(used.isdisjoint(card["market_ids"]), "reserved")
         except Rejected as exc:
