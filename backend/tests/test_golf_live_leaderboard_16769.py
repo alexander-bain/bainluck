@@ -1,0 +1,829 @@
+"""#16769 — Golf live leaderboard & multi-finish API payload coverage.
+
+Offline pytest fixtures verifying:
+- ``DataGolfPlayer`` & ``get_in_play_with_info`` parsing (preserving real ``0.0``
+  probabilities, ``is_cut``, and top-level live info metadata).
+- Pre-tournament state (explicit ``None`` scoring, cut line, and 1h movement).
+- Round 2 in-play state with projected cut line, ``total_score`` (incl. ``0 -> "E"``),
+  ``today_score``, ``thru``, ``is_cut``, multi-finish probs, ``golf_source_mark``
+  attribution, and verified golfer headshots (rejecting stock & NBA namesakes).
+- Delayed / rain state preserving live scores and delay reason.
+- Round 4 tight finish with 1-hour movers tied to ``golf_blended_timeline.py``
+  (plus explicit ``None`` when no 30-120m reference point exists).
+- Settled state preserving champion / ``is_winner`` / ``golfer_result_mark`` with
+  zero live overwrite even when stale live leaderboard metadata remains stored.
+- ``GET /api/golf/leaderboard`` parity (explicit ``None`` vs real ``0.0``, cut line,
+  ``is_cut``, source marks, and verified headshots).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+
+import app.routes.golf as golf_route
+import app.services.database as database
+import app.services.datagolf_api as datagolf_api
+from app.models.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+from app.utils import golf_live_leaderboard as glb
+from app.utils.golf_blended_timeline import SnapshotReading, build_golf_blended_timeline
+
+_REAL_DATETIME = datetime
+FIXED_NOW = _REAL_DATETIME(2026, 4, 10, 20, 0, 0, tzinfo=timezone.utc)
+
+
+class _FrozenDatetimeMeta(type):
+    def __instancecheck__(cls, instance):
+        return isinstance(instance, _REAL_DATETIME)
+
+
+class _FrozenDatetime(_REAL_DATETIME, metaclass=_FrozenDatetimeMeta):
+    @classmethod
+    def now(cls, tz=None):
+        return FIXED_NOW if tz is None else FIXED_NOW.astimezone(tz)
+
+
+def _freeze_golf_clock(monkeypatch) -> None:
+    monkeypatch.setattr(golf_route, "datetime", _FrozenDatetime)
+    monkeypatch.setattr(glb, "datetime", _FrozenDatetime)
+
+
+def _create_sqlite_session():
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE futures_markets (
+                    id INTEGER PRIMARY KEY,
+                    source TEXT,
+                    external_id TEXT,
+                    sport_id INTEGER,
+                    event_id INTEGER,
+                    name TEXT,
+                    description TEXT,
+                    category TEXT,
+                    llm_sport_category TEXT,
+                    market_tier INTEGER,
+                    market_type TEXT,
+                    llm_gender TEXT,
+                    llm_level TEXT,
+                    llm_league TEXT,
+                    canonical_market_key TEXT,
+                    category_tags TEXT,
+                    market_tags TEXT,
+                    market_metadata TEXT,
+                    mutually_exclusive BOOLEAN,
+                    commence_time DATETIME,
+                    resolution_date DATETIME,
+                    expiration_time DATETIME,
+                    status TEXT,
+                    settled_at DATETIME,
+                    group_id TEXT,
+                    group_type TEXT,
+                    group_position INTEGER,
+                    image_url TEXT,
+                    image_width INTEGER,
+                    image_height INTEGER,
+                    hook_description TEXT,
+                    hook_generated_at DATETIME,
+                    hook_leader_at_generation TEXT,
+                    is_editorial_recall BOOLEAN,
+                    curation_score_adj INTEGER,
+                    volume INTEGER,
+                    volume_24h INTEGER,
+                    max_movement_24h REAL,
+                    open_interest INTEGER,
+                    liquidity REAL,
+                    volume_updated_at DATETIME,
+                    created_at DATETIME,
+                    updated_at DATETIME
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE futures_outcomes (
+                    id INTEGER PRIMARY KEY,
+                    market_id INTEGER,
+                    external_id TEXT,
+                    name TEXT,
+                    team_id INTEGER,
+                    current_probability REAL,
+                    current_american_odds INTEGER,
+                    current_yes_bid REAL,
+                    current_yes_ask REAL,
+                    opening_probability REAL,
+                    opening_american_odds INTEGER,
+                    opening_captured_at DATETIME,
+                    calibration_probability REAL,
+                    probability_change_24h REAL,
+                    rank INTEGER,
+                    rank_change_24h INTEGER,
+                    opening_source TEXT,
+                    is_winner BOOLEAN,
+                    resolution_source TEXT,
+                    volume INTEGER,
+                    last_updated DATETIME,
+                    price_changed_at DATETIME,
+                    volume_24h REAL,
+                    volume_24h_at DATETIME
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE futures_odds_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    outcome_id INTEGER,
+                    bookmaker TEXT,
+                    probability REAL,
+                    american_odds INTEGER,
+                    yes_bid REAL,
+                    yes_ask REAL,
+                    last_price REAL,
+                    captured_at DATETIME,
+                    reading_count INTEGER DEFAULT 1,
+                    valid_until DATETIME
+                )
+                """
+            )
+        )
+    return engine, Session(engine)
+
+
+class _AsyncResultWrapper:
+    def __init__(self, result):
+        self._result = result
+
+    def all(self):
+        return self._result.all()
+
+    def scalars(self):
+        return self._result.scalars()
+
+    def scalar_one_or_none(self):
+        return self._result.scalar_one_or_none()
+
+
+class _AsyncSessionShim:
+    def __init__(self, sync_db: Session):
+        self._db = sync_db
+
+    async def execute(self, stmt, *args, **kwargs):
+        return _AsyncResultWrapper(self._db.execute(stmt, *args, **kwargs))
+
+    async def rollback(self):
+        self._db.rollback()
+
+
+def _seed_market_row(sync_db: Session, *, mid: int, source: str, ext_id: str, name: str, status: str = "open"):
+    sync_db.execute(
+        text(
+            "INSERT INTO futures_markets (id, source, external_id, name, status, mutually_exclusive) "
+            "VALUES (:id, :src, :ext, :name, :status, :me)"
+        ),
+        {
+            "id": mid,
+            "src": source,
+            "ext": ext_id,
+            "name": name,
+            "status": status,
+            "me": 1 if ext_id.endswith(":win") else 0,
+        },
+    )
+
+
+def _base_tournament(
+    *,
+    schedule_status: str,
+    live_metadata: dict | None = None,
+    champion: str | None = None,
+    start_offset_days: int = -1,
+    end_offset_days: int = 2,
+    golfers: list[dict] | None = None,
+    market_ids: list[int] | None = None,
+    market_names: list[str] | None = None,
+) -> dict:
+    start_d = (FIXED_NOW + timedelta(days=start_offset_days)).date().isoformat()
+    end_d = (FIXED_NOW + timedelta(days=end_offset_days)).date().isoformat()
+    default_golfers = golfers or [
+        {
+            "name": "Scottie Scheffler",
+            "probability": 0.32,
+            "win_prob": 32.0,
+            "rank": 1,
+            "sources": {"datagolf_model": 0.32},
+            "movement_24h": 0.04,
+            "movement_is_dated": True,
+            "opening_probability": 0.20,
+            "source_mark": {
+                "state": "single",
+                "sources": [{"key": "datagolf", "name": "DataGolf", "probability": 0.32, "observed_at": None}],
+            },
+        },
+        {
+            "name": "Brian Harman",
+            "probability": 0.14,
+            "win_prob": 14.0,
+            "rank": 2,
+            "sources": {"datagolf_model": 0.14},
+            "movement_24h": -0.02,
+            "movement_is_dated": True,
+            "opening_probability": 0.10,
+            "source_mark": {
+                "state": "single",
+                "sources": [{"key": "datagolf", "name": "DataGolf", "probability": 0.14, "observed_at": None}],
+            },
+        },
+        {
+            "name": "Unlisted Rookie",
+            "probability": 0.01,
+            "win_prob": 1.0,
+            "rank": 3,
+            "sources": {"datagolf_model": 0.01},
+            "movement_24h": None,
+            "movement_is_dated": False,
+            "opening_probability": 0.02,
+            "source_mark": {
+                "state": "single",
+                "sources": [{"key": "datagolf", "name": "DataGolf", "probability": 0.01, "observed_at": None}],
+            },
+        },
+    ]
+    return {
+        "name": "Masters Tournament",
+        "slug": "the-masters",
+        "key": "masters",
+        "is_major": True,
+        "is_womens": False,
+        "start_date": start_d,
+        "end_date": end_d,
+        "venue": "Augusta National Golf Club",
+        "location": "Augusta, GA",
+        "schedule_status": schedule_status,
+        "champion": champion,
+        "commence_time": f"{start_d}T12:00:00+00:00",
+        "resolution_date": f"{end_d}T23:59:59+00:00",
+        "market_ids": market_ids if market_ids is not None else [101],
+        "market_names": market_names if market_names is not None else ["Masters Tournament - Winner"],
+        "market_sources": ["datagolf"],
+        "golfers": default_golfers,
+        "_all_golfers": default_golfers,
+        "h2h_matchups": [],
+        **({"_live_metadata": live_metadata} if live_metadata is not None else {}),
+    }
+
+
+@pytest.mark.asyncio
+async def test_datagolf_api_preserves_zero_probs_is_cut_and_top_level_info(monkeypatch):
+    service = datagolf_api.DataGolfAPIService(api_key="test-key")
+    payload = {
+        "info": {"event_name": "Masters Tournament", "current_round": 2, "last_update": "2026-04-10T19:55:00Z"},
+        "cut_line_score": "+1",
+        "play_status": "in_progress",
+        "data": [
+            {
+                "dg_id": 18417,
+                "player_name": "Scheffler, Scottie",
+                "current_pos": "1",
+                "current_score": -6,
+                "today": 0,
+                "thru": "12",
+                "current_round": 2,
+                "win_prob": 0.0,
+                "win": 0.35,
+                "top_5_prob": 0.72,
+                "top_10_prob": 0.85,
+                "top_20_prob": None,
+                "make_cut_prob": 0.99,
+            },
+            {
+                "dg_id": 99999,
+                "player_name": "Missed, Cut",
+                "current_pos": "CUT",
+                "current_score": 4,
+                "today": 3,
+                "thru": "F",
+                "current_round": 2,
+                "win_prob": 0.0,
+                "make_cut_prob": 0.0,
+            },
+        ],
+    }
+    monkeypatch.setattr(service, "_get", AsyncMock(return_value=payload))
+    players, info = await service.get_in_play_with_info("pga")
+    await service.close()
+
+    assert info["cut_line_score"] == "+1"
+    assert info["play_status"] == "in_progress"
+    # Real 0.0 win_prob must not be overwritten by fallback key `win` (0.35).
+    assert players[0].win == 0.0
+    assert players[0].today_score == 0
+    assert players[0].top_5 == 0.72
+    assert players[0].top_10 == 0.85
+    assert players[0].top_20 is None
+    assert players[0].make_cut == 0.99
+    assert players[0].is_cut is None
+    assert players[1].is_cut is True
+    assert players[1].make_cut == 0.0
+
+
+def test_headshot_resolver_uses_verified_golf_portraits_and_blocks_stock_or_nba_namesake():
+    scottie = glb.resolve_golfer_headshot("Scottie Scheffler")
+    assert scottie["headshot_presentation"] == "portrait"
+    assert scottie["headshot_url"].startswith("https://")
+    assert "pexels" not in scottie["headshot_url"].lower()
+    assert scottie["headshot_monogram"] is None
+
+    harman = glb.resolve_golfer_headshot("Brian Harman")
+    assert harman["headshot_presentation"] == "portrait"
+    assert "/headshots/golf/" in harman["headshot_url"]
+
+    # NBA namesake must never pass the golf headshot filter.
+    barnes = glb.resolve_golfer_headshot("Scottie Barnes")
+    assert barnes["headshot_url"] is None
+    assert barnes["headshot_presentation"] == "monogram"
+    assert barnes["headshot_monogram"]["initials"] == "SB"
+
+    unknown = glb.resolve_golfer_headshot("Unknown Qualifier")
+    assert unknown["headshot_url"] is None
+    assert unknown["headshot_presentation"] == "monogram"
+    assert unknown["headshot_monogram"]["initials"] == "UQ"
+
+
+@pytest.mark.asyncio
+async def test_pre_tournament_state_keeps_scoring_cut_and_missing_probs_explicit_null(monkeypatch):
+    _freeze_golf_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market_row(sync_db, mid=101, source="datagolf", ext_id="datagolf:pga:14:win", name="Masters Tournament - Winner")
+        _seed_market_row(sync_db, mid=102, source="datagolf", ext_id="datagolf:pga:14:top_10", name="Masters Tournament - Top 10 Finish")
+        sync_db.add(
+            FuturesOutcome(id=1, market_id=102, external_id="dg_18417", name="Scottie Scheffler", current_probability=0.68)
+        )
+        sync_db.commit()
+
+        tourn = _base_tournament(
+            schedule_status="upcoming",
+            start_offset_days=3,
+            end_offset_days=6,
+            market_ids=[101, 102],
+            market_names=["Masters Tournament - Winner", "Masters Tournament - Top 10 Finish"],
+        )
+        payload = await golf_route.get_golf_tournament(
+            slug="the-masters",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={"tournaments": [tourn], "biggest_movers": [], "pga_schedule": []},
+        )
+
+        assert payload["tournament"]["live_state"] == "pre_tournament"
+        assert payload["tournament"]["current_round"] is None
+        assert payload["tournament"]["cut_line"] == {
+            "cut_line_score": None,
+            "cut_line_display": None,
+            "cut_line_status": None,
+            "players_making_cut": None,
+            "players_missed_cut": None,
+        }
+        assert payload["movers_1h"] == []
+
+        by_name = {g["name"]: g for g in payload["golfers"]}
+        scottie = by_name["Scottie Scheffler"]
+        assert scottie["position"] is None
+        assert scottie["total_score"] is None
+        assert scottie["today_score"] is None
+        assert scottie["thru"] is None
+        assert scottie["is_cut"] is None
+        assert scottie["movement_1h"] is None
+        assert scottie["top_10_prob"] == 68.0
+        assert scottie["finish_probabilities"]["top_10"] == 0.68
+        assert scottie["finish_source_marks"]["top_10"]["state"] == "single"
+        assert scottie["finish_source_marks"]["top_10"]["sources"][0]["key"] == "datagolf"
+        # Missing secondary markets must stay explicit None, never 0%.
+        assert scottie["top_5_prob"] is None
+        assert scottie["top_20_prob"] is None
+        assert scottie["make_cut_prob"] is None
+        assert scottie["finish_probabilities"]["top_5"] is None
+        assert scottie["finish_source_marks"]["top_5"]["state"] == "none"
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_round_2_in_play_with_projected_cut_line_and_multi_finish_marks(monkeypatch):
+    _freeze_golf_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market_row(sync_db, mid=101, source="datagolf", ext_id="datagolf:pga:14:win", name="Masters Tournament - Winner")
+        _seed_market_row(sync_db, mid=102, source="datagolf", ext_id="datagolf:pga:14:top_5", name="Masters Tournament - Top 5 Finish")
+        _seed_market_row(sync_db, mid=103, source="datagolf", ext_id="datagolf:pga:14:top_10", name="Masters Tournament - Top 10 Finish")
+        _seed_market_row(sync_db, mid=104, source="datagolf", ext_id="datagolf:pga:14:make_cut", name="Masters Tournament - Make the Cut")
+        sync_db.add_all(
+            [
+                FuturesOutcome(id=1, market_id=102, external_id="dg_1", name="Scottie Scheffler", current_probability=0.62),
+                FuturesOutcome(id=2, market_id=103, external_id="dg_1", name="Scottie Scheffler", current_probability=0.81),
+                FuturesOutcome(id=3, market_id=104, external_id="dg_1", name="Scottie Scheffler", current_probability=0.97),
+                FuturesOutcome(id=4, market_id=104, external_id="dg_3", name="Unlisted Rookie", current_probability=0.0),
+            ]
+        )
+        sync_db.commit()
+
+        live_meta = {
+            "current_round": 2,
+            "cut_line_score": "+1",
+            "cut_line_status": "projected",
+            "leaderboard_updated_at": FIXED_NOW.isoformat(),
+            "leaderboard": [
+                {"dg_id": 1, "name": "Scottie Scheffler", "position": "1", "total_score": -7, "today_score": -4, "thru": "15", "current_round": 2, "top_20": 0.94},
+                {"dg_id": 2, "name": "Brian Harman", "position": "T8", "total_score": 0, "today_score": 0, "thru": "12", "current_round": 2},
+                {"dg_id": 3, "name": "Unlisted Rookie", "position": "T72", "total_score": 3, "today_score": 2, "thru": "F", "current_round": 2},
+            ],
+        }
+        r2_golfers = [
+            {
+                "name": "Scottie Scheffler",
+                "probability": 0.32,
+                "win_prob": 32.0,
+                "rank": 1,
+                "sources": {"datagolf_model": 0.32},
+                "movement_24h": 0.04,
+                "movement_is_dated": True,
+                "opening_probability": 0.20,
+                "source_mark": {
+                    "state": "single",
+                    "sources": [{"key": "datagolf", "name": "DataGolf", "probability": 0.32, "observed_at": None}],
+                },
+            },
+            {
+                "name": "Brian Harman",
+                "probability": 0.14,
+                "win_prob": 14.0,
+                "rank": 2,
+                "sources": {"datagolf_model": 0.14},
+                "movement_24h": -0.02,
+                "movement_is_dated": True,
+                "opening_probability": 0.10,
+                "source_mark": {
+                    "state": "single",
+                    "sources": [{"key": "datagolf", "name": "DataGolf", "probability": 0.14, "observed_at": None}],
+                },
+            },
+            {
+                "name": "Unlisted Rookie",
+                "probability": 0.0,
+                "win_prob": 0.0,
+                "rank": 3,
+                "sources": {"datagolf_model": 0.0},
+                "movement_24h": None,
+                "movement_is_dated": False,
+                "opening_probability": 0.02,
+                "source_mark": {
+                    "state": "single",
+                    "sources": [{"key": "datagolf", "name": "DataGolf", "probability": 0.0, "observed_at": None}],
+                },
+            },
+        ]
+        tourn = _base_tournament(
+            schedule_status="in-progress",
+            live_metadata=live_meta,
+            golfers=r2_golfers,
+            market_ids=[101, 102, 103, 104],
+            market_names=[
+                "Masters Tournament - Winner",
+                "Masters Tournament - Top 5 Finish",
+                "Masters Tournament - Top 10 Finish",
+                "Masters Tournament - Make the Cut",
+            ],
+        )
+        payload = await golf_route.get_golf_tournament(
+            slug="the-masters",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={"tournaments": [tourn], "biggest_movers": [], "pga_schedule": []},
+        )
+
+        assert payload["tournament"]["live_state"] == "in_play"
+        assert payload["tournament"]["current_round"] == 2
+        assert payload["tournament"]["cut_line"] == {
+            "cut_line_score": 1,
+            "cut_line_display": "+1",
+            "cut_line_status": "projected",
+            "players_making_cut": 2,
+            "players_missed_cut": 1,
+        }
+        by_name = {g["name"]: g for g in payload["golfers"]}
+        scottie = by_name["Scottie Scheffler"]
+        assert scottie["position"] == "1"
+        assert scottie["total_score"] == -7
+        assert scottie["total_score_display"] == "-7"
+        assert scottie["today_score"] == -4
+        assert scottie["today_score_display"] == "-4"
+        assert scottie["thru"] == "15"
+        assert scottie["is_cut"] is False
+        assert scottie["top_5_prob"] == 62.0
+        assert scottie["top_10_prob"] == 81.0
+        assert scottie["top_20_prob"] == 94.0  # backfilled from live leaderboard
+        assert scottie["make_cut_prob"] == 97.0
+        assert scottie["finish_source_marks"]["top_20"]["sources"][0]["key"] == "datagolf"
+        assert scottie["headshot_presentation"] == "portrait"
+
+        harman = by_name["Brian Harman"]
+        assert harman["total_score"] == 0
+        assert harman["total_score_display"] == "E"
+        assert harman["today_score_display"] == "E"
+        assert harman["is_cut"] is False
+        assert harman["top_5_prob"] is None  # missing stays None, never 0%
+        assert harman["headshot_presentation"] == "portrait"
+
+        rookie = by_name["Unlisted Rookie"]
+        assert rookie["is_cut"] is True
+        assert rookie["make_cut_prob"] == 0.0  # real 0.0 preserved
+        assert rookie["headshot_url"] is None
+        assert rookie["headshot_presentation"] == "monogram"
+        assert rookie["headshot_monogram"]["initials"] == "UR"
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_delayed_rain_state_preserves_scores_and_delay_reason(monkeypatch):
+    _freeze_golf_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market_row(sync_db, mid=101, source="datagolf", ext_id="datagolf:pga:14:win", name="Masters Tournament - Winner")
+        sync_db.commit()
+
+        live_meta = {
+            "current_round": 2,
+            "cut_line_score": 1,
+            "play_status": "rain_delay",
+            "delay_reason": "Heavy rain and lightning",
+            "leaderboard_updated_at": FIXED_NOW.isoformat(),
+            "leaderboard": [
+                {"dg_id": 1, "name": "Scottie Scheffler", "position": "1", "total_score": -5, "today_score": -2, "thru": "9", "current_round": 2},
+            ],
+        }
+        tourn = _base_tournament(schedule_status="in-progress", live_metadata=live_meta)
+        payload = await golf_route.get_golf_tournament(
+            slug="the-masters",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={"tournaments": [tourn], "biggest_movers": [], "pga_schedule": []},
+        )
+        assert payload["tournament"]["live_state"] == "delayed"
+        assert payload["tournament"]["play_status"] == "rain_delay"
+        assert payload["tournament"]["delay_reason"] == "Heavy rain and lightning"
+        assert payload["golfers"][0]["thru"] == "9"
+        assert payload["golfers"][0]["total_score"] == -5
+        assert payload["tournament"]["cut_line"]["cut_line_display"] == "+1"
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_round_4_tight_finish_computes_1h_movers_from_blended_timeline(monkeypatch):
+    _freeze_golf_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market_row(sync_db, mid=101, source="datagolf", ext_id="datagolf:pga:14:win", name="Masters Tournament - Winner")
+        sync_db.add_all(
+            [
+                FuturesOutcome(id=1, market_id=101, external_id="dg_1", name="Scottie Scheffler", current_probability=0.52),
+                FuturesOutcome(id=2, market_id=101, external_id="dg_2", name="Brian Harman", current_probability=0.36),
+                FuturesOutcome(id=3, market_id=101, external_id="dg_3", name="Unlisted Rookie", current_probability=0.12),
+            ]
+        )
+        t_ref = FIXED_NOW - timedelta(minutes=60)
+        t_now = FIXED_NOW
+        # At T-60m: Scheffler 0.30, Harman 0.55, Rookie 0.15
+        # At now:   Scheffler 0.52 (+22.0 pts), Harman 0.36 (-19.0 pts), Rookie 0.12 (-3.0 pts)
+        for oid, p_ref, p_now in ((1, 0.30, 0.52), (2, 0.55, 0.36), (3, 0.15, 0.12)):
+            sync_db.add(
+                FuturesOddsSnapshot(outcome_id=oid, bookmaker="datagolf_model", probability=p_ref, captured_at=t_ref)
+            )
+            sync_db.add(
+                FuturesOddsSnapshot(outcome_id=oid, bookmaker="datagolf_model", probability=p_now, captured_at=t_now)
+            )
+        sync_db.commit()
+
+        live_meta = {
+            "current_round": 4,
+            "cut_line_score": 1,
+            "leaderboard_updated_at": FIXED_NOW.isoformat(),
+            "leaderboard": [
+                {"dg_id": 1, "name": "Scottie Scheffler", "position": "1", "total_score": -14, "today_score": -6, "thru": "16", "current_round": 4},
+                {"dg_id": 2, "name": "Brian Harman", "position": "2", "total_score": -13, "today_score": -2, "thru": "16", "current_round": 4},
+                {"dg_id": 3, "name": "Unlisted Rookie", "position": "3", "total_score": -11, "today_score": -1, "thru": "17", "current_round": 4},
+            ],
+        }
+        tourn = _base_tournament(
+            schedule_status="in-progress",
+            live_metadata=live_meta,
+            start_offset_days=-3,
+            end_offset_days=0,
+        )
+        payload = await golf_route.get_golf_tournament(
+            slug="the-masters",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={"tournaments": [tourn], "biggest_movers": [], "pga_schedule": []},
+        )
+
+        assert payload["tournament"]["live_state"] == "in_play"
+        assert payload["tournament"]["current_round"] == 4
+        assert payload["tournament"]["cut_line"]["cut_line_status"] == "final"
+
+        movers = payload["movers_1h"]
+        assert len(movers) >= 2
+        assert movers[0]["name"] == "Scottie Scheffler"
+        assert movers[0]["movement_1h"] > 0.15
+        assert movers[1]["name"] == "Brian Harman"
+        assert movers[1]["movement_1h"] < -0.15
+
+        by_name = {g["name"]: g for g in payload["golfers"]}
+        assert by_name["Scottie Scheffler"]["movement_1h"] == movers[0]["movement_1h"]
+        assert by_name["Scottie Scheffler"]["movement_1h_points"] == movers[0]["movement_1h_points"]
+        assert by_name["Scottie Scheffler"]["is_cut"] is False
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+
+def test_1h_movement_returns_empty_when_no_reference_point_in_window():
+    golfers = [{"name": "Scottie Scheffler", "probability": 0.40}]
+    points = [
+        {"timestamp": (FIXED_NOW - timedelta(minutes=10)).isoformat(), "probabilities": {"Scottie Scheffler": 0.35}},
+        {"timestamp": FIXED_NOW.isoformat(), "probabilities": {"Scottie Scheffler": 0.40}},
+    ]
+    deltas, movers = glb.compute_1h_movement_from_timeline(points, golfers)
+    assert deltas == {}
+    assert movers == []
+
+
+@pytest.mark.asyncio
+async def test_settled_tournament_refuses_live_overwrite_and_preserves_result_mark(monkeypatch):
+    _freeze_golf_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market_row(sync_db, mid=101, source="datagolf", ext_id="datagolf:pga:14:win", name="Masters Tournament - Winner", status="resolved")
+        sync_db.commit()
+
+        settled_golfers = [
+            {
+                "name": "Scottie Scheffler",
+                "probability": 1.0,
+                "win_prob": 100.0,
+                "rank": 1,
+                "is_winner": True,
+                "sources": {"datagolf_model": 1.0},
+                "movement_24h": None,
+                "movement_is_dated": False,
+                "source_mark": {
+                    "state": "settled",
+                    "sources": [{"key": "espn", "name": "ESPN", "observed_at": None}],
+                    "settled": {"result": "Won"},
+                },
+            },
+            {
+                "name": "Brian Harman",
+                "probability": 0.0,
+                "win_prob": 0.0,
+                "rank": 2,
+                "is_winner": False,
+                "sources": {"datagolf_model": 0.0},
+                "movement_24h": None,
+                "movement_is_dated": False,
+                "source_mark": {
+                    "state": "settled",
+                    "sources": [{"key": "espn", "name": "ESPN", "observed_at": None}],
+                    "settled": {"result": "Lost"},
+                },
+            },
+        ]
+        stale_live_meta = {
+            "current_round": 4,
+            "play_status": "rain_delay",
+            "delay_reason": "stale delay",
+            "leaderboard_updated_at": FIXED_NOW.isoformat(),
+            "leaderboard": [
+                {"dg_id": 1, "name": "Scottie Scheffler", "position": "2", "total_score": -10, "today_score": 2, "thru": "9", "current_round": 4, "top_5": 0.4},
+            ],
+        }
+        tourn = _base_tournament(
+            schedule_status="completed",
+            champion="Scottie Scheffler",
+            live_metadata=stale_live_meta,
+            golfers=settled_golfers,
+            start_offset_days=-5,
+            end_offset_days=-2,
+        )
+        payload = await golf_route.get_golf_tournament(
+            slug="the-masters",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={"tournaments": [tourn], "biggest_movers": [], "pga_schedule": []},
+        )
+
+        assert payload["tournament"]["live_state"] == "settled"
+        assert payload["tournament"]["champion"] == "Scottie Scheffler"
+        assert payload["tournament"]["play_status"] is None
+        assert payload["tournament"]["delay_reason"] is None
+        assert payload["movers_1h"] == []
+
+        scottie = payload["golfers"][0]
+        assert scottie["probability"] == 1.0
+        assert scottie["is_winner"] is True
+        assert scottie["source_mark"]["settled"]["result"] == "Won"
+        assert scottie["thru"] is None
+        assert scottie["today_score"] is None
+        assert scottie["movement_1h"] is None
+        # Stale live top_5 must not overwrite a settled row.
+        assert scottie["top_5_prob"] is None
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_get_golf_leaderboard_exposes_cut_line_marks_headshots_and_explicit_nulls(monkeypatch):
+    _freeze_golf_clock(monkeypatch)
+    players = [
+        datagolf_api.DataGolfPlayer(
+            dg_id=18417,
+            player_name="Scottie Scheffler",
+            win=0.45,
+            top_5=0.75,
+            top_10=0.88,
+            top_20=None,
+            make_cut=0.98,
+            position="1",
+            total_score=-6,
+            today_score=0,
+            thru="14",
+            current_round=2,
+        ),
+        datagolf_api.DataGolfPlayer(
+            dg_id=99999,
+            player_name="Unlisted Golfer",
+            win=0.0,
+            top_5=None,
+            top_10=0.0,
+            top_20=None,
+            make_cut=0.0,
+            position="T80",
+            total_score=4,
+            today_score=3,
+            thru="F",
+            current_round=2,
+        ),
+    ]
+
+    class _FakeDGService:
+        async def get_in_play_with_info(self, tour="pga"):
+            return players, {
+                "event_name": "Masters Tournament",
+                "current_round": 2,
+                "cut_line_score": "+1",
+                "last_updated": FIXED_NOW.isoformat(),
+            }
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(datagolf_api, "DataGolfAPIService", lambda: _FakeDGService())
+    monkeypatch.setattr(golf_route, "_leaderboard_cache", {})
+    monkeypatch.setattr(database, "async_session_maker", lambda: (_ for _ in ()).throw(RuntimeError("offline")))
+
+    result = await golf_route.get_golf_leaderboard("pga")
+    assert result["status"] == "live"
+    assert result["live_state"] == "in_play"
+    assert result["cut_line"] == {
+        "cut_line_score": 1,
+        "cut_line_display": "+1",
+        "cut_line_status": "projected",
+        "players_making_cut": 1,
+        "players_missed_cut": 1,
+    }
+    by_name = {p["name"]: p for p in result["players"]}
+    scottie = by_name["Scottie Scheffler"]
+    assert scottie["is_cut"] is False
+    assert scottie["top_20_prob"] is None
+    assert scottie["finish_probabilities"]["top_20"] is None
+    assert scottie["finish_source_marks"]["top_20"]["state"] == "none"
+    assert scottie["finish_source_marks"]["top_5"]["sources"][0]["key"] == "datagolf"
+    assert scottie["headshot_presentation"] == "portrait"
+
+    unlisted = by_name["Unlisted Golfer"]
+    assert unlisted["is_cut"] is True
+    assert unlisted["top_10_prob"] == 0.0  # real 0.0 preserved
+    assert unlisted["top_5_prob"] is None  # missing stays None
+    assert unlisted["headshot_url"] is None
+    assert unlisted["headshot_presentation"] == "monogram"

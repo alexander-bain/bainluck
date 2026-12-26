@@ -53,3 +53,36 @@ def golfer_result_mark(name: str | None, matched_champion: str | None) -> dict:
     if not matched_champion or not name:
         return no_source_mark("result_unknown")
     return settled_source_mark("espn", "Won" if name == matched_champion else "Lost")
+
+
+def golfer_finish_mark(
+    source_probs: dict[str, float] | str | None,
+    probability: float | None,
+    *,
+    observed_at: str | None = None,
+    method: str | None = None,
+) -> dict:
+    """Provenance mark for a multi-finish probability (win, top_5/10/20, make_cut).
+
+    Preserves explicit ``no_source_mark("source_evidence_incomplete")`` whenever
+    ``probability`` is ``None`` or no admitted source key is provided (#16769).
+    """
+    if probability is None or not source_probs:
+        return no_source_mark("source_evidence_incomplete")
+
+    if isinstance(source_probs, str):
+        key = "datagolf" if source_probs == "datagolf_model" else source_probs
+        items = [{"key": key, "probability": probability, "observed_at": observed_at}]
+    else:
+        items = [
+            {
+                "key": "datagolf" if k == "datagolf_model" else k,
+                "probability": v,
+                "observed_at": observed_at,
+            }
+            for k, v in source_probs.items()
+        ]
+    return quote_source_mark(
+        items,
+        method=method or "The average of these sources",
+    )

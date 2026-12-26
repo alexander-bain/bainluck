@@ -82,6 +82,13 @@ from app.utils.competition_identity import next_edition, resolve_competition  # 
 from app.utils.majors_calendar import _as_utc_date  # one parser for the calendar's dates
 from app.utils.odds_math import probability_to_american
 from app.utils.golf_source_mark import golfer_price_mark, golfer_result_mark
+from app.utils.golf_live_leaderboard import (
+    compute_1h_movement_from_timeline,
+    enrich_leaderboard_payload,
+    enrich_tournament_live_payload,
+    extract_live_metadata_from_markets,
+    resolve_golf_tournament_state,
+)
 from app.utils.futures_source_mark import futures_outcome_source_mark
 from app.utils.source_mark import no_source_mark, quote_source_mark
 from app.utils.futures_market_snapshot import reader_change_24h  # #10248
@@ -3844,6 +3851,10 @@ def _build_one_tournament(tourn_key: str, tourn_markets: list, prob_24h_ago: dic
         market_ids, market_sources, earliest_commence, latest_resolution,
         mutually_exclusive=winner_field_exclusive, field_complete=winner_field_complete,
     )
+    if entry is not None:
+        live_meta = extract_live_metadata_from_markets(tourn_markets)
+        if live_meta:
+            entry["_live_metadata"] = live_meta
     return entry
 
 
@@ -3852,9 +3863,11 @@ def _strip_internal_category_flags(payload: dict) -> dict:
     for tournament in payload.get("tournaments") or ():
         if isinstance(tournament, dict):
             tournament.pop("_authoritative_field_applied", None)
+            tournament.pop("_live_metadata", None)
     current_event = payload.get("current_event")
     if isinstance(current_event, dict):
         current_event.pop("_authoritative_field_applied", None)
+        current_event.pop("_live_metadata", None)
     return payload
 
 
@@ -5212,6 +5225,7 @@ async def _build_completed_tournament(
             graded_start = _as_utc_date(latest_m.commence_time)
             graded_end = _as_utc_date(latest_m.resolution_date or latest_m.settled_at)
 
+    completed_live_meta = extract_live_metadata_from_markets(tournament_markets)
     graded = _build_graded_tournament(
         key, tournament_markets, {"start_date": graded_start, "end_date": graded_end}
     )
@@ -5223,6 +5237,7 @@ async def _build_completed_tournament(
             "end_date": end_date or graded.get("end_date"),
             "venue": venue,
             "resolution_date": end_date or graded.get("resolution_date"),
+            **({"_live_metadata": completed_live_meta} if completed_live_meta else {}),
         }
 
     return {
@@ -5250,6 +5265,7 @@ async def _build_completed_tournament(
         "market_sources": market_sources,
         "_all_golfers": golfers,
         "_authoritative_field_applied": authoritative_field_applied,
+        **({"_live_metadata": completed_live_meta} if completed_live_meta else {}),
     }
 
 
@@ -5725,6 +5741,7 @@ async def get_golf_tournament(
         if g["type"] in ("top_5", "top_10", "top_20", "top_40", "make_cut", "round_leader"):
             placement_market_ids[g["type"]] = g["market_ids"]
 
+    placement_sources: dict[str, dict[str, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
     if placement_market_ids:
         # Collect all placement market IDs
         all_placement_ids = []
@@ -5770,15 +5787,21 @@ async def get_golf_tournament(
             if not key:
                 continue
             prob = float(o.current_probability)
-            is_dg = mid_to_source.get(o.market_id) == "datagolf"
+            src_key = mid_to_source.get(o.market_id) or "unknown"
+            is_dg = src_key == "datagolf"
+            was_dg = _from_datagolf[key].get(type_key, False)
             val, val_dg = _prefer_datagolf_merge(
                 placement_probs[key].get(type_key),
-                _from_datagolf[key].get(type_key, False),
+                was_dg,
                 prob,
                 is_dg,
             )
             placement_probs[key][type_key] = val
             _from_datagolf[key][type_key] = val_dg
+            if is_dg:
+                placement_sources[key][type_key] = {"datagolf": prob}
+            elif not was_dg and src_key != "unknown":
+                placement_sources[key][type_key][src_key] = prob
 
         # Merge into golfers
         for g in golfers:
@@ -5792,7 +5815,15 @@ async def get_golf_tournament(
                 g["make_cut_prob"] = round(probs["make_cut"] * 100, 1) if "make_cut" in probs else None
                 g["round_leader_prob"] = round(probs["round_leader"] * 100, 1) if "round_leader" in probs else None
                 # Enforce cross-column monotonicity: Win <= Top5 <= Top10 <= Top20 <= Top40 <= MakeCut
-                win = g.get("win_prob") or 0
+                win = (
+                    g["win_prob"]
+                    if g.get("win_prob") is not None
+                    else (
+                        round(float(g["probability"]) * 100, 1)
+                        if g.get("probability") is not None
+                        else 0
+                    )
+                )
                 for col in ["top_5_prob", "top_10_prob", "top_20_prob", "top_40_prob", "make_cut_prob"]:
                     if g.get(col) is not None and g[col] < win:
                         g[col] = win
@@ -6093,6 +6124,36 @@ async def get_golf_tournament(
                 entry.pop("sources", None)
             related_futures.append(entry)
 
+    # #16769: enrich golfers with live scoring, cut line, multi-finish marks,
+    # verified headshots, and 1-hour movement from the blended timeline when live.
+    live_meta = tournament.get("_live_metadata") or {}
+    live_state_preview = resolve_golf_tournament_state(tournament, live_meta)
+    recent_timeline_points: list[dict] | None = None
+    if live_state_preview in ("in_play", "delayed") and market_ids and golfers:
+        recent_timeline_points = await _load_recent_golf_timeline_points(
+            tourn_key=tournament.get("key") or slug,
+            tournament=tournament,
+            golfers=golfers,
+            market_ids=market_ids,
+            live_meta=live_meta,
+            db=db,
+        )
+    # Normalize placement_sources keys to `_norm_player_name` for matching in the builder.
+    from app.utils.event_concept import _norm_player_name as _norm_lb_name
+
+    norm_placement_sources = {
+        _norm_lb_name(g["name"]): dict(placement_sources.get(_match_key(g["name"]), {}))
+        for g in golfers
+        if g.get("name")
+    }
+    live_summary = enrich_tournament_live_payload(
+        tournament,
+        golfers,
+        live_meta=live_meta,
+        placement_sources=norm_placement_sources,
+        timeline_points=recent_timeline_points,
+    )
+
     return {
         "tournament": {
             "name": tournament["name"],
@@ -6108,6 +6169,12 @@ async def get_golf_tournament(
             "champion": tournament.get("champion"),
             "commence_time": tournament.get("commence_time"),
             "resolution_date": tournament.get("resolution_date"),
+            "live_state": live_summary["live_state"],
+            "current_round": live_summary["current_round"],
+            "cut_line": live_summary["cut_line"],
+            "leaderboard_updated_at": live_summary["leaderboard_updated_at"],
+            "play_status": live_summary["play_status"],
+            "delay_reason": live_summary["delay_reason"],
         },
         "golfers": golfers,
         "markets": sorted_groups,
@@ -6115,9 +6182,109 @@ async def get_golf_tournament(
         "related_futures": related_futures,
         "evolution_market_id": evolution_market_id,
         "biggest_movers": tournament_movers,
+        "movers_1h": live_summary["movers_1h"],
         "h2h_matchups": tournament.get("h2h_matchups", []),
         "round_top_groups": round_top_groups,
     }
+
+
+async def _load_recent_golf_timeline_points(
+    *,
+    tourn_key: str,
+    tournament: dict,
+    golfers: list[dict],
+    market_ids: list[int],
+    live_meta: dict,
+    db: AsyncSession,
+) -> list[dict] | None:
+    """Build bounded 2-hour blended timeline points for 1-hour live movers (#16769)."""
+    from app.utils.event_concept import _golf_leaderboard_has_live_rows
+
+    if not _golf_leaderboard_has_live_rows(live_meta.get("leaderboard")):
+        return None
+    try:
+        loaded_mkts = (
+            await db.execute(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.id.in_(market_ids))
+            )
+        ).scalars().unique().all()
+        detached = [detach_winner_market(m) for m in loaded_mkts if m is not None]
+        active_mkts = _active_timeline_markets(tourn_key, detached)
+        outcome_ids = [
+            int(o.id)
+            for m in active_mkts
+            for o in (getattr(m, "outcomes", None) or ())
+            if getattr(o, "id", None) is not None
+        ]
+        if not outcome_ids:
+            return None
+        now = datetime.now(timezone.utc)
+        floor = now - timedelta(hours=2)
+        snap_rows = (
+            await db.execute(
+                select(
+                    FuturesOddsSnapshot.outcome_id,
+                    FuturesOddsSnapshot.captured_at,
+                    FuturesOddsSnapshot.valid_until,
+                    FuturesOddsSnapshot.probability,
+                    FuturesOddsSnapshot.yes_bid,
+                    FuturesOddsSnapshot.yes_ask,
+                )
+                .where(
+                    FuturesOddsSnapshot.outcome_id.in_(outcome_ids),
+                    or_(
+                        FuturesOddsSnapshot.captured_at >= floor,
+                        FuturesOddsSnapshot.valid_until >= floor,
+                    ),
+                )
+                .order_by(FuturesOddsSnapshot.captured_at.asc())
+                .limit(GOLF_TIMELINE_MAX_SQL_ROWS)
+            )
+        ).all()
+        if not snap_rows:
+            return None
+        readings = [
+            SnapshotReading(
+                outcome_id=int(r[0]),
+                captured_at=_ensure_utc(r[1]),
+                valid_until=_ensure_utc(r[2]) if r[2] is not None else None,
+                probability=float(r[3]) if r[3] is not None else None,
+                yes_bid=float(r[4]) if r[4] is not None else None,
+                yes_ask=float(r[5]) if r[5] is not None else None,
+            )
+            for r in snap_rows
+            if r[1] is not None and (r[3] is not None or (r[4] is not None and r[5] is not None))
+        ]
+        if len(readings) < 2:
+            return None
+        plain_entry = {
+            "key": tourn_key,
+            "name": tournament.get("name") or tourn_key,
+            "market_ids": list(market_ids),
+            "market_sources": list(tournament.get("market_sources") or []),
+            "golfers": [dict(g) for g in golfers],
+            "_all_golfers": [dict(g) for g in golfers],
+        }
+        evaluator = prepare_golf_timeline_evaluator(tourn_key, detached)
+        timeline_payload = build_golf_blended_timeline(
+            tourn_key,
+            detached,
+            plain_entry,
+            readings,
+            evaluate_bucket=evaluator,
+            match_key_fn=_match_key,
+            top=min(20, max(10, len(golfers))),
+            hours=2,
+            full_range=False,
+            is_live=True,
+            now=now,
+        )
+        return timeline_payload.get("timeline") or []
+    except Exception:
+        logger.debug("golf live 1h timeline movers unavailable for %s", tourn_key, exc_info=True)
+        return None
 
 
 def _parse_golf_dt(raw) -> datetime | None:
@@ -8945,6 +9112,14 @@ async def get_golf_tournament_probability_timeline(
             anchor_total_str,
             stmts_str,
         )
+        if is_completed:
+            payload["movers_1h"] = []
+        else:
+            _deltas_1h, _movers_1h = compute_1h_movement_from_timeline(
+                payload.get("timeline") or [],
+                golfers_list,
+            )
+            payload["movers_1h"] = _movers_1h
         return payload, is_live, is_completed
 
     try:
@@ -9306,7 +9481,7 @@ async def get_golf_leaderboard(
         else:
             today_display = "—"
 
-        win_prob = round(p.win * 100, 1) if p.win else 0.0
+        win_prob = round(p.win * 100, 1) if p.win is not None else 0.0
 
         # Compute deltas from start-of-day snapshot
         position_change = None
@@ -9346,10 +9521,10 @@ async def get_golf_leaderboard(
             # half of the same story. Whether to render it is a PRODUCT question, so
             # plumbing does not answer it by deleting the input.
             "position_change": position_change,
-            "top_5_prob": round(p.top_5 * 100, 1) if p.top_5 else None,
-            "top_10_prob": round(p.top_10 * 100, 1) if p.top_10 else None,
-            "top_20_prob": round(p.top_20 * 100, 1) if p.top_20 else None,
-            "make_cut_prob": round(p.make_cut * 100, 1) if p.make_cut else None,
+            "top_5_prob": round(p.top_5 * 100, 1) if p.top_5 is not None else None,
+            "top_10_prob": round(p.top_10 * 100, 1) if p.top_10 is not None else None,
+            "top_20_prob": round(p.top_20 * 100, 1) if p.top_20 is not None else None,
+            "make_cut_prob": round(p.make_cut * 100, 1) if p.make_cut is not None else None,
             "current_round": p.current_round,
         })
 
@@ -9366,10 +9541,23 @@ async def get_golf_leaderboard(
             leaderboard, players, snapshot_lookup, baseline_is_atomic=baseline_is_atomic
         )
 
+    lb_status = "completed" if is_completed else "live"
+    lb_enrichment = enrich_leaderboard_payload(
+        leaderboard,
+        players,
+        info,
+        status=lb_status,
+    )
+
     result = {
-        "status": "completed" if is_completed else "live",
+        "status": lb_status,
+        "live_state": lb_enrichment["live_state"],
         "event_name": info.get("event_name", "Unknown Event"),
         "current_round": info.get("current_round"),
+        "cut_line": lb_enrichment["cut_line"],
+        "play_status": lb_enrichment["play_status"],
+        "delay_reason": lb_enrichment["delay_reason"],
+        "movers_1h": lb_enrichment["movers_1h"],
         "last_updated": info.get("last_updated") or datetime.now(timezone.utc).isoformat(),
         "tour": tour,
         "player_count": len(leaderboard),

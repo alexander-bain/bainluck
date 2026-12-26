@@ -1516,7 +1516,8 @@ async def _poll_datagolf_live() -> dict:
                                 })
                                 market.market_metadata = {**market.market_metadata, "round_history": round_history}
 
-                        # Build leaderboard from in-play data
+                        # Build leaderboard from in-play data (#16769: preserve optional
+                        # finish probabilities and cut status as explicit None when absent).
                         leaderboard = []
                         for player in players:
                             entry = {
@@ -1527,15 +1528,53 @@ async def _poll_datagolf_live() -> dict:
                                 "today_score": player.today_score,
                                 "thru": player.thru,
                                 "current_round": player.current_round,
+                                "is_cut": getattr(player, "is_cut", None),
+                                "win": player.win,
+                                "top_5": player.top_5,
+                                "top_10": player.top_10,
+                                "top_20": player.top_20,
+                                "make_cut": player.make_cut,
                             }
                             leaderboard.append(entry)
 
-                        market.market_metadata = {
-                            **(market.market_metadata or {}),
+                        info_dict = in_play_info if isinstance(in_play_info, dict) else {}
+                        raw_cut_score = None
+                        for cut_key in (
+                            "cut_line_score",
+                            "projected_cut_score",
+                            "projected_cut",
+                            "cut_line",
+                            "cut_score",
+                            "projected_cut_line",
+                        ):
+                            if info_dict.get(cut_key) is not None:
+                                raw_cut_score = info_dict.get(cut_key)
+                                break
+                        raw_play_status = info_dict.get("play_status") or info_dict.get("status")
+                        if raw_play_status is None and info_dict.get("is_delayed") is True:
+                            raw_play_status = "delayed"
+                        live_meta_update: dict = {
                             "leaderboard": leaderboard,
                             # L2-66: honest freshness stamp for the event-page live
                             # leaderboard "as of Xs ago" chip / stale detection.
                             "leaderboard_updated_at": now.isoformat(),
+                        }
+                        if current_round is not None:
+                            live_meta_update["current_round"] = current_round
+                        elif info_dict.get("current_round") is not None:
+                            live_meta_update["current_round"] = info_dict.get("current_round")
+                        if raw_cut_score is not None:
+                            live_meta_update["cut_line_score"] = raw_cut_score
+                            if info_dict.get("cut_line_status") is not None:
+                                live_meta_update["cut_line_status"] = info_dict.get("cut_line_status")
+                        if raw_play_status is not None:
+                            live_meta_update["play_status"] = raw_play_status
+                        if info_dict.get("delay_reason") is not None:
+                            live_meta_update["delay_reason"] = info_dict.get("delay_reason")
+
+                        market.market_metadata = {
+                            **(market.market_metadata or {}),
+                            **live_meta_update,
                         }
 
                         # Update outcomes + write snapshots.

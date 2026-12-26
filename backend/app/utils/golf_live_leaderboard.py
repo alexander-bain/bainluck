@@ -1,0 +1,835 @@
+"""Shared live golf leaderboard, cut line, movement, and headshot payload builder (#16769).
+
+Plain domain module (Ruling 903 B): computes the unified live tournament and
+leaderboard contract once on the server so Web and iPhone stay in lockstep:
+
+- Live state classification: ``pre_tournament`` | ``in_play`` | ``delayed`` | ``settled``
+  (settled always wins — no live/delayed overwrite after settlement).
+- Scoring & cut-line formatting preserving ``0`` as ``"E"`` and unavailable values
+  as explicit ``None`` (never ``0%``).
+- Multi-finish probabilities (``win``, ``top_5``, ``top_10``, ``top_20``, ``make_cut``)
+  with shared ``golf_source_mark.py`` provenance marks.
+- 1-hour probability movement deltas and top movers derived from
+  ``golf_blended_timeline.py`` points.
+- Verified golfer headshots resolved via ``discover_image_policy.py`` with zero
+  stock-photo fallback and deterministic green person monograms otherwise.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from datetime import datetime, timezone
+from typing import Any, Mapping, Optional, Sequence
+
+from app.utils.discover_image_policy import (
+    _fold_ascii,
+    _load_verified_register,
+    compute_initials,
+    is_pexels_url,
+)
+from app.utils.event_concept import (
+    _golf_leaderboard_has_live_rows,
+    _golf_leaderboard_is_fresh,
+    _golf_start_in_future,
+    _golf_status,
+    _golf_within_play_window,
+    _norm_player_name,
+)
+from app.utils.golf_blended_timeline import _ensure_utc
+from app.utils.golf_source_mark import golfer_finish_mark, golfer_result_mark
+from app.utils.source_mark import no_source_mark
+
+_DELAY_STATUS_TOKENS: frozenset[str] = frozenset(
+    {
+        "delayed",
+        "weather_delay",
+        "rain_delay",
+        "lightning_delay",
+        "suspended",
+        "postponed",
+        "halted",
+        "play_suspended",
+    }
+)
+
+_FINISH_TYPES: tuple[str, ...] = ("win", "top_5", "top_10", "top_20", "make_cut")
+_GOLFER_MONOGRAM_BG = "#14532d"
+_GOLFER_MONOGRAM_ACCENT = "#16a34a"
+_DISALLOWED_HEADSHOT_SEGMENTS: tuple[str, ...] = (
+    "/headshots/nba/",
+    "/headshots/nfl/",
+    "/headshots/nhl/",
+    "/headshots/mlb/",
+    "/headshots/college-football/",
+)
+_GOLF_SUBJECT_RE = re.compile(r"\b(?:golf|golfer|pga|lpga|dp\s+world)\b", re.I)
+
+
+def format_score_to_par(score: int | None) -> str | None:
+    """Format an integer score-to-par (``0 -> "E"``, ``-5 -> "-5"``, ``+2 -> "+2"``)."""
+    if score is None or isinstance(score, bool):
+        return None
+    try:
+        value = int(score)
+    except (TypeError, ValueError):
+        return None
+    if value == 0:
+        return "E"
+    return f"{value:+d}"
+
+
+def parse_cut_line_score(raw: Any) -> int | None:
+    """Parse a DataGolf cut-line value (``int``, ``0``, ``"E"``, ``"+2"``, ``"-1"``)."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        return int(raw) if math.isfinite(raw) and raw.is_integer() else None
+    text = str(raw).strip().upper()
+    if not text or text in {"—", "-", "TBD", "N/A", "NONE", "NULL"}:
+        return None
+    if text in {"E", "EVEN", "EV"}:
+        return 0
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _pick_first_not_none(mapping: Mapping[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if mapping.get(key) is not None:
+            return mapping.get(key)
+    return None
+
+
+def _normalize_status_token(raw: Any) -> str:
+    return re.sub(r"[\s-]+", "_", str(raw or "").strip().lower()).strip("_")
+
+
+def _extract_delay_info(
+    tournament: Mapping[str, Any], live_meta: Mapping[str, Any] | None
+) -> tuple[bool, str | None, str | None]:
+    meta = live_meta or {}
+    raw_play_status = meta.get("play_status")
+    raw_sched_status = tournament.get("schedule_status")
+    delay_reason = meta.get("delay_reason") or tournament.get("delay_reason")
+    if isinstance(delay_reason, str):
+        delay_reason = delay_reason.strip() or None
+    else:
+        delay_reason = None
+
+    play_tok = _normalize_status_token(raw_play_status)
+    sched_tok = _normalize_status_token(raw_sched_status)
+    is_delayed = (
+        meta.get("is_delayed") is True
+        or play_tok in _DELAY_STATUS_TOKENS
+        or sched_tok in _DELAY_STATUS_TOKENS
+    )
+    play_status_out = str(raw_play_status).strip() if raw_play_status is not None and str(raw_play_status).strip() else None
+    if is_delayed and play_status_out is None:
+        play_status_out = sched_tok if sched_tok in _DELAY_STATUS_TOKENS else "delayed"
+    return is_delayed, play_status_out, delay_reason
+
+
+def resolve_golf_tournament_state(
+    tournament: Mapping[str, Any],
+    live_meta: Mapping[str, Any] | None = None,
+    *,
+    now: datetime | None = None,
+) -> str:
+    """Classify tournament into ``pre_tournament`` | ``in_play`` | ``delayed`` | ``settled``.
+
+    Settlement is terminal: a tournament with ``champion``, settled schedule status,
+    or past-settled status never regresses to ``in_play`` or ``delayed`` even if stale
+    live metadata remains stored on a market row (#16769).
+    """
+    ref_now = now or datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+
+    base_status = _golf_status(dict(tournament), ref_now)
+    if base_status == "settled" or tournament.get("champion"):
+        return "settled"
+
+    is_delayed, _play_status, _delay_reason = _extract_delay_info(tournament, live_meta)
+    if is_delayed:
+        return "delayed"
+
+    if base_status == "live":
+        return "in_play"
+
+    meta = live_meta or {}
+    leaderboard = meta.get("leaderboard")
+    start_date = tournament.get("start_date") or tournament.get("commence_time")
+    end_date = tournament.get("end_date")
+    updated_at = meta.get("leaderboard_updated_at")
+    if (
+        isinstance(leaderboard, list)
+        and _golf_leaderboard_has_live_rows(leaderboard)
+        and not _golf_start_in_future(str(start_date) if start_date else None, ref_now)
+        and (
+            _golf_within_play_window(
+                str(start_date) if start_date else None,
+                str(end_date) if end_date else None,
+                ref_now,
+            )
+            or _golf_leaderboard_is_fresh(str(updated_at) if updated_at else None, ref_now)
+        )
+    ):
+        return "in_play"
+
+    return "pre_tournament"
+
+
+def _infer_current_round(
+    live_meta: Mapping[str, Any] | None,
+    leaderboard: Sequence[Mapping[str, Any]] | None,
+    *,
+    live_state: str,
+) -> int | None:
+    if live_state == "pre_tournament":
+        return None
+    meta = live_meta or {}
+    raw = meta.get("current_round")
+    if raw is not None and not isinstance(raw, bool):
+        try:
+            r = int(raw)
+            if 1 <= r <= 6:
+                return r
+        except (TypeError, ValueError):
+            pass
+    rounds: list[int] = []
+    for entry in leaderboard or ():
+        er = entry.get("current_round") if isinstance(entry, Mapping) else None
+        if er is not None and not isinstance(er, bool):
+            try:
+                val = int(er)
+                if 1 <= val <= 6:
+                    rounds.append(val)
+            except (TypeError, ValueError):
+                pass
+    return max(rounds) if rounds else None
+
+
+def derive_player_is_cut(
+    entry: Mapping[str, Any] | None,
+    *,
+    cut_line_score: int | None,
+    current_round: int | None,
+    live_state: str,
+) -> bool | None:
+    """Return ``True`` (missed cut), ``False`` (made/above cut), or ``None`` (unknown)."""
+    if entry is None or live_state == "pre_tournament":
+        return None
+    raw_cut = entry.get("is_cut")
+    if isinstance(raw_cut, bool):
+        return raw_cut
+    pos_upper = str(entry.get("position") or "").strip().upper()
+    if pos_upper in {"CUT", "MC"}:
+        return True
+    if current_round is not None and current_round >= 3:
+        pos_clean = pos_upper.lstrip("T")
+        if pos_clean.isdigit():
+            return False
+    if (
+        cut_line_score is not None
+        and current_round in (1, 2)
+        and entry.get("total_score") is not None
+        and not isinstance(entry.get("total_score"), bool)
+    ):
+        try:
+            return int(entry["total_score"]) > cut_line_score
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def extract_cut_line_state(
+    live_meta: Mapping[str, Any] | None,
+    leaderboard: Sequence[Mapping[str, Any]] | None,
+    *,
+    current_round: int | None,
+    live_state: str,
+) -> dict[str, Any]:
+    """Build projected/final cut-line summary without fabricating absent cut scores."""
+    empty = {
+        "cut_line_score": None,
+        "cut_line_display": None,
+        "cut_line_status": None,
+        "players_making_cut": None,
+        "players_missed_cut": None,
+    }
+    if live_state == "pre_tournament":
+        return empty
+
+    meta = live_meta or {}
+    raw_score = _pick_first_not_none(
+        meta,
+        "cut_line_score",
+        "projected_cut_score",
+        "projected_cut",
+        "cut_line",
+        "cut_score",
+        "projected_cut_line",
+    )
+    cut_score = parse_cut_line_score(raw_score)
+
+    raw_status = _normalize_status_token(meta.get("cut_line_status"))
+    cut_status: str | None
+    if raw_status in {"final", "official", "set", "completed"}:
+        cut_status = "final"
+    elif raw_status in {"projected", "live", "estimated"}:
+        cut_status = "projected"
+    elif cut_score is not None:
+        if live_state == "settled" or (current_round is not None and current_round >= 3):
+            cut_status = "final"
+        else:
+            cut_status = "projected"
+    else:
+        cut_status = None
+
+    making = 0
+    missed = 0
+    any_cut_flag = False
+    for entry in leaderboard or ():
+        if not isinstance(entry, Mapping):
+            continue
+        is_cut = derive_player_is_cut(
+            entry,
+            cut_line_score=cut_score,
+            current_round=current_round,
+            live_state=live_state,
+        )
+        if is_cut is True:
+            any_cut_flag = True
+            missed += 1
+        elif is_cut is False:
+            any_cut_flag = True
+            making += 1
+
+    return {
+        "cut_line_score": cut_score,
+        "cut_line_display": format_score_to_par(cut_score),
+        "cut_line_status": cut_status,
+        "players_making_cut": making if any_cut_flag else None,
+        "players_missed_cut": missed if any_cut_flag else None,
+    }
+
+
+def _is_verified_golf_portrait(entry: Mapping[str, Any] | None) -> bool:
+    if not isinstance(entry, Mapping):
+        return False
+    if entry.get("kind") != "person" or entry.get("presentation") != "portrait":
+        return False
+    url = str(entry.get("url") or "").strip()
+    if not url.startswith("https://") or is_pexels_url(url):
+        return False
+    lower_url = url.lower()
+    if any(seg in lower_url for seg in _DISALLOWED_HEADSHOT_SEGMENTS):
+        return False
+    player_sport = str(entry.get("player_sport") or "").strip().lower()
+    if player_sport and player_sport != "golf":
+        return False
+    subject = str(entry.get("verified_subject") or "")
+    return (
+        player_sport == "golf"
+        or "/headshots/golf/" in lower_url
+        or bool(_GOLF_SUBJECT_RE.search(subject))
+    )
+
+
+def resolve_golfer_headshot(golfer_name: str | None) -> dict[str, Any]:
+    """Resolve a verified golfer portrait from ``discover_image_policy`` or monogram.
+
+    Never falls back to stock photos (Pexels) or another sport's namesake headshot
+    (e.g. NBA's Scottie Barnes cannot attach to Scottie Scheffler) (#16769).
+    """
+    clean_name = (golfer_name or "").strip()
+    norm = _fold_ascii(clean_name)
+    entry = _load_verified_register().get(norm) if norm else None
+    if _is_verified_golf_portrait(entry):
+        return {
+            "headshot_url": entry["url"],
+            "headshot_presentation": "portrait",
+            "headshot_monogram": None,
+            "headshot_credit": entry.get("credit") or None,
+        }
+
+    return {
+        "headshot_url": None,
+        "headshot_presentation": "monogram",
+        "headshot_monogram": (
+            {
+                "initials": compute_initials(clean_name, ticker_ok=False),
+                "label": clean_name,
+                "kind": "person",
+                "bg_hex": _GOLFER_MONOGRAM_BG,
+                "accent_hex": _GOLFER_MONOGRAM_ACCENT,
+            }
+            if clean_name
+            else None
+        ),
+        "headshot_credit": None,
+    }
+
+
+def _safe_finite_prob(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(f) or not (0.0 <= f <= 1.0):
+        return None
+    return f
+
+
+def _parse_timeline_ts(point: Mapping[str, Any]) -> datetime | None:
+    raw = point.get("timestamp") or point.get("t") or point.get("captured_at")
+    if isinstance(raw, datetime):
+        return _ensure_utc(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            return _ensure_utc(datetime.fromisoformat(raw.replace("Z", "+00:00")))
+        except ValueError:
+            return None
+    return None
+
+
+def _point_probs_by_name(point: Mapping[str, Any]) -> dict[str, float]:
+    raw_map = (
+        point.get("outcomes")
+        or point.get("probabilities")
+        or point.get("values")
+        or point.get("probs")
+    )
+    out: dict[str, float] = {}
+    if isinstance(raw_map, Mapping):
+        for name, val in raw_map.items():
+            p = _safe_finite_prob(val)
+            if name and p is not None:
+                out[_norm_player_name(str(name))] = p
+    return out
+
+
+def compute_1h_movement_from_timeline(
+    timeline_points: Sequence[Mapping[str, Any]] | None,
+    golfers: Sequence[Mapping[str, Any]] | None,
+    *,
+    window_minutes: int = 60,
+    min_window_minutes: int = 30,
+    max_window_minutes: int = 120,
+    min_abs_delta: float = 0.005,
+    max_movers: int = 5,
+) -> tuple[dict[str, dict[str, float | None]], list[dict[str, Any]]]:
+    """Compute 1-hour probability deltas and top movers from timeline points.
+
+    Returns ``(deltas_by_norm_name, movers_1h)``. When the timeline has no reference
+    point inside ``[min_window_minutes, max_window_minutes]`` before its latest point,
+    returns ``({}, [])`` so callers serve explicit ``None`` deltas rather than
+    fabricating ``0.0`` (#16769).
+    """
+    parsed: list[tuple[datetime, dict[str, float]]] = []
+    for pt in timeline_points or ():
+        if not isinstance(pt, Mapping):
+            continue
+        ts = _parse_timeline_ts(pt)
+        if ts is None:
+            continue
+        probs = _point_probs_by_name(pt)
+        if probs:
+            parsed.append((ts, probs))
+
+    if len(parsed) < 2:
+        return {}, []
+
+    parsed.sort(key=lambda item: item[0])
+    latest_ts, latest_probs = parsed[-1]
+    target_ts_s = latest_ts.timestamp() - window_minutes * 60.0
+    min_age_s = min_window_minutes * 60.0
+    max_age_s = max_window_minutes * 60.0
+
+    best_ref: tuple[float, dict[str, float]] | None = None
+    for ts, probs in parsed[:-1]:
+        age_s = (latest_ts - ts).total_seconds()
+        if min_age_s <= age_s <= max_age_s:
+            dist = abs(ts.timestamp() - target_ts_s)
+            if best_ref is None or dist < best_ref[0]:
+                best_ref = (dist, probs)
+
+    if best_ref is None:
+        return {}, []
+
+    ref_probs = best_ref[1]
+    deltas_by_name: dict[str, dict[str, float | None]] = {}
+    movers: list[dict[str, Any]] = []
+
+    for golfer in golfers or ():
+        if not isinstance(golfer, Mapping):
+            continue
+        name = str(golfer.get("name") or "").strip()
+        if not name:
+            continue
+        norm = _norm_player_name(name)
+        cur_p = latest_probs.get(norm)
+        prev_p = ref_probs.get(norm)
+        if cur_p is None or prev_p is None:
+            continue
+        delta = round(cur_p - prev_p, 4)
+        delta_pts = round(delta * 100.0, 1)
+        deltas_by_name[norm] = {
+            "movement_1h": delta,
+            "movement_1h_points": delta_pts,
+        }
+        if abs(delta) >= min_abs_delta:
+            movers.append(
+                {
+                    "name": name,
+                    "probability": round(cur_p, 4),
+                    "win_prob": round(cur_p * 100.0, 1),
+                    "movement_1h": delta,
+                    "movement_1h_points": delta_pts,
+                    "source_mark": golfer.get("source_mark")
+                    or no_source_mark("source_evidence_incomplete"),
+                }
+            )
+
+    movers.sort(key=lambda m: abs(m["movement_1h"]), reverse=True)
+    return deltas_by_name, movers[:max_movers]
+
+
+def _pct_to_prob(pct: Any) -> float | None:
+    if pct is None or isinstance(pct, bool):
+        return None
+    try:
+        val = float(pct) / 100.0
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return round(val, 4) if math.isfinite(val) and 0.0 <= val <= 1.0 else None
+
+
+def _prob_to_pct(prob: Any) -> float | None:
+    p = _safe_finite_prob(prob)
+    return round(p * 100.0, 1) if p is not None else None
+
+
+def extract_live_metadata_from_markets(markets: Sequence[Any] | None) -> dict[str, Any]:
+    """Harvest the freshest stored DataGolf live metadata across a tournament's markets.
+
+    Zero DB queries — reads ``market.market_metadata`` already loaded on ORM rows.
+    Prefers rows with a populated ``leaderboard`` and newest ``leaderboard_updated_at``.
+    """
+    best_lb_meta: dict[str, Any] | None = None
+    best_lb_ts: str = ""
+    fallback_meta: dict[str, Any] | None = None
+    fallback_ts: str = ""
+    live_keys = (
+        "leaderboard",
+        "leaderboard_updated_at",
+        "current_round",
+        "cut_line_score",
+        "cut_line_status",
+        "projected_cut",
+        "projected_cut_score",
+        "cut_score",
+        "cut_line",
+        "play_status",
+        "is_delayed",
+        "delay_reason",
+        "round_history",
+    )
+    for m in markets or ():
+        if getattr(m, "source", None) != "datagolf":
+            continue
+        meta = getattr(m, "market_metadata", None)
+        if not isinstance(meta, dict) or not meta:
+            continue
+        if not any(meta.get(k) is not None for k in live_keys):
+            continue
+        ts = str(meta.get("leaderboard_updated_at") or "")
+        extracted = {k: meta[k] for k in live_keys if k in meta}
+        if isinstance(meta.get("leaderboard"), list) and meta["leaderboard"]:
+            if best_lb_meta is None or ts >= best_lb_ts:
+                best_lb_meta = extracted
+                best_lb_ts = ts
+        elif fallback_meta is None or ts >= fallback_ts:
+            fallback_meta = extracted
+            fallback_ts = ts
+    return dict(best_lb_meta or fallback_meta or {})
+
+
+def enrich_tournament_live_payload(
+    tournament: Mapping[str, Any],
+    golfers: list[dict[str, Any]],
+    *,
+    live_meta: Mapping[str, Any] | None = None,
+    placement_sources: Mapping[str, Mapping[str, dict[str, float]]] | None = None,
+    timeline_points: Sequence[Mapping[str, Any]] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Enrich tournament golfers in place and return live summary metadata (#16769)."""
+    meta = live_meta or {}
+    leaderboard = meta.get("leaderboard") if isinstance(meta.get("leaderboard"), list) else []
+    lb_by_name = {
+        _norm_player_name(str(e.get("name"))): e
+        for e in leaderboard
+        if isinstance(e, Mapping) and e.get("name")
+    }
+
+    live_state = resolve_golf_tournament_state(tournament, meta, now=now)
+    is_settled = live_state == "settled"
+    _is_delayed, play_status, delay_reason = _extract_delay_info(tournament, meta)
+    current_round = _infer_current_round(meta, leaderboard, live_state=live_state)
+    cut_line = extract_cut_line_state(
+        meta,
+        leaderboard,
+        current_round=current_round,
+        live_state=live_state,
+    )
+    updated_at = (
+        str(meta.get("leaderboard_updated_at")).strip()
+        if meta.get("leaderboard_updated_at") is not None and live_state != "pre_tournament"
+        else None
+    )
+
+    deltas_1h: dict[str, dict[str, float | None]] = {}
+    movers_1h: list[dict[str, Any]] = []
+    if not is_settled and live_state != "pre_tournament" and timeline_points:
+        deltas_1h, movers_1h = compute_1h_movement_from_timeline(timeline_points, golfers)
+
+    champion = tournament.get("champion")
+    p_sources_map = placement_sources or {}
+
+    for g in golfers:
+        name = str(g.get("name") or "").strip()
+        norm = _norm_player_name(name)
+        lb_entry = lb_by_name.get(norm) if live_state != "pre_tournament" else None
+
+        # 1. Scoring fields (explicit None pre-tournament; no live thru/today overwrite after settlement)
+        if live_state == "pre_tournament":
+            position = None
+            total_score = None
+            today_score = None
+            thru = None
+            player_round = None
+            is_cut = None
+        elif is_settled:
+            position = g.get("position") if g.get("position") is not None else (
+                lb_entry.get("position") if lb_entry else None
+            )
+            total_score = g.get("total_score") if g.get("total_score") is not None else (
+                g.get("score_to_par") if g.get("score_to_par") is not None else (
+                    lb_entry.get("total_score") if lb_entry else None
+                )
+            )
+            today_score = None
+            thru = None
+            player_round = current_round
+            is_cut = derive_player_is_cut(
+                lb_entry,
+                cut_line_score=cut_line["cut_line_score"],
+                current_round=current_round,
+                live_state=live_state,
+            )
+        else:
+            position = lb_entry.get("position") if lb_entry else g.get("position")
+            total_score = (
+                lb_entry.get("total_score")
+                if lb_entry and lb_entry.get("total_score") is not None
+                else g.get("total_score", g.get("score_to_par"))
+            )
+            today_score = (
+                lb_entry.get("today_score")
+                if lb_entry and lb_entry.get("today_score") is not None
+                else g.get("today_score")
+            )
+            thru = lb_entry.get("thru") if lb_entry else g.get("thru")
+            player_round = (
+                lb_entry.get("current_round")
+                if lb_entry and lb_entry.get("current_round") is not None
+                else current_round
+            )
+            is_cut = derive_player_is_cut(
+                lb_entry,
+                cut_line_score=cut_line["cut_line_score"],
+                current_round=player_round,
+                live_state=live_state,
+            )
+
+        g["position"] = position
+        g["total_score"] = total_score
+        g["total_score_display"] = format_score_to_par(total_score)
+        g["today_score"] = today_score
+        g["today_score_display"] = format_score_to_par(today_score)
+        g["thru"] = thru
+        g["current_round"] = player_round
+        g["is_cut"] = is_cut
+
+        # 2. Multi-finish probabilities (explicit None when unavailable — never 0%)
+        win_prob_01 = _safe_finite_prob(g.get("probability"))
+        g["win_prob"] = _prob_to_pct(win_prob_01) if win_prob_01 is not None else None
+
+        finish_probs: dict[str, float | None] = {"win": win_prob_01}
+        finish_marks: dict[str, dict] = {
+            "win": g.get("source_mark")
+            or (
+                golfer_result_mark(name, champion)
+                if is_settled
+                else no_source_mark("source_evidence_incomplete")
+            )
+        }
+        g_placement_srcs = p_sources_map.get(norm, {})
+
+        for ft in ("top_5", "top_10", "top_20", "make_cut"):
+            pct_key = f"{ft}_prob"
+            prob_01 = _pct_to_prob(g.get(pct_key))
+            src_dict = g_placement_srcs.get(ft)
+            # Backfill from DataGolf live leaderboard metadata only when no placement
+            # market supplied this column AND tournament is not settled.
+            if (
+                prob_01 is None
+                and not is_settled
+                and lb_entry is not None
+                and lb_entry.get(ft) is not None
+            ):
+                prob_01 = _safe_finite_prob(lb_entry.get(ft))
+                if prob_01 is not None:
+                    g[pct_key] = _prob_to_pct(prob_01)
+                    src_dict = {"datagolf": prob_01}
+            if pct_key not in g:
+                g[pct_key] = _prob_to_pct(prob_01) if prob_01 is not None else None
+            finish_probs[ft] = prob_01
+            finish_marks[ft] = golfer_finish_mark(
+                src_dict,
+                prob_01,
+                observed_at=updated_at if src_dict == {"datagolf": prob_01} else None,
+            )
+
+        g["finish_probabilities"] = finish_probs
+        g["finish_source_marks"] = finish_marks
+
+        # 3. 1-hour movement deltas (explicit None when unavailable or settled)
+        if is_settled or norm not in deltas_1h:
+            g["movement_1h"] = None
+            g["movement_1h_points"] = None
+        else:
+            g["movement_1h"] = deltas_1h[norm]["movement_1h"]
+            g["movement_1h_points"] = deltas_1h[norm]["movement_1h_points"]
+
+        # 4. Verified golfer headshot (no stock-photo fallback)
+        g.update(resolve_golfer_headshot(name))
+
+    return {
+        "live_state": live_state,
+        "current_round": current_round,
+        "cut_line": cut_line,
+        "leaderboard_updated_at": updated_at,
+        "play_status": None if is_settled else play_status,
+        "delay_reason": None if is_settled else delay_reason,
+        "movers_1h": movers_1h,
+    }
+
+
+def enrich_leaderboard_payload(
+    leaderboard_rows: list[dict[str, Any]],
+    dg_players: Sequence[Any],
+    info: Mapping[str, Any] | None,
+    *,
+    status: str,
+    timeline_points: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Attach cut line, multi-finish marks, headshots, and 1h movers to ``/leaderboard``."""
+    info_dict = info or {}
+    if status == "completed":
+        live_state = "settled"
+    else:
+        is_delayed, play_status, delay_reason = _extract_delay_info({}, info_dict)
+        live_state = "delayed" if is_delayed else "in_play"
+    if status == "completed":
+        play_status = None
+        delay_reason = None
+
+    raw_lb = [
+        {
+            "name": p.player_name,
+            "position": p.position,
+            "total_score": p.total_score,
+            "today_score": p.today_score,
+            "thru": p.thru,
+            "current_round": p.current_round,
+            "is_cut": getattr(p, "is_cut", None),
+        }
+        for p in dg_players
+    ]
+    current_round = _infer_current_round(info_dict, raw_lb, live_state=live_state)
+    cut_line = extract_cut_line_state(
+        info_dict,
+        raw_lb,
+        current_round=current_round,
+        live_state=live_state,
+    )
+    observed_at = info_dict.get("last_updated") or info_dict.get("last_update")
+    observed_str = str(observed_at) if observed_at is not None else None
+
+    for row, p in zip(leaderboard_rows, dg_players):
+        raw_entry = {
+            "position": p.position,
+            "total_score": p.total_score,
+            "is_cut": getattr(p, "is_cut", None),
+        }
+        row["is_cut"] = derive_player_is_cut(
+            raw_entry,
+            cut_line_score=cut_line["cut_line_score"],
+            current_round=p.current_round or current_round,
+            live_state=live_state,
+        )
+        win_prob_01 = _safe_finite_prob(p.win)
+        row["finish_probabilities"] = {
+            "win": win_prob_01,
+            "top_5": _safe_finite_prob(p.top_5),
+            "top_10": _safe_finite_prob(p.top_10),
+            "top_20": _safe_finite_prob(p.top_20),
+            "make_cut": _safe_finite_prob(p.make_cut),
+        }
+        row["source_mark"] = golfer_finish_mark(
+            "datagolf",
+            win_prob_01,
+            observed_at=observed_str,
+            method="DataGolf live model",
+        )
+        row["finish_source_marks"] = {
+            ft: golfer_finish_mark(
+                "datagolf",
+                row["finish_probabilities"][ft],
+                observed_at=observed_str,
+                method="DataGolf live model",
+            )
+            for ft in _FINISH_TYPES
+        }
+        row.update(resolve_golfer_headshot(p.player_name))
+
+    deltas_1h: dict[str, dict[str, float | None]] = {}
+    movers_1h: list[dict[str, Any]] = []
+    if live_state != "settled" and timeline_points:
+        deltas_1h, movers_1h = compute_1h_movement_from_timeline(timeline_points, leaderboard_rows)
+
+    for row in leaderboard_rows:
+        norm = _norm_player_name(str(row.get("name") or ""))
+        if live_state == "settled" or norm not in deltas_1h:
+            row["movement_1h"] = None
+            row["movement_1h_points"] = None
+        else:
+            row["movement_1h"] = deltas_1h[norm]["movement_1h"]
+            row["movement_1h_points"] = deltas_1h[norm]["movement_1h_points"]
+
+    return {
+        "live_state": live_state,
+        "cut_line": cut_line,
+        "play_status": play_status,
+        "delay_reason": delay_reason,
+        "movers_1h": movers_1h,
+    }

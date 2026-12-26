@@ -218,6 +218,7 @@ class DataGolfPlayer(BaseModel):
     today_score: Optional[int] = None  # e.g., -3
     thru: Optional[str] = None  # "F", "12", "—"
     current_round: Optional[int] = None  # 1-4
+    is_cut: Optional[bool] = None  # True=missed cut, False=made cut, None=unknown
 
 
 class DataGolfTournament(BaseModel):
@@ -342,7 +343,28 @@ class DataGolfAPIService(BaseAPIClient):
                 return [], {}
             raise
 
-        info = data.get("info", {})
+        raw_info = data.get("info") if isinstance(data, dict) else None
+        info = dict(raw_info) if isinstance(raw_info, dict) else {}
+        if isinstance(data, dict):
+            for key in (
+                "event_name",
+                "event_id",
+                "current_round",
+                "last_update",
+                "last_updated",
+                "cut_line",
+                "cut_line_score",
+                "projected_cut",
+                "projected_cut_score",
+                "cut_score",
+                "projected_cut_line",
+                "play_status",
+                "status",
+                "is_delayed",
+                "delay_reason",
+            ):
+                if key not in info and data.get(key) is not None:
+                    info[key] = data[key]
 
         # Log raw field names from first player entry for score debugging
         raw_players = data.get("data", [])
@@ -743,11 +765,11 @@ class DataGolfAPIService(BaseAPIClient):
             player = DataGolfPlayer(
                 dg_id=dg_id,
                 player_name=name,
-                win=_safe_prob(entry, "win_prob") or _safe_prob(entry, "win"),
-                top_5=_safe_prob(entry, "top_5_prob") or _safe_prob(entry, "top_5"),
-                top_10=_safe_prob(entry, "top_10_prob") or _safe_prob(entry, "top_10"),
-                top_20=_safe_prob(entry, "top_20_prob") or _safe_prob(entry, "top_20"),
-                make_cut=_safe_prob(entry, "make_cut_prob") or _safe_prob(entry, "make_cut"),
+                win=_first_prob(entry, "win_prob", "win"),
+                top_5=_first_prob(entry, "top_5_prob", "top_5"),
+                top_10=_first_prob(entry, "top_10_prob", "top_10"),
+                top_20=_first_prob(entry, "top_20_prob", "top_20"),
+                make_cut=_first_prob(entry, "make_cut_prob", "make_cut"),
             )
 
             if in_play:
@@ -759,6 +781,7 @@ class DataGolfAPIService(BaseAPIClient):
                 player.current_round = _first_int(
                     {"r": event_round, **entry}, "r", "current_round", "round",
                 ) if event_round else _first_int(entry, "current_round", "round")
+                player.is_cut = _parse_player_is_cut(entry, player.position)
 
                 # Debug: log field names from first player to diagnose missing scores
                 if not players and logger.isEnabledFor(logging.DEBUG):
@@ -787,6 +810,32 @@ def _safe_prob(d: dict, key: str) -> Optional[float]:
         return f if 0.0 <= f <= 1.0 else None
     except (ValueError, TypeError):
         return None
+
+
+def _first_prob(d: dict, *keys: str) -> Optional[float]:
+    """Return the first valid probability in ``[0.0, 1.0]`` across ``keys``.
+
+    Unlike chaining with ``or``, this preserves a real ``0.0`` probability (#16769).
+    """
+    for key in keys:
+        val = _safe_prob(d, key)
+        if val is not None:
+            return val
+    return None
+
+
+def _parse_player_is_cut(entry: dict, position: Optional[str]) -> Optional[bool]:
+    """Extract explicit cut status when provided, or ``True`` for CUT/MC rows."""
+    raw_cut = entry.get("is_cut")
+    if isinstance(raw_cut, bool):
+        return raw_cut
+    raw_made = entry.get("made_cut")
+    if isinstance(raw_made, bool):
+        return not raw_made
+    pos_upper = str(position or "").strip().upper()
+    if pos_upper in {"CUT", "MC"}:
+        return True
+    return None
 
 
 def _safe_int(val) -> Optional[int]:
