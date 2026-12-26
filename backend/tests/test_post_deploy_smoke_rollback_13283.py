@@ -268,22 +268,30 @@ def test_ci_workflow_wires_live_post_deploy_smoke_without_heroku_cli():
     assert "post_deploy_smoke_rollback.py --self-test-500" in fast_gate_runs
 
     assert "deploy" not in wf["jobs"]
+    assert "post-deploy-smoke" not in wf["jobs"]
     rel_job = wf["jobs"]["deploy-after-full"]
+    assert rel_job["permissions"] == {
+        "contents": "read",
+        "pull-requests": "read",
+        "actions": "read",
+        "deployments": "read",
+        "issues": "write",
+    }
     assert rel_job["outputs"]["deployed"] == "${{ steps.heroku_deploy.outputs.deployed }}"
-    assert rel_job["steps"][-1].get("id") == "heroku_deploy"
-
-    smoke_job = wf["jobs"]["post-deploy-smoke"]
-    assert smoke_job["needs"] == ["deploy-after-full"]
-    assert smoke_job["timeout-minutes"] >= 15
-    assert smoke_job["permissions"] == {"contents": "read", "issues": "write"}
-    assert "needs.deploy-after-full.outputs.deployed == 'true'" in smoke_job["if"]
-    smoke_step = smoke_job["steps"][-1]
+    deploy_step = next(s for s in rel_job["steps"] if s.get("id") == "heroku_deploy")
+    smoke_step = rel_job["steps"][-1]
+    assert rel_job["steps"].index(deploy_step) < rel_job["steps"].index(smoke_step)
+    assert smoke_step["if"] == "steps.heroku_deploy.outputs.deployed == 'true'"
+    assert smoke_step["timeout-minutes"] == 15
     assert smoke_step["env"]["AUTO_ROLLBACK_ENABLED"] == "${{ vars.AUTO_ROLLBACK_ENABLED }}"
     assert smoke_step["env"]["HEROKU_API_KEY"] == "${{ secrets.HEROKU_API_KEY }}"
     assert smoke_step["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert smoke_step["env"]["NOW_LINES_ISSUE"] == "13580"
+    assert smoke_step["env"]["PREV_LIVE_SHA"] == "${{ steps.heroku_deploy.outputs.prev_live_sha }}"
     assert "--execute" in smoke_step["run"]
     assert "--dry-run" not in smoke_step["run"]
+    assert "--initial-delay-seconds 10" in smoke_step["run"]
+    assert "--retries 5" in smoke_step["run"]
     assert "https://api.bainluck.com" in smoke_step["run"]
 
     script_source = SCRIPT_PATH.read_text(encoding="utf-8")
@@ -835,3 +843,134 @@ def test_older_or_unrelated_commit_still_raises_urgent_alert(tmp_path):
         assert len(alerts) == 1 and "not auto-rolled back" in alerts[0], bad_served
         assert rollbacks == [], bad_served
         assert newer_sha != bad_served
+
+
+def test_short_initial_delay_with_five_retries_matches_latest_rollback_and_passes_fast(tmp_path: Path):
+    """#668 PR 2 proof: --initial-delay-seconds 10 --retries 5 passes in 10s when healthy,
+    survives transient settle until t=125s, and waits until t=130s >= 120s before rolling back."""
+    mod = _load_module()
+    subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Test"], check=True, capture_output=True)
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "app.py").write_text("v = 1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-m", "old"], check=True, capture_output=True)
+    prev_sha = subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
+    (tmp_path / "backend" / "app.py").write_text("v = 2\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-m", "new"], check=True, capture_output=True)
+    expected_sha = subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
+    releases = [
+        {"id": "rel-new", "version": 7002, "status": "succeeded", "description": f"Deploy {expected_sha[:8]}"},
+        {"id": "rel-old", "version": 7001, "status": "succeeded", "description": f"Deploy {prev_sha[:8]}"},
+    ]
+
+    # 1a. Both endpoints persistent 500: rollback fires at 10 + 4*30 + 4*30 = 250s (>= 60 + 2*30 + 2*30 = 180s today).
+    clock_new = {"t": 0.0}
+    rollback_times_new: list[float] = []
+    rollbacks_new: list[str] = []
+    report_new = mod.run_smoke_check(
+        base_url="http://standin.local",
+        expected_sha=expected_sha,
+        prev_sha=prev_sha,
+        repo_root=tmp_path,
+        initial_delay_seconds=10.0,
+        retries=5,
+        retry_delay_seconds=30.0,
+        reprobe_settle_seconds=0.0,
+        dry_run=False,
+        heroku_app="bainluck",
+        heroku_api_key="k",
+        repo="o/r",
+        http_get=lambda u, _t: (200, json.dumps({"commit": expected_sha})) if u.endswith("/api/health") else (500, "{}"),
+        sleep_fn=lambda s: clock_new.__setitem__("t", clock_new["t"] + s),
+        monotonic_fn=lambda: clock_new["t"],
+        heroku_list_fn=lambda a, k: releases,
+        heroku_rollback_fn=lambda a, k, rid: (rollback_times_new.append(clock_new["t"]), rollbacks_new.append(rid))[1] or {},
+        gh_post_fn=lambda *a: True,
+    )
+    assert report_new.verdict == "rolled_back" and rollbacks_new == ["rel-old"]
+    assert rollback_times_new == [250.0] and rollback_times_new[0] >= 180.0
+
+    # 1b. Single failing endpoint (worst-case earliest rollback): fires at 10 + 4*30 = 130s (>= 60 + 2*30 = 120s today).
+    clock_single = {"t": 0.0}
+    rollback_times_single: list[float] = []
+    report_single = mod.run_smoke_check(
+        base_url="http://standin.local",
+        expected_sha=expected_sha,
+        prev_sha=prev_sha,
+        repo_root=tmp_path,
+        initial_delay_seconds=10.0,
+        retries=5,
+        retry_delay_seconds=30.0,
+        reprobe_settle_seconds=0.0,
+        dry_run=False,
+        heroku_app="bainluck",
+        heroku_api_key="k",
+        repo="o/r",
+        http_get=lambda u, _t: (
+            (200, json.dumps({"commit": expected_sha}))
+            if u.endswith("/api/health")
+            else (200, '{"items":[{"id":1}]}') if "/api/feed" in u else (500, "{}")
+        ),
+        sleep_fn=lambda s: clock_single.__setitem__("t", clock_single["t"] + s),
+        monotonic_fn=lambda: clock_single["t"],
+        heroku_list_fn=lambda a, k: releases,
+        heroku_rollback_fn=lambda a, k, rid: rollback_times_single.append(clock_single["t"]) or {},
+        gh_post_fn=lambda *a: True,
+    )
+    assert report_single.verdict == "rolled_back"
+    assert rollback_times_single == [130.0] and rollback_times_single[0] >= 120.0
+
+    # 2. Slow settle (500 until t=125s, 200 at t=130s): passes on 5th try at t=130s without rolling back.
+    clock_settle = {"t": 0.0}
+    rollbacks_settle: list[str] = []
+
+    def settle_get(url: str, _t: float):
+        if url.endswith("/api/health"):
+            return 200, json.dumps({"commit": expected_sha})
+        if clock_settle["t"] < 125.0:
+            return 500, "{}"
+        return (200, '{"items":[{"id":1}]}') if "/api/feed" in url else (200, '{"events":[{"id":2}]}')
+
+    report_settle = mod.run_smoke_check(
+        base_url="http://standin.local",
+        expected_sha=expected_sha,
+        prev_sha=prev_sha,
+        repo_root=tmp_path,
+        initial_delay_seconds=10.0,
+        retries=5,
+        retry_delay_seconds=30.0,
+        dry_run=False,
+        heroku_app="bainluck",
+        heroku_api_key="k",
+        repo="o/r",
+        http_get=settle_get,
+        sleep_fn=lambda s: clock_settle.__setitem__("t", clock_settle["t"] + s),
+        monotonic_fn=lambda: clock_settle["t"],
+        heroku_list_fn=lambda a, k: releases,
+        heroku_rollback_fn=lambda a, k, rid: rollbacks_settle.append(rid) or {},
+        gh_post_fn=lambda *a: True,
+    )
+    assert report_settle.verdict == "passed" and rollbacks_settle == [] and clock_settle["t"] == 130.0
+
+    # 3. Healthy fast path: passes at t=10s (saves 50s sleep vs 60s baseline).
+    clock_fast = {"t": 0.0}
+    report_fast = mod.run_smoke_check(
+        base_url="http://standin.local",
+        expected_sha=expected_sha,
+        prev_sha=prev_sha,
+        repo_root=tmp_path,
+        initial_delay_seconds=10.0,
+        retries=5,
+        retry_delay_seconds=30.0,
+        http_get=lambda u, _t: (
+            (200, json.dumps({"commit": expected_sha}))
+            if u.endswith("/api/health")
+            else (200, '{"items":[{"id":1}]}') if "/api/feed" in u else (200, '{"events":[{"id":2}]}')
+        ),
+        sleep_fn=lambda s: clock_fast.__setitem__("t", clock_fast["t"] + s),
+        monotonic_fn=lambda: clock_fast["t"],
+    )
+    assert report_fast.verdict == "passed" and clock_fast["t"] == 10.0
