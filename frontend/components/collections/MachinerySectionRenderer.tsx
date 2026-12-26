@@ -20,6 +20,10 @@ import { oneInNRows } from "@/lib/oneInN";
 import { formatGroupedProbability } from "@/lib/probabilityDisplay";
 import { renderedPercent } from "@/lib/renderedPercent";
 import { withReaderZone } from "@/lib/readerClock";
+import {
+  admitDiscoverCollectionExplanation,
+  type FeedCollectionExplanation,
+} from "@/lib/discover/collectionExplanation";
 
 export function isMachinerySlice1Enabled(): boolean {
   return process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1 === "true";
@@ -70,6 +74,7 @@ export interface MachineryCardContract {
   rows: Record<string, unknown>[];
   unpriced_outcomes?: Record<string, unknown>[];
   mini_chart?: MachineryHistoryChartItem | null;
+  caption?: FeedCollectionExplanation | null;
 }
 
 /**
@@ -1267,6 +1272,7 @@ export function MachineryDiscoverCard({ card }: { card: MachineryCardContract })
     cardOutcomeRows.some((r) => Boolean((r.art as MachinerySubjectArt | undefined)?.url));
   const longChances =
     card.look === "one_in_n" && !isEventCard ? oneInNRows(cardOutcomeRows) : null;
+  const explanation = admitDiscoverCollectionExplanation(card.caption, card.rows);
 
   return (
     <Link
@@ -1282,6 +1288,14 @@ export function MachineryDiscoverCard({ card }: { card: MachineryCardContract })
       <h3 className="text-base font-bold leading-snug text-text-primary">{card.title}</h3>
       {card.subtitle && (
         <p className="mt-0.5 text-xs text-text-secondary">{card.subtitle}</p>
+      )}
+      {explanation && (
+        <p
+          data-testid="machinery-collection-explanation"
+          className="mt-2 rounded-xl border border-surface-border bg-surface-elevated/60 px-3 py-2 text-[13px] leading-[1.45] text-text-secondary-strong"
+        >
+          {explanation}
+        </p>
       )}
 
       {card.image_url && (

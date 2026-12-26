@@ -1,0 +1,230 @@
+/**
+ * #16555 — opt-in gate, anti-regurgitation check, and live-order freshness
+ * verification for 2-sentence plain-English collection explanations on Discover
+ * cards and collection pages.
+ *
+ * Mirrors the server checks in `backend/app/utils/comparison_caption.py` and
+ * `backend/app/utils/collection_explanation_cache.py`.
+ */
+import { renderedPercent } from "@/lib/renderedPercent";
+
+export const COLLECTION_EXPLANATION_MAX_FACT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+const LIVE_STATUSES = new Set(["", "open", "active", "scheduled", "live", "in_progress"]);
+
+const DIGIT_OR_PERCENT_RE = /[\d%]/;
+const SPELLED_NUMBER_WORD =
+  "(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|" +
+  "thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|" +
+  "thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)";
+const SPELLED_NUMBER_RE = new RegExp(
+  `\\b${SPELLED_NUMBER_WORD}(?:[-\\s]+${SPELLED_NUMBER_WORD})*\\s+(?:percent|pct|percentage\\s+points?|points?)\\b`,
+  "i",
+);
+const NUMBER_TALK_RE =
+  /\b(?:percent|percentage\s+points?|pct|pts?\s+(?:ahead|behind|higher|lower|up|down)|points?\s+(?:ahead|behind|higher|lower|above|below|apart))\b/i;
+const RANK_ONLY_WORD_RE =
+  /\b(?:leads?|leading|ahead|behind|trails?|trailing|first|second|third|fourth|fifth|last|top|bottom|ranks?|ranked|ranking|higher|lower|above|below)\b/i;
+const EXPLANATORY_REASON_RE =
+  /\b(?:only\s+one|can\s+win|more\s+than\s+half|less\s+than\s+half|nearly\s+all|very\s+little|clears?|stays?\s+under|early\s+date|later\s+one|latest\s+date|earliest|bigger\s+share|smaller\s+share|games?\s+so\s+far|records?|matches?\s+their|because|since|means?|covers?|includes?|every\s+(?:lower|higher|earlier)|leaves?|put\s+together|exclusive|mutually|same\s+time|deadline|threshold|won\s+a|schedule|streak|division|nomination|votes?|margin|outperforms?)\b/i;
+
+export interface FeedCollectionExplanationOrder {
+  leaders: readonly (string | number)[];
+  last: readonly (string | number)[];
+  only?: readonly (string | number)[] | null;
+  holds_over?: number | null;
+  facts_as_of?: string | null;
+}
+
+export interface FeedCollectionExplanation {
+  commentary: string;
+  no_number_verified: boolean;
+  figures?: readonly unknown[];
+  order?: FeedCollectionExplanationOrder | null;
+  facts_as_of?: string | null;
+}
+
+export function isDiscoverCollectionExplanationsEnabled(): boolean {
+  return process.env.NEXT_PUBLIC_DISCOVER_COLLECTION_EXPLANATIONS === "true";
+}
+
+/**
+ * Returns true if commentary leaks raw/spelled-out numbers or merely restates
+ * rank order without giving a structural or factual reason.
+ */
+export function explanationRepeatsCardNumbers(commentary: string | null | undefined): boolean {
+  const text = String(commentary ?? "").replace(/\s+/g, " ").trim();
+  if (!text) return true;
+  if (DIGIT_OR_PERCENT_RE.test(text)) return true;
+  if (SPELLED_NUMBER_RE.test(text) || NUMBER_TALK_RE.test(text)) return true;
+  if (RANK_ONLY_WORD_RE.test(text) && !EXPLANATORY_REASON_RE.test(text)) return true;
+  return false;
+}
+
+interface LiveRow {
+  id: string;
+  shown: number;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function extractRowId(row: Record<string, unknown>): string {
+  for (const key of ["outcome_id", "market_id", "event_id", "id"] as const) {
+    const val = row[key];
+    if (val != null && String(val).trim() !== "") return String(val).trim();
+  }
+  return "";
+}
+
+function extractShownPercent(row: Record<string, unknown>): number | null {
+  if (typeof row.rendered_percent === "number" && Number.isInteger(row.rendered_percent)) {
+    return row.rendered_percent;
+  }
+  if (typeof row.probability === "number" && Number.isFinite(row.probability)) {
+    return renderedPercent(row.probability);
+  }
+  return null;
+}
+
+function rowHasResult(row: Record<string, unknown>): boolean {
+  const card = asRecord(row.card);
+  const sourceMark = asRecord(row.source_mark);
+  const statusA = String(row.status ?? "").trim().toLowerCase();
+  const statusB = String(card?.status ?? "").trim().toLowerCase();
+  return Boolean(
+    row.is_winner ||
+      row.resolution_source ||
+      row.is_settled ||
+      row.settled ||
+      sourceMark?.state === "settled" ||
+      !LIVE_STATUSES.has(statusA) ||
+      !LIVE_STATUSES.has(statusB),
+  );
+}
+
+function toLiveRows(rows: readonly unknown[]): LiveRow[] {
+  const live: LiveRow[] = [];
+  for (const raw of rows) {
+    const row = asRecord(raw);
+    if (!row || rowHasResult(row)) continue;
+    const id = extractRowId(row);
+    const shown = extractShownPercent(row);
+    if (id && shown !== null) {
+      live.push({ id, shown });
+    }
+  }
+  return live;
+}
+
+function toIdList(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.map((item) => String(item));
+}
+
+/**
+ * Client-side mirror of `backend/app/utils/comparison_caption.py:why_hidden`.
+ * Returns `false` if the explanation is unreadable, aged past 7 days, or no
+ * longer matches the live rows on screen.
+ */
+export function isComparisonOrderStillTrue(
+  order: FeedCollectionExplanationOrder | null | undefined,
+  rows: readonly unknown[],
+  nowMs: number = Date.now(),
+  factsAsOfOverride?: string | null,
+): boolean {
+  if (!order || typeof order !== "object") return false;
+  const leaders = toIdList(order.leaders);
+  const last = toIdList(order.last);
+  const only = order.only == null ? [] : toIdList(order.only);
+  const holdsOver = order.holds_over;
+
+  if (!leaders || leaders.length === 0 || !last || only === null) return false;
+  if (holdsOver != null && (typeof holdsOver !== "number" || !Number.isInteger(holdsOver))) {
+    return false;
+  }
+
+  const factsAsOf = order.facts_as_of ?? factsAsOfOverride ?? null;
+  if (factsAsOf != null) {
+    const asOfMs = Date.parse(String(factsAsOf));
+    if (!Number.isFinite(asOfMs)) return false;
+    const ageMs = nowMs - asOfMs;
+    if (ageMs < 0 || ageMs > COLLECTION_EXPLANATION_MAX_FACT_AGE_MS) return false;
+  }
+
+  const live = toLiveRows(rows);
+  const shown = new Map<string, number>();
+  for (const row of live) {
+    if (shown.has(row.id)) return false;
+    shown.set(row.id, row.shown);
+  }
+
+  for (const id of leaders) {
+    if (!shown.has(id)) return false;
+  }
+  for (const id of last) {
+    if (!shown.has(id)) return false;
+  }
+  if (only.length > 0) {
+    const allowed = new Set(only);
+    for (const id of shown.keys()) {
+      if (!allowed.has(id)) return false;
+    }
+  }
+
+  const leaderSet = new Set(leaders);
+  const top = leaders.map((id) => shown.get(id) as number);
+  const underTop: number[] = [];
+  for (const [id, pct] of shown.entries()) {
+    if (!leaderSet.has(id)) underTop.push(pct);
+  }
+  const steps = underTop.length > 0 ? [...top, Math.max(...underTop)] : top;
+  for (let i = 0; i < steps.length - 1; i++) {
+    if (steps[i] <= steps[i + 1]) return false;
+  }
+
+  if (last.length > 0) {
+    const lastSet = new Set(last);
+    const bottom = last.map((id) => shown.get(id) as number);
+    const overBottom: number[] = [];
+    for (const [id, pct] of shown.entries()) {
+      if (!lastSet.has(id)) overBottom.push(pct);
+    }
+    if (overBottom.length > 0 && Math.min(...overBottom) <= Math.max(...bottom)) {
+      return false;
+    }
+  }
+
+  if (holdsOver == null) return true;
+  const topSum = top.reduce((acc, v) => acc + v, 0);
+  const restSum = underTop.reduce((acc, v) => acc + v, 0);
+  return topSum > holdsOver && restSum < 100 - holdsOver;
+}
+
+/**
+ * Admit a Discover card collection explanation only when opted in, server-marked
+ * verified, free of number/rank regurgitation, and still true of `rows`.
+ */
+export function admitDiscoverCollectionExplanation(
+  caption: FeedCollectionExplanation | null | undefined,
+  rows: readonly unknown[],
+  opts?: { enabled?: boolean; nowMs?: number },
+): string | null {
+  const enabled = opts?.enabled ?? isDiscoverCollectionExplanationsEnabled();
+  if (!enabled) return null;
+  if (!caption || typeof caption !== "object") return null;
+  if (caption.no_number_verified !== true) return null;
+  const commentary = typeof caption.commentary === "string" ? caption.commentary.trim() : "";
+  if (!commentary) return null;
+  if (explanationRepeatsCardNumbers(commentary)) return null;
+  if (
+    caption.order &&
+    !isComparisonOrderStillTrue(caption.order, rows, opts?.nowMs ?? Date.now(), caption.facts_as_of)
+  ) {
+    return null;
+  }
+  return commentary;
+}

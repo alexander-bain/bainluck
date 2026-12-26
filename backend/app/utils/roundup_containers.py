@@ -843,6 +843,14 @@ def compose_roundup_container(
         if isinstance(members, RoundupMembers) and members.caption is not None
         else producer.caption
     )
+    if raw_caption is None:
+        from app.utils.collection_explanation_cache import (
+            discover_collection_explanations_enabled,
+            read_collection_explanation_sync,
+        )
+
+        if discover_collection_explanations_enabled():
+            raw_caption = read_collection_explanation_sync(producer.slug)
     verified_caption: Optional[dict[str, Any]] = None
     if raw_caption is not None:
         from app.utils.grouping_captions import compose_container_caption
@@ -1098,6 +1106,14 @@ def compose_roundup_feed_item(
     raw_caption = (
         members.caption if members.caption is not None else producer.caption
     )
+    if raw_caption is None:
+        from app.utils.collection_explanation_cache import (
+            discover_collection_explanations_enabled,
+            read_collection_explanation_sync,
+        )
+
+        if discover_collection_explanations_enabled():
+            raw_caption = read_collection_explanation_sync(producer.slug)
     if raw_caption is not None:
         from app.utils.grouping_captions import compose_container_caption
 
@@ -1110,6 +1126,10 @@ def compose_roundup_feed_item(
         )
         if verified_caption is not None:
             roundup_contract["caption"] = verified_caption
+            if isinstance(roundup_contract.get("machinery_card"), dict):
+                roundup_contract["machinery_card"]["caption"] = copy.deepcopy(
+                    verified_caption
+                )
     return {
         "type": "bundle",
         "score": base_score,

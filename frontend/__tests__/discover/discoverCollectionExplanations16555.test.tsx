@@ -1,0 +1,337 @@
+/**
+ * @jest-environment jsdom
+ */
+/**
+ * #16555 — Plain-English 2-sentence collection explanations on Discover cards.
+ *
+ * Proves:
+ * 1. Opt-in gate defaults OFF and renders nothing extra when unset.
+ * 2. When opted in, verified 2-sentence explanations appear on both RoundupCard
+ *    and MachineryDiscoverCard using light-mode tokens.
+ * 3. Explanations that leak digits, spelled-out percentages, or bare rank-only
+ *    tautologies are rejected and never rendered.
+ * 4. Flipped order, ties, settled leaders, broken holds_over share, or expired
+ *    facts_as_of (>7 days) suppress the explanation cleanly with no empty box.
+ */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { RoundupCard } from "@/components/discover/roundup/RoundupCard";
+import {
+  MachineryDiscoverCard,
+  type MachineryCardContract,
+} from "@/components/collections/MachinerySectionRenderer";
+import {
+  admitDiscoverCollectionExplanation,
+  explanationRepeatsCardNumbers,
+  isComparisonOrderStillTrue,
+  type FeedCollectionExplanation,
+} from "@/lib/discover/collectionExplanation";
+import type { FeedRoundupContract, FeedThemeCollectionRef } from "@/lib/types";
+
+const NOW_ISO = "2020-06-01T12:00:00Z";
+const NOW_MS = Date.parse(NOW_ISO);
+
+const FILM_EXPLANATION =
+  "Only one of these can win, and more than half of the chance sits with Cedar Tide. That leaves less than half for all the others put together.";
+
+const TEAM_EXPLANATION =
+  "Comets and Harbors won a bigger share of their games so far than Owls and Larks. Their places here match their records.";
+
+const FILM_ROWS = [
+  { market_id: 10, outcome_id: 1, label: "Cedar Tide", name: "Cedar Tide", probability: 0.58, rendered_percent: 58 },
+  { market_id: 10, outcome_id: 2, label: "Harbor Song", name: "Harbor Song", probability: 0.25, rendered_percent: 25 },
+  { market_id: 10, outcome_id: 3, label: "The Long Field", name: "The Long Field", probability: 0.08, rendered_percent: 8 },
+];
+
+const FILM_CAPTION: FeedCollectionExplanation = {
+  commentary: FILM_EXPLANATION,
+  no_number_verified: true,
+  figures: [],
+  order: {
+    leaders: ["1"],
+    last: [],
+    only: null,
+    holds_over: 50,
+    facts_as_of: null,
+  },
+};
+
+const TEAM_ROWS = [
+  { market_id: 20, outcome_id: 1, label: "Comets", name: "Comets", probability: 0.96, rendered_percent: 96 },
+  { market_id: 21, outcome_id: 2, label: "Harbors", name: "Harbors", probability: 0.88, rendered_percent: 88 },
+  { market_id: 22, outcome_id: 3, label: "Owls", name: "Owls", probability: 0.21, rendered_percent: 21 },
+  { market_id: 23, outcome_id: 4, label: "Larks", name: "Larks", probability: 0.07, rendered_percent: 7 },
+];
+
+const TEAM_CAPTION: FeedCollectionExplanation = {
+  commentary: TEAM_EXPLANATION,
+  no_number_verified: true,
+  figures: [],
+  order: {
+    leaders: ["1", "2"],
+    last: ["3", "4"],
+    only: null,
+    holds_over: null,
+    facts_as_of: "2020-05-31T12:00:00Z",
+  },
+};
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const DEST_REF: FeedThemeCollectionRef = {
+  slug: "best-film-sample",
+  name: "Best film",
+  revision: 1,
+  collection_count: 3,
+};
+
+const ORIGINAL_FLAG = process.env.NEXT_PUBLIC_DISCOVER_COLLECTION_EXPLANATIONS;
+
+function renderNode(node: React.ReactElement): { host: HTMLDivElement; cleanup: () => Promise<void> } {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root: Root = createRoot(host);
+  act(() => {
+    root.render(node);
+  });
+  return {
+    host,
+    cleanup: async () => {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    },
+  };
+}
+
+afterEach(() => {
+  if (ORIGINAL_FLAG === undefined) {
+    delete process.env.NEXT_PUBLIC_DISCOVER_COLLECTION_EXPLANATIONS;
+  } else {
+    process.env.NEXT_PUBLIC_DISCOVER_COLLECTION_EXPLANATIONS = ORIGINAL_FLAG;
+  }
+});
+
+describe("collection explanation anti-regurgitation (#16555)", () => {
+  test.each([
+    "",
+    "Cedar Tide is at 58% and Harbor Song is at 25%.",
+    "Cedar Tide leads by 33 points.",
+    "Comets lead at ninety-six percent.",
+    "Cedar Tide is first. Harbor Song is second.",
+    "Comets sit at the top. Larks sit at the bottom.",
+    "Harbor Song trails behind Cedar Tide. The Long Field is last.",
+    "Cedar Tide is ten points ahead of Harbor Song.",
+  ])("rejects numeric or rank-only regurgitation: %j", (commentary) => {
+    expect(explanationRepeatsCardNumbers(commentary)).toBe(true);
+    expect(
+      admitDiscoverCollectionExplanation(
+        { commentary, no_number_verified: true, order: FILM_CAPTION.order },
+        FILM_ROWS,
+        { enabled: true, nowMs: NOW_MS },
+      ),
+    ).toBeNull();
+  });
+
+  test("admits genuine two-sentence explanations when gate is ON and hides when OFF", () => {
+    expect(explanationRepeatsCardNumbers(FILM_EXPLANATION)).toBe(false);
+    expect(explanationRepeatsCardNumbers(TEAM_EXPLANATION)).toBe(false);
+
+    expect(
+      admitDiscoverCollectionExplanation(FILM_CAPTION, FILM_ROWS, { enabled: false, nowMs: NOW_MS }),
+    ).toBeNull();
+    expect(
+      admitDiscoverCollectionExplanation(FILM_CAPTION, FILM_ROWS, { enabled: true, nowMs: NOW_MS }),
+    ).toBe(FILM_EXPLANATION);
+    expect(
+      admitDiscoverCollectionExplanation(
+        { ...FILM_CAPTION, no_number_verified: false },
+        FILM_ROWS,
+        { enabled: true, nowMs: NOW_MS },
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("live-order freshness checks (#16555)", () => {
+  test("drops explanation when leader flips, ties, settles, loses majority, or ages past 7 days", () => {
+    expect(isComparisonOrderStillTrue(FILM_CAPTION.order, FILM_ROWS, NOW_MS)).toBe(true);
+
+    // Leader flip
+    expect(
+      isComparisonOrderStillTrue(
+        FILM_CAPTION.order,
+        [
+          { ...FILM_ROWS[0], rendered_percent: 30, probability: 0.3 },
+          { ...FILM_ROWS[1], rendered_percent: 60, probability: 0.6 },
+          FILM_ROWS[2],
+        ],
+        NOW_MS,
+      ),
+    ).toBe(false);
+
+    // Tie at the top
+    expect(
+      isComparisonOrderStillTrue(
+        FILM_CAPTION.order,
+        [
+          { ...FILM_ROWS[0], rendered_percent: 45, probability: 0.45 },
+          { ...FILM_ROWS[1], rendered_percent: 45, probability: 0.45 },
+          FILM_ROWS[2],
+        ],
+        NOW_MS,
+      ),
+    ).toBe(false);
+
+    // Settled leader
+    expect(
+      isComparisonOrderStillTrue(
+        FILM_CAPTION.order,
+        [{ ...FILM_ROWS[0], is_winner: true }, FILM_ROWS[1], FILM_ROWS[2]],
+        NOW_MS,
+      ),
+    ).toBe(false);
+
+    // Majority share dropped (holds_over: 50)
+    expect(
+      isComparisonOrderStillTrue(
+        FILM_CAPTION.order,
+        [{ ...FILM_ROWS[0], rendered_percent: 50, probability: 0.5 }, FILM_ROWS[1], FILM_ROWS[2]],
+        NOW_MS,
+      ),
+    ).toBe(false);
+
+    // Facts older than 7 days
+    const eightDaysLater = Date.parse("2020-06-08T12:00:01Z");
+    expect(isComparisonOrderStillTrue(TEAM_CAPTION.order, TEAM_ROWS, NOW_MS)).toBe(true);
+    expect(isComparisonOrderStillTrue(TEAM_CAPTION.order, TEAM_ROWS, eightDaysLater)).toBe(false);
+  });
+});
+
+describe("Discover card rendering (#16555)", () => {
+  const baseRoundup: FeedRoundupContract = {
+    kicker: "BEST FILM",
+    tag: "AWARDS",
+    footer: "Blended chance",
+    rows: FILM_ROWS,
+    caption: FILM_CAPTION,
+  };
+
+  const baseMachinery: MachineryCardContract = {
+    slug: "machinery-best-film-sample",
+    form_id: "bars",
+    kicker: "BEST FILM",
+    title: "Best film contenders",
+    subtitle: "Top three films",
+    footer: "Blended chance",
+    section_count: 1,
+    destination_href: "/containers/best-film-sample",
+    rows: FILM_ROWS,
+    caption: FILM_CAPTION,
+  };
+
+  test("gate OFF renders no explanation block on RoundupCard or MachineryDiscoverCard", async () => {
+    delete process.env.NEXT_PUBLIC_DISCOVER_COLLECTION_EXPLANATIONS;
+    const r = renderNode(
+      <RoundupCard
+        title="Best film contenders"
+        contract={baseRoundup}
+        collectionRef={DEST_REF}
+        items={[]}
+        bundleId="roundup:best-film-sample"
+        nowMs={NOW_MS}
+      />,
+    );
+    expect(r.host.querySelector('[data-testid="roundup-collection-explanation"]')).toBeNull();
+    await r.cleanup();
+
+    const m = renderNode(<MachineryDiscoverCard card={baseMachinery} />);
+    expect(m.host.querySelector('[data-testid="machinery-collection-explanation"]')).toBeNull();
+    await m.cleanup();
+  });
+
+  test("gate ON renders verified explanation and suppresses flipped-order explanation", async () => {
+    process.env.NEXT_PUBLIC_DISCOVER_COLLECTION_EXPLANATIONS = "true";
+
+    const r = renderNode(
+      <RoundupCard
+        title="Best film contenders"
+        contract={baseRoundup}
+        collectionRef={DEST_REF}
+        items={[]}
+        bundleId="roundup:best-film-sample"
+        nowMs={NOW_MS}
+      />,
+    );
+    const el = r.host.querySelector('[data-testid="roundup-collection-explanation"]');
+    expect(el?.textContent).toBe(FILM_EXPLANATION);
+    await r.cleanup();
+
+    const m = renderNode(<MachineryDiscoverCard card={baseMachinery} />);
+    const mel = m.host.querySelector('[data-testid="machinery-collection-explanation"]');
+    expect(mel?.textContent).toBe(FILM_EXPLANATION);
+    await m.cleanup();
+
+    const flippedRows = [
+      { ...FILM_ROWS[0], probability: 0.25, rendered_percent: 25 },
+      { ...FILM_ROWS[1], probability: 0.65, rendered_percent: 65 },
+      FILM_ROWS[2],
+    ];
+    const rf = renderNode(
+      <RoundupCard
+        title="Best film contenders"
+        contract={{ ...baseRoundup, rows: flippedRows }}
+        collectionRef={DEST_REF}
+        items={[]}
+        bundleId="roundup:best-film-sample"
+        nowMs={NOW_MS}
+      />,
+    );
+    expect(rf.host.querySelector('[data-testid="roundup-collection-explanation"]')).toBeNull();
+    await rf.cleanup();
+
+    const mf = renderNode(<MachineryDiscoverCard card={{ ...baseMachinery, rows: flippedRows }} />);
+    expect(mf.host.querySelector('[data-testid="machinery-collection-explanation"]')).toBeNull();
+    await mf.cleanup();
+  });
+
+  test("parseCollection preserves order and facts_as_of for live-page freshness checks", async () => {
+    const { parseCollection } = await import("@/lib/collections");
+    const parsed = parseCollection(
+      {
+        state: "published",
+        slug: "sample-films",
+        revision: 1,
+        container: {
+          slug: "sample-films",
+          name: "Sample films",
+          kind: "roundup",
+        },
+        caption: {
+          commentary: TEAM_EXPLANATION,
+          no_number_verified: true,
+          figures: [],
+          order: TEAM_CAPTION.order,
+          facts_as_of: TEAM_CAPTION.order?.facts_as_of,
+        },
+        sections: [],
+        members: [],
+      },
+      "sample-films",
+    );
+    expect(parsed.caption?.order?.leaders).toEqual(["1", "2"]);
+    expect(parsed.caption?.factsAsOf).toBe("2020-05-31T12:00:00Z");
+    expect(
+      isComparisonOrderStillTrue(parsed.caption?.order, TEAM_ROWS, NOW_MS, parsed.caption?.factsAsOf),
+    ).toBe(true);
+    expect(
+      isComparisonOrderStillTrue(
+        parsed.caption?.order,
+        TEAM_ROWS.map((r) => (r.outcome_id === 1 ? { ...r, rendered_percent: 10, probability: 0.1 } : r)),
+        NOW_MS,
+        parsed.caption?.factsAsOf,
+      ),
+    ).toBe(false);
+  });
+});

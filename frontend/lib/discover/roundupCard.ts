@@ -17,6 +17,7 @@
  */
 import { probabilityParts, type ProbabilityParts } from "@/lib/probabilityDisplay";
 import { verifiedFilmPosterUrl, type FilmPosterArt } from "@/lib/discover/filmPosterArt";
+import { admitDiscoverCollectionExplanation } from "@/lib/discover/collectionExplanation";
 import { FUTURES_STALE_AFTER_MS, SOURCE_STALE_AFTER_MS, oldestSourceStamp, sourceIsStale } from "@/lib/sourceAge";
 import type { FeedRoundupContract } from "@/lib/types";
 
@@ -58,6 +59,7 @@ export interface RoundupCardModel {
   kicker: string;
   title: string;
   subtitle?: string | null;
+  explanation?: string | null;
   tag: string | null;
   footer: string;
   countLine: string | null;
@@ -95,6 +97,7 @@ export function buildRoundupCardModel(
   title: string | null | undefined,
   contract: FeedRoundupContract | null | undefined,
   nowMs: number = Date.now(),
+  opts?: { explanationEnabled?: boolean },
 ): { model: RoundupCardModel | null; refusal: RoundupRefusal | null } {
   if (!contract || typeof contract !== "object") return { model: null, refusal: "no_contract" };
   const headline = text(title);
@@ -229,6 +232,10 @@ export function buildRoundupCardModel(
       kicker,
       title: headline,
       subtitle: text(contract.subtitle) || null,
+      explanation: admitDiscoverCollectionExplanation(contract.caption, served, {
+        nowMs,
+        enabled: opts?.explanationEnabled,
+      }),
       tag: text(contract.tag) || null,
       footer,
       countLine: text(contract.count_line) || null,

@@ -195,7 +195,7 @@ export function RoundupCard({
   const { model } = buildRoundupCardModel(title, contract, now);
   if (!model) return null;
 
-  const label = `${model.title}. ${model.rows
+  const label = `${model.title}.${model.explanation ? ` ${model.explanation}` : ""} ${model.rows
     .map((r) => `${r.label}, ${r.marker === "<" ? "under " : r.marker === ">" ? "over " : ""}${r.digits}%`)
     .join("; ")}.${model.countLine ? ` ${model.countLine}.` : ""} ${model.footer}`;
 
@@ -208,6 +208,14 @@ export function RoundupCard({
         subtitle={model.subtitle}
         longHeadline={model.longHeadline}
       />
+      {model.explanation ? (
+        <p
+          data-testid="roundup-collection-explanation"
+          className="-mt-[4px] rounded-xl border border-surface-border bg-surface-elevated/60 px-3 py-2 text-[13px] leading-[1.45] text-text-secondary-strong"
+        >
+          {model.explanation}
+        </p>
+      ) : null}
       {model.presentation === "strip" ? (
         <div className="roundup-strip-container">
           <div className="roundup-strip-grid -mx-2 grid grid-cols-3 gap-1" data-testid="roundup-rows" data-presentation="strip">

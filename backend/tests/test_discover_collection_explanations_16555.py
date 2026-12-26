@@ -1,0 +1,254 @@
+"""Tests for #16555: Discover collection explanations cache, gate, and anti-regurgitation."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from app.utils import roundup_containers as rc
+from app.utils.collection_explanation_cache import (
+    DISCOVER_COLLECTION_EXPLANATIONS_ENV,
+    EXPLANATION_CACHE_TTL_SECONDS,
+    discover_collection_explanations_enabled,
+    explanation_cache_key,
+    explanation_repeats_card_numbers,
+    read_collection_explanation_sync,
+    store_collection_explanation_sync,
+)
+from app.utils.comparison_caption_writer import Facts, Record, write_caption
+from app.utils.grouping_captions import compose_container_caption
+from scripts import write_comparison_captions as job
+
+NOW = datetime(2020, 6, 1, 12, tzinfo=UTC)
+FILMS = [
+    {"outcome_id": 1, "label": "Cedar Tide", "rendered_percent": 58, "probability": 0.58},
+    {"outcome_id": 2, "label": "Harbor Song", "rendered_percent": 25, "probability": 0.25},
+    {"outcome_id": 3, "label": "The Long Field", "rendered_percent": 8, "probability": 0.08},
+]
+TEAMS = [
+    {"outcome_id": 1, "label": "Comets", "rendered_percent": 96, "probability": 0.96},
+    {"outcome_id": 2, "label": "Harbors", "rendered_percent": 88, "probability": 0.88},
+    {"outcome_id": 3, "label": "Owls", "rendered_percent": 21, "probability": 0.21},
+    {"outcome_id": 4, "label": "Larks", "rendered_percent": 7, "probability": 0.07},
+]
+RECORDS = {
+    "1": Record(24, 32, NOW - timedelta(hours=6), "sample"),
+    "2": Record(22, 32, NOW - timedelta(hours=6), "sample"),
+    "3": Record(12, 31, NOW - timedelta(hours=6), "sample"),
+    "4": Record(8, 32, NOW - timedelta(hours=6), "sample"),
+}
+
+
+class FakeRedis:
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+        self.ttls: dict[str, int] = {}
+
+    def get(self, key: str) -> str | None:
+        return self.store.get(key)
+
+    def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        self.store[key] = value
+        if ex is not None:
+            self.ttls[key] = ex
+        return True
+
+
+def _film_caption() -> dict:
+    res = write_caption("Best film", FILMS, Facts(one_winner_total=99), now=NOW)
+    assert res["caption"] is not None
+    return res["caption"]
+
+
+def _team_caption() -> dict:
+    res = write_caption("League leaders", TEAMS, Facts(records=RECORDS), now=NOW)
+    assert res["caption"] is not None
+    return res["caption"]
+
+
+def _producer(slug: str = "sample-films") -> rc.RoundupProducer:
+    async def produce(_db):
+        raise AssertionError("No DB read expected during composition")
+
+    return rc.RoundupProducer(
+        slug=slug,
+        name="Sample films",
+        category="entertainment",
+        kicker="BEST FILM",
+        footer="Blended chance",
+        produce=produce,
+        rule={"producer": "sibling_family"},
+        relations=("same_event",),
+        level="member",
+    )
+
+
+def _members(rows=FILMS, *, machinery: bool = False) -> rc.RoundupMembers:
+    return rc.RoundupMembers(
+        members=[
+            {"type": "market", "id": r["outcome_id"], "card": {"name": r["label"]}}
+            for r in rows
+        ],
+        rows=rows,
+        machinery_card=(
+            {
+                "slug": "machinery-sample-films",
+                "form_id": "bars",
+                "kicker": "BEST FILM",
+                "title": "Sample films",
+                "subtitle": "Top contenders",
+                "footer": "Blended chance",
+                "section_count": 1,
+                "destination_href": "/containers/sample-films",
+                "rows": [dict(r, market_id=r["outcome_id"]) for r in rows],
+            }
+            if machinery
+            else None
+        ),
+    )
+
+
+def test_gate_defaults_off_and_opts_in(monkeypatch):
+    monkeypatch.delenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, raising=False)
+    assert discover_collection_explanations_enabled() is False
+    for val in ("1", "true", "TRUE", "yes", "on"):
+        monkeypatch.setenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, val)
+        assert discover_collection_explanations_enabled() is True
+    monkeypatch.setenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, "false")
+    assert discover_collection_explanations_enabled() is False
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "Cedar Tide is at 58% and Harbor Song is at 25%.",
+        "Cedar Tide leads by 33 points.",
+        "Comets lead at ninety-six percent.",
+        "Cedar Tide is first. Harbor Song is second.",
+        "Comets sit at the top. Larks sit at the bottom.",
+        "Harbor Song trails behind Cedar Tide. The Long Field is last.",
+        "Cedar Tide is ten points ahead of Harbor Song.",
+    ],
+)
+def test_anti_regurgitation_rejects_numbers_and_rank_tautologies(bad):
+    assert explanation_repeats_card_numbers(bad) is True
+
+
+def test_anti_regurgitation_allows_real_two_sentence_explanations():
+    film = _film_caption()
+    team = _team_caption()
+    assert explanation_repeats_card_numbers(film["commentary"]) is False
+    assert explanation_repeats_card_numbers(team["commentary"]) is False
+    assert (
+        explanation_repeats_card_numbers(
+            "Anything that happens by an early date has also happened by a later one. "
+            "That is why the latest date is on top and the earliest is at the bottom."
+        )
+        is False
+    )
+
+
+def test_cache_roundtrip_and_fail_silent_reads():
+    redis = FakeRedis()
+    caption = _film_caption()
+    assert store_collection_explanation_sync("sample-films", caption, redis_client=redis)
+    assert redis.ttls[explanation_cache_key("sample-films")] == EXPLANATION_CACHE_TTL_SECONDS
+    loaded = read_collection_explanation_sync("sample-films", redis_client=redis)
+    assert loaded == caption
+
+    # Rejects regurgitating/numeric payloads on write and read.
+    bad = {**caption, "commentary": "Cedar Tide is at 58% and leads the field."}
+    assert store_collection_explanation_sync("bad-slug", bad, redis_client=redis) is False
+    redis.store[explanation_cache_key("poison")] = json.dumps(bad)
+    assert read_collection_explanation_sync("poison", redis_client=redis) is None
+
+    # Broken Redis fails silently without raising.
+    class BrokenRedis:
+        def get(self, _k):
+            raise RuntimeError("redis down")
+
+        def set(self, _k, _v, ex=None):
+            raise RuntimeError("redis down")
+
+    assert read_collection_explanation_sync("sample-films", redis_client=BrokenRedis()) is None
+    assert store_collection_explanation_sync("sample-films", caption, redis_client=BrokenRedis()) is False
+
+
+def test_feed_item_and_container_gate_and_attach_cached_explanation(monkeypatch):
+    caption = _film_caption()
+    producer = _producer("sample-films")
+    members = _members(FILMS, machinery=True)
+
+    calls = 0
+
+    def fake_read(slug: str):
+        nonlocal calls
+        calls += 1
+        return caption if slug == "sample-films" else None
+
+    monkeypatch.setattr(
+        "app.utils.collection_explanation_cache.read_collection_explanation_sync",
+        fake_read,
+    )
+
+    # Gate OFF: never touches cache, never attaches caption.
+    monkeypatch.delenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, raising=False)
+    feed_off = rc.compose_roundup_feed_item(producer, members)
+    page_off = rc.compose_roundup_container(producer, members)
+    assert calls == 0
+    assert "caption" not in feed_off["data"]["roundup"]
+    assert "caption" not in feed_off["data"]["roundup"]["machinery_card"]
+    assert page_off["caption"] is None
+
+    # Gate ON: attaches server-verified caption to both roundup and machinery_card.
+    monkeypatch.setenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, "true")
+    feed_on = rc.compose_roundup_feed_item(producer, members)
+    page_on = rc.compose_roundup_container(producer, members)
+    assert calls == 2
+    roundup_cap = feed_on["data"]["roundup"]["caption"]
+    assert roundup_cap["commentary"] == caption["commentary"]
+    assert roundup_cap["no_number_verified"] is True
+    assert roundup_cap["order"]["leaders"] == ["1"]
+    assert feed_on["data"]["roundup"]["machinery_card"]["caption"] == roundup_cap
+    assert page_on["caption"] == roundup_cap
+
+    # Flipped order: cached explanation is suppressed automatically.
+    flipped_rows = [
+        {"outcome_id": 1, "label": "Cedar Tide", "rendered_percent": 30, "probability": 0.30},
+        {"outcome_id": 2, "label": "Harbor Song", "rendered_percent": 60, "probability": 0.60},
+        {"outcome_id": 3, "label": "The Long Field", "rendered_percent": 10, "probability": 0.10},
+    ]
+    flipped_feed = rc.compose_roundup_feed_item(producer, _members(flipped_rows, machinery=True))
+    assert "caption" not in flipped_feed["data"]["roundup"]
+    assert "caption" not in flipped_feed["data"]["roundup"]["machinery_card"]
+
+
+def test_compose_container_caption_preserves_facts_as_of_and_rejects_regurgitation():
+    team = _team_caption()
+    shown = compose_container_caption({"caption": team}, members=TEAMS, now=NOW)
+    assert shown is not None
+    assert shown["facts_as_of"] == team["facts_as_of"]
+    assert shown["order"]["leaders"] == ["1", "2"]
+
+    tautology = {**team, "commentary": "Comets are first. Larks are last."}
+    assert compose_container_caption({"caption": tautology}, members=TEAMS, now=NOW) is None
+
+
+def test_publish_written_cache_skips_missing_and_stores_valid():
+    redis = FakeRedis()
+    film = _film_caption()
+    count = job.publish_written_cache(
+        {
+            "sample-films": {"caption": film},
+            "empty-set": {"caption": None, "why_not": "empty"},
+            "bad-set": {"caption": {**film, "commentary": "Cedar Tide is at 58%."}},
+        },
+        redis_client=redis,
+    )
+    assert count == 1
+    assert explanation_cache_key("sample-films") in redis.store
+    assert explanation_cache_key("empty-set") not in redis.store
+    assert explanation_cache_key("bad-set") not in redis.store
