@@ -366,7 +366,7 @@ def test_bad_field_evidence_does_not_break_other_tables(monkeypatch, change):
     assert [c["cu"] for c in cards] == ["threshold"]
 
 
-def _shelf(monkeypatch, entries, entities, omissions):
+def _shelf(monkeypatch, entries, entities, omissions, *, reserved="61"):
     def db_result(rows):
         result = Mock()
         result.mappings.return_value = Mock(all=lambda: rows)
@@ -398,7 +398,7 @@ def _shelf(monkeypatch, entries, entities, omissions):
     clock = Mock(spec=datetime)
     clock.now.return_value = NOW
     monkeypatch.setattr(route, "datetime", clock)
-    baseline = [{"market_ids": ["61"], "expires_at": (NOW + timedelta(hours=1)).isoformat()}]
+    baseline = [{"market_ids": [reserved], "expires_at": (NOW + timedelta(hours=1)).isoformat()}]
     monkeypatch.setattr(route, "_cards", lambda *a, **kw: deepcopy(baseline))
     url = "/comparisons?kit=1&extended=1&awards=1&seasons=1&football=1&college=1&ranks=1&milestones=1&fields=1&balances=1"
     with TestClient(app) as client:
@@ -411,7 +411,7 @@ def _shelf(monkeypatch, entries, entities, omissions):
         cards = client.get(url + "&cu=1").json()["cards"]
     assert query.await_count == 13
     assert cards[0] == baseline[0]
-    assert all("61" not in x["market_ids"] for x in cards[1:])
+    assert all(reserved not in x["market_ids"] for x in cards[1:])
     parents_query = query.await_args_list[-4].args[0]
     assert {k for k in parents_query.selected_columns.keys() if k.startswith("shape_")} == {
         "shape_exhaustive",
@@ -958,6 +958,63 @@ def test_unbound_unrelated_parent_does_not_block_a_curve(change):
     extra["market_metadata"] = {}
     extra.update(change)
     assert build(rows + [extra]).cards == build(rows).cards
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("shape", ["claim", "field", "podium"])
+@pytest.mark.parametrize("change", ["batch", "category", "stale", "crossed"])
+def test_split_curve_cannot_publish_a_partial_table(monkeypatch, source, shape, change):
+    rows = sample()[:15] if shape == "claim" else sample()[15:18]
+    control = sample()[-1]
+    if shape == "field":
+        for i, m in enumerate(rows):
+            level = 10 + 2 * i
+            m.update(name=f"wins {level} 2032", mutually_exclusive=False)
+            m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"].update(
+                measure="wins", unit="wins", comparator="gte", value=level
+            )
+            for j, leg in enumerate(m["outcomes"]):
+                p = 0.8 - i * 0.2 - j * 0.04
+                leg.update(
+                    current_probability=p, current_yes_bid=p - 0.02, current_yes_ask=p + 0.02
+                )
+    for m in rows + [control]:
+        m["source"] = source
+    expected = {str(m["id"]) for m in rows}
+    complete = _shelf(monkeypatch, rows, ENTITIES, [], reserved="999")
+    assert [set(c["market_ids"]) for c in complete] == [expected]
+    # Move the entire middle rung, or the third podium rank. Both outer
+    # columns remain valid in isolation. No venue contract has disappeared.
+    column = 2 if shape == "podium" else 1
+    for m in rows[column::3]:
+        if change == "category":
+            m["category"] = "other"
+        else:
+            m["market_metadata"][ENTITY_LINKS_METADATA_KEY]["batch"] = "next"
+        if change == "crossed":
+            m["outcomes"][0].update(
+                current_probability=0.94, current_yes_bid=0.92, current_yes_ask=0.96
+            )
+        if change == "stale":
+            m["outcomes"][0]["last_updated"] -= timedelta(hours=12)
+    for order in (rows, rows[::-1]):
+        assert build(order).group_rejections == {"split_curve": 2}
+        cards = _shelf(monkeypatch, order + [control], ENTITIES, [], reserved="999")
+        assert [c["market_ids"] for c in cards] == [[str(control["id"])]]
+
+
+def test_broken_partition_cannot_hide_a_sibling_or_block_an_unrelated_stat():
+    rows = sample()[:15]
+    for m in rows[1::3]:
+        m["market_metadata"][ENTITY_LINKS_METADATA_KEY]["batch"] = "next"
+        m["name"] = "home " + m["name"]
+    # Same people, different statistic. Both complete comparisons survive.
+    assert len(build(rows).cards) == 2
+    # One contract now belongs to the original statistic. Its own partition
+    # fails the wording check but the remaining two columns must also go.
+    rows[4]["name"] = rows[4]["name"].removeprefix("home ")
+    for order in (rows, rows[::-1]):
+        assert build(order).group_rejections == {"split_curve": 2}
 
 
 def test_incomplete_third_rank_cannot_shrink_to_two():

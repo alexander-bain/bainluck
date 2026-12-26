@@ -749,14 +749,29 @@ def _group_vetoes(groups, rejected, entities):
     curves = defaultdict(set)
     singles = defaultdict(set)
     blocked = {}
+    # A changed link batch or classifier slot can split a curve into
+    # individually plausible tables before any quote gets checked. Never
+    # join across keys or let one partition hide a bad sibling in another.
+    owners = {}
+
+    def register(scope, key):
+        previous = owners.setdefault(scope, key)
+        if previous != key:
+            blocked[previous] = blocked[key] = "split_curve"
+
     for key, entries in groups.items():
-        first = entries[0][0]
+        first, level, _ = entries[0]
+        _, _, _, _, measure, unit, _, horizon, window, *_ = key
         if first["market_type"] == "field":
             fields[first["source"], first["group_id"]].add(key)
+            if level is not None:
+                register((first["source"], first["group_id"], measure, horizon, window), key)
             continue
         try:
-            _, _, _, _, measure, unit, *_ = key
             for signature, eid in _claim_signatures(entries, entities):
+                # An exact printed claim and the same linked ID are both
+                # needed. Namesakes and separate dates stay independent.
+                register((signature, eid), key)
                 curves[signature].add(key)
                 if other := _count_counterpart(signature, measure, unit):
                     if unit == measure:
@@ -766,6 +781,11 @@ def _group_vetoes(groups, rejected, entities):
                         curves[other].add(key)
         except Rejected as exc:
             blocked[key] = str(exc)
+            # A rejected partition can still contain an exact sibling.
+            # Its validated quantity can veto a match, never supply a cell.
+            for market, level, (eid,) in entries:
+                for signature in _rung_signatures(market, level):
+                    register((signature, eid), key)
     # A linked singular may have bound under a separate unit. Neither
     # partial group may bypass validation of the other group's book.
     if singles:
