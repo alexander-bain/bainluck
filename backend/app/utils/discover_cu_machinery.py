@@ -6,6 +6,7 @@ from datetime import timedelta
 from decimal import Decimal
 from itertools import pairwise
 from types import SimpleNamespace
+from unicodedata import category
 
 from app.utils.cu_frame import (
     _NUMBER,
@@ -191,17 +192,46 @@ def _printed_window_matches(window, title):
     return False
 
 
-def _standalone_year(title, year):
+def _starts_with_quantity(text, frame):
+    """Only the validated number with its own unit can explain a numeric suffix."""
+    number = _NUMBER.match(text)
+    value, unit = frame["value"], frame["unit"]
+    if not number or not value or not unit:
+        return False
+    if number.group().replace(",", "") != value.replace(",", ""):
+        return False
+    tail = text[number.end() :]
+    if frame["comparator"] == "gte":
+        tail = tail.removeprefix("+")
+    tail = tail.lstrip().casefold()
+    unit = unit.casefold()
+    boundary = tail[len(unit) : len(unit) + 1]
+    return tail.startswith(unit) and not (boundary.isalnum() or boundary == "_")
+
+
+def _standalone_year(title, frame):
     """A year-only key must describe the entire printed period."""
+    year = frame["window_date"]
     left, _, right = title.partition(year)
-    # CU removes a whole date or range together. Removing just the proposed
-    # year must have the same effect, even if every contender says the same thing.
+    # Removing just the proposed year must remove the same date as CU.
     if _title_without_dates(title) != left + " " + right:
         return False
-    # A short second endpoint can survive CU date removal, e.g. 2032 / 33.
-    for side in (left[::-1], right):
-        adjacent = side.lstrip()
-        if adjacent.startswith(("-", "–", "—", "−", "/")) and adjacent[1:].lstrip()[:1].isdigit():
+    # Quarter and half-year codes survive CU date removal.
+    tokens = "".join(c if c.isalnum() else " " for c in title).upper().split()
+    codes = {"Q1", "Q2", "Q3", "Q4", "H1", "H2"}
+    tokens += [a + b for a, b in pairwise(tokens) if len(a) == len(b) == 1]
+    if any(t in codes or t[::-1] in codes for t in tokens):
+        return False
+    # A dash can introduce either a second year (2032–’33) or the actual
+    # threshold (2032 — 15+ points). Never infer a quantity from the digits.
+    for after_year, side in ((False, left[::-1]), (True, right)):
+        side = side.lstrip()
+        if not side or (category(side[0]) != "Pd" and side[0] not in "−/⁄"):
+            continue
+        rest = side[1:].lstrip()
+        if after_year and _starts_with_quantity(rest, frame):
+            continue
+        if rest.lstrip("'’‘ʼ").lstrip()[:1].isdigit():
             return False
     return True
 
@@ -220,7 +250,7 @@ def _validated_frame(raw, title):
     minimum = _MIN_WINDOW_LENGTH.get(frame["horizon_kind"])
     _require(minimum and len(frame["window_date"]) >= minimum, "ambiguous_window")
     if len(frame["window_date"]) == 4:
-        _require(_standalone_year(title, frame["window_date"]), "ambiguous_window")
+        _require(_standalone_year(title, frame), "ambiguous_window")
     return frame
 
 

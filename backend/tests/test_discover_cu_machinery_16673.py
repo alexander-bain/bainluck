@@ -484,6 +484,52 @@ def test_shortened_season_cannot_displace_a_disjoint_calendar_year(monkeypatch):
         assert _shelf(monkeypatch, sequence, ENTITIES, []) == expected
 
 
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize(
+    "wording,keep",
+    [
+        ("in 2032 — 15+ points?", True),
+        ("in 2032: 15+ points?", True),
+        ("in 2032 – 15 points?", True),
+        ("in 2032 — at least 15 points?", True),
+        ("15+ points in Q1 2032?", False),
+        ("15+ points in 2032 (q4)?", False),
+        ("15+ points in 1Q 2032?", False),
+        ("15+ points in Q 1 2032?", False),
+        ("15+ points in H2 2032?", False),
+        ("15+ points in 2032‑33?", False),
+        ("15+ points in 2032–’33?", False),
+        ("15+ points in 2032 / '33?", False),
+        ("15+ points in 2032 — 15?", False),
+        ("15+ points in 2032 — 15 rebounds?", False),
+        ("15+ points in 2032 — ’\u00a033?", False),
+        ("15+ points in 2032 — 33 points?", False),
+    ],
+)
+def test_annual_shelf_distinguishes_threshold_from_period(monkeypatch, source, wording, keep):
+    entries, entities = [], {}
+    for i, name in enumerate(NAMES[:4], 1):
+        entities[i] = dict(ENTITIES[i], kind="person", source_team_id=None)
+        m = market(i * 10, 15, measure="points")
+        m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"]["unit"] = "points"
+        m.update(source=source, name=f"{name} {wording}")
+        leg(m, i, 0.8 - i * 0.1)
+        entries.append(m)
+
+    for order in (entries, entries[::-1]):
+        cards = _shelf(monkeypatch, order, entities, [])
+        if not keep:
+            assert cards == []
+            continue
+        (card,) = cards
+        assert card["title"] == "Points · 2032"
+        assert card["market_ids"] == [str(m["id"]) for m in entries]
+        assert [(r["entity_id"], r["cell_markets"], r["outcome_ids"]) for r in card["rows"]] == [
+            (i, [str(m["id"])], [str(m["outcomes"][0]["id"])])
+            for i, m in enumerate(entries, 1)
+        ]
+
+
 @pytest.mark.parametrize(
     "horizon,first,second,date",
     [
