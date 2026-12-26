@@ -378,6 +378,14 @@ final class TeamDivisionRaceWebParity9368Tests: XCTestCase {
         XCTAssertNil(TeamDivisionRace.gridSlug(sportKey: ""))
     }
 
+    /// #11556: a tennis tour has no grid, on either tour, so a player's page asks for none.
+    func testATennisTourHasNoGrid() {
+        XCTAssertNil(TeamDivisionRace.gridSlug(sportKey: "tennis_atp"))
+        XCTAssertNil(TeamDivisionRace.gridSlug(sportKey: "tennis_wta"))
+        XCTAssertNil(TeamDivisionRace.gridSlug(sportKey: "tennis_atp_us_open"))
+        XCTAssertNil(TeamDivisionRace.gridSlug(sportKey: "tennis_wta_us_open"))
+    }
+
     // MARK: - Season Futures (the #9368 specimen)
 
     /// The served 30 rows: with a Championship Path drawn, every per-source copy

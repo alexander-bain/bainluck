@@ -121,6 +121,68 @@ def names_agree(a: Any, b: Any) -> bool:
     )
 
 
+def names_identify(a: Any, b: Any) -> bool:
+    """Do these two names identify ONE person? Stricter than :func:`names_agree`.
+
+    ``names_agree`` answers "does the authority contradict this fixture", and a false
+    disagreement there deletes a real match, so it lets any name-part stand for a
+    longer one that starts the same way. That is the wrong tolerance for saying who
+    someone is: ``Marsh`` is not ``Marshall``, and after a withdrawal the two can be
+    on the same line of the same draw (#11556 review).
+
+    Here a name-part must be the same WHOLE word on both sides. The one abbreviation
+    allowed is a single letter, an initial: ``J.J. Wolf`` is ``JJ Wolf`` and ``T. Vale``
+    is ``Tobin Vale``. Each part answers to a part of its own, so an initial is the
+    initial of some OTHER part than the surname beside it: ``M. Marsh`` is not
+    ``Alex Marsh``. As in ``names_agree``, one side may leave parts out (a middle
+    name, or everything but the surname), the order of the parts is free, and the two
+    must share one whole part of real length, or a two-letter surname given alone.
+
+    A given name shortened on one side (``Alex`` for ``Alexander``) does not identify.
+    Neither does an absent name: silence agrees with anything and identifies nobody.
+    """
+    tokens_a, tokens_b = name_tokens(a), name_tokens(b)
+    if not tokens_a or not tokens_b:
+        return False
+
+    def same_part(token: str, other: str) -> bool:
+        if token == other:
+            return True
+        short, long = sorted((token, other), key=len)
+        return len(short) == 1 and long.startswith(short)
+
+    def all_found(parts: frozenset[str], among: frozenset[str]) -> bool:
+        """Every part has a part of its own on the other side: none is used twice.
+
+        Or ``M. Marsh`` would be ``Alex Marsh``, the ``M`` and the ``Marsh`` both
+        finding the one surname.
+        """
+        ordered = sorted(parts, key=lambda part: (-len(part), part))
+
+        def place(at: int, free: frozenset[str]) -> bool:
+            if at == len(ordered):
+                return True
+            return any(
+                same_part(ordered[at], other) and place(at + 1, free - {other})
+                for other in free
+            )
+
+        return place(0, among)
+
+    if not (all_found(tokens_a, tokens_b) or all_found(tokens_b, tokens_a)):
+        return False
+    shared = tokens_a & tokens_b
+    if any(len(token) >= SUBSTANTIAL_TOKEN_CHARS for token in shared):
+        return True
+    return any(
+        len(lone) == 1
+        and len(next(iter(lone))) >= LONE_SURNAME_CHARS
+        and next(iter(lone)).isalpha()
+        and lone <= other
+        for lone, other in ((tokens_a, tokens_b), (tokens_b, tokens_a))
+    )
+
+
 def shares_substantial_token(a: Any, b: Any) -> bool:
     """Do these two names share one whole name-part of real length?
 
@@ -165,3 +227,43 @@ def pairing_agrees(ours: Any, theirs: Any) -> bool:
     straight = names_agree(ours[0], theirs[0]) and names_agree(ours[1], theirs[1])
     crossed = names_agree(ours[0], theirs[1]) and names_agree(ours[1], theirs[0])
     return straight or crossed
+
+
+def orient_sides(
+    ours: list[str], sides: list[dict[str, Any]]
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Which ESPN side is OUR home, and which is our away? — or ``None``.
+
+    Returns ``(home_side, away_side)``.  ESPN publishes its own ``homeAway`` on
+    every competitor and it is deliberately NOT read: ours comes from the Odds
+    API and the two orderings are independent, so trusting ESPN's would silently
+    reverse a score on every fixture the two happen to disagree about.
+
+    THE TEST IS WHICH ORIENTATION FITS BETTER, NOT WHETHER BOTH NAMES MATCH.
+    Both matching is the ordinary case (112 of the 123 already-scored US Open
+    rows), but a real class resolves on ONE name and must not be thrown away:
+    ``Aleksandr``/``Alexander`` Shevchenko and ``Caty``/``Catherine`` McNally
+    defeat :func:`player_names.names_agree` outright, while their opponents
+    agree cleanly.  With two sides and one of them taken, the other is forced —
+    the same elimination that makes ``pairing_anchors`` (pass 3) sound, and it
+    is sound here for the same reason: the ANCHOR has already established that
+    this competition is this match.
+
+    ``None`` when the two orientations fit equally well — including the case
+    where nothing matches at all.  A tie is not a coin to flip: a reversed score
+    is worse than no score, because a blank is visibly missing and a reversed
+    one is confidently wrong.
+    """
+    if len(ours) != 2 or len(sides) != 2 or not all(ours):
+        return None
+    straight = sum(
+        1 for i in (0, 1) if names_agree(ours[i], sides[i].get("name") or "")
+    )
+    crossed = sum(
+        1 for i in (0, 1) if names_agree(ours[i], sides[1 - i].get("name") or "")
+    )
+    if straight > crossed:
+        return sides[0], sides[1]
+    if crossed > straight:
+        return sides[1], sides[0]
+    return None

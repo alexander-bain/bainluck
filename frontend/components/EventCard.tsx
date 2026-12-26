@@ -941,11 +941,13 @@ export default function EventCard({
                 <TeamNameLink
                   name={event.home_team}
                   sportKey={event.sport}
+                  teamSlug={event.home_team_data?.slug}
                   className={cn(
                     sharedTeamSizeClass,
-                    "font-medium truncate hover:underline",
+                    "font-medium truncate",
                     homeNameClass,
                   )}
+                  linkClassName="hover:underline"
                 />
                 {/* #2764 — the prior, beside the name it is about. Grey on BOTH
                     rows, winner included: bold on this card means "this is what
@@ -1051,11 +1053,13 @@ export default function EventCard({
                 <TeamNameLink
                   name={event.away_team}
                   sportKey={event.sport}
+                  teamSlug={event.away_team_data?.slug}
                   className={cn(
                     sharedTeamSizeClass,
-                    "font-medium truncate hover:underline",
+                    "font-medium truncate",
                     awayNameClass,
                   )}
+                  linkClassName="hover:underline"
                 />
                 {/* #2764 — the away side's prior (see the home row above).
                     #6238 — withheld on a draw-priced sport: it is the opening
