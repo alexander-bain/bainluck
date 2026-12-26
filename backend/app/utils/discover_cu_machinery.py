@@ -2,12 +2,12 @@
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from itertools import pairwise
 from types import SimpleNamespace
 
-from app.utils.cu_frame import _WINDOW_DATE_FORMATS, sanitize_cu_frame
+from app.utils.cu_frame import _normalize_window_date, sanitize_cu_frame
 from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_entity_art import resolve_entity_art
 from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
@@ -163,28 +163,37 @@ def _ids(payload, slot):
     return ids
 
 
+def _printed_window_matches(window, title):
+    """Recheck the stored ISO date against actual literals, including unpadded days."""
+    if not isinstance(window, str) or len(window) not in (7, 10) or not window[:4].isdigit():
+        return False
+    # The writer accepts up to 40 characters, with the year first or last.
+    # Only the writer decides which spellings are dates. Require its exact
+    # normalized output, including day/month precision, for the same title.
+    year = window[:4]
+    start = title.find(year)
+    while start != -1:
+        end = start + len(year)
+        for i in range(start - 1, max(-1, end - 41), -1):
+            if title[i].isalnum() and (not i or not title[i - 1].isalnum()):
+                if _normalize_window_date(title[i:end], title) == window:
+                    return True
+        if title[end : end + 1] == "-":
+            for stop in range(start + 6, min(len(title), start + 10) + 1):
+                if _normalize_window_date(title[start:stop], title) == window:
+                    return True
+        start = title.find(year, end)
+    return False
+
+
 def _validated_frame(raw, title):
     drops = {}
     frame, _ = sanitize_cu_frame(raw, title=title, slot_drops=drops)
     _require(frame is not None, "invalid_frame")
-    # The writer stores ISO even for a literal month name. Recheck only the
-    # writer's own representations of that exact window at the same precision.
     window = raw.get("window_date")
-    if "window_date" in drops and isinstance(window, str) and len(window) <= 10:
-        for source, target in _WINDOW_DATE_FORMATS:
-            try:
-                date = datetime.strptime(window, target)
-            except ValueError:
-                continue
-            if date.strftime(target) != window:
-                continue
-            candidate, reason = sanitize_cu_frame(
-                dict(raw, window_date=date.strftime(source)), title=title
-            )
-            if not reason and candidate["window_date"] == window:
-                drops.pop("window_date")
-                frame = candidate
-                break
+    if "window_date" in drops and _printed_window_matches(window, title):
+        drops.pop("window_date")
+        frame["window_date"] = window
     _require(frame["window_date"] and not frame["window_date"].startswith("--"), "missing_window")
     _require(frame["horizon_kind"], "missing_horizon")
     _require(not drops, "invalid_slots")

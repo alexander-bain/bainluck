@@ -11,6 +11,7 @@ from sqlalchemy.dialects import postgresql
 
 from app.routes import discover_comparisons as route
 from app.utils import discover_entity_art as art
+from app.utils.cu_frame import sanitize_cu_frame
 from app.utils.discover_cu_machinery import build_cu_comparisons
 from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
 from app.utils.futures_liveness import BOOK_REFUSED_KEY, ENTITY_LINKS_METADATA_KEY
@@ -461,3 +462,39 @@ def test_complete_periods_stay_distinct_and_keep_their_links(horizon, date):
     assert [set(c["market_ids"]) for c in cards] == [
         {str(m["id"]) for m in period} for period in (first, second)
     ]
+
+
+@pytest.mark.parametrize("horizon", ["daily", "weekly"])
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "March 5, 2032",
+        "Mar 5, 2032",
+        "Mar. 5th, 2032",
+        "March 05 2032",
+        "3/5/2032",
+        "03/05/2032",
+        "2032-03-05",
+    ],
+)
+def test_writer_date_round_trip_preserves_exact_day_and_links(literal, horizon):
+    items = sample()[:15]
+    for m in items:
+        m["name"] = m["name"].replace("2032", literal)
+        p = m["market_metadata"][DISCOVER_LLM_METADATA_KEY]
+        drops = {}
+        p["frame"], reason = sanitize_cu_frame(
+            dict(p["frame"], horizon_kind=horizon, window_date=literal),
+            title=m["name"],
+            slot_drops=drops,
+        )
+        assert not reason and not drops and p["frame"]["window_date"] == "2032-03-05"
+    (card,) = build(items).cards
+    assert card["title"] == "Wins · 2032-03-05"
+    assert len(card["rows"]) == 5 and len(card["market_ids"]) == 15
+    assert [card] == build(reversed(items)).cards
+    for wrong in ("March 15, 2032", "March 5, 2031", "March 2032"):
+        m = items[0]
+        m["name"] = "wins 10 " + wrong
+        rejected = build(items)
+        assert not rejected.cards and rejected.market_rejections == {"missing_window": 1}
