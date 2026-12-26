@@ -749,23 +749,46 @@ def _group_vetoes(groups, rejected, entities):
     curves = defaultdict(set)
     singles = defaultdict(set)
     blocked = {}
+    # A changed link batch or classifier slot can split a curve into
+    # individually plausible tables before any quote gets checked. Never
+    # join across keys or let one partition hide a bad sibling in another.
+    owners = {}
+
+    def register(scope, key):
+        previous = owners.setdefault(scope, key)
+        if previous != key:
+            blocked[previous] = blocked[key] = "split_curve"
+
     for key, entries in groups.items():
         first = entries[0][0]
+        _, _, _, _, measure, unit, _, horizon, window, *_ = key
         if first["market_type"] == "field":
             fields[first["source"], first["group_id"]].add(key)
+            # A rank can lose its level and bind as a plain field.
+            register((first["source"], first["group_id"], measure, horizon, window), key)
             continue
         try:
-            _, _, _, _, measure, unit, *_ = key
-            for signature, eid in _claim_signatures(entries, entities):
-                curves[signature].add(key)
-                if other := _count_counterpart(signature, measure, unit):
-                    if unit == measure:
-                        source, left, right = other
-                        singles[source, left + "1" + right].add((key, eid))
-                    else:
-                        curves[other].add(key)
+            signatures = _claim_signatures(entries, entities)
         except Rejected as exc:
             blocked[key] = str(exc)
+            # Keep exact sibling evidence even if the group failed wording or
+            # sport checks. Apply the same singular/count veto below.
+            signatures = {
+                (signature, eid)
+                for market, level, (eid,) in entries
+                for signature in _rung_signatures(market, level)
+            }
+        for signature, eid in signatures:
+            # An exact printed claim and the same linked ID are both
+            # needed. Namesakes and separate dates stay independent.
+            register((signature, eid), key)
+            curves[signature].add(key)
+            if other := _count_counterpart(signature, measure, unit):
+                if unit == measure:
+                    source, left, right = other
+                    singles[source, left + "1" + right].add((key, eid))
+                else:
+                    curves[other].add(key)
     # A linked singular may have bound under a separate unit. Neither
     # partial group may bypass validation of the other group's book.
     if singles:
