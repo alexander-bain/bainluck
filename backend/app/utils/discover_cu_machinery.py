@@ -271,7 +271,17 @@ def _bind(m, entities):
 def _align(m, subjects, entities):
     legs = m["outcomes"]
     if len(subjects) == 1:
+        entity = entities[subjects[0]]
+        for o in legs:
+            if o.get("team_id") is not None:
+                _require(
+                    entity["kind"] == "team"
+                    and _id(o["team_id"])
+                    and entity.get("source_team_id") == o["team_id"],
+                    "option_team",
+                )
         if len(legs) == 1 and m["market_type"] == "claim":
+            _require(_text(legs[0].get("name")) and legs[0]["name"] != "No", "ambiguous_leg")
             return {subjects[0]: legs[0]}
         _require(
             len(legs) == 2
@@ -292,6 +302,7 @@ def _align(m, subjects, entities):
         if o.get("team_id") is not None:
             _require(
                 entities[eid]["kind"] == "team"
+                and _id(o["team_id"])
                 and entities[eid].get("source_team_id") == o["team_id"],
                 "option_team",
             )
@@ -378,6 +389,13 @@ def _table(key, entries, entities, now, duplicate_legs):
         )
     rows.sort(key=lambda r: (-r["probabilities"][0], r["entity_id"]))
     highs = [max(r["probabilities"][j] for r in rows) for j in range(len(levels))]
+    # The existing table has space for six. A hidden leader must leave
+    # its column neutral even when a visible probability rounds to a tie.
+    rows = rows[:6]
+    highs = [
+        high if any(r["probabilities"][j] == high for r in rows) else None
+        for j, high in enumerate(highs)
+    ]
     mode = "podium" if podium else "field" if group else "threshold"
     title = measure.replace("price", "value").replace("_", " ").capitalize()
     if group and not cmp:
@@ -394,8 +412,8 @@ def _table(key, entries, entities, now, duplicate_legs):
         columns=[_column(x, cmp, unit) for x in levels],
         by_subject=True,
         field_highs=highs,
-        market_ids=sorted({mid for r in rows[:6] for mid in r["cell_markets"]}, key=int),
-        rows=rows[:6],
+        market_ids=sorted({mid for r in rows for mid in r["cell_markets"]}, key=int),
+        rows=rows,
         oldest_quote=min(stamps).isoformat(),
         expires_at=min(deadlines).isoformat(),
     )

@@ -104,10 +104,14 @@ def replay(catalog, profiles, bindings):
         markets = {m["id"]: m for m in map(json.loads, z.open("markets.jsonl"))}
     reserved = baseline(list(markets.values()), now)
     linked, entities, teams = bindings
+    linked = {mid: x for mid, x in linked.items() if isinstance(x, dict)}
     for mid, m in markets.items():
         m["market_metadata"] = {ENTITY_LINKS_METADATA_KEY: linked.get(mid)}
     books = Counter()
     seen = set()
+    frame_entities = set()
+    dated = 0
+    dropped_windows = 0
     for line in gzip.decompress(checked(profiles, PROFILES)).splitlines():
         row = json.loads(line)
         mid = row["market_id"]
@@ -123,7 +127,14 @@ def replay(catalog, profiles, bindings):
             raise ValueError("Profile binding mismatch")
         seen.add(mid)
         m["market_metadata"][DISCOVER_LLM_METADATA_KEY] = row["profile"]
-        if mid in linked and row["profile"].get("frame") and str(mid) not in reserved:
+        frame = row["profile"].get("frame")
+        if frame and frame.get("window_date"):
+            dated += 1
+        if mid in linked and frame and str(mid) not in reserved:
+            if "window_date" in (row["profile"].get("frame_slot_drops") or {}):
+                dropped_windows += 1
+            for slot in ("title", "options"):
+                frame_entities.update(linked[mid].get(slot, []))
             try:
                 _book(m, now)
                 books["ok"] += 1
@@ -141,6 +152,11 @@ def replay(catalog, profiles, bindings):
         linked=len(set(markets) & set(linked)),
         baseline=37,
         reserved=len(reserved),
+        profiles_with_window=dated,
+        linked_frame_window_drops=dropped_windows,
+        distinct_entities_on_linked_frames=Counter(
+            entities[i]["kind"] for i in frame_entities if i in entities
+        ),
         candidate_groups=report.candidates,
         new_cards=len(report.cards),
         new_markets=len(added),

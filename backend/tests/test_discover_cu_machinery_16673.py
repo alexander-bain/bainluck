@@ -289,7 +289,7 @@ def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch):
     parents = db_result([response(m) for m in entries])
     legs = db_result([o for m in entries for o in m["outcomes"]])
     links = db_result([dict(e, team_id=None) for e in ENTITIES.values()])
-    query = AsyncMock(side_effect=[plain] * 8 + [parents, legs, links])
+    query = AsyncMock(side_effect=[plain] * 9 + [parents, legs, links])
     app = FastAPI()
     app.include_router(route.router)
     app.dependency_overrides[route.get_db] = lambda: Mock(execute=query)
@@ -304,8 +304,11 @@ def test_only_new_reader_opts_in_and_existing_market_ids_win(monkeypatch):
         assert client.get("/comparisons?cu=1").json() == {"cards": []}
         assert client.get(url).json()["cards"] == baseline
         assert query.await_count == 4
+        incomplete = url.replace("football=1", "football=0") + "&cu=1"
+        assert client.get(incomplete).json()["cards"] == baseline
+        assert query.await_count == 5
         cards = client.get(url + "&cu=1").json()["cards"]
-    assert query.await_count == 11
+    assert query.await_count == 12
     assert cards[0] == baseline[0]
     assert {x["cu"] for x in cards[1:]} == {"threshold", "field"}
     assert all("61" not in x["market_ids"] for x in cards[1:])
@@ -359,3 +362,51 @@ def test_missing_art_and_fallback_to_smaller_crest():
     }
     assert art.resolve_entity_art(1, ENTITIES, teams)["url"] == teams[101]["logo_url"]
     assert art.resolve_entity_art(1, ENTITIES, {}) is None
+
+
+def test_linked_binary_containers_bind_yes_even_when_no_is_first():
+    entries = sample()[:15]
+    for m in entries:
+        m.update(market_type="container_member", source="polymarket", mutually_exclusive=True)
+        yes = m["outcomes"][0]
+        yes.update(name="Yes", team_id=m["id"] // 10 + 100)
+        no = dict(
+            yes,
+            id=yes["id"] + 1,
+            external_id=yes["external_id"] + "-n",
+            name="No",
+            current_probability=1 - yes["current_probability"],
+            current_yes_bid=1 - yes["current_yes_ask"],
+            current_yes_ask=1 - yes["current_yes_bid"],
+        )
+        m["outcomes"].insert(0, no)
+    (card,) = build(entries).cards
+    assert card["source"] == "polymarket"
+    assert {oid for r in card["rows"] for oid in r["outcome_ids"]} == {
+        str(m["outcomes"][1]["id"]) for m in entries
+    }
+    entries[0]["outcomes"][0]["current_yes_bid"] = None
+    assert build(entries).group_rejections == {"missing_quote": 1}
+
+
+def test_claim_rejects_a_conflicting_team_link():
+    entries = sample()[:15]
+    entries[0]["outcomes"][0]["team_id"] = 102
+    assert build(entries).group_rejections == {"option_team": 1}
+
+
+def test_a_leader_outside_the_six_displayed_rows_keeps_its_column_neutral():
+    entries = sample()[:15]
+    entities = deepcopy(ENTITIES)
+    for i, name in enumerate(("Wind Harbor", "Bayleaf"), 6):
+        entities[i] = dict(ENTITIES[1], id=i, canonical_name=name, source_team_id=None)
+        for j, p in enumerate((0.55, 0.51, 0.45) if i == 7 else (0.58, 0.35, 0.19)):
+            m = market(i * 10 + j, 10 + j * 2)
+            leg(m, 1, p)
+            m["outcomes"][0]["name"] = name
+            entries.append(m)
+    (card,) = build_cu_comparisons(entries, entities, {}, as_of=NOW, reserved_market_ids=[]).cards
+    assert card["field_highs"] == [0.77, None, None]
+    assert len(card["rows"]) == 6
+    assert len(card["market_ids"]) == 18
+    assert {r["entity_id"] for r in card["rows"]} == set(range(1, 7))

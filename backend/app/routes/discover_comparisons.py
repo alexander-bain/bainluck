@@ -497,8 +497,13 @@ async def discover_comparisons(
         and milestones
         and ranks
         and include_college
+        and include_football
         and include_awards
         and len(quotes) <= _MAX_QUOTES
+        and len(rank_quotes) <= _MAX_QUOTES
+        and len(milestone_quotes) <= _MAX_MILESTONES
+        and len(field_quotes) <= _MAX_FIELDS
+        and len(balance_quotes) <= _MAX_BALANCES
     ):
         catalog = await read_cu_catalog(db, datetime.now(UTC))
     now = datetime.now(UTC)
