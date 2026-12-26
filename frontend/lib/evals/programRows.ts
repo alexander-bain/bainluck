@@ -12,7 +12,7 @@ import type { ForwardRecordView } from "@/lib/evals/forwardRecord";
 import { gapOwner, type GapTargetId } from "@/lib/evals/gaps";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
-import { recordedDate, type Scoreboard } from "@/lib/evals/scoreboard";
+import { SCOREBOARD_UNREGISTERED_DATE, recordedDate, type Scoreboard } from "@/lib/evals/scoreboard";
 import type { SiblingFamilyExam } from "@/lib/evals/siblingFamilyExam";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
 import { DISCOVER_MIX_OBSERVATION, STORED_AGE_OBSERVATION } from "@/lib/evals/observations572";
@@ -676,7 +676,7 @@ function buildCodeChecksRow(
       label: "Test library inventory",
       value: `${scoreboard.registry.registered} registered in ${scoreboard.families.length} families`,
       tone: scoreboard.registry.unregistered > 0 ? "warning" : "neutral",
-      note: `${scoreboard.registry.grandfathered} older · ${scoreboard.registry.unregistered} unregistered · ${unrecordedMembers} without a recorded run`,
+      note: `${scoreboard.registry.grandfathered} older · ${scoreboard.registry.unregistered} unregistered (${pacificDayLabel(SCOREBOARD_UNREGISTERED_DATE)}) · ${unrecordedMembers} without a recorded run`,
     });
   } else {
     items.push({

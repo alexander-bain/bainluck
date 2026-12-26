@@ -237,6 +237,14 @@ export function inventoryTruth(): { kind: "reviewed"; asOf: string; source: { la
   return { kind: "reviewed", asOf: SCOREBOARD_INVENTORY_DATE, source: sourceLink("scoreboard-inventory") };
 }
 
+export const SCOREBOARD_UNREGISTERED_DATE = "2026-12-25";
+export const SCOREBOARD_UNREGISTERED_SHA = "5187e0d165";
+
+/** The unregistered-script count's label: LAST REVIEWED on the day the script directory was checked. */
+export function unregisteredTruth(): { kind: "reviewed"; asOf: string; source: { label: string; href: string } } {
+  return { kind: "reviewed", asOf: SCOREBOARD_UNREGISTERED_DATE, source: sourceLink("scoreboard-unregistered") };
+}
+
 /** The bite audit's label: the same recorded run, linked to the test that asserts its two numbers. */
 export function biteTruth(board: Scoreboard): MeasuredTruth {
   return { kind: "last_run", asOf: recordedDate(board.recordedAtPt) ?? "", source: sourceLink("bite-audit") };

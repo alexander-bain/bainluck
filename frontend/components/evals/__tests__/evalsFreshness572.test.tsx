@@ -132,18 +132,29 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
         "/blob/f265e6290c/backend/scripts/evals/eval_registry.json"
       );
 
-      // Summary inventory figures point at Dec 22 eval_registry.json.
+      // Summary inventory figures keep Dec 22 eval_registry.json; unregistered cites Dec 25 script directory.
       const summaryFigures = Array.from(
         lib.el.querySelectorAll('[data-testid="evals-library-inventory-source"] ~ p [data-evals-figure]')
       );
       expect(summaryFigures.map((n) => n.getAttribute("data-value"))).toEqual(["114", "11", "100", "8"]);
-      for (const fig of summaryFigures) {
+      for (const fig of summaryFigures.slice(0, 3)) {
         expect(fig.getAttribute("data-truth")).toBe("reviewed");
         expect(fig.getAttribute("data-as-of")).toBe("2026-12-22");
         expect(fig.getAttribute("data-source")).toContain(
           "/blob/f265e6290c/backend/scripts/evals/eval_registry.json"
         );
       }
+      expect(summaryFigures[3].getAttribute("data-value")).toBe("8");
+      expect(summaryFigures[3].getAttribute("data-truth")).toBe("reviewed");
+      expect(summaryFigures[3].getAttribute("data-as-of")).toBe("2026-12-25");
+      expect(summaryFigures[3].getAttribute("data-source")).toContain(
+        "/tree/5187e0d165/backend/scripts/evals"
+      );
+      const unregLink = lib.el.querySelector('a[data-unregistered-sha="5187e0d165"]');
+      expect(unregLink).not.toBeNull();
+      expect(unregLink?.getAttribute("href")).toContain("/tree/5187e0d165/backend/scripts/evals");
+      expect(unregLink?.parentElement?.textContent).toContain("Dec 25");
+      expect(unregLink?.parentElement?.textContent).toContain("5187e0d165");
 
       const row = lib.el.querySelector('[data-family="guess_card_quality"]');
       expect(row).not.toBeNull();
@@ -182,7 +193,7 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
         ?.breakdown?.items.find((i) => i.label === "Test library inventory");
       expect(invItem).toBeDefined();
       expect(invItem?.value).toBe("114 registered in 11 families");
-      expect(invItem?.note).toContain("8 unregistered");
+      expect(invItem?.note).toContain("8 unregistered (Dec 25)");
       expect(invItem?.note).toContain("53 without a recorded run");
     } finally {
       top.unmount();

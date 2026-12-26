@@ -20,6 +20,7 @@ import {
   recordedClock,
   recordedDate,
   scoreboardProblem,
+  unregisteredTruth,
 } from "@/lib/evals/scoreboard";
 import { sourceLink } from "@/lib/evals/sources";
 
@@ -82,6 +83,14 @@ describe("the committed scoreboard", () => {
     });
     expect(inv.source.href).toContain("/blob/f265e6290c/backend/scripts/evals/eval_registry.json");
     expect(inv.source.href).not.toBe(board && libraryTruth(board).source.href);
+    const unreg = unregisteredTruth();
+    expect(unreg).toEqual({
+      kind: "reviewed",
+      asOf: "2026-12-25",
+      source: sourceLink("scoreboard-unregistered"),
+    });
+    expect(unreg.source.href).toContain("/tree/5187e0d165/backend/scripts/evals");
+    expect(unreg.source.href).not.toBe(inv.source.href);
   });
 });
 
