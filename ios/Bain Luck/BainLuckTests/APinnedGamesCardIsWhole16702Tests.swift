@@ -192,7 +192,9 @@ final class APinnedGamesCardIsWhole16702Tests: XCTestCase {
     func testACardTallerThanItsRoomIsDrawnWhole() async throws {
         let tallest = try XCTUnwrap(longNames().first { $0.name == "long names with a draw over" })
         for page in [390, 320, 375, 440] as [CGFloat] {
-            for size in [.large, .xxxLarge, .accessibility1, .accessibility5] as [DynamicTypeSize] {
+            // A 440-point phone fits each long name on one line at accessibility1, so there the card fits its room.
+            let accessibility: DynamicTypeSize = page == 440 ? .accessibility2 : .accessibility1
+            for size in [.large, .xxxLarge, accessibility, .accessibility5] as [DynamicTypeSize] {
                 let at = "at \(size), \(Int(page)) points wide"
                 let box = slot(.event(tallest.card)).frame(width: page - 32).frame(maxHeight: .infinity, alignment: .top)
                 let window = try open(box, CGRect(x: 0, y: 0, width: page, height: 1_000), at: size)
