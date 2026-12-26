@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from app.utils.discover_image_policy import _load_verified_register
 from app.utils.film_poster_art import _is_tmdb_poster_url
 from app.utils.sport_keys import (
+    ESPN_SPORT_MAPPING,
     SPORT_LEAGUE_MAP,
     get_llm_category_for_prefix,
     league_identity,
@@ -80,7 +81,8 @@ def _matches_sport(entity, asset, url):
         return True
     if not isinstance(key, str):
         return False
-    sport = get_llm_category_for_prefix(sport_family_key(key) or "")
+    family = sport_family_key(key)
+    sport = get_llm_category_for_prefix(family or "")
     if asset.get("player_sport") and asset["player_sport"] != sport:
         return False
 
@@ -96,10 +98,14 @@ def _matches_sport(entity, asset, url):
     if len(parts) < 5 or not parts[3]:
         return False
     directory = parts[3]
-    league = league_identity(key)
-    if league and "/" in league:
-        return directory in league.split("/")
-    return directory == sport or (sport, directory) in SPORT_LEAGUE_MAP.values()
+    # Group-scoped boards can share an ESPN path while retaining distinct
+    # league identities. Use the path only for this artwork check.
+    league = league_identity(key) or key
+    path = ESPN_SPORT_MAPPING.get(league, league)
+    if "/" in path:
+        return directory in path.split("/")
+    # Only a bare sport can accept any league in its family.
+    return directory == sport or (key == family and (sport, directory) in SPORT_LEAGUE_MAP.values())
 
 
 def resolve_entity_art(
