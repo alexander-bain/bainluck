@@ -106,7 +106,7 @@ A notification when the day's game is ready (the app's morning reminder). A Live
 
 ### Playing with friends
 
-Showdown: 5, 10 or 15 cards (with Quit) on one phone, or against a friend by a link, on a call (SharePlay), or in Messages (`BainLuckMessages`). A group's own board. A challenge link that carries the day's subjects as half-sentences. Social is a garnish on discovery, never a network.
+Showdown: 5, 10 or 15 cards (with Quit) on one phone in the iPhone app, or ten cards against someone by a link, on a call (SharePlay), or in Messages (`BainLuckMessages`). A group's own board. A challenge link that carries the day's subjects as half-sentences. Social is a garnish on discovery, never a network.
 
 ---
 
@@ -131,7 +131,7 @@ Politics, entertainment, economics, weather: themed dashboards, each with its ow
 What a person follows and pins. Follow takes one tap. A reader who follows something opens the app on My Stuff; a reader with nothing opens on Discover (295: A).
 
 ### Oddly Fun: the games
-The Daily (section 4). The Rodeo: sliders one after another; stay within 20 points of the world's number and the run goes on; your handicap is your average miss. Showdown: 5, 10 or 15 cards (with Quit) on one phone, or by a link, SharePlay, or Messages (`BainLuckMessages`); closest guess takes each. Your Probability Radar (#16662) summarizes what you are sharpest at against a coin flip across play and grading. Every game is open to someone not signed in (748: A). A finished game is kept (470: A). The day's public board lists every finished game under an assigned name (744: A). On the website the games live at `/guess`; in the app, on the Play tab.
+The Daily (section 4). The Rodeo: sliders one after another; stay within 20 points of the world's number and the run goes on; your handicap is your average miss. Showdown: 5, 10 or 15 cards (with Quit) on one phone in the iPhone app, or ten cards by a link, SharePlay, or Messages (`BainLuckMessages`); closest guess takes each. Your Probability Radar (#16662) summarizes what you are sharpest at against a coin flip across play and grading. Every game is open to someone not signed in (748: A). A finished game is kept (470: A). The day's public board lists every finished game under an assigned name (744: A). On the website the games live at `/guess`; in the app, on the Play tab.
 
 ### Calibration (`/calibration`)
 The public trust engine: reliability curves over every graded outcome, by source and by category, with sample counts, confidence intervals, small-bucket suppression, examples to click through and a corrections log. The meter is `GET /api/calibration`; prose never repeats its counts. House method: **assume our bug**. A miscalibrated curve is our capture, linkage or grading error until proven otherwise. Methodology and its history: `docs/calibration-methodology-ledger.md`.
