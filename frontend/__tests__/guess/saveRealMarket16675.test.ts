@@ -15,9 +15,6 @@
  *
  * Every card, market and number here is made up.
  */
-import fs from "fs";
-import path from "path";
-
 import type { RodeoCard, RodeoPlay } from "@/lib/guess/rodeo";
 import { decodeServedDeck } from "@/lib/guess/rodeoServed";
 import { loadRodeo, saveRodeo } from "@/lib/guess/rodeoStorage";
@@ -28,6 +25,8 @@ import {
   parseMarketIdFromCardId,
   readMarketId,
 } from "@/lib/guess/sync";
+
+import { playSource } from "../helpers/playSource";
 
 const OPTIONS = { dayPt: "2024-11-15", source: "live" as const };
 
@@ -226,9 +225,7 @@ describe("plays kept on the device", () => {
 
 describe("the Rodeo page", () => {
   test("keeps the card's market on the play it records", () => {
-    const page = fs
-      .readFileSync(path.resolve(__dirname, "..", "..", "app", "guess", "rodeo", "page.tsx"), "utf8")
-      .replace(/\s+/g, " ");
+    const page = playSource("app/guess/rodeo/page.tsx").replace(/\s+/g, " ");
     expect(page).toContain("...(card.marketId !== undefined ? { marketId: card.marketId } : {}),");
     // And it has only the one place where a play is made.
     expect(page.match(/const play: RodeoPlay = \{/g)).toHaveLength(1);

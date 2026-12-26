@@ -53,10 +53,10 @@ jest.mock("@/lib/firebase", () => ({
   ),
 }));
 
-import fs from "node:fs";
-import path from "node:path";
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
+
+import { playSource } from "../helpers/playSource";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -202,8 +202,8 @@ describe("#15092 / Call 268 — Rodeo and Showdown omit storage footnotes regard
     expect(signedInFootnote).not.toContain("Plays are counted with no name on them.");
   });
 
-  it("ChanceGame legacy name-board hints end without 'Names stay on ...'", () => {
-    const src = fs.readFileSync(path.resolve(__dirname, "../../app/guess/ChanceGame.tsx"), "utf8");
+  it("the Daily's legacy name-board hints end without 'Names stay on ...'", () => {
+    const src = playSource("app/guess/DailyGame.tsx");
     expect(src).toContain('"One name to play alone. Add more to take turns."');
     expect(src).toContain('"One name to play alone. Add more to pass one phone around."');
     expect(src).not.toContain("Names stay on");

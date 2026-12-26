@@ -1,0 +1,407 @@
+"use client";
+
+import { estimatePreAnswerReadout } from "@/lib/guess/skillProfile";
+import {
+  fullPoints,
+  guessLabel,
+  isTap,
+  isValidGuess,
+  joinNames,
+  kindLabel,
+  missFor,
+  pointsFor,
+  tapNote,
+} from "@/lib/guess/engine";
+import type { RoastFaceVote } from "@/lib/guess/api";
+import { shareMessage } from "@/lib/guess/link";
+import { trackGuessLinkShare } from "@/lib/guess/analytics";
+import { recordFunnelStep } from "@/lib/funnelCount";
+
+import { BoardErrorBanner } from "./BoardErrors";
+import CardFace, { tintFor } from "./CardFace";
+import { cardMarkOutcome, CardProgressMarks } from "./CardProgressMarks";
+import CardRatingBar from "./CardRatingBar";
+import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
+import { GameBoardWithGraphs, HOUSE_DOT } from "./DailyBoard";
+import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
+import PureLuckFace from "./PureLuckFace";
+import { ReturnForecastCard } from "./ReturnForecastCard";
+import { SendTodaysGame } from "./SharePanel";
+import type { Daily } from "./useDailyGame";
+
+const FACES: { emoji: string; label: string; vote: RoastFaceVote }[] = [
+  { emoji: "😐", label: "No", vote: "no" },
+  { emoji: "🙂", label: "Okay", vote: "okay" },
+  { emoji: "😄", label: "Good", vote: "good" },
+  { emoji: "😂", label: "Funny", vote: "funny" },
+  { emoji: "💀", label: "Too good", vote: "too_good" },
+];
+
+export function formatBetCheckReply(
+  answer: "yes" | "no",
+  betCheckYesPct?: number | null,
+): string {
+  if (answer === "yes") {
+    const yesPct =
+      typeof betCheckYesPct === "number" &&
+      Number.isInteger(betCheckYesPct) &&
+      betCheckYesPct >= 10 &&
+      betCheckYesPct <= 100
+        ? betCheckYesPct
+        : null;
+    if (yesPct !== null) {
+      return `Many people say yes (${yesPct}% so far). Nope: nothing to bet, nothing to buy. You just guess.`;
+    }
+    return "Nope: nothing to bet, nothing to buy. You just guess.";
+  }
+  return "Right: nothing to bet, nothing to buy. You just guess.";
+}
+
+/** A card to answer, and the same card once it is answered. */
+export function dailyCard(daily: Daily) {
+  const {
+    pack, isLegacyPack, isToday, betCheckYesPct, isDesktop, game, canShare, groupCode, boardError,
+    returnSelfForecast, dayPossessive, total, skillProfile, returnForecastSyncPending, betCheckStage,
+    betCheckAnswer, boardGraphsOpen, setBoardGraphsOpen, handleBetCheck, browserSaved, liveReturnForecast,
+    effectiveReturnStage, chooseReturnSelfForecast, retryReturnForecastSync, loadBoard, leaveFailedGroup,
+    card, step, ownEntryIdSet, visiblePeople, coinOn, board, done, dotOf, boardSkills, rows, line, draft,
+    setDraft, ready, lockIn, submitRating, next, shareCarriesOwnAnswers, url,
+  } = daily;
+
+  const tint = tintFor(card.topic);
+  // The play screen has to fit a phone with the answer in view above the Lock in
+  // button, so the head is kept short: tags, the place in the step, the sentence.
+  const cardHead = (answered: boolean) => (
+    <div>
+      {!answered && (
+        <div className="mb-2 flex flex-wrap items-center gap-1.5" data-testid="card-head-row">
+          <span className="shrink-0 whitespace-nowrap rounded-full bg-text-primary px-2.5 py-1 text-xs font-black uppercase tracking-wide text-white">
+            {kindLabel(card)}
+          </span>
+          <span
+            className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-black uppercase tracking-wide ${tint.chip}`}
+            data-testid="card-topic-chip"
+          >
+            {card.topic}
+          </span>
+        </div>
+      )}
+      <h2
+        className={`font-black leading-tight text-text-primary ${answered ? "text-lg" : card.prompt.length > 36 ? "text-xl" : "text-2xl"}`}
+        data-testid="prompt"
+      >
+        {card.prompt}
+      </h2>
+      {card.sub && !answered && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
+      {card.context && (
+        <p className="mt-1.5 text-sm leading-snug text-text-secondary" data-testid="context">
+          {card.context}
+        </p>
+      )}
+      {!answered &&
+        game.here.length <= 1 &&
+        (() => {
+          const readout = estimatePreAnswerReadout({ kind: card.kind, topic: card.topic }, skillProfile);
+          return readout ? (
+            <p className="mt-1.5 text-xs font-semibold text-text-secondary" data-testid="personal-hit-chance">
+              {readout.line}
+            </p>
+          ) : null;
+        })()}
+    </div>
+  );
+
+  if (game.phase === "play") {
+    if (game.index === 0 && betCheckStage === "ask") {
+      return (
+        <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="bet-check-screen">
+          <div className="mx-auto max-w-md pt-6">
+            <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-5 space-y-4 shadow-sm" data-testid="bet-check-gate">
+              <h2 className="text-xl font-semibold leading-snug text-text-primary">
+                Quick one before you start: can you <strong className="font-black">bet</strong> on anything here?
+              </h2>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => handleBetCheck("yes")}
+                  data-testid="bet-check-yes"
+                  className="min-h-[54px] w-full rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary transition-transform active:scale-95"
+                >
+                  Yes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleBetCheck("no")}
+                  data-testid="bet-check-no"
+                  className="min-h-[54px] w-full rounded-2xl border-2 border-surface-border bg-surface-elevated text-base font-black text-text-primary transition-transform active:scale-95"
+                >
+                  No
+                </button>
+              </div>
+            </section>
+          </div>
+        </div>
+      );
+    }
+    const who = game.here[game.turn];
+    const earlier = visiblePeople.filter((p) => p.from !== "here" && p.guesses[game.index] !== null).map((p) => p.name);
+    // A tap card has nothing to lock in until something is tapped.
+    const action = ready ? `lock in ${guessLabel(card, draft)}` : "tap your answer";
+    const lockLabel = game.here.length > 1 ? `${who.name}: ${action}` : `${action.charAt(0).toUpperCase()}${action.slice(1)}`;
+    return (
+      <div className="px-1 pb-4">
+        <div className="mx-auto max-w-md space-y-2">
+          {boardError && (
+            <BoardErrorBanner
+              error={boardError}
+              canRetry={Boolean(groupCode) && boardError.canRetry}
+              onRetry={() => {
+                if (groupCode) void loadBoard(groupCode);
+              }}
+              onLeaveGroup={leaveFailedGroup}
+            />
+          )}
+          <GameBoardWithGraphs
+            rows={rows}
+            pack={pack}
+            people={visiblePeople}
+            board={board}
+            done={done}
+            canToggle={game.index > 0}
+            open={boardGraphsOpen}
+            onToggle={() => setBoardGraphsOpen((open) => !open)}
+            ownEntryIdSet={ownEntryIdSet}
+            boardSkills={boardSkills}
+          />
+          <CardProgressMarks
+            pack={pack}
+            guesses={game.here[0]?.guesses ?? []}
+            currentIndex={game.index}
+            currentPlayed={false}
+            stepLabel={`${game.index + 1} of ${total}`}
+          />
+          {game.index === 0 && (betCheckAnswer !== null || coinOn) && (
+            <div
+              className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3 space-y-1"
+              data-testid="card1-intro-box"
+            >
+              {betCheckAnswer !== null && (
+                <p
+                  className="text-base font-bold text-text-primary"
+                  data-testid="bet-check-reply"
+                >
+                  {formatBetCheckReply(betCheckAnswer, betCheckYesPct)}
+                </p>
+              )}
+              {coinOn && (
+                <p
+                  className="flex items-center gap-2 text-sm font-normal text-text-primary"
+                  data-testid="pure-luck-intro"
+                >
+                  <PureLuckFace pose="idle" size={40} />
+                  <span>You&apos;re up against Pure Luck, which picks at random. Beat it.</span>
+                </p>
+              )}
+            </div>
+          )}
+          <section className={`${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
+            {game.index === 0 && game.here.length >= 2 && (
+              <p className="rounded-2xl bg-surface-elevated px-3 py-2 text-sm font-bold text-text-primary" data-testid="pass-phone-notice">
+                {isDesktop
+                  ? `Take turns: ${game.here[0].name} goes first, then ${game.here[1].name}.`
+                  : `Pass the phone: ${game.here[0].name} goes first, then ${game.here[1].name}.`}
+              </p>
+            )}
+            {cardHead(false)}
+            <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={setDraft} />
+          </section>
+          <div className={GAME_STICKY_CTA_CLASS} data-testid="lock-button-sticky">
+            <button
+              type="button"
+              className={`${PRIMARY} flex items-center justify-center gap-2 shadow-lg`}
+              onClick={lockIn}
+              disabled={!ready}
+              data-testid="lock-button"
+            >
+              {game.here.length > 1 && <span className={`h-3 w-3 shrink-0 rounded-full border-2 border-white ${dotOf(who.name)}`} aria-hidden="true" />}
+              <span data-testid="lock-label">{lockLabel}</span>
+            </button>
+          </div>
+          {earlier.length > 0 && (
+            <p className="mt-3 text-center text-sm text-text-secondary">
+              {joinNames(earlier)} played this card earlier. You see {earlier.length === 1 ? "that guess" : "those guesses"} after you lock in.
+            </p>
+          )}
+          {!isLegacyPack && effectiveReturnStage === "first_session" && (
+            <ReturnForecastCard
+              forecast={liveReturnForecast}
+              selfForecast={returnSelfForecast}
+              onChooseSelf={chooseReturnSelfForecast}
+              selfForecastPending={returnForecastSyncPending}
+              onRetrySelfForecast={retryReturnForecastSync}
+              className={`${PANEL} mt-2`}
+            />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (game.phase === "reveal") {
+    const slots: RevealSlot[] = board
+      .filter((entry) => entry.guesses[game.index] !== null)
+      .map((entry): RevealSlot => ({
+        name: entry.name,
+        guess: entry.guesses[game.index] as number,
+        points: pointsFor(card, entry.guesses[game.index]),
+        dot: entry.from === "house" ? HOUSE_DOT : dotOf(entry.name),
+        house: entry.from === "house",
+        pureLuckPose:
+          entry.from === "house"
+            ? cardMarkOutcome(card, entry.guesses[game.index] ?? null) === "right"
+              ? "right"
+              : "wrong"
+            : undefined,
+      }))
+      .sort((a, b) => b.points - a.points);
+    const lastOfGame = game.index + 1 >= total;
+    const lastOfRound = (game.index + 1) % pack.perRound === 0;
+    const nextWord = lastOfGame ? `See ${dayPossessive} result` : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
+    const answered = visiblePeople.filter((p) => p.guesses[game.index] !== null);
+    const note = isTap(card)
+      ? tapNote(
+          answered.map((p) => p.name),
+          answered.map((p) => pointsFor(card, p.guesses[game.index]) === fullPoints(card)),
+        )
+      : "";
+    const selfEntry = game.here[0];
+    const selfGuess = selfEntry?.guesses[game.index] ?? null;
+    const selfVerdictOutcome = cardMarkOutcome(card, selfGuess) === "right" ? "right" : "wrong";
+    const selfVerdictPoints = pointsFor(card, selfGuess);
+    const selfVerdictMiss =
+      card.kind === "chance" && isValidGuess(card, selfGuess) ? missFor(card, selfGuess) : null;
+    const selfVerdictMissLabel =
+      selfVerdictMiss === null || selfVerdictMiss === 0
+        ? undefined
+        : selfVerdictMiss === 1
+          ? "1 point away."
+          : `${selfVerdictMiss} points away.`;
+    return (
+      <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4">
+        <div className="mx-auto max-w-md space-y-2">
+          {boardError && (
+            <BoardErrorBanner
+              error={boardError}
+              canRetry={Boolean(groupCode) && boardError.canRetry}
+              onRetry={() => {
+                if (groupCode) void loadBoard(groupCode);
+              }}
+              onLeaveGroup={leaveFailedGroup}
+            />
+          )}
+          <GameBoardWithGraphs
+            rows={rows}
+            pack={pack}
+            people={visiblePeople}
+            board={board}
+            done={done}
+            canToggle={game.index > 0}
+            open={boardGraphsOpen}
+            onToggle={() => setBoardGraphsOpen((open) => !open)}
+            ownEntryIdSet={ownEntryIdSet}
+            boardSkills={boardSkills}
+          />
+          <CardProgressMarks
+            pack={pack}
+            guesses={game.here[0]?.guesses ?? []}
+            currentIndex={game.index}
+            currentPlayed={true}
+            stepLabel={`${game.index + 1} of ${total}`}
+          />
+          <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
+            <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={selfVerdictMissLabel} />
+            {cardHead(true)}
+            <CardReveal card={card} slots={slots} />
+            {note && (
+              <p className="text-center text-base font-black text-text-primary" data-testid="tap-note">
+                {note}
+              </p>
+            )}
+            {/* A tap card's answer already shows who tapped what, so the chips are for sliders. */}
+            <ul className={isTap(card) ? "hidden" : "flex flex-wrap gap-1.5"} data-testid="slots">
+              {slots.map((slot) => (
+                <li key={slot.name} className="flex items-center gap-1.5 rounded-full bg-surface-elevated py-1 pl-2 pr-2.5 text-sm">
+                  <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${slot.dot}`} aria-hidden="true" />
+                  <span className="font-black text-text-primary">{slot.name}</span>
+                  <span className="text-text-secondary">{guessLabel(card, slot.guess)}</span>
+                  <span className="font-black tabular-nums text-text-primary">+{slot.points}</span>
+                </li>
+              ))}
+            </ul>
+            {line && (
+              <p className="rounded-2xl bg-text-primary px-4 py-3 text-base font-bold leading-snug text-white" data-testid="line" data-rule={line.rule}>
+                {line.text}
+              </p>
+            )}
+            <div className={GAME_STICKY_CTA_CLASS} data-testid="next-button-sticky">
+              <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => next(0)} data-testid="next-button">
+                {nextWord}
+              </button>
+            </div>
+            <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
+            {!isLegacyPack && browserSaved && game.index === 0 && (
+              <p className="text-center text-sm text-text-primary" data-testid="in-progress-browser-save-note">
+                Your answers are saved in this browser. Come back here to finish.
+              </p>
+            )}
+            {line && (
+              <div>
+                <div className="mb-1.5 text-center text-sm font-bold text-text-primary">How was that line?</div>
+                <div className="grid grid-cols-5 gap-1">
+                  {FACES.map((face, i) => (
+                    <button
+                      key={face.label}
+                      type="button"
+                      onClick={() => {
+                        submitRating(card.id, "roast", face.vote);
+                        next(i + 1);
+                      }}
+                      data-testid={`rate-${i + 1}`}
+                      className="flex min-h-[60px] min-w-0 flex-col items-center justify-center rounded-2xl border-2 border-surface-border bg-surface-card px-0.5 py-1.5 active:scale-95"
+                    >
+                      <span className="text-2xl" aria-hidden="true">
+                        {face.emoji}
+                      </span>
+                      <span className="whitespace-nowrap text-xs font-bold leading-tight tracking-tight text-text-primary">{face.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <SendTodaysGame
+              message={shareMessage([], 0, url)}
+              shareUrl={url}
+              dayPossessive={dayPossessive}
+              shareText={isToday ? "Think you can beat Pure Luck today?" : `Think you can beat Pure Luck on ${dayPossessive} game?`}
+              canShare={canShare}
+              carriesOwnAnswers={shareCarriesOwnAnswers}
+              testId="reveal-send-game"
+              onShared={(method) => {
+                recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+                trackGuessLinkShare({
+                  guess_day: pack.id,
+                  share_method: method,
+                  share_surface: "card_reveal",
+                  has_group: Boolean(groupCode),
+                  is_legacy_pack: isLegacyPack,
+                });
+              }}
+            />
+          </section>
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+}

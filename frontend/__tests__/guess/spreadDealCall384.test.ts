@@ -12,6 +12,8 @@ import {
 import { decodeServedDeck } from "@/lib/guess/rodeoServed";
 import { dealRound } from "@/lib/guess/showdown";
 
+import { playSource } from "../helpers/playSource";
+
 interface SharedCase {
   name: string;
   description: string;
@@ -115,10 +117,7 @@ describe("Call 384 (#15868): website spreadDeal parity with shared/guess/deal_ca
     }));
 
     const playedIds = bank.map((c) => c.id);
-    const pageSrc = fs.readFileSync(
-      path.join(__dirname, "../../app/guess/rodeo/page.tsx"),
-      "utf8",
-    );
+    const pageSrc = playSource("app/guess/rodeo/page.tsx");
     expect(pageSrc).not.toContain("dealOrder(");
     expect(pageSrc).toContain("dealUnplayedFirst(");
 

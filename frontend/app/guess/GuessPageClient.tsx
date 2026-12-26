@@ -22,7 +22,7 @@ import {
 } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
-import ChanceGame from "./ChanceGame";
+import DailyGame from "./DailyGame";
 import GameLoading from "./GameLoading";
 import usePacificDay from "@/hooks/usePacificGuessDay";
 
@@ -283,7 +283,7 @@ export default function GuessPage({
         </div>
       )}
       {edition ? (
-        <ChanceGame
+        <DailyGame
           key={`${edition.pack.id}:${edition.packVersion ?? ""}:${edition.initialGroupCode ?? ""}:${edition.isLegacyPack ? "legacy" : "daily"}`}
           pack={edition.pack}
           packVersion={edition.packVersion ?? null}
