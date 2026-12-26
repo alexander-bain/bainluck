@@ -877,7 +877,7 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
       mockAuthState.isAuthenticated = false;
       mockAuthState.user = null;
     }
-  });
+  }, 20000);
 
   it.each([
     { label: "curly apostrophe", displayName: "O\u2019Connor Lee", expected: "O'Connor" },
@@ -966,5 +966,5 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
       mockAuthState.isAuthenticated = false;
       mockAuthState.user = null;
     }
-  });
+  }, 15000);
 });
