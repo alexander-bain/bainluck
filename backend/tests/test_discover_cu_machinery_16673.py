@@ -7,11 +7,13 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, literal, select
 from sqlalchemy.dialects import postgresql
 
 from app.routes import discover_comparisons as route
 from app.utils import discover_entity_art as art
 from app.utils.cu_frame import sanitize_cu_frame
+from app.utils.discover_cu_catalog import _shape_columns
 from app.utils.discover_cu_machinery import build_cu_comparisons
 from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
 from app.utils.futures_liveness import (
@@ -276,6 +278,15 @@ def _with_deadline(entries, literal):
         frame.update(window_date="2032-03-14", horizon_kind="daily")
         subject = NAMES[m["id"] // 10 - 1]
         m["name"] = f"Will {subject} have at least {frame['value']} wins by {literal}?"
+
+
+def test_offline_projection_preserves_classifier_boolean():
+    shape = dict(exhaustive=True, expected_winners=1, outcome_relation="competitors", outcome_count=8)
+    meta = literal({MARKET_SHAPE_METADATA_KEY: shape}, type_=postgresql.JSONB)
+    with create_engine("sqlite://").connect() as db:
+        row = db.execute(select(*_shape_columns(meta))).mappings().one()
+    assert row["shape_exhaustive"] is True
+    assert dict(row) == {"shape_" + k: v for k, v in shape.items()}
 
 
 def _eight_way_field(side, shift=0):

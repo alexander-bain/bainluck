@@ -18,12 +18,18 @@ _MAX_ROWS = 24000
 _MAX_SIBLINGS = 32768
 
 
+def _shape_columns(meta):
+    # Keep JSON booleans intact in both PostgreSQL and offline SQLite replays.
+    # SQLite's JSON_EXTRACT turns true into 1, which cannot prove exclusivity.
+    shape = meta[MARKET_SHAPE_METADATA_KEY]
+    return [shape.op("->")(k).label("shape_" + k) for k in _FIELD_SHAPE]
+
+
 async def read_cu_catalog(db, now):
     # Do not fetch unrelated metadata, scan the unfiltered outcome table or truncate a book.
     market = FuturesMarket
     meta = market.market_metadata
     profile = meta[DISCOVER_LLM_METADATA_KEY]
-    shape = meta[MARKET_SHAPE_METADATA_KEY]
     legacy = meta["cu_profile"]
     query = (
         select(
@@ -42,7 +48,7 @@ async def read_cu_catalog(db, now):
             meta[ENTITY_LINKS_METADATA_KEY].label("links"),
             profile.label("profile"),
             legacy.label("alternate"),
-            *(shape[k].label("shape_" + k) for k in _FIELD_SHAPE),
+            *_shape_columns(meta),
         )
         .where(
             market.source.in_(("kalshi", "polymarket")),
