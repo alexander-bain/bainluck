@@ -127,19 +127,28 @@ def test_the_party_tag_is_the_only_difference_between_the_candidate_sets():
 # Controls: two different races must both stay
 # --------------------------------------------------------------------------
 
-def test_governor_and_lieutenant_governor_are_two_races_though_the_titles_pair():
+def test_governor_and_lieutenant_governor_are_two_races():
     # CONSTRUCTED: the real "Georgia Lieutenant Governor winner?" is Kalshi's,
     # so it is re-sourced to Polymarket here. Otherwise the same-venue guard
-    # refuses the pair first and the candidate guard is never exercised.
+    # refuses the pair first. Since #1810 the titles alone tell the two apart.
     ltgov_as_poly = _market(
         1, "polymarket", "Georgia Lieutenant Governor winner?",
         "Greg Dolezal (R)", "Josh McLaurin (D)",
     )
-    assert is_same_question(GOV_KALSHI.name, ltgov_as_poly.name), (
-        "premise: the title matcher alone pairs these two races"
-    )
+    assert not is_same_question(GOV_KALSHI.name, ltgov_as_poly.name)
     assert not _is_venue_twin(GOV_KALSHI, ltgov_as_poly)
     assert _ids(_section([GOV_KALSHI, ltgov_as_poly])) == [108645, 1]
+
+
+def test_titles_that_pair_with_other_candidates_are_not_twins():
+    # CONSTRUCTED: the title guard lets this pair through, so only the
+    # candidate guard can refuse it.
+    other_field = _market(
+        1, "polymarket", "Georgia Governor Election Winner", "Harbor Quill (R)", "Mara Finch (D)",
+    )
+    assert is_same_question(GOV_KALSHI.name, other_field.name), "premise: the titles pair"
+    assert not _is_venue_twin(GOV_KALSHI, other_field)
+    assert _ids(_section([GOV_KALSHI, other_field])) == [108645, 1]
 
 
 def test_same_candidates_but_a_different_office_is_not_a_twin():
@@ -183,9 +192,9 @@ def test_a_yes_no_pair_is_not_a_candidate_set_either():
 
 
 def test_one_named_candidate_is_not_enough_evidence():
-    # CONSTRUCTED: two different offices, one shared nominee listed alone.
+    # CONSTRUCTED: one office, one shared nominee listed alone.
     kalshi = _market(9, "kalshi", "Georgia Governor winner?", "Rick Jackson")
-    poly = _market(10, "polymarket", "Georgia Lieutenant Governor winner?", "Rick Jackson (R)")
+    poly = _market(10, "polymarket", "Georgia Governor Election Winner", "Rick Jackson (R)")
     assert is_same_question(kalshi.name, poly.name)  # the premise: titles pair
     assert not _is_venue_twin(kalshi, poly)
 

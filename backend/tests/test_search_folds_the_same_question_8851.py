@@ -192,9 +192,14 @@ def k_party():
     ))
 
 
-def test_precondition_discovers_title_rule_alone_pairs_the_party_board():
-    """Without this the next test is vacuous: Discover's fold drops the
-    trailing `(Party)` and calls the two boards one question."""
+def k_party_unmarked():
+    """The same board under a title that does not say "(Party)"."""
+    return _market(K_PARTY, "2028 Presidential Election winner?", "kalshi", ELECTION_CLOSE, (
+        ("Democratic party", 0.52), ("Republican party", 0.46),
+    ))
+
+
+def _left_on_discover(*markets) -> int:
     from app.utils.discover_bundles import fold_same_question_cards
 
     items = [
@@ -202,15 +207,26 @@ def test_precondition_discovers_title_rule_alone_pairs_the_party_board():
             "name": m.name, "source": m.source, "resolution_date": m.resolution_date,
             "top_outcomes": [{"name": o.name, "probability": o.probability} for o in m.outcomes],
         }}
-        for m in (p_president(), k_party())
+        for m in markets
     ]
-    assert len(fold_same_question_cards(items)) == 1
+    return len(fold_same_question_cards(items))
+
+
+def test_discover_keeps_the_party_board_beside_the_person_board():
+    """#1810: Discover dropped one of the two; "(Party)" now tells them apart."""
+    assert _left_on_discover(p_president(), k_party()) == 2
+
+
+def test_precondition_discovers_title_rule_alone_pairs_an_unmarked_party_board():
+    """Without this the next test is vacuous for the field gate."""
+    assert _left_on_discover(p_president(), k_party_unmarked()) == 1
 
 
 def test_the_party_board_survives_the_person_board():
     """🔴 #8843's field gate binds this fold too: the boards share no listed
     name, so Kalshi's Party board stays on the page."""
     assert _folded([p_president(), k_party()]) == set()
+    assert _folded([p_president(), k_party_unmarked()]) == set()
 
 
 def test_the_field_gate_does_not_cost_the_oscars_fold():
