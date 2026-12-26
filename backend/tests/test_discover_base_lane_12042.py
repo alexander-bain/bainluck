@@ -17,7 +17,12 @@ from __future__ import annotations
 import pathlib
 import re
 
-from app.tasks import DISCOVER_BASE_QUEUE, SCOUT_NIGHTLY_QUEUE, celery_app
+from app.tasks import (
+    DISCOVER_BASE_QUEUE,
+    FRESHNESS_WARMERS_QUEUE,
+    SCOUT_NIGHTLY_QUEUE,
+    celery_app,
+)
 
 PROCFILE = pathlib.Path(__file__).resolve().parents[1] / "Procfile"
 
@@ -44,6 +49,7 @@ def test_worker_background_serves_the_lane_first_and_alone():
     assert _queues("worker-background") == [
         DISCOVER_BASE_QUEUE,
         SCOUT_NIGHTLY_QUEUE,
+        FRESHNESS_WARMERS_QUEUE,
         "background",
     ]
     for proc in ("worker-realtime", "worker-heavy"):
