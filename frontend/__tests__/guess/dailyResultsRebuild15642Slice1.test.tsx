@@ -683,4 +683,199 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
     expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You won your group.");
     expect(host.querySelector('[data-testid="everyone-today-link"]')?.textContent).toBe("2nd of 5 today · See board");
   });
+
+  it("shows working See board button when unmatched viewer sees 2 scores both in group", async () => {
+    const pack = makeInventedPack();
+    const me = makePlayer(pack, "You", [4, 4, 4]);
+    saveGame({
+      packId: pack.id,
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [],
+      groupCode: "grpUnmatched",
+      joinedGroups: ["grpUnmatched"],
+    });
+
+    globalThis.fetch = jest.fn(async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes("/api/guess/groups/")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            day: pack.id,
+            edition_code: pack.code,
+            group_code: "grpUnmatched",
+            entries: [
+              { entry_id: 401, nickname: "Mara", points: 170, step_points: [40, 50, 80], step_labels: ["4 of 5", "4 of 5", "80"], total_time_seconds: 30 },
+              { entry_id: 402, nickname: "Devon", points: 150, step_points: [30, 50, 70], step_labels: ["3 of 5", "4 of 5", "70"], total_time_seconds: 35 },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      if (s.includes("/api/guess/board")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            day: pack.id,
+            edition_code: pack.code,
+            steps: pack.steps.map((st) => ({ name: st.name })),
+            total_count: 2,
+            page: 1,
+            page_size: 20,
+            total_pages: 1,
+            me: null,
+            entries: [
+              { entry_id: 401, rank: 1, nickname: "Mara", points: 170, step_points: [40, 50, 80], step_labels: ["4 of 5", "4 of 5", "80"], total_time_seconds: 30 },
+              { entry_id: 402, rank: 2, nickname: "Devon", points: 150, step_points: [30, 50, 70], step_labels: ["3 of 5", "4 of 5", "70"], total_time_seconds: 35 },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
+    }) as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={pack} initialGroupCode="grpUnmatched" isLegacyPack={false} isToday={true} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="everyone-today-link"]') !== null);
+
+    const btn = host.querySelector<HTMLButtonElement>('[data-testid="everyone-today-link"]')!;
+    expect(btn.textContent).toBe("See all 2 today · See board");
+    await act(async () => {
+      btn.click();
+    });
+    expect(btn.textContent).toBe("See all 2 today · Hide board");
+    expect(host.querySelector('[data-testid="public-board"]')).not.toBeNull();
+  });
+
+  it("posts clean first name for signed-in solo player and falls back to Player NNNN when taken", async () => {
+    const pack = makeInventedPack();
+    const me = makePlayer(pack, "You", [4, 4, 4]);
+    mockAuthState.isAuthenticated = true;
+    mockAuthState.user = { uid: "u-signed-16750", displayName: "Jordan Lee" };
+
+    try {
+      for (const mode of ["open", "taken", "race409"] as const) {
+        const code = mode === "open" ? "grpOpen1" : mode === "taken" ? "grpTaken1" : "grpRace1";
+        const boardHasJordan = mode === "taken";
+        const rejectJordan409 = mode === "taken" || mode === "race409";
+        localStorage.clear();
+        saveBetCheckAnswer("no");
+        saveGame({
+          packId: pack.id,
+          phase: "results",
+          index: pack.cards.length - 1,
+          turn: 0,
+          here: [me],
+          link: [],
+          groupCode: code,
+          joinedGroups: [],
+        });
+
+        const postedNicknames: string[] = [];
+        let groupGetResolved = false;
+        globalThis.fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+          const s = String(url);
+          const method = (init?.method ?? "GET").toUpperCase();
+          if (s.includes("/entries") && method === "POST") {
+            const body = JSON.parse(String(init?.body ?? "{}"));
+            postedNicknames.push(body.nickname);
+            if (rejectJordan409 && String(body.nickname).toLowerCase() === "jordan") {
+              return {
+                ok: false,
+                status: 409,
+                json: async () => ({ detail: "That name is already on this board." }),
+              } as unknown as Response;
+            }
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                day: pack.id,
+                edition_code: pack.code,
+                group_code: code,
+                entry_id: 701,
+                entry_key: "k-701",
+                entries: [
+                  ...(rejectJordan409 ? [{ entry_id: 700, nickname: "Jordan", answers: pack.cards.map(() => 0), step_times: pack.steps.map(() => 5), points: 100, step_points: [20, 30, 50], step_labels: ["2 of 5", "2 of 5", "50"], total_time_seconds: 20 }] : []),
+                  { entry_id: 701, nickname: body.nickname, answers: body.answers, step_times: body.step_times, points: totalPoints(pack, me), step_points: [40, 60, 80], step_labels: ["4 of 5", "4 of 5", "80"], total_time_seconds: 40 },
+                ],
+              }),
+            } as unknown as Response;
+          }
+          if (s.includes("/api/guess/groups/")) {
+            groupGetResolved = true;
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                day: pack.id,
+                edition_code: pack.code,
+                group_code: code,
+                entries: boardHasJordan
+                  ? [{ entry_id: 700, nickname: "Jordan", answers: pack.cards.map(() => 0), step_times: pack.steps.map(() => 5), points: 100, step_points: [20, 30, 50], step_labels: ["2 of 5", "2 of 5", "50"], total_time_seconds: 20 }]
+                  : [],
+              }),
+            } as unknown as Response;
+          }
+          return { ok: true, status: 200, json: async () => ({ day: pack.id, total_count: 0, entries: [] }) } as unknown as Response;
+        }) as typeof fetch;
+
+        const iterHost = document.createElement("div");
+        document.body.appendChild(iterHost);
+        const iterRoot = createRoot(iterHost);
+        try {
+          await act(async () => {
+            iterRoot.render(<ChanceGame pack={pack} initialGroupCode={code} isLegacyPack={false} isToday={true} />);
+          });
+          await waitForCondition(
+            () =>
+              groupGetResolved &&
+              (!boardHasJordan ||
+                Boolean(
+                  iterHost.querySelector('[data-testid="board"]')?.textContent?.includes("Jordan") ||
+                    iterHost.querySelector('[data-testid="step-table"]')?.textContent?.includes("Jordan"),
+                )) &&
+              (postedNicknames.length > 0 || iterHost.querySelector('[data-testid="add-my-game-btn"]') !== null),
+          );
+          if (postedNicknames.length === 0) {
+            const addBtn = iterHost.querySelector<HTMLButtonElement>('[data-testid="add-my-game-btn"]');
+            if (addBtn) {
+              await act(async () => {
+                addBtn.click();
+              });
+            }
+          }
+          await waitForCondition(() =>
+            mode === "race409"
+              ? postedNicknames.length >= 2
+              : postedNicknames.length >= 1,
+          );
+
+          const finalNickname = postedNicknames[postedNicknames.length - 1];
+          if (mode === "open") {
+            expect(postedNicknames).toEqual(["Jordan"]);
+          } else if (mode === "taken") {
+            expect(postedNicknames).toHaveLength(1);
+            expect(finalNickname).toMatch(/^Player \d{4}$/);
+          } else {
+            expect(postedNicknames[0]).toBe("Jordan");
+            expect(finalNickname).toMatch(/^Player \d{4}$/);
+          }
+        } finally {
+          await act(async () => {
+            iterRoot.unmount();
+          });
+          iterHost.remove();
+        }
+      }
+    } finally {
+      mockAuthState.isAuthenticated = false;
+      mockAuthState.user = null;
+    }
+  });
 });

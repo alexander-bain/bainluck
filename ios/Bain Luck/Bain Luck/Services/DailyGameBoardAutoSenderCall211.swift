@@ -85,6 +85,7 @@ final class DailyGameBoardAutoSenderCall211 {
         answers: [Int],
         stepTimes: [Int],
         preferredNickname: String? = nil,
+        persistPreferredNickname: Bool = true,
         incomingGroupCode: String? = nil,
         packVersion: String? = nil
     ) async -> DailyGameBoardSendOutcomeCall211 {
@@ -129,9 +130,11 @@ final class DailyGameBoardAutoSenderCall211 {
 
         let explicitName = cleanedPreferred ?? store.boardName
         let usingGeneratedDefault = (explicitName == nil)
+        let usingInferredNickname = (cleanedPreferred != nil && !persistPreferredNickname && store.boardName == nil)
+        let shouldPersistBoardName = (cleanedPreferred != nil && persistPreferredNickname) || store.boardName != nil
         var candidateNickname = explicitName ?? store.effectiveBoardName(generator: playerNumberGenerator)
 
-        let maxAttempts = usingGeneratedDefault ? 5 : 1
+        let maxAttempts = (usingGeneratedDefault || usingInferredNickname) ? 5 : 1
         var lastErrorMessage = "Could not add your score right now."
 
         for attempt in 0..<maxAttempts {
@@ -197,7 +200,7 @@ final class DailyGameBoardAutoSenderCall211 {
                     entryKey: board.entryKey,
                     packVersion: board.packVersion ?? submission.packVersion
                 )
-                if !usingGeneratedDefault {
+                if shouldPersistBoardName {
                     store.saveBoardName(finalNickname)
                 }
                 return .sent(
@@ -215,7 +218,7 @@ final class DailyGameBoardAutoSenderCall211 {
                 ) {
                     return .packChanged(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
                 }
-                if usingGeneratedDefault && statusCode == 409 && attempt + 1 < maxAttempts {
+                if (usingGeneratedDefault || usingInferredNickname) && statusCode == 409 && attempt + 1 < maxAttempts {
                     candidateNickname = store.regenerateDefaultPlayerName(
                         excluding: candidateNickname,
                         generator: playerNumberGenerator

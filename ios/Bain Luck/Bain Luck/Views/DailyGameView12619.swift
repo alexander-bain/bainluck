@@ -2591,7 +2591,12 @@ struct DailyGameView12619: View {
         let dayHumanEntries: [DailyGamePublicBoardEntry12619] = board.entries.isEmpty
             ? (board.me.map { [$0] } ?? [])
             : board.entries
-        guard !dayHumanEntries.isEmpty,
+        let hasMatchedSelf = verifiedPublicBoardMe555(in: board) != nil
+            || currentPlayerPublicBoardEntryId.map { id in
+                dayHumanEntries.contains(where: { $0.entryId == id })
+            } == true
+        guard hasMatchedSelf,
+              !dayHumanEntries.isEmpty,
               board.totalCount == dayHumanEntries.count else {
             return false
         }
@@ -2806,6 +2811,10 @@ struct DailyGameView12619: View {
             HStack(alignment: .center) {
                 if case .loaded(let board) = publicBoardVM.state {
                     let verifiedMe = verifiedPublicBoardMe555(in: board)
+                    let hasMatchedOwnRow = verifiedMe != nil
+                        || currentPlayerPublicBoardEntryId.map { id in
+                            board.entries.contains(where: { $0.entryId == id })
+                        } == true
                     if fullDayOverlap, let me = verifiedMe {
                         Text("You are \(DailyGamePublicBoardLogic12619.ordinal(me.rank)) of \(board.totalCount) \(noun).")
                             .font(.subheadline.weight(.semibold))
@@ -2813,7 +2822,7 @@ struct DailyGameView12619: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(minHeight: 44, alignment: .leading)
                             .accessibilityIdentifier("dailyGame12619.groupDayRankLine")
-                    } else if board.totalCount == 1 && (verifiedMe != nil || !isPendingJoinBoard(for: activeGroupBoardCode)) {
+                    } else if board.totalCount == 1 && hasMatchedOwnRow {
                         Text(DailyGameCopy12619.firstToPlayLine(dayPT: currentBoardDayPT, isToday: vm.isShowingTodaysDaily))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DS.textPrimary)
@@ -4951,6 +4960,7 @@ struct DailyGameView12619: View {
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
             preferredNickname: signedInDefaultName,
+            persistPreferredNickname: false,
             incomingGroupCode: incoming,
             packVersion: expectedPackVersion
         )

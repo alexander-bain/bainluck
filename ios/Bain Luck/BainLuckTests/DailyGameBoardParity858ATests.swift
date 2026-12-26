@@ -206,6 +206,165 @@ final class DailyGameBoardParity858ATests: XCTestCase {
         let posted = await pumpUntil(host: mounted.host) { submittedNicknames.count == 1 }
         XCTAssertTrue(posted, "Signed-in finish must auto-post once")
         XCTAssertEqual(submittedNicknames.first, "Jordan", "Must use clean first name, never surname or Player XXXX")
+        XCTAssertNil(store.boardName, "Inferred signed-in first name must NOT persist as an explicit device choice")
+
+        // Sign out and play the next day on the same device: guest must get Player 4821, NOT Jordan.
+        let day2 = try makeEdition(day: "2026-12-19", todayDay: "2026-12-19", isToday: true)
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(dayPT: day2.day, answers: [0, 2, 70], timedOutIndices: [])
+        )
+        let gameVM2 = DailyGameViewModel12619(loader: { day2 }, tracker: tracker, runClockLoop: false)
+        await gameVM2.load()
+        let guestMounted = mountView(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: gameVM2,
+                    isSignedIn: false,
+                    playerName: nil,
+                    groupCode: nil,
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM,
+                    boardAutoSender: autoSender
+                )
+            }
+        )
+        defer { guestMounted.tearDown() }
+        let guestPosted = await pumpUntil(host: guestMounted.host) { submittedNicknames.count == 2 }
+        XCTAssertTrue(guestPosted)
+        XCTAssertEqual(submittedNicknames.last, "Player 4821", "Guest after sign-out must not reuse signed-in user's inferred name")
+    }
+
+    func testUnmatchedPlayerGetsWorkingSeeBoardButtonForOneScoreAndFullGroupOverlap() async throws {
+        let edition = try makeEdition()
+
+        // Case A: 1 other score on today's board, viewer unmatched -> must show "See all 1 today · See board" (not "first to play").
+        do {
+            let (defaults, suite) = makeDefaults("UnmatchedOneScore")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            tracker.saveLocalCompletion(
+                DailyGameReturnPing12619.CompletionSnapshot(dayPT: edition.day, answers: [0, 2, 70], timedOutIndices: [])
+            )
+            let groupVM = DailyGameGroupBoardViewModel12619(
+                loader: { code, _ in
+                    DailyGameGroupBoardResponse12619(day: edition.day, editionCode: edition.editionCode, groupCode: code, entries: [])
+                }
+            )
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                DailyGamePublicBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    totalCount: 1,
+                    page: 1,
+                    pageSize: 20,
+                    totalPages: 1,
+                    entries: [
+                        DailyGamePublicBoardEntry12619(entryId: 201, rank: 1, nickname: "Sam", points: 150, stepPoints: [40, 50, 60], stepLabels: ["40", "50", "60"]),
+                    ],
+                    me: nil,
+                    pureLuck: DailyGamePublicBoardPureLuck12619(rank: 2, points: 110, stepPoints: [30, 40, 40], stepLabels: ["30", "40", "40"])
+                )
+            })
+            let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+            await gameVM.load()
+            let mounted = mountView(
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: gameVM,
+                        isSignedIn: false,
+                        playerName: nil,
+                        groupCode: nil,
+                        groupBoardVM: groupVM,
+                        groupStore: store,
+                        publicBoardVM: pubVM
+                    )
+                }
+            )
+            defer { mounted.tearDown() }
+            let foundBtn = await pumpUntil(host: mounted.host) {
+                let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: mounted.host).joined(separator: " | ")
+                return s.contains("See all 1 today") && s.contains("See board")
+            }
+            XCTAssertTrue(foundBtn, "Unmatched 1-score board must show See all 1 today · See board")
+            let btn = try XCTUnwrap(findButton(id: "dailyGame12619.everyoneTodayLink", label: "See all 1 today · See board", in: mounted.host))
+            XCTAssertTrue(btn.accessibilityActivate())
+            let opened = await pumpUntil(host: mounted.host) {
+                let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: mounted.host).joined(separator: " | ")
+                return s.contains("Everyone today") && s.contains("Hide board")
+            }
+            XCTAssertTrue(opened, "Tapping See board must open Everyone today panel")
+        }
+
+        // Case B: 2 scores both in group, viewer unmatched -> must NOT collapse to full overlap; button must render Everyone today.
+        do {
+            let (defaults, suite) = makeDefaults("UnmatchedTwoScores")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            tracker.saveLocalCompletion(
+                DailyGameReturnPing12619.CompletionSnapshot(dayPT: edition.day, answers: [0, 2, 70], timedOutIndices: [])
+            )
+            let groupVM = DailyGameGroupBoardViewModel12619(
+                loader: { code, _ in
+                    DailyGameGroupBoardResponse12619(
+                        day: edition.day,
+                        editionCode: edition.editionCode,
+                        groupCode: code,
+                        entries: [
+                            DailyGameGroupBoardEntry12619(entryId: 301, nickname: "Mara", points: 170, stepPoints: [50, 60, 60], stepLabels: ["50", "60", "60"], totalTimeSeconds: 30),
+                            DailyGameGroupBoardEntry12619(entryId: 302, nickname: "Devon", points: 160, stepPoints: [40, 60, 60], stepLabels: ["40", "60", "60"], totalTimeSeconds: 35),
+                        ]
+                    )
+                }
+            )
+            await groupVM.load(groupCode: "crew999900", day: edition.day)
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                DailyGamePublicBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    totalCount: 2,
+                    page: 1,
+                    pageSize: 20,
+                    totalPages: 1,
+                    entries: [
+                        DailyGamePublicBoardEntry12619(entryId: 301, rank: 1, nickname: "Mara", points: 170, stepPoints: [50, 60, 60], stepLabels: ["50", "60", "60"]),
+                        DailyGamePublicBoardEntry12619(entryId: 302, rank: 2, nickname: "Devon", points: 160, stepPoints: [40, 60, 60], stepLabels: ["40", "60", "60"]),
+                    ],
+                    me: nil,
+                    pureLuck: DailyGamePublicBoardPureLuck12619(rank: 3, points: 110, stepPoints: [30, 40, 40], stepLabels: ["30", "40", "40"])
+                )
+            })
+            let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+            await gameVM.load()
+            let mounted = mountView(
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: gameVM,
+                        isSignedIn: false,
+                        playerName: nil,
+                        groupCode: "crew999900",
+                        groupBoardVM: groupVM,
+                        groupStore: store,
+                        publicBoardVM: pubVM
+                    )
+                }
+            )
+            defer { mounted.tearDown() }
+            let foundBtn = await pumpUntil(host: mounted.host) {
+                let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: mounted.host).joined(separator: " | ")
+                return s.contains("See all 2 today") && s.contains("See board")
+            }
+            XCTAssertTrue(foundBtn, "Unmatched 2-score group overlap must show See all 2 today · See board")
+            let btn = try XCTUnwrap(findButton(id: "dailyGame12619.everyoneTodayLink", label: "See all 2 today · See board", in: mounted.host))
+            XCTAssertTrue(btn.accessibilityActivate())
+            let opened = await pumpUntil(host: mounted.host) {
+                let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: mounted.host).joined(separator: " | ")
+                return s.contains("Everyone today") && s.contains("Hide board")
+            }
+            XCTAssertTrue(opened, "Tapping See board on unmatched overlap must render Everyone today panel")
+        }
     }
     #endif
 

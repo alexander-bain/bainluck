@@ -4756,30 +4756,35 @@ export default function ChanceGame({
               liveAuth?.isAuthenticated && liveAuth.user?.displayName
                 ? liveAuth.user.displayName.trim()
                 : "";
-            const fullSignedInLowered = rawSignedInName.toLowerCase();
-            const signedInFirstToken =
-              rawSignedInName &&
-              fullSignedInLowered !== "you" &&
-              fullSignedInLowered !== COIN_NAME.toLowerCase()
-                ? (rawSignedInName.split(/\s+/)[0] ?? "")
-                : "";
+            const reservedNames = new Set(["you", COIN_NAME.toLowerCase(), TOGETHER_NAME.toLowerCase(), "coin"]);
             const signedInDefaultName = (() => {
-              if (!signedInFirstToken) return null;
-              const capped = signedInFirstToken.slice(0, 12);
-              if (!isAllowedNicknameChars(capped)) return null;
-              const cleaned = cleanDailyNickname(capped);
-              if (!cleaned) return null;
-              const lowered = cleaned.toLowerCase();
-              if (lowered === "you" || lowered === COIN_NAME.toLowerCase()) return null;
+              if (!rawSignedInName || rawSignedInName.includes("@")) return null;
+              if (reservedNames.has(rawSignedInName.toLowerCase())) return null;
+              const firstToken = rawSignedInName.split(/\s+/)[0] ?? "";
+              if (!firstToken) return null;
+              const allCharsAllowed = Array.from(firstToken).every(
+                (ch) => ch === " " || ch === "." || ch === "'" || ch === "-" || isAllowedNicknameChars(ch),
+              );
+              if (!allCharsAllowed) return null;
+              const cleaned = cleanDailyNickname(firstToken).slice(0, 12).trim();
+              if (!cleaned || !isAllowedNicknameChars(cleaned)) return null;
+              if (reservedNames.has(cleaned.toLowerCase())) return null;
               return cleaned;
             })();
-            let candidateNick = pickAvailableDefaultBoardName(
-              existingGroupEntry?.nickname ??
-                boardNicknameRef.current ??
-                signedInDefaultName ??
-                loadOrCreateDeviceDefaultPlayerName(),
-              taken,
-            );
+            const priorExplicitNick = (existingGroupEntry?.nickname ?? boardNicknameRef.current ?? "").trim();
+            let usingInferredSignedInName = false;
+            let candidateNick: string;
+            if (priorExplicitNick && !taken.has(priorExplicitNick.toLowerCase())) {
+              candidateNick = priorExplicitNick;
+            } else if (signedInDefaultName && !taken.has(signedInDefaultName.toLowerCase())) {
+              candidateNick = signedInDefaultName;
+              usingInferredSignedInName = true;
+            } else {
+              candidateNick = pickAvailableDefaultBoardName(
+                priorExplicitNick || loadOrCreateDeviceDefaultPlayerName(),
+                taken,
+              );
+            }
             let savedOk = false;
             for (let attempt = 0; attempt < 5; attempt += 1) {
               try {
@@ -4976,7 +4981,11 @@ export default function ChanceGame({
                 }
                 if (err instanceof GuessApiError && err.status === 409 && attempt < 4) {
                   taken.add(candidateNick.toLowerCase());
-                  candidateNick = pickAvailableDefaultBoardName(candidateNick, taken);
+                  candidateNick = pickAvailableDefaultBoardName(
+                    usingInferredSignedInName ? loadOrCreateDeviceDefaultPlayerName() : candidateNick,
+                    taken,
+                  );
+                  usingInferredSignedInName = false;
                   continue;
                 }
                 setSaveStatus("error");
@@ -7948,8 +7957,13 @@ export default function ChanceGame({
         ? [readyPublicBoard.me]
         : []
     : [];
+  const hasMatchedOwnDayEntry = Boolean(
+    readyPublicBoard &&
+      (Boolean(readyPublicBoard.me) || dayHumanEntries.some((e) => myEntryIds.has(e.entry_id))),
+  );
   const fullDayOverlap = Boolean(
     readyPublicBoard &&
+      hasMatchedOwnDayEntry &&
       readyPublicBoard.total_count > 1 &&
       dayHumanEntries.length > 0 &&
       readyPublicBoard.total_count === dayHumanEntries.length &&
