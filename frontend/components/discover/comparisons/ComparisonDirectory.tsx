@@ -1,3 +1,4 @@
+import { thresholdSearch } from "./comparisonThresholds";
 import { ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { comparisonId, rankSection, type Comparison } from "./ComparisonCard";
@@ -48,6 +49,10 @@ function preview(names: string[], films: boolean) {
   return names.length > 2 ? sample + " and\u00a0" + (names.length - 2) + "\u00a0more" : sample;
 }
 
+function hasThresholds(card: Comparison) {
+  return card.kind === "milestones" && card.cu && card.columns.every(label => /^[<>≤≥] /.test(label));
+}
+
 export function ComparisonDirectory({ cards, start, end, onChoose, onClose }: {
   cards: Comparison[];
   start: number;
@@ -67,6 +72,9 @@ export function ComparisonDirectory({ cards, start, end, onChoose, onClose }: {
   }, []);
 
   const words = normalize(query).split(" ").filter(Boolean);
+  const columns = cards.flatMap(card => card.kind === "milestones" && hasThresholds(card) ? card.columns : []);
+  const thresholdQuery = columns.length ? thresholdSearch(query, columns) : null;
+  const exact = thresholdQuery?.explicit ?? [];
   const results = cards.flatMap((card, index) => {
     const heading = title(card);
     const venue = card.source === "kalshi" ? "Kalshi" : "Polymarket";
@@ -78,17 +86,33 @@ export function ComparisonDirectory({ cards, start, end, onChoose, onClose }: {
       terms.push(rankSection(card));
       if (card.rank_type === "top") terms.push(...card.columns.map(n => "Top " + n));
     }
-    if (card.kind === "milestones") terms.push(card.section, ...card.columns);
+    let search = words;
+    let thresholds = "";
+    if (card.kind === "milestones") {
+      terms.push(card.section);
+      if (thresholdQuery && hasThresholds(card)) {
+        const filter = thresholdQuery.filter(card.columns);
+        if (!filter) return [];
+        search = normalize(filter.rest).split(" ").filter(Boolean);
+        terms.push(...filter.units);
+        thresholds = filter.labels;
+      } else {
+        terms.push(...card.columns);
+      }
+    }
+    if (!thresholds && exact.length && !exact.every(text =>
+      [...terms, ...names].some(label => (" " + label + " ").includes(" " + text + " "))
+    )) return [];
     const topic = normalize(terms.join(" ")).split(" ");
-    const remaining = words.filter(word => !topic.includes(word));
-    const required = remaining.length ? remaining : words;
-    const matches = words.length ? names.filter(name => {
+    const remaining = search.filter(word => !topic.includes(word));
+    const required = remaining.length ? remaining : search;
+    const matches = search.length ? names.filter(name => {
       const label = normalize(name);
       return required.every(word => label.includes(word));
     }) : [];
     if (remaining.length && !matches.length) return [];
     const summary = matches.length ? matches.join(", ") : preview(names, card.kind === "opening_weekend");
-    return [{ card, index, heading, venue, summary }];
+    return [{ card, index, heading, venue, summary, thresholds }];
   });
 
   function filter(value: string) {
@@ -125,12 +149,13 @@ export function ComparisonDirectory({ cards, start, end, onChoose, onClose }: {
       </header>
       {!results.length && <p className={styles.empty}>Try another name, topic or venue.</p>}
       <ol ref={list}>
-        {results.map(({ card, index, heading, venue, summary }) => (
+        {results.map(({ card, index, heading, venue, summary, thresholds }) => (
           <li key={comparisonId(card)}>
             <button type="button" onClick={() => onChoose(index)}>
               <span className={styles.number}>{index + 1}</span>
               <span>
                 <strong>{heading}</strong>
+                {thresholds && <span className={styles.summary}>{thresholds}</span>}
                 <span className={styles.summary}>{venue} · {summary}</span>
               </span>
               {index + 1 >= start && index + 1 <= end
