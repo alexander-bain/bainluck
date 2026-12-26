@@ -23,11 +23,13 @@ import pytest
 from app.utils import cu_entity_search as search
 from app.utils.cu_entity_search import (
     OPTION_ENTITY_MATCH,
+    OPTION_WORD_MATCH,
     TITLE_ENTITY_MATCH,
     TITLE_MATCH,
     EntityHit,
     append_entity_rows,
     fill_page,
+    fill_page_by_words,
     find_entity_markets,
     names_to_try,
     provenance_of,
@@ -397,6 +399,115 @@ async def test_a_cut_off_on_either_statement_leaves_the_page_alone(fails_on):
     page, found = await fill(session)
     assert page == [1, 2] and found.state == "budget_exceeded"
     assert session.ended[-1] == "rollback"
+
+
+# --- markets a route found by words alone ----------------------------------------------
+
+CUP = "Harbor Cup champion"
+
+
+def worded(*market_ids: int) -> list[EntityHit]:
+    return [hit(m, f"{CUP} {m}", OPTION_WORD_MATCH, volume=m) for m in market_ids]
+
+
+async def fill_by_words(session, hits, *, old=(1, 2), page=4, admit=lambda row: True):
+    filled = await fill_page_by_words(
+        session, "avery stone", rows_for(*old), hits, page=page, rows_by_id=tuple, admit=admit
+    )
+    return ids_of(filled)
+
+
+async def test_markets_found_by_words_fill_the_free_slots_best_first():
+    session = PageSession([], rows_for(5, 6, 7))
+    assert await fill_by_words(session, worded(5, 6, 7)) == [1, 2, 7, 6]
+    assert session.calls == [((7, 6, 5), {})], "one statement, the page's own, best first"
+    assert session.ended == ["open", "commit"]
+
+
+async def test_a_refused_one_gives_its_slot_to_the_next_and_a_held_one_is_not_loaded():
+    session = PageSession([], rows_for(5, 6, 7))
+    got = await fill_by_words(session, worded(1, 5, 6, 7), admit=lambda row: row.id != 7)
+    assert got == [1, 2, 6, 5] and session.calls[0][0] == (7, 6, 5)
+
+
+async def test_no_more_are_loaded_than_the_page_can_use_and_refuse():
+    many = worded(*range(10, 60))
+    session = PageSession([], rows_for(*range(10, 60)))
+    await fill_by_words(session, many)
+    assert len(session.calls[0][0]) == 2 + search.SPARE_ROWS
+
+
+@pytest.mark.parametrize(
+    "old, hits", [((3, 2, 1, 0), worded(5)), ((1, 2), []), ((1, 2), worded(1, 2))]
+)
+async def test_a_full_page_or_nothing_new_sends_no_statement(old, hits):
+    session = PageSession([], rows_for(5))
+    assert await fill_by_words(session, hits, old=old) == list(old) and session.calls == []
+
+
+async def test_a_loading_that_is_cut_off_leaves_the_page_alone():
+    session = PageSession([], rows_for(5), fails=Cancelled(), fails_on=1)
+    assert await fill_by_words(session, worded(5)) == [1, 2]
+    assert session.ended == ["open", "rollback"]
+
+
+def test_a_tied_market_comes_before_any_found_by_words():
+    by_word = hit(1, CUP, OPTION_WORD_MATCH, market_tier=1, volume=1e9)
+    tied = hit(2, "Harbor Cup: who is in the final?", OPTION_ENTITY_MATCH, market_tier=5)
+    assert ids(rank_hits("avery stone harbor cup", [by_word, tied])) == [2, 1]
+
+
+# --- a search that names a topic by its nickname -----------------------------------------
+
+HOOPS = "Men's 2030 College Basketball Champion"
+SEEDS = "NCAA Tournament 2030: top seeds"
+FOUR = "NCAA Tournament 2030: Team to advance to the Final Four"
+ACC = "College Basketball Men's ACC Championship Game Qualifiers"
+WEEK = "College Basketball (M): Top 5 Ranked Teams on Jan 11 AP Poll"
+
+
+def titles_for(query: str, *titles: str) -> list[str]:
+    """Best first. The later a title is handed in, the more volume it has."""
+    hits = [hit(n, t, volume=n) for n, t in enumerate(titles, 1)]
+    return [h.title for h in rank_hits(query, hits)]
+
+
+@pytest.mark.parametrize("nickname", ["march madness", "big dance", "ncaa tournament"])
+def test_the_tournaments_own_boards_lead_the_rest_of_the_sport(nickname):
+    got = titles_for(f"marlow {nickname}", HOOPS, FOUR, SEEDS, ACC, WEEK)
+    assert got == [HOOPS, SEEDS, FOUR, ACC, WEEK]
+    assert titles_for(f"{nickname} marlow", HOOPS, FOUR, SEEDS, ACC, WEEK) == got
+
+
+def test_asked_for_the_final_four_its_board_leads():
+    assert titles_for("marlow final four", HOOPS, SEEDS, FOUR, WEEK) == [FOUR, SEEDS, HOOPS, WEEK]
+
+
+def test_championship_is_not_champion():
+    assert titles_for("marlow march madness", HOOPS, ACC) == [HOOPS, ACC]
+
+
+def test_one_days_slice_is_last_unless_its_month_was_typed():
+    assert titles_for("marlow march madness", ACC, WEEK) == [ACC, WEEK]
+    assert titles_for("marlow march madness jan", ACC, WEEK) == [WEEK, ACC]
+    assert titles_for("january marlow march madness", ACC, WEEK) == [WEEK, ACC]
+    # "Marlow" starts like a month and "march" is the nickname's own word.
+    spring = WEEK.replace("Jan 11", "Mar 1")
+    assert titles_for("marlow march madness", ACC, spring) == [ACC, spring]
+
+
+@pytest.mark.parametrize("query", ["marlow", "marlow college basketball", "marlow champion"])
+def test_a_search_with_no_nickname_is_ordered_as_it_was(query):
+    """No topic rule applies: volume decides, the week's included."""
+    assert titles_for(query, HOOPS, ACC, WEEK)[0] == WEEK
+
+
+def test_the_longest_nickname_at_a_place_is_the_one_read(monkeypatch):
+    table = {("harbor",): (("bay",),), ("harbor", "cup"): (("bay", "trophy"),)}
+    monkeypatch.setattr(search, "TOPIC_WORDINGS", table)
+    assert search.topic_at(["harbor", "cup", "x"], 0) == (2, (("harbor", "cup"), ("bay", "trophy")))
+    assert search.topic_at(["harbor", "x"], 0) == (1, (("harbor",), ("bay",)))
+    assert search.topic_at(["x", "harbor"], 0) is None
 
 
 # --- the statement and its index -------------------------------------------------------

@@ -73,3 +73,15 @@ def install() -> None:
         return
     if not any(isinstance(finder, _AfterSearchLoads) for finder in sys.meta_path):
         sys.meta_path.insert(0, _AfterSearchLoads())
+
+
+def events_and_search_source() -> str:
+    """The source of ``routes/events.py`` and ``routes/search.py`` as one text.
+
+    For a test that reads the source to see what a Search route does. Before the move it
+    read one file; the routes are in the second now and their helpers still in the first.
+    """
+    from pathlib import Path
+
+    routes = Path(__file__).resolve().parents[1] / "app" / "routes"
+    return (routes / "events.py").read_text() + "\n\n" + (routes / "search.py").read_text()

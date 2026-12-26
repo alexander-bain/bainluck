@@ -39,6 +39,10 @@ from _mutation_guard import guarded_targets  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[2]
 TARGET = BACKEND / "app" / "routes" / "events.py"
+# #14073: the Search routes moved to routes/search.py, and this code went with them.
+# The mutants named in IN_SEARCH_ROUTES change that file; the rest still change this one.
+SEARCH_TARGET = BACKEND / "app" / "routes" / "search.py"
+IN_SEARCH_ROUTES = frozenset({"M1", "M2"})
 BACKUP = Path("/tmp/lat_p051_events_backup.py")
 
 #: The amended contract test is IN the oracle set deliberately — Alex ruling 3,
@@ -131,6 +135,10 @@ MUTATIONS: list[tuple[str, str, str, str]] = [
     ),
 ]
 
+#: `scan_mutation_residue.SHAPES` reads each table against its own file.
+SEARCH_MUTATIONS = [m for m in MUTATIONS if m[0] in IN_SEARCH_ROUTES]
+MUTATIONS = [m for m in MUTATIONS if m[0] not in IN_SEARCH_ROUTES]
+
 
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -150,9 +158,10 @@ def _run_oracles() -> tuple[bool, str]:
     return proc.returncode == 0, (tail[-1] if tail else "<no output>")
 
 
-def _main() -> int:
-    original_sha = _sha(TARGET)
-    shutil.copy2(TARGET, BACKUP)
+def _main(target: Path = TARGET, mutations=None) -> int:
+    mutations = MUTATIONS if mutations is None else mutations
+    original_sha = _sha(target)
+    shutil.copy2(target, BACKUP)
 
     print("=" * 78)
     print("CONTROL — oracles against UNMUTATED source")
@@ -166,7 +175,7 @@ def _main() -> int:
     print("=" * 78)
 
     killed, survived, not_applied = [], [], []
-    for mid, desc, old, new in MUTATIONS:
+    for mid, desc, old, new in mutations:
         source = BACKUP.read_text()
         count = source.count(old)
         if count != 1:
@@ -174,16 +183,16 @@ def _main() -> int:
             print(f"{mid:>4}  NOT-APPLIED  ({count}x anchor)  {desc}")
             continue
 
-        TARGET.write_text(source.replace(old, new, 1))
-        if _sha(TARGET) == original_sha:
+        target.write_text(source.replace(old, new, 1))
+        if _sha(target) == original_sha:
             not_applied.append((mid, "file unchanged after write"))
             print(f"{mid:>4}  NOT-APPLIED  (no byte change)  {desc}")
-            shutil.copy2(BACKUP, TARGET)
+            shutil.copy2(BACKUP, target)
             continue
 
         ok, summary = _run_oracles()
-        shutil.copy2(BACKUP, TARGET)
-        assert _sha(TARGET) == original_sha, "restore did not reproduce the original"
+        shutil.copy2(BACKUP, target)
+        assert _sha(target) == original_sha, "restore did not reproduce the original"
 
         if ok:
             survived.append((mid, desc))
@@ -193,13 +202,13 @@ def _main() -> int:
             print(f"{mid:>4}  KILLED       {desc}")
 
     print("=" * 78)
-    print(f"killed {len(killed)}/{len(MUTATIONS)} · survived {len(survived)} · "
+    print(f"killed {len(killed)}/{len(mutations)} · survived {len(survived)} · "
           f"not-applied {len(not_applied)}")
     for mid, desc in survived:
         print(f"  SURVIVOR {mid}: {desc}")
     for mid, why in not_applied:
         print(f"  NOT-APPLIED {mid}: {why}")
-    assert _sha(TARGET) == original_sha
+    assert _sha(target) == original_sha
     print(f"target restored, sha {original_sha[:16]} matches original")
     return 0 if (not survived and not not_applied) else 1
 
@@ -216,8 +225,11 @@ def main() -> int:
     `_mutation_guard.py` for the four failure cases and which one is not
     catchable.
     """
-    with guarded_targets((TARGET,), BACKUP, 'lat_p051_typeahead_concept_provenance'):
-        return _main()
+    codes = []
+    for target, mutations in ((TARGET, MUTATIONS), (SEARCH_TARGET, SEARCH_MUTATIONS)):
+        with guarded_targets((target,), BACKUP, 'lat_p051_typeahead_concept_provenance'):
+            codes.append(_main(target, mutations))
+    return max(codes)
 
 if __name__ == "__main__":
     raise SystemExit(main())

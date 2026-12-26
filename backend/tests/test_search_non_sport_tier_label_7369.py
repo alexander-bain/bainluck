@@ -95,6 +95,7 @@ are asserted to pass the same three arguments in the same order so the surfaces
 cannot drift.
 """
 
+from tests.events_search_patches import events_and_search_source
 import inspect
 import re
 
@@ -351,6 +352,6 @@ class TestTheTypeaheadAsksItFirst:
             r"market\.market_tier,\s*market\.category,\s*market\.llm_sport_category",
             re.S,
         )
-        whole = inspect.getsource(events)
+        whole = events_and_search_source()
         assert len(pattern.findall(whole)) == 2
         assert whole.count("non_sport_topic_label(") == 2

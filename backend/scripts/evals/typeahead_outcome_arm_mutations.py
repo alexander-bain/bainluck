@@ -71,6 +71,20 @@ BACKEND = EVALS.parents[1]
 
 #: The one file this ship edits.
 TARGET = BACKEND / "app" / "routes" / "events.py"
+# #14073: the Search routes moved to routes/search.py, and this code went with them.
+# The mutants named in IN_SEARCH_ROUTES change that file; the rest still change this one.
+SEARCH_TARGET = BACKEND / "app" / "routes" / "search.py"
+IN_SEARCH_ROUTES = frozenset(
+    {
+        "M7-PAGE-LIMIT-DRIFTS-FROM-ARM-LIMIT",
+        "M8-RESOLVED-IDS-NEVER-FOLDED-IN",
+        "M9-TRIGRAM-GATE-DROPPED",
+        "M17-SHED-ANSWER-IS-CACHED",
+        "M18-COMPLETE-ANSWER-MARKED-DEGRADED",
+        "M19-DOUBLE-MARK-HIDES-THE-ARM-COST",
+        "M20-EVENTS-ASSEMBLE-SWALLOWS-THE-ARM",
+    }
+)
 
 #: The oracle. The shipped guard suites, run out of process against the mutated
 #: file — never a re-implementation of their assertions here, which would only
@@ -329,11 +343,18 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         # escaped needle is absent from this file by construction — so the first
         # draft of this mutant reported itself as residue on a clean tree. The
         # sibling loose-scan harness writes the same rule in its docstring.
+        # The two lines after it are part of both since the Search routes moved to
+        # `search.py` (#14073): the bare `result = await db.execute(` is a real line of
+        # that file, so the sweep took the new file for this mutant.
         """        if not await _arm_statement_timeout():
             return None
 
-        result = await db.execute(""",
-        """        result = await db.execute(""",
+        result = await db.execute(
+            select(FuturesMarket.id)
+            .where(candidate, *open_now)""",
+        """        result = await db.execute(
+            select(FuturesMarket.id)
+            .where(candidate, *open_now)""",
     ),
     (
         "M22-REARM-USES-THE-WHOLE-BUDGET-AGAIN",
@@ -356,6 +377,10 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "        return int(left_ms)",
     ),
 ]
+
+#: `scan_mutation_residue.SHAPES` reads each table against its own file.
+SEARCH_MUTANTS = [m for m in MUTANTS if m[0] in IN_SEARCH_ROUTES]
+MUTANTS = [m for m in MUTANTS if m[0] not in IN_SEARCH_ROUTES]
 
 
 def sha256(path: Path) -> str:
@@ -380,52 +405,52 @@ def run_oracle() -> bool:
     return proc.returncode == 0
 
 
-def main() -> int:
-    if not TARGET.is_file():
-        print(f"FAIL: missing target {TARGET}", file=sys.stderr)
+def _battery(target: Path, mutants: list) -> int:
+    if not target.is_file():
+        print(f"FAIL: missing target {target}", file=sys.stderr)
         return 2
 
-    original_sha = sha256(TARGET)
-    original_text = TARGET.read_text()
+    original_sha = sha256(target)
+    original_text = target.read_text()
 
     print("LAT-P143 mutation battery — the clause that changes no result")
-    print(f"target  : {TARGET.relative_to(BACKEND)}")
+    print(f"target  : {target.relative_to(BACKEND)}")
     print(f"oracle  : {' + '.join(ORACLE)}")
-    print(f"mutants : {len(MUTANTS)}\n")
+    print(f"mutants : {len(mutants)}\n")
 
     killed, survived, broken = 0, [], []
 
     # Backups namespaced by WORKTREE: /tmp is shared across worktrees and a
     # battery here must never restore a sibling's file.
     tag = hashlib.sha256(str(BACKEND).encode()).hexdigest()[:12]
-    backup = Path(f"/tmp/lat_p143_{tag}_events.py.bak")
+    backup = Path(f"/tmp/lat_p143_{tag}_{target.name}.bak")
 
-    with guarded_targets([TARGET], backup, "lat_p143_typeahead_outcome_arm"):
+    with guarded_targets([target], backup, "lat_p143_typeahead_outcome_arm"):
         if not run_oracle():
             print("FAIL: the guards are RED before any mutation was applied.")
             return 2
         print("baseline: guards green on the unmutated tree\n")
 
-        for mid, why, needle, replacement in MUTANTS:
-            source = TARGET.read_text()
+        for mid, why, needle, replacement in mutants:
+            source = target.read_text()
             occurrences = source.count(needle)
             if occurrences != 1:
                 print(f"  {mid:<40} HARNESS FAIL — anchor appears {occurrences}x, need 1")
                 broken.append(mid)
                 continue
 
-            TARGET.write_text(source.replace(needle, replacement, 1))
-            if sha256(TARGET) == original_sha:
+            target.write_text(source.replace(needle, replacement, 1))
+            if sha256(target) == original_sha:
                 print(f"  {mid:<40} HARNESS FAIL — edit did not change the file")
                 broken.append(mid)
-                TARGET.write_text(source)
+                target.write_text(source)
                 continue
 
             try:
                 mutant_survived = run_oracle()
             finally:
-                TARGET.write_text(source)
-                if sha256(TARGET) != original_sha:
+                target.write_text(source)
+                if sha256(target) != original_sha:
                     raise RuntimeError("restore did not match the original")
 
             if mutant_survived:
@@ -435,12 +460,12 @@ def main() -> int:
                 killed += 1
                 print(f"  {mid:<40} killed")
 
-    if TARGET.read_text() != original_text or sha256(TARGET) != original_sha:
+    if target.read_text() != original_text or sha256(target) != original_sha:
         print("FAIL: target not restored byte-for-byte", file=sys.stderr)
         return 2
 
     print(
-        f"\n{killed}/{len(MUTANTS)} killed, {len(survived)} survived, "
+        f"\n{killed}/{len(mutants)} killed, {len(survived)} survived, "
         f"{len(broken)} harness failures"
     )
     for mid, why in survived:
@@ -448,6 +473,14 @@ def main() -> int:
     if broken:
         print("  harness failures make this run INCONCLUSIVE, not clean.")
     return 0 if (not survived and not broken) else 1
+
+
+
+def main() -> int:
+    return max(
+        _battery(TARGET, MUTANTS),
+        _battery(SEARCH_TARGET, SEARCH_MUTANTS),
+    )
 
 
 if __name__ == "__main__":

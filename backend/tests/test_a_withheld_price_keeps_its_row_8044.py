@@ -52,6 +52,7 @@ it at all — is pinned separately, because a predicate nothing calls is the fai
 mode this repo has paid for most often.
 """
 
+from tests.events_search_patches import events_and_search_source
 import inspect
 from types import SimpleNamespace
 
@@ -176,7 +177,7 @@ class TestTheRouteActuallyAsksIt:
     def test_the_game_markets_loop_calls_the_predicate(self):
         from app.routes import events as events_module
 
-        src = inspect.getsource(events_module)
+        src = events_and_search_source()
         assert "priceless_leg_keeps_its_row(" in src, (
             "the game-markets outcome loop no longer consults the predicate; a "
             "priceless leg is being dropped again (#8044)"
@@ -206,7 +207,7 @@ class TestTheRouteActuallyAsksIt:
         """
         from app.routes import events as events_module
 
-        src = inspect.getsource(events_module)
+        src = events_and_search_source()
         assert "if prob is not None and _PLAYER_OUTCOME_RE.match(o.name):" in src, (
             "the player-outcome rescue lost its `prob is not None` gate; a "
             "withheld leg now reaches `1.0 - prob` (#8044)"

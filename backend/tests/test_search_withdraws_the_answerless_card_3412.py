@@ -93,6 +93,7 @@ population so the exclusion is a decision and not an observation of nothing.
   as suppressed (see #6327's notes at the call site).
 """
 
+from tests.events_search_patches import events_and_search_source
 import ast
 import inspect
 
@@ -346,7 +347,7 @@ class TestTheTypeaheadIsDeliberatelyNotInScope:
 
 def _calls_inside(func_name: str) -> set[str]:
     """Names called anywhere inside the named module-level function."""
-    tree = ast.parse(inspect.getsource(_events_module))
+    tree = ast.parse(events_and_search_source())
     for node in ast.walk(tree):
         if (
             isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -401,7 +402,7 @@ class TestTheRoutesActuallyAskTheQuestion:
 
         Counted, because a single `in` check passes with either one deleted.
         """
-        tree = ast.parse(inspect.getsource(_events_module))
+        tree = ast.parse(events_and_search_source())
         handler = next(
             n
             for n in ast.walk(tree)
@@ -427,7 +428,7 @@ class TestTheRoutesActuallyAskTheQuestion:
         class below and its own reasons; this asserts nothing else in the module
         has quietly grown the filter.
         """
-        tree = ast.parse(inspect.getsource(_events_module))
+        tree = ast.parse(events_and_search_source())
         askers = {
             fn.name
             for fn in ast.walk(tree)
@@ -436,6 +437,8 @@ class TestTheRoutesActuallyAskTheQuestion:
             if isinstance(c, ast.Call)
             and getattr(c.func, "id", None) == "_futures_card_has_no_answer"
         }
-        assert askers == {"search_events"}, (
+        # #14073: the rows added to that same page's free slots are asked too, by the
+        # helper that adds them and its inner `admit`.
+        assert askers == {"search_events", "_fill_search_page_by_entity", "admit"}, (
             f"the withdrawal reached a surface it was not measured on: {askers}"
         )

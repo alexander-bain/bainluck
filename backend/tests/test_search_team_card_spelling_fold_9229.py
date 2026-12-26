@@ -11,6 +11,7 @@ groups, while the team page already reads each pair as one club through
 The rows are the production rows (ids, names, sport keys, standings stamps).
 """
 
+from tests.events_search_patches import events_and_search_source
 import inspect
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -160,7 +161,7 @@ def test_a_row_without_the_stamp_attribute_is_read_as_no_board():
 # --------------------------------------------------------------------------
 
 def test_the_search_and_typeahead_team_selects_carry_the_standings_stamp():
-    source = inspect.getsource(events_mod)
+    source = events_and_search_source()
     search_stmt = source[source.index("def _search_team_rows_q"):]
     search_stmt = search_stmt[:search_stmt.index(".join(Sport")]
     assert "Team.standings_updated_at" in search_stmt

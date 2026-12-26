@@ -183,6 +183,7 @@ from app.utils.event_completion import (
     served_commence_time,
     started_without_result,
 )
+from app.utils.cu_entity_search import topic_alternatives
 from app.utils.current_odds_probability import current_odds_probability
 from app.utils.draw_priced_winner import (
     printable_away,
@@ -7452,7 +7453,12 @@ def _is_single_trigram_term(term: str) -> bool:
     return max((len(run) for run in runs), default=0) <= _SEARCH_MIN_OUTCOME_MATCH_CHARS
 
 
-def _split_futures_arms(expanded: list[tuple[str, str | None]]) -> list:
+def _split_futures_arms(
+    expanded: list[tuple[str, str | None]],
+    *,
+    title_words: tuple[int, int] | None = None,
+    name_term=None,
+) -> list:
     """Futures arms for a query that names a competition AND one of its options (#10024).
 
     `dodgers world series` returned an empty page on 2026-10-01, mid-postseason,
@@ -7513,7 +7519,11 @@ def _split_futures_arms(expanded: list[tuple[str, str | None]]) -> list:
 
     UNION arms like the alias and nickname arms, so recall can only grow and a
     one-term query (returns ``[]``) compiles byte-identical SQL.
+
+    ``title_words`` and ``name_term`` are `_topic_split_futures_arms`' (#14073). Without
+    them the arms are exactly what they were.
     """
+    name_term = name_term or _futures_name_match_term
     if not 2 <= len(expanded) <= _SPLIT_FUTURES_MAX_TERMS:
         return []
     if not all(_has_extractable_trigram(t) for t, _e in expanded):
@@ -7523,7 +7533,15 @@ def _split_futures_arms(expanded: list[tuple[str, str | None]]) -> list:
     arms = []
     for cut in range(1, len(expanded)):
         head, tail = expanded[:cut], expanded[cut:]
-        for name_run, outcome_run in ((head, tail), (tail, head)):
+        runs = ((head, tail), (tail, head))
+        if title_words is not None:
+            # #14073: these words are the title's. Never cut through them, and never
+            # ask an option to hold them.
+            first, end = title_words
+            if first < cut < end:
+                continue
+            runs = ((tail, head),) if cut <= first else ((head, tail),)
+        for name_run, outcome_run in runs:
             outcome_where = [_outcome_whole_word(t) for t, _e in outcome_run]
             open_ids = market_ids_with_outcome(*outcome_where)
             outcome_match = (
@@ -7538,8 +7556,38 @@ def _split_futures_arms(expanded: list[tuple[str, str | None]]) -> list:
             )
             arms.append(
                 and_(
-                    *[_futures_name_match_term(t, e) for t, e in name_run],
+                    *[name_term(t, e) for t, e in name_run],
                     outcome_match,
+                )
+            )
+    return arms
+
+
+def _topic_split_futures_arms(terms: list[str]) -> list:
+    """Split arms for a competition named by its nickname AND one of its options (#14073).
+
+    `stanford march madness` served an empty page on 2026-12-25 with `Men's 2027 College
+    Basketball Champion` open and Stanford one of its options. The alias arms
+    (`_alias_futures_arms`) put `march madness` in the venue's words but want every word
+    in the title, and the split arms above cut the words the reader typed, which no
+    title holds. This is the split arm over each alias alternative: the venue's wording
+    in the market NAME, whole, and the other words as whole words of ONE option.
+
+    The wordings are `cu_entity_search.TOPIC_WORDINGS`, the table the entity rows read,
+    so the two ways a search reaches an option agree on what a phrase means. Compiled as
+    the alias name arms are (`_build_round_word_ilike`), under the split arms' own
+    guards. Read when the split arms are: only when the page came back short. [] for a
+    search with no such phrase, so every other search compiles the SQL it always did.
+    """
+    arms = []
+    for alternative, first, end in topic_alternatives(terms):
+        expanded = _apply_search_synonyms(expand_search_terms(alternative))
+        if len(expanded) == len(alternative):
+            arms.extend(
+                _split_futures_arms(
+                    expanded,
+                    title_words=(first, end),
+                    name_term=lambda t, e: _build_round_word_ilike(FuturesMarket.name, t, e),
                 )
             )
     return arms

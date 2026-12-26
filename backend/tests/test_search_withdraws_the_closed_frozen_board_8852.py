@@ -13,6 +13,8 @@ clock (gotcha #44).
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -117,7 +119,7 @@ def test_every_search_surface_asks_the_predicate():
     # The flat list and the families both ask `_futures_card_has_no_answer`
     # (pinned by #3412/#6327's tests); the promoted-headline filter and the
     # typeahead pool do not, so each carries the predicate by name.
-    src = Path(events_route.__file__).read_text()
+    src = events_and_search_source()
     union = src[src.index("def _futures_card_has_no_answer("):]
     union = union[: union.index("\ndef ")]
     assert "or _search_market_is_past_and_frozen(market)" in union

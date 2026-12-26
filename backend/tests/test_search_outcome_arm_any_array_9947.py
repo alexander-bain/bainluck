@@ -27,6 +27,8 @@ These guards need no server (the real-Postgres half is
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import ast
 import inspect
 import re
@@ -114,7 +116,7 @@ class TestTheInFormCallSitesArePinned:
         return any("select(FuturesOutcome.market_id)" in ast.unparse(a) for a in node.args)
 
     def test_the_set(self):
-        tree = ast.parse(inspect.getsource(events_route))
+        tree = ast.parse(events_and_search_source())
         funcs = [
             n for n in ast.walk(tree)
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))

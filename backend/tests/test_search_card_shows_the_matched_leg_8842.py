@@ -15,6 +15,8 @@ the fifth row).
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 from pathlib import Path
 
 import pytest
@@ -182,7 +184,7 @@ def test_no_terms_is_the_old_card_exactly():
 
 
 def test_both_handlers_hand_over_their_terms():
-    src = Path(events_route.__file__).read_text()
+    src = events_and_search_source()
     # #12335: the search call gained a `verified=` argument after this one, so the
     # pin carries the trailing comma — the same form as the typeahead pin below.
     assert "m, _withheld_by_market.get(m.id), query_terms=expanded,  # #8842" in src

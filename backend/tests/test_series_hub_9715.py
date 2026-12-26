@@ -24,6 +24,8 @@ Exit criteria covered:
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 from datetime import datetime, timezone
 from typing import Any
 
@@ -854,7 +856,7 @@ class TestContainerGraphAdvancesToWriterAndPlayoffReadiness:
         from pathlib import Path
         import app.routes.events as events_mod
 
-        src = Path(events_mod.__file__).read_text(encoding="utf-8")
+        src = events_and_search_source()
         assert "_, _series_context = build_event_series_context(" in src
         assert 'related-futures %s: series_context refused on error (%s)' in src
         assert "_series_context = None" in src

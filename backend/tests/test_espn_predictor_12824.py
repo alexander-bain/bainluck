@@ -8,6 +8,8 @@ keep decisions. Clocks are a fixed anchor far from today (wall-clock guard).
 """
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -650,7 +652,7 @@ class TestNotAMove:
         from app.routes import events, feed
         from app.tasks import taxonomy
 
-        assert "pregame_blend_rests_on_espn_alone(_hero_view)" in inspect.getsource(events)
+        assert "pregame_blend_rests_on_espn_alone(_hero_view)" in events_and_search_source()
         assert "pregame_blend_rests_on_espn_alone(_ev_view)" in inspect.getsource(feed)
         assert "pregame_blend_rests_on_espn_alone(event)" in inspect.getsource(taxonomy)
         src = inspect.getsource(taxonomy._tag_event)

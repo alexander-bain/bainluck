@@ -14,6 +14,8 @@ Champion 2026" with the split arm `merged`.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import ast
 import inspect
 import textwrap
@@ -98,7 +100,7 @@ def test_the_split_report_carries_only_states_the_rule_has_decided():
     """A new split-arm state must be sorted into thin or complete, not default."""
     from app.routes import events
 
-    src = textwrap.dedent(inspect.getsource(events))
+    src = textwrap.dedent(events_and_search_source())
     assigned = {
         node.value.value
         for node in ast.walk(ast.parse(src))

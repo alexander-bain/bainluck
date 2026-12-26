@@ -100,6 +100,9 @@ ORACLES = [
 #: that has quietly stopped aiming at anything gets caught. A harness whose
 #: needles have drifted reports 10/10 killed while testing nothing.
 TARGET = BACKEND / "app/routes/events.py"
+# #14073: the Search routes moved to routes/search.py, and this code went with them.
+# `typeahead_search` is one of the routes, so M10's needle is read against that file.
+SEARCH_TARGET = BACKEND / "app/routes/search.py"
 
 #: (id, function, needle, replacement, why a survivor would matter)
 #:
@@ -191,6 +194,10 @@ MUTANTS: list[dict] = [
         "and the suppression reports nothing, because a suppression that "
         "never fires has nothing to report.",
     },
+]
+
+#: Read against SEARCH_TARGET by `scan_mutation_residue.SHAPES`.
+SEARCH_MUTANTS: list[dict] = [
     {
         "id": "M10-typeahead-sink-stops-honouring-the-rule",
         "function": "typeahead_search",
@@ -202,6 +209,7 @@ MUTANTS: list[dict] = [
         "which supplies the other half of the same head.",
     },
 ]
+ALL_MUTANTS = MUTANTS + SEARCH_MUTANTS
 
 
 def _mutated_function(mutant: dict):
@@ -235,14 +243,21 @@ def _mutated_function(mutant: dict):
     mutated = src.replace(mutant["needle"], mutant["replacement"])
 
     ns: dict = {}
-    exec(compile(mutated, str(TARGET), "exec"), E.__dict__, ns)
+    # Under the file the function is in, and with that module's names.
+    home = sys.modules[getattr(E, name).__module__]
+    exec(compile(mutated, str(home.__file__), "exec"), home.__dict__, ns)
     return ns[name]
 
 
 def _apply(mutant: dict) -> None:
     import app.routes.events as E
 
-    setattr(E, mutant["function"], _mutated_function(mutant))
+    mutated = _mutated_function(mutant)
+    setattr(E, mutant["function"], mutated)
+    # A route also answers to its name in routes/search.py.
+    home = sys.modules[mutated.__module__]
+    if home is not E:
+        setattr(home, mutant["function"], mutated)
 
 
 # --------------------------------------------------------------------------
@@ -252,7 +267,7 @@ def pytest_configure(config):  # noqa: D103 - pytest hook
     mid = os.environ.get("LATP118_MUTANT")
     if not mid:
         return
-    mutant = next((m for m in MUTANTS if m["id"] == mid), None)
+    mutant = next((m for m in ALL_MUTANTS if m["id"] == mid), None)
     if mutant is None:
         raise SystemExit(f"HARNESS: unknown mutant {mid!r}")
     _apply(mutant)
@@ -267,7 +282,7 @@ def main() -> int:
     env.pop("LATP118_MUTANT", None)
 
     print(f"LAT-P118 mutation run — oracles: {', '.join(ORACLES)}")
-    print(f"{len(MUTANTS)} mutants\n")
+    print(f"{len(ALL_MUTANTS)} mutants\n")
 
     base = subprocess.run(
         [sys.executable, "-m", "pytest", *ORACLES, "-q"],
@@ -283,7 +298,7 @@ def main() -> int:
     print("baseline: GREEN (exit 0)\n")
 
     survivors, harness_errors = [], []
-    for m in MUTANTS:
+    for m in ALL_MUTANTS:
         env["LATP118_MUTANT"] = m["id"]
         r = subprocess.run(
             [
@@ -321,8 +336,8 @@ def main() -> int:
         print(f"{len(harness_errors)} mutant(s) could not be run — this is not a grade.")
         return 2
 
-    killed = len(MUTANTS) - len(survivors)
-    print(f"{killed}/{len(MUTANTS)} mutants killed")
+    killed = len(ALL_MUTANTS) - len(survivors)
+    print(f"{killed}/{len(ALL_MUTANTS)} mutants killed")
     if survivors:
         print("SURVIVORS — each is a missing assertion, not a passing grade:")
         for s in survivors:

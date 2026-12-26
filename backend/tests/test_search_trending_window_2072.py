@@ -41,6 +41,8 @@ day. The window has to ROLL, so it is bucketed.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import inspect
 
 import pytest
@@ -356,7 +358,7 @@ def test_the_legacy_all_time_key_is_no_longer_written_by_the_route():
     # module is read as a whole for the legacy-key check — a bare `zincrby` on
     # the all-time key is forbidden ANYWHERE in this file, not just inside the
     # one function it used to live in, which is a wider net than before.
-    module_src = inspect.getsource(events_route)
+    module_src = events_and_search_source()
     helper_src = inspect.getsource(events_route._record_trending)
     assert f'zincrby("{st.LEGACY_TRENDING_KEY}"' not in module_src, (
         "the all-time key is being written again (#2072)"

@@ -42,6 +42,13 @@ from app.utils.card_projected_pair import (
     event_live_projection,
     LIVE_PROJECTION_KEY,
 )
+from app.utils.cu_entity_search import (
+    OPTION_WORD_MATCH,
+    EntityHit,
+    fill_page,
+    fill_page_by_words,
+    rank_hits,
+)
 from app.utils.event_completion import EVENT_SUSPENDED
 from app.utils.event_rails import live_first_order, live_scheduled_settled_order
 from app.utils.event_twin_fold import fold_twin_events
@@ -67,6 +74,7 @@ from app.utils.proven_duplicates import (
     FoldedBlendView,
     not_a_proven_duplicate,
 )
+from app.utils.registered_futures_pairs import get_registered_futures_pair
 from app.utils.search_cache import (
     is_complete_search_answer,
     SEARCH_CACHE_HEADER,
@@ -115,6 +123,7 @@ from app.routes.events import (
     _SEARCH_BRIDGE_GHOST_SCAN_LIMIT,
     _SEARCH_BYE_FINALS_CAP,
     _SEARCH_DEADLINE_MS,
+    _SEARCH_MIN_STAGE_TIMEOUT_MS,
     _SEARCH_FUTURES_MARKET_WEIGHT,
     _SEARCH_FUTURES_PAGE,
     _SEARCH_FUTURES_REFILL,
@@ -131,6 +140,7 @@ from app.routes.events import (
     _TEAM_PREFIX_REFUSED_TOKENS,
     _TYPEAHEAD_DEADLINE_MS,
     _TYPEAHEAD_FUTURES_POOL,
+    _TYPEAHEAD_OUTCOME_ARM_TIMEOUT_MS,
     _TYPEAHEAD_OPEN_NOW_SLICE,
     _admit_search_future,
     _alias_futures_arms,
@@ -270,6 +280,8 @@ from app.routes.events import (
     _search_games_page_window,
     _search_games_total_pages,
     _search_headline_bound_ms,
+    _search_ladder_member_folded_ids,
+    _search_outcome_arm_bound_ms,
     _search_market_is_past_and_frozen,
     _search_owned_outcome_names,
     _search_rank,
@@ -311,6 +323,7 @@ from app.routes.events import (
     _todays_final_order_key,
     _topic_category_futures_arms,
     _topic_core_futures_arms,
+    _topic_split_futures_arms,
     _typeahead_attach_venue_settlement,
     _typeahead_event_pool_window,
     _typeahead_event_text,
@@ -345,6 +358,177 @@ from app.routes.events import (
 )
 
 router = APIRouter()
+
+
+#: Markets read for one search by a nickname and an option's words. They are ranked here,
+#: so the read takes more than a page; a school has about 60 on a full winter slate.
+_TOPIC_WORD_CANDIDATES = 200
+
+
+async def _topic_word_hits(
+    db: AsyncSession, terms: list[str], deadline: float | None, *, endpoint: str = "search"
+) -> tuple[list[EntityHit], str]:
+    """Open markets titled in a venue's words for a nickname, with the other words in one option.
+
+    `stanford march madness`: "Men's 2027 College Basketball Champion", Stanford one of its
+    options. The arms are `_topic_split_futures_arms`; a search with no nickname in it, or
+    nothing beside one, has none and no statement is sent. Bounded like the endpoint's other
+    option reads (the dropdown has its own, shed under the stage floor as its split read is)
+    and inside a savepoint, so a cut-off read costs only itself. Returns the markets and
+    one of ``absent`` / ``shed`` / ``budget_exceeded`` / ``read`` (gotcha #53).
+    """
+    arms = _topic_split_futures_arms(terms)
+    if not arms:
+        return [], "absent"
+    bound_ms = _search_outcome_arm_bound_ms(deadline)
+    if endpoint == "typeahead":
+        left_ms = (
+            _SEARCH_DEADLINE_MS if deadline is None else int((deadline - time.monotonic()) * 1000)
+        )
+        bound_ms = min(left_ms, _TYPEAHEAD_OUTCOME_ARM_TIMEOUT_MS)
+        if bound_ms < _SEARCH_MIN_STAGE_TIMEOUT_MS:
+            bound_ms = None
+    if bound_ms is None:
+        _log_search_partial_part(
+            part="futures_topic_words", reason="shed", elapsed_ms=0, endpoint=endpoint
+        )
+        return [], "shed"
+    found = union(
+        *(
+            select(FuturesMarket.id).where(arm, FuturesMarket.status == _FUTURES_OPEN_STATUS_SQL)
+            for arm in arms
+        )
+    ).subquery()
+    stmt = (
+        select(
+            FuturesMarket.id,
+            FuturesMarket.name,
+            FuturesMarket.external_id,
+            FuturesMarket.market_tier,
+            FuturesMarket.volume,
+        )
+        .where(FuturesMarket.id.in_(select(found.c.id)))
+        .order_by(
+            FuturesMarket.market_tier.asc().nulls_last(),
+            FuturesMarket.volume.desc().nulls_last(),
+            FuturesMarket.id,
+        )
+        .limit(_TOPIC_WORD_CANDIDATES)
+    )
+    await _apply_search_statement_timeout(db, deadline, bound_ms=bound_ms)
+    savepoint = await db.begin_nested()
+    started = time.perf_counter()
+    try:
+        rows = (await db.execute(stmt)).all()
+    except Exception as exc:  # noqa: BLE001 - re-raised unless it is the bound
+        await savepoint.rollback()
+        if not _is_query_timeout(exc):
+            raise
+        _log_search_partial_part(
+            part="futures_topic_words",
+            reason="budget_exceeded",
+            elapsed_ms=round((time.perf_counter() - started) * 1000),
+            endpoint=endpoint,
+        )
+        return [], "budget_exceeded"
+    finally:
+        await _apply_search_statement_timeout(db, deadline)
+    await savepoint.commit()
+    return [
+        EntityHit(
+            market_id=row.id,
+            title=row.name or "",
+            entity_id=0,
+            provenance=OPTION_WORD_MATCH,
+            external_id=row.external_id or "",
+            market_tier=row.market_tier,
+            volume=float(row.volume or 0),
+        )
+        for row in rows
+    ], "read"
+
+
+async def _fill_search_page_by_entity(
+    db: AsyncSession,
+    q: str,
+    terms: list[str],
+    page: list,
+    *,
+    rows_by_id,
+    seen: tuple[set, dict, list],
+    served_event_ids: set,
+    withheld_by_market: dict[int, set[int]],
+    withheld_shed: list,
+    deadline: float,
+) -> list:
+    """The finished page, then markets about the thing that was named, in its free slots (#14073).
+
+    Two reads, the tied markets first: `fill_page` asks the registry for the name, and
+    `_topic_word_hits` reads by words for a name it does not hold, when the search also
+    says a competition by its nickname. Both only add, after everything the page has.
+
+    CALLED LAST, after every step that ranks, folds, withdraws or hoists, so nothing on the page
+    moves because of a row added here. Added sooner, a ladder would fold away a date already shown
+    (#14658), a tier-1 row would be hoisted over the page (#9587), and any row that is no name
+    match would switch the absent-headline lane off. What those steps refuse is asked of each new
+    row here instead, before it takes a slot. A market the words found is never added again:
+    ``seen`` holds its key, on the page or withdrawn from it.
+
+    A read that is cut off leaves today's page, so it is logged and not reported as ``degraded``.
+    """
+    if time.monotonic() > deadline:
+        return page
+    shown = list(page)
+    folded = _search_ladder_member_folded_ids(page)
+
+    def admit(m) -> bool:
+        pair = get_registered_futures_pair(m.id)
+        peer = pair.peer_for(m.id).market_id if pair else None
+        if (
+            _answers_a_served_game_card(m, served_event_ids)  # #8734
+            or _futures_card_has_no_answer(m)  # #6327
+            # #14658: a ladder and one of its dates are never both listed.
+            or _search_ladder_member_folded_ids([*shown, m]) != folded
+            # 514: A. The page swaps a reviewed pair for its first market, in place.
+            or any(row.id == peer for row in shown)
+            or not _admit_search_future(m, *seen)
+        ):
+            return False
+        shown.append(m)
+        return True
+
+    filled, found = await fill_page(
+        db, q, page, page=_SEARCH_FUTURES_PAGE, rows_by_id=rows_by_id, admit=admit
+    )
+    words = "full"
+    if len(filled) < _SEARCH_FUTURES_PAGE and time.monotonic() < deadline:
+        hits, words = await _topic_word_hits(db, terms, deadline)
+        filled = await fill_page_by_words(
+            db, q, filled, hits, page=_SEARCH_FUTURES_PAGE, rows_by_id=rows_by_id, admit=admit
+        )
+    new = filled[len(page) :]
+    if new:
+        withheld_by_market.update(await _batch_search_withheld_prices(db, new, withheld_shed))
+        for m in new:
+            if m.id not in withheld_by_market:
+                withheld_by_market[m.id] = await _search_withheld_price_ids(db, m, withheld_shed)
+        refused = await _search_container_parent_ids(db, new, deadline)  # #8375
+        refused |= _search_same_question_folded_ids(filled, withheld_by_market)  # #8851
+        new = [
+            m
+            for m in new
+            if m.id not in refused
+            and not _futures_card_has_no_answer(m, withheld_by_market[m.id])  # #8661
+        ]
+    # Never the search text.
+    logger.info(
+        "search entity rows state=%s elapsed_ms=%s words=%s added=%d",
+        found.state,
+        found.elapsed_ms,
+        words,
+        len(new),
+    )
+    return [*page, *new]
 
 
 @router.get("/search")
@@ -3893,6 +4077,18 @@ async def search_events(
         and max(len(_deduped_page), _headline_promoted) < _SEARCH_FUTURES_PAGE
     )
 
+    # A page that shows a spelling correction is left alone: one market on it withdraws the
+    # correction and its games (#8750), and "Perth Glory FC" -> Perth Glory is a right one.
+    if not fuzzy_corrected:
+        futures_markets = await _fill_search_page_by_entity(
+            db, q, terms, futures_markets,
+            rows_by_id=lambda ids: _futures_window_query(FuturesMarket.id.in_(ids)),
+            seen=(seen_search_keys, kept_sources_by_question, kept_boards),
+            served_event_ids=_served_event_ids, withheld_by_market=_withheld_by_market,
+            withheld_shed=_withheld_shed, deadline=_deadline,
+        )
+    _mark("futures_entities")
+
     # Format each deduped market ONCE and reuse in both flat + families (avoids
     # double outcome_display work — protects the L2-38 latency gains). #993 L2-41
     # UX-P259/#2579: `futures_markets` may now hold a promoted headline-contender
@@ -6558,6 +6754,33 @@ async def typeahead_search(
         )
         _ta_mark(f"futures_split_arms_{_ta_split_state}")
         _ta_split_market_ids = {m.id for m in _ta_futures_rows}
+    # #14073: still no row, and the search says a competition by its nickname beside other
+    # words (`stanford march madness`). Read as /search reads them and in its order, the
+    # tournament's own boards first: the dropdown's order would list a school's forty
+    # weekly-poll markets and cut the champion's board at the pool. Its own statement loads
+    # them, so every rule on what the dropdown may show still decides.
+    _ta_topic_order: list[int] = []
+    if futures_result is not None and not _ta_futures_rows:
+        _ta_topic_hits, _ta_topic_state = await _topic_word_hits(
+            db, terms, _ta_deadline, endpoint="typeahead"
+        )
+        if _ta_topic_hits:
+            _ta_topic_order = [
+                hit.market_id for hit in rank_hits(q, _ta_topic_hits)[:_TYPEAHEAD_FUTURES_POOL]
+            ]
+            _ta_topic_filter = FuturesMarket.id.in_(_ta_topic_order)
+            _ta_futures_rows, _ta_topic_state = await _typeahead_split_rows(
+                db,
+                replacement_traverse(
+                    futures_query,
+                    {},
+                    lambda el: _ta_topic_filter if el is _ta_candidate_filter else None,
+                ),
+                _ta_deadline,
+            )
+            _ta_split_market_ids = {m.id for m in _ta_futures_rows}
+        if _ta_topic_state != "absent":
+            _ta_mark(f"futures_topic_words_{_ta_topic_state}")
     _ta_team_sport_category = _typeahead_team_sport_category(team_pool)
     ta_futures_ranked = _rerank_search_futures(
         _ta_futures_rows,
@@ -6565,6 +6788,8 @@ async def typeahead_search(
         _ta_team_sport_category,
     )
     ta_futures_ranked = _exact_name_matches_first(ta_futures_ranked, q)
+    if _ta_topic_order:
+        ta_futures_ranked.sort(key=lambda m: _ta_topic_order.index(m.id))
     # #8447: a team query drops the rows only the stemmer admitted (`angels` ->
     # "Los Angeles Mayor"). This runs after the rerank, before the dropdown cut,
     # and only when the lead team's name carries every typed term; the helper

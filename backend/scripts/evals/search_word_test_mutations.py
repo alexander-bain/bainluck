@@ -54,6 +54,8 @@ from _mutation_guard import guarded_targets  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[2]
 EVENTS = BACKEND / "app/routes/events.py"
+# #14073: the Search routes moved to routes/search.py, and this code went with them.
+SEARCH = BACKEND / "app/routes/search.py"
 GUARD = BACKEND / "app/utils/sql_read_guard.py"
 PRODUCER = BACKEND / "scripts/evals/search_bucket_producer.py"
 REGISTRY_GEN = BACKEND / "scripts/evals/build_search_gold_registry.py"
@@ -121,7 +123,7 @@ MUTANTS: list[tuple[str, Path, str, str, str, str]] = [
     ),
     (
         "single-term-path-unguarded",
-        EVENTS,
+        SEARCH,
         "        futures_name_ilike = _futures_name_match_term(term, exp)",
         "        futures_name_ilike = _build_expanded_ilike(FuturesMarket.name, term, exp)",
         SHAPE_ORACLE,
@@ -194,7 +196,7 @@ MUTANTS: list[tuple[str, Path, str, str, str, str]] = [
     ),
     (
         "outcome-arm-word-tested",
-        EVENTS,
+        SEARCH,
         # The `def` line is load-bearing: #9646's `_some_outcome` carries this same
         # body, so without it the anchor matches twice and scores UNAPPLIED.
         # #9947: the arm now routes through `_market_has_outcome` (ANY(ARRAY(...))).
@@ -387,7 +389,7 @@ MUTANTS: list[tuple[str, Path, str, str, str, str]] = [
     ),
     (
         "futures-window-back-to-a-literal",
-        EVENTS,
+        SEARCH,
         # LAT-P111 re-targeted the needle, not the mutant. The window statement
         # moved inside `_futures_window_query(...)` so the full query and the
         # tier-ordered subsets share one builder; the indentation shifted and
@@ -407,7 +409,7 @@ MUTANTS: list[tuple[str, Path, str, str, str, str]] = [
     ),
     (
         "refill-fires-unconditionally",
-        EVENTS,
+        SEARCH,
         """        _answer_rows < _SEARCH_FUTURES_PAGE
         and len(futures_markets_raw) >= _SEARCH_FUTURES_WINDOW""",
         """        _answer_rows < _SEARCH_FUTURES_PAGE""",
@@ -418,7 +420,7 @@ MUTANTS: list[tuple[str, Path, str, str, str, str]] = [
     ),
     (
         "refill-ignores-the-deadline",
-        EVENTS,
+        SEARCH,
         """        and time.monotonic() < _deadline
     ):
         logger.warning(
@@ -432,7 +434,7 @@ MUTANTS: list[tuple[str, Path, str, str, str, str]] = [
     ),
     (
         "collapse-never-reported",
-        EVENTS,
+        SEARCH,
         # RE-TARGETED for #6327, which split the shipped page from the page dedup
         # produced: this verdict now reads `_deduped_page` so that a deliberate
         # price withdrawal is never reported as a bucket collapse. The mutant and
@@ -561,7 +563,7 @@ def main() -> int:
     were counted as "already guarded" against the wrong hazard.
     `tests/test_mutation_guard.py` pins that with a control.
     """
-    with guarded_targets(sorted({EVENTS, GUARD, PRODUCER, REGISTRY_GEN}), "/tmp/lat_word_test_guard_backups", 'search_word_test'):
+    with guarded_targets(sorted({EVENTS, SEARCH, GUARD, PRODUCER, REGISTRY_GEN}), "/tmp/lat_word_test_guard_backups", 'search_word_test'):
         return _main()
 
 if __name__ == "__main__":
