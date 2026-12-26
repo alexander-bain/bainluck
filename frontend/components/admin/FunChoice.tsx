@@ -10,7 +10,7 @@ export const FUN_CHOICE = "label-fun-choice-v1";
 export const FUN_SURFACE = "label_fun_choice";
 const PROMPT = "Which would you be more excited to guess?";
 const responses = [
-  ["left", "Left"], ["right", "Right"], ["both", "Both are great"], ["neither", "Neither"],
+  ["left", "Left"], ["right", "Right"], ["both", "Both are good"], ["neither", "Neither"],
 ] as const;
 
 interface Side extends ComparePairSide {

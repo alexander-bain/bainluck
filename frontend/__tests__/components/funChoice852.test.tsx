@@ -37,7 +37,7 @@ const prompt = "Which would you be more excited to guess?";
 const anchor = "Will the paper moon launch before spring?";
 const companion = "Will the lilac train reach Sky Pier?";
 const third = "Will the cloud museum open a second floor?";
-const labels = ["Left", "Right", "Both are great", "Neither"];
+const labels = ["Left", "Right", "Both are good", "Neither"];
 const values = ["left", "right", "both", "neither"];
 function side(label: string, titles: string[], prompt = "") {
   return { label, layout: "bare", titles, prompt, title: [prompt, ...titles].join("\n").trim() };
@@ -272,7 +272,7 @@ test("marking one member is optional, reversible, and sends only its displayed p
   await mark(1);
   await mark(1);
   expect(host.querySelector("[aria-pressed=true]")).toBeNull();
-  await tap("Both are great");
+  await tap("Both are good");
   expect(sent(2)).not.toHaveProperty("comparison_omit");
   expect(sent(2).answer).toBe("both");
   expect(members()).toHaveLength(0);
@@ -411,5 +411,25 @@ test("secondary owner work remains selectable without an automatic assignment", 
   await act(async () => optional.querySelector("summary")!.click());
   await tap("Sample 1");
   expect(host.textContent).toContain("Continue (3 left)");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("renames the both choice consistently and rejects the retired server label", async () => {
+  await render();
+  await tap("Start cards");
+  expect(host.textContent).toContain("Both are good");
+  expect(host.textContent).not.toContain("Both are great");
+
+  batch.choices = values.map((value, i) => ({
+    value,
+    label: value === "both" ? "Both are great" : labels[i],
+    hint: "",
+  }));
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await render();
+  await tap("Start cards");
+  expect(host.textContent).toContain("Could not verify this set");
+  expect(host.textContent).not.toContain("Both are great");
   expect(write).not.toHaveBeenCalled();
 });

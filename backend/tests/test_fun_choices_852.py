@@ -208,7 +208,7 @@ async def test_web_opt_in_and_owner_gates(owner_db):
         assert [c["label"] for c in data["choices"]] == [
             "Left",
             "Right",
-            "Both are great",
+            "Both are good",
             "Neither",
         ]
         assert [c["value"] for c in data["choices"]] == [
@@ -1175,3 +1175,89 @@ async def test_restoring_does_not_accept_a_pair_of_swapped_catalog_ids(new_picks
         _AsyncSessionAdapter(db), "user:1", now[0], restoring=True
     )
     assert [m.key for m in rows] == [keys[2]]
+
+
+@pytest.mark.asyncio
+async def test_saved_both_answer_from_prior_label_stays_valid_on_export_and_consistency(
+    owner_db,
+):
+    """Saved 'both' grades remain valid even when older snapshots carry the prior label."""
+    db, now = owner_db
+    legacy_choices = [
+        {"value": "left", "label": "Left", "hint": ""},
+        {"value": "right", "label": "Right", "hint": ""},
+        {"value": "both", "label": "Both are great", "hint": ""},
+        {"value": "neither", "label": "Neither", "hint": ""},
+    ]
+    a, b = fixture_keys(2)
+    orig_key = "choice-" + "a" * 64
+    repeat_key = "choice-" + "b" * 64
+    prior_time = now[0] - timedelta(days=1)
+    db.add(
+        RankingGrade(
+            slate_id=fc.BATCH,
+            surface=fc.SURFACE,
+            grader="user:1",
+            expert=True,
+            position=1,
+            item_key=orig_key,
+            grade=fc.ENCODE["both"],
+            graded_at=prior_time,
+            served_card_json={
+                "comparison": {
+                    "kind": "market",
+                    "left_keys": [a],
+                    "right_keys": [b],
+                    "repeat_of": None,
+                },
+                "choices": legacy_choices,
+            },
+        )
+    )
+    db.add(
+        RankingGrade(
+            slate_id=fc.BATCH,
+            surface=fc.SURFACE,
+            grader="user:1",
+            expert=True,
+            position=2,
+            item_key=repeat_key,
+            grade=fc.ENCODE["both"],
+            graded_at=prior_time + timedelta(minutes=5),
+            served_card_json={
+                "comparison": {
+                    "kind": "market",
+                    "left_keys": [b],
+                    "right_keys": [a],
+                    "repeat_of": orig_key,
+                },
+                "choices": legacy_choices,
+            },
+        )
+    )
+    db.commit()
+
+    async with client() as c:
+        exported = (await c.get(EXPORT)).json()
+        assert exported["count"] == 2
+        assert [row["answer"] for row in exported["rows"]] == ["both", "both"]
+        assert exported["consistency"] == {"compared": 1, "matched": 1}
+
+        data = (await c.get(URL)).json()
+        assert [choice["label"] for choice in data["choices"]] == [
+            "Left",
+            "Right",
+            "Both are good",
+            "Neither",
+        ]
+        res = await c.post(f"{ROOT}/answers", json=answer(data["items"][0], "both"))
+        assert res.status_code == 200
+        assert res.json()["answer"] == "both"
+        saved = (
+            db.query(RankingGrade)
+            .filter_by(item_key=data["items"][0]["item_key"])
+            .one()
+        )
+        assert saved.grade == fc.ENCODE["both"]
+        assert saved.served_card_json["choices"] == fc.CHOICES
+

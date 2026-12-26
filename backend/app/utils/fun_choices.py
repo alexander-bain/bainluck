@@ -38,7 +38,7 @@ SWAP = {"left": "right", "right": "left", "both": "both", "neither": "neither"}
 CHOICES = [
     {"value": key, "label": label, "hint": ""}
     for key, label in zip(
-        ENCODE, ("Left", "Right", "Both are great", "Neither"), strict=True
+        ENCODE, ("Left", "Right", "Both are good", "Neither"), strict=True
     )
 ]
 COUNT = 50
