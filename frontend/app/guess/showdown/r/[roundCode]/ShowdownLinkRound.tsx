@@ -4,10 +4,12 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
-import { GuessApiError, readerSafeBoardError } from "@/lib/guess/api";
+import { cleanDailyNickname, GuessApiError, isAllowedNicknameChars, readerSafeBoardError } from "@/lib/guess/api";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
-import { cleanRodeoCardSub, topicLabel } from "@/lib/guess/rodeo";
+import { cleanRodeoCardSub, RODEO_TOPICS, topicLabel, type RodeoCard, type RodeoTopic } from "@/lib/guess/rodeo";
 import { loadCardsSeenHere, rememberShowdownCard } from "@/lib/guess/rodeoStorage";
+import { pacificTodayPackId } from "@/lib/guess/storage";
+import { buildShowdownSyncPayload, saveOrQueueGuessGame } from "@/lib/guess/sync";
 import {
   MAX_NAME_LENGTH,
   placeChancesByCards,
@@ -199,6 +201,32 @@ export default function ShowdownLinkRound({
   const [openRound, setOpenRound] = useState<ShowdownUnsubmittedRoundView | null>(null);
   const [submittedRound, setSubmittedRound] = useState<ShowdownSubmittedRoundView | null>(null);
   const [typedName, setTypedName] = useState("");
+  const hasEditedNameRef = useRef(false);
+  const signedInFirstName = useMemo(() => {
+    if (!auth?.isAuthenticated || !auth.user?.displayName) return "";
+    const raw = auth.user.displayName.trim();
+    if (!raw || raw.includes("@")) return "";
+    const reserved = new Set(["you", PURE_LUCK.toLowerCase(), "together"]);
+    const normalizedFull = raw
+      .replace(/[\x00-\x1f\x7f]+/g, " ")
+      .normalize("NFC")
+      .replace(/[’‘ʼ]/g, "'")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!normalizedFull || reserved.has(normalizedFull.toLowerCase())) return "";
+    const firstToken = normalizedFull.split(/\s+/)[0] ?? "";
+    if (!firstToken) return "";
+    // Validate every character of the unclipped normalized first token before clipping to MAX_NAME_LENGTH
+    // so curly apostrophes/decomposed accents pass while disallowed punctuation beyond char 12 fails cleanly.
+    const allCharsAllowed = Array.from(firstToken).every(
+      (ch) => ch === " " || ch === "." || ch === "'" || ch === "-" || isAllowedNicknameChars(ch),
+    );
+    if (!allCharsAllowed) return "";
+    const capped = Array.from(cleanDailyNickname(firstToken)).slice(0, MAX_NAME_LENGTH).join("").trim();
+    if (!capped || !isAllowedNicknameChars(capped)) return "";
+    if (reserved.has(capped.toLowerCase())) return "";
+    return capped;
+  }, [auth?.isAuthenticated, auth?.user?.displayName]);
   const [cardIndex, setCardIndex] = useState(0);
   const [currentGuess, setCurrentGuess] = useState(PURE_LUCK_GUESS);
   const [guesses, setGuesses] = useState<number[]>([]);
@@ -309,6 +337,8 @@ export default function ShowdownLinkRound({
     prevAuthKeyRef.current = authUserKey;
     setActiveCode(initialRoundCode);
     if (accountChanged) {
+      hasEditedNameRef.current = false;
+      setTypedName("");
       setOpenRound(null);
       setSubmittedRound(null);
       setCardIndex(0);
@@ -324,6 +354,15 @@ export default function ShowdownLinkRound({
       loadAbortRef.current?.abort();
     };
   }, [authLoading, authUserKey, initialRoundCode, loadRound]);
+
+  useEffect(() => {
+    if (authLoading || hasEditedNameRef.current) return;
+    if (signedInFirstName) {
+      setTypedName(signedInFirstName);
+    } else if (!auth?.isAuthenticated) {
+      setTypedName("");
+    }
+  }, [auth?.isAuthenticated, authLoading, signedInFirstName]);
 
   const handleOpenNextRound = useCallback(
     (nextCode: string) => {
@@ -431,6 +470,28 @@ export default function ShowdownLinkRound({
       setOpenRound(null);
       setPhase("final");
       const { seats } = buildServerRoundState(completed);
+      if (auth?.isAuthenticated && requestAuthKey) {
+        const syncCards: RodeoCard[] = completed.cards.map((c) => ({
+          id: c.id,
+          topic: RODEO_TOPICS.includes(c.topic as RodeoTopic) ? (c.topic as RodeoTopic) : "Sports",
+          prompt: c.prompt,
+          sub: cleanRodeoCardSub(c.sub),
+          answer: c.answer,
+        }));
+        const viewerSeatIdx = completed.seats.findIndex((s) => s.seat_number === completed.viewer_seat);
+        const orderedSeats: Seat[] =
+          viewerSeatIdx > 0 && viewerSeatIdx < seats.length
+            ? [seats[viewerSeatIdx], ...seats.filter((_, idx) => idx !== viewerSeatIdx)]
+            : seats;
+        const syncPayload = buildShowdownSyncPayload(
+          syncCards,
+          nextGuesses,
+          orderedSeats,
+          completed.round_code,
+          { dayPt: pacificTodayPackId(), source: "live" },
+        );
+        void saveOrQueueGuessGame(requestAuthKey, syncPayload, { getToken: auth.getToken });
+      }
       const pureLuckWon = winnersByCards(seats).some((w) => w.isLuck);
       trackGuessShowdownFinish({
         player_count: Math.max(1, completed.seats.length),
@@ -450,7 +511,7 @@ export default function ShowdownLinkRound({
         setSubmitting(false);
       }
     }
-  }, [authUserKey, cardIndex, currentGuess, friendDisplayName, guesses, openRound, submitting]);
+  }, [auth, authUserKey, cardIndex, currentGuess, friendDisplayName, guesses, openRound, submitting]);
 
   const card = openRound?.cards[cardIndex];
   const playerSliderSeats: Seat[] = [{ name: friendBoardName, misses: [], isLuck: false }, { name: PURE_LUCK, misses: [], isLuck: true }];
@@ -546,7 +607,10 @@ export default function ShowdownLinkRound({
                 autoComplete="off"
                 placeholder={`Player ${openRound.seat_count + 1}`}
                 aria-label="Your name"
-                onChange={(e) => setTypedName(e.target.value)}
+                onChange={(e) => {
+                  hasEditedNameRef.current = true;
+                  setTypedName(e.target.value);
+                }}
                 className="min-h-[48px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-base font-semibold text-text-primary"
               />
               <button
@@ -595,7 +659,10 @@ export default function ShowdownLinkRound({
                   placeholder={`Player ${openRound.seat_count + 1}`}
                   aria-label="Pick another name"
                   data-testid="showdown-retry-name"
-                  onChange={(e) => setTypedName(e.target.value)}
+                  onChange={(e) => {
+                    hasEditedNameRef.current = true;
+                    setTypedName(e.target.value);
+                  }}
                   className="min-h-[48px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-base font-semibold text-text-primary"
                 />
               </div>
