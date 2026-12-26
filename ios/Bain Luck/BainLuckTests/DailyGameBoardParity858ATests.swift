@@ -108,6 +108,267 @@ final class DailyGameBoardParity858ATests: XCTestCase {
     }
 
     #if os(iOS)
+    func testSignedInPlayerDefaultsToFirstNameWithoutBlankStandIn() async throws {
+        let edition = try makeEdition()
+        let (defaults, suite) = makeDefaults("SignedInFirstName")
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(dayPT: edition.day, answers: [0, 2, 70], timedOutIndices: [])
+        )
+
+        var submittedNicknames: [String] = []
+        let submitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
+            submittedNicknames.append(submission.nickname)
+            return DailyGameGroupBoardResponse12619(
+                day: edition.day,
+                editionCode: edition.editionCode,
+                groupCode: code,
+                entries: [
+                    DailyGameGroupBoardEntry12619(
+                        entryId: 95,
+                        nickname: submission.nickname,
+                        points: 185,
+                        stepPoints: [50, 65, 70],
+                        stepLabels: ["50", "65", "70"],
+                        totalTimeSeconds: 32
+                    )
+                ],
+                entryId: 95,
+                entryKey: "k-95"
+            )
+        }
+        let groupVM = DailyGameGroupBoardViewModel12619(
+            loader: { code, _ in
+                DailyGameGroupBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    groupCode: code,
+                    entries: [
+                        DailyGameGroupBoardEntry12619(
+                            entryId: 95,
+                            nickname: submittedNicknames.last ?? "Jordan",
+                            points: 185,
+                            stepPoints: [50, 65, 70],
+                            stepLabels: ["50", "65", "70"],
+                            totalTimeSeconds: 32
+                        )
+                    ],
+                    entryId: 95,
+                    entryKey: "k-95"
+                )
+            },
+            submitter: submitter
+        )
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+            DailyGamePublicBoardResponse12619(
+                day: edition.day,
+                editionCode: edition.editionCode,
+                totalCount: 2,
+                page: 1,
+                pageSize: 20,
+                totalPages: 1,
+                entries: [
+                    DailyGamePublicBoardEntry12619(entryId: 95, rank: 1, nickname: submittedNicknames.last ?? "Jordan", points: 185, stepPoints: [50, 65, 70], stepLabels: ["50", "65", "70"]),
+                    DailyGamePublicBoardEntry12619(entryId: 96, rank: 2, nickname: "Sam", points: 150, stepPoints: [40, 50, 60], stepLabels: ["40", "50", "60"]),
+                ],
+                me: DailyGamePublicBoardEntry12619(entryId: 95, rank: 1, nickname: submittedNicknames.last ?? "Jordan", points: 185),
+                pureLuck: DailyGamePublicBoardPureLuck12619(rank: 3, points: 110, stepPoints: [30, 40, 40], stepLabels: ["30", "40", "40"])
+            )
+        })
+        let autoSender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: submitter,
+            playerNumberGenerator: { 4821 }
+        )
+        let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+        await gameVM.load()
+
+        let mounted = mountView(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: gameVM,
+                    isSignedIn: true,
+                    playerName: "Jordan Example",
+                    groupCode: nil,
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM,
+                    boardAutoSender: autoSender
+                )
+            }
+        )
+        defer { mounted.tearDown() }
+
+        let posted = await pumpUntil(host: mounted.host) { submittedNicknames.count == 1 }
+        XCTAssertTrue(posted, "Signed-in finish must auto-post once")
+        XCTAssertEqual(submittedNicknames.first, "Jordan", "Must use clean first name, never surname or Player XXXX")
+        XCTAssertNil(store.boardName, "Inferred signed-in first name must NOT persist as an explicit device choice")
+
+        // Sign out and play the next day on the same device: guest must get Player 4821, NOT Jordan.
+        let day2 = try makeEdition(day: "2026-12-19", todayDay: "2026-12-19", isToday: true)
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(dayPT: day2.day, answers: [0, 2, 70], timedOutIndices: [])
+        )
+        let gameVM2 = DailyGameViewModel12619(loader: { day2 }, tracker: tracker, runClockLoop: false)
+        await gameVM2.load()
+        let guestMounted = mountView(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: gameVM2,
+                    isSignedIn: false,
+                    playerName: nil,
+                    groupCode: nil,
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM,
+                    boardAutoSender: autoSender
+                )
+            }
+        )
+        defer { guestMounted.tearDown() }
+        let guestPosted = await pumpUntil(host: guestMounted.host) { submittedNicknames.count == 2 }
+        XCTAssertTrue(guestPosted)
+        XCTAssertEqual(submittedNicknames.last, "Player 4821", "Guest after sign-out must not reuse signed-in user's inferred name")
+    }
+
+    func testUnmatchedPlayerGetsWorkingSeeBoardButtonForOneScoreAndFullGroupOverlap() async throws {
+        let edition = try makeEdition()
+
+        // Case A: 1 other score on today's board, viewer unmatched -> must show "See all 1 today · See board" (not "first to play").
+        do {
+            let (defaults, suite) = makeDefaults("UnmatchedOneScore")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            tracker.saveLocalCompletion(
+                DailyGameReturnPing12619.CompletionSnapshot(dayPT: edition.day, answers: [0, 2, 70], timedOutIndices: [])
+            )
+            let groupVM = DailyGameGroupBoardViewModel12619(
+                loader: { code, _ in
+                    DailyGameGroupBoardResponse12619(day: edition.day, editionCode: edition.editionCode, groupCode: code, entries: [])
+                }
+            )
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                DailyGamePublicBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    totalCount: 1,
+                    page: 1,
+                    pageSize: 20,
+                    totalPages: 1,
+                    entries: [
+                        DailyGamePublicBoardEntry12619(entryId: 201, rank: 1, nickname: "Sam", points: 150, stepPoints: [40, 50, 60], stepLabels: ["40", "50", "60"]),
+                    ],
+                    me: nil,
+                    pureLuck: DailyGamePublicBoardPureLuck12619(rank: 2, points: 110, stepPoints: [30, 40, 40], stepLabels: ["30", "40", "40"])
+                )
+            })
+            let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+            await gameVM.load()
+            let mounted = mountView(
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: gameVM,
+                        isSignedIn: false,
+                        playerName: nil,
+                        groupCode: nil,
+                        groupBoardVM: groupVM,
+                        groupStore: store,
+                        publicBoardVM: pubVM
+                    )
+                }
+            )
+            defer { mounted.tearDown() }
+            let foundBtn = await pumpUntil(host: mounted.host) {
+                let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: mounted.host).joined(separator: " | ")
+                return s.contains("See all 1 today") && s.contains("See board")
+            }
+            XCTAssertTrue(foundBtn, "Unmatched 1-score board must show See all 1 today · See board")
+            let btn = try XCTUnwrap(findButton(id: "dailyGame12619.everyoneTodayLink", label: "See all 1 today · See board", in: mounted.host))
+            XCTAssertTrue(btn.accessibilityActivate())
+            let opened = await pumpUntil(host: mounted.host) {
+                let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: mounted.host).joined(separator: " | ")
+                return s.contains("Everyone today") && s.contains("Hide board")
+            }
+            XCTAssertTrue(opened, "Tapping See board must open Everyone today panel")
+        }
+
+        // Case B: 2 scores both in group, viewer unmatched -> must NOT collapse to full overlap; button must render Everyone today.
+        do {
+            let (defaults, suite) = makeDefaults("UnmatchedTwoScores")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            tracker.saveLocalCompletion(
+                DailyGameReturnPing12619.CompletionSnapshot(dayPT: edition.day, answers: [0, 2, 70], timedOutIndices: [])
+            )
+            let groupVM = DailyGameGroupBoardViewModel12619(
+                loader: { code, _ in
+                    DailyGameGroupBoardResponse12619(
+                        day: edition.day,
+                        editionCode: edition.editionCode,
+                        groupCode: code,
+                        entries: [
+                            DailyGameGroupBoardEntry12619(entryId: 301, nickname: "Mara", points: 170, stepPoints: [50, 60, 60], stepLabels: ["50", "60", "60"], totalTimeSeconds: 30),
+                            DailyGameGroupBoardEntry12619(entryId: 302, nickname: "Devon", points: 160, stepPoints: [40, 60, 60], stepLabels: ["40", "60", "60"], totalTimeSeconds: 35),
+                        ]
+                    )
+                }
+            )
+            await groupVM.load(groupCode: "crew999900", day: edition.day)
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                DailyGamePublicBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    totalCount: 2,
+                    page: 1,
+                    pageSize: 20,
+                    totalPages: 1,
+                    entries: [
+                        DailyGamePublicBoardEntry12619(entryId: 301, rank: 1, nickname: "Mara", points: 170, stepPoints: [50, 60, 60], stepLabels: ["50", "60", "60"]),
+                        DailyGamePublicBoardEntry12619(entryId: 302, rank: 2, nickname: "Devon", points: 160, stepPoints: [40, 60, 60], stepLabels: ["40", "60", "60"]),
+                    ],
+                    me: nil,
+                    pureLuck: DailyGamePublicBoardPureLuck12619(rank: 3, points: 110, stepPoints: [30, 40, 40], stepLabels: ["30", "40", "40"])
+                )
+            })
+            let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+            await gameVM.load()
+            let mounted = mountView(
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: gameVM,
+                        isSignedIn: false,
+                        playerName: nil,
+                        groupCode: "crew999900",
+                        groupBoardVM: groupVM,
+                        groupStore: store,
+                        publicBoardVM: pubVM
+                    )
+                }
+            )
+            defer { mounted.tearDown() }
+            let foundBtn = await pumpUntil(host: mounted.host) {
+                let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: mounted.host).joined(separator: " | ")
+                return s.contains("See all 2 today") && s.contains("See board")
+            }
+            XCTAssertTrue(foundBtn, "Unmatched 2-score group overlap must show See all 2 today · See board")
+            let btn = try XCTUnwrap(findButton(id: "dailyGame12619.everyoneTodayLink", label: "See all 2 today · See board", in: mounted.host))
+            XCTAssertTrue(btn.accessibilityActivate())
+            let opened = await pumpUntil(host: mounted.host) {
+                let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: mounted.host).joined(separator: " | ")
+                return s.contains("Everyone today") && s.contains("Hide board")
+            }
+            XCTAssertTrue(opened, "Tapping See board on unmatched overlap must render Everyone today panel")
+        }
+    }
+    #endif
+
+    #if os(iOS)
     func testInlineUnnamedBoardRenamePatchesEntryUpdatesBoardAndAsksOnce858A() async throws {
         let edition = try makeEdition()
         let (defaults, suite) = makeDefaults("InlineRename")
@@ -223,8 +484,8 @@ final class DailyGameBoardParity858ATests: XCTestCase {
             NavigationStack {
                 DailyGameView12619(
                     vm: gameVM,
-                    isSignedIn: true,
-                    playerName: "Alex Bain",
+                    isSignedIn: false,
+                    playerName: nil,
                     groupCode: nil,
                     groupBoardVM: groupVM,
                     groupStore: store,
@@ -583,6 +844,217 @@ final class DailyGameBoardParity858ATests: XCTestCase {
         XCTAssertTrue(joined.contains("Your score is on Dec 16's board."), joined)
         XCTAssertTrue(joined.contains("Your name and score show on that day's board. Up to 12 characters."), joined)
         XCTAssertFalse(joined.contains("Your score is on today's board."), joined)
+    }
+
+    func testCallerGivenNameAndPrefillRejectLongEmailsAndTwoWordReservedNames() async throws {
+        let edition = try makeEdition()
+        let (defaults, suite) = makeDefaults("CallerEmailValidation")
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+        var postedNicknames: [String] = []
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: { code, sub in
+                postedNicknames.append(sub.nickname)
+                return DailyGameGroupBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    groupCode: code,
+                    entries: [
+                        DailyGameGroupBoardEntry12619(entryId: 1, nickname: sub.nickname, points: 100, stepPoints: [30, 30, 40], stepLabels: ["30", "30", "40"], totalTimeSeconds: 20)
+                    ],
+                    entryId: 1,
+                    entryKey: "k-1"
+                )
+            },
+            playerNumberGenerator: { 4821 }
+        )
+
+        // Direct caller behavior matching DailyGameView12619 & FirstRunChecklistRootView364A.
+        for badDisplayName in ["abcdefghijkl@example.com", "Pure Luck", "abcdefghijkl!#"] {
+            XCTAssertNil(DailyGameChallengeLink639A.givenName(from: badDisplayName), badDisplayName)
+            XCTAssertEqual(store.prefilledChangeName(signedInGivenName: badDisplayName), "", badDisplayName)
+        }
+        XCTAssertEqual(DailyGameChallengeLink639A.givenName(from: "Jordan Lee"), "Jordan")
+        XCTAssertEqual(DailyGameChallengeLink639A.givenName(from: "VeryLongGivenName Example"), "VeryLongGive")
+
+        let longEmailPrefill = store.prefilledChangeName(
+            signedInGivenName: DailyGameChallengeLink639A.givenName(from: "abcdefghijkl@example.com")
+        )
+        _ = await sender.sendFinishedGame(
+            dayPT: edition.day,
+            answers: [0, 2, 70],
+            stepTimes: [5, 5, 5],
+            preferredNickname: longEmailPrefill.isEmpty ? nil : longEmailPrefill,
+            persistPreferredNickname: false,
+            incomingGroupCode: "email12345ab"
+        )
+        XCTAssertEqual(postedNicknames.last, "Player 4821")
+
+        let reservedPrefill = store.prefilledChangeName(
+            signedInGivenName: DailyGameChallengeLink639A.givenName(from: "Pure Luck")
+        )
+        _ = await sender.sendFinishedGame(
+            dayPT: edition.day,
+            answers: [0, 2, 70],
+            stepTimes: [5, 5, 5],
+            preferredNickname: reservedPrefill.isEmpty ? nil : reservedPrefill,
+            persistPreferredNickname: false,
+            incomingGroupCode: "rsv12345abcd"
+        )
+        XCTAssertEqual(postedNicknames.last, "Player 4821")
+
+        let validPrefill = store.prefilledChangeName(
+            signedInGivenName: DailyGameChallengeLink639A.givenName(from: "Jordan Lee")
+        )
+        _ = await sender.sendFinishedGame(
+            dayPT: edition.day,
+            answers: [0, 2, 70],
+            stepTimes: [5, 5, 5],
+            preferredNickname: validPrefill.isEmpty ? nil : validPrefill,
+            persistPreferredNickname: false,
+            incomingGroupCode: "valid12345ab"
+        )
+        XCTAssertEqual(postedNicknames.last, "Jordan")
+        XCTAssertNil(store.boardName, "Inferred signed-in name must not persist to device boardName")
+    }
+
+    func testAppOpenCatchUpUsesCleanFirstNameWhenOfflineFinishMatchesSignedInAccountAndPreservesFallbacks() async throws {
+        let edition = try makeEdition()
+
+        func makeHarness(_ label: String, owner: String?) -> (UserDefaults, String, DailyGameGroupStore12619, DailyGameReturnPing12619, DailyGameBoardAutoSenderCall211, () -> [String]) {
+            let (defaults, suite) = makeDefaults(label)
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            tracker.saveLocalCompletion(
+                DailyGameReturnPing12619.CompletionSnapshot(
+                    dayPT: edition.day,
+                    answers: [0, 2, 70],
+                    timedOutIndices: [],
+                    stepTimes: [5, 5, 5],
+                    accountUserID: owner
+                )
+            )
+            var posted: [String] = []
+            let sender = DailyGameBoardAutoSenderCall211(
+                store: store,
+                tracker: tracker,
+                submitter: { code, sub in
+                    posted.append(sub.nickname)
+                    return DailyGameGroupBoardResponse12619(
+                        day: edition.day,
+                        editionCode: edition.editionCode,
+                        groupCode: code,
+                        entries: [
+                            DailyGameGroupBoardEntry12619(entryId: 1, nickname: sub.nickname, points: 100, stepPoints: [30, 30, 40], stepLabels: ["30", "30", "40"], totalTimeSeconds: 15)
+                        ],
+                        entryId: 1,
+                        entryKey: "k-1"
+                    )
+                },
+                playerNumberGenerator: { 4821 }
+            )
+            return (defaults, suite, store, tracker, sender, { posted })
+        }
+
+        // 1. Auth pending on cold launch holds off; once restored with matching account, posts clean first name without persisting.
+        do {
+            let (defaults, suite, store, tracker, sender, posted) = makeHarness("CatchUpMatch", owner: "acct-42")
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            let pending = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+                dayPT: edition.day,
+                store: store,
+                tracker: tracker,
+                sender: sender,
+                isSignedIn: false,
+                accountUserID: nil,
+                signedInDisplayName: nil,
+                isAuthPending: true,
+                packLoader: { _ in edition }
+            )
+            XCTAssertEqual(pending, .staleIgnored)
+            XCTAssertTrue(posted().isEmpty)
+
+            let outcome = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+                dayPT: edition.day,
+                store: store,
+                tracker: tracker,
+                sender: sender,
+                isSignedIn: true,
+                accountUserID: "acct-42",
+                signedInDisplayName: "Jordan Lee",
+                isAuthPending: false,
+                packLoader: { _ in edition }
+            )
+            if case .sent(_, let nickname, _) = outcome {
+                XCTAssertEqual(nickname, "Jordan")
+            } else {
+                XCTFail("Expected .sent with Jordan, got \(outcome)")
+            }
+            XCTAssertEqual(posted(), ["Jordan"])
+            XCTAssertNil(store.boardName)
+        }
+
+        // 2. Mismatched account falls back to Player NNNN.
+        do {
+            let (defaults, suite, store, tracker, sender, posted) = makeHarness("CatchUpMismatch", owner: "acct-42")
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            _ = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+                dayPT: edition.day,
+                store: store,
+                tracker: tracker,
+                sender: sender,
+                isSignedIn: true,
+                accountUserID: "acct-99",
+                signedInDisplayName: "Devon Park",
+                isAuthPending: false,
+                packLoader: { _ in edition }
+            )
+            XCTAssertEqual(posted(), ["Player 4821"])
+        }
+
+        // 3. Guest reopen falls back to Player NNNN.
+        do {
+            let (defaults, suite, store, tracker, sender, posted) = makeHarness("CatchUpGuest", owner: "acct-42")
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            _ = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+                dayPT: edition.day,
+                store: store,
+                tracker: tracker,
+                sender: sender,
+                isSignedIn: false,
+                accountUserID: nil,
+                signedInDisplayName: nil,
+                isAuthPending: false,
+                packLoader: { _ in edition }
+            )
+            XCTAssertEqual(posted(), ["Player 4821"])
+        }
+
+        // 4. Matching account with email display name falls back to Player NNNN.
+        do {
+            let (defaults, suite, store, tracker, sender, posted) = makeHarness("CatchUpEmail", owner: "acct-42")
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            _ = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+                dayPT: edition.day,
+                store: store,
+                tracker: tracker,
+                sender: sender,
+                isSignedIn: true,
+                accountUserID: "acct-42",
+                signedInDisplayName: "abcdefghijkl@example.com",
+                isAuthPending: false,
+                packLoader: { _ in edition }
+            )
+            XCTAssertEqual(posted(), ["Player 4821"])
+        }
     }
 
     // MARK: - Helpers

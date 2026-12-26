@@ -526,7 +526,8 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
             scoreCurve: nil
         )
 
-        // 1) Loading -> loaded with curve holds `backTomorrowCard` in place (<= 2pt).
+        // 1) Loading -> loaded with curve holds the element below the score curve in place (<= 2pt).
+        let loadedWithCurveRetryMinY: CGFloat
         do {
             let suiteName = "ScoreCurvePlaceholder.Hold.\(UUID().uuidString)"
             let defaults = UserDefaults(suiteName: suiteName)!
@@ -593,11 +594,13 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                 window.rootViewController = nil
             }
 
-            for _ in 0..<12 {
+            for _ in 0..<40 {
                 host.view.setNeedsLayout()
                 host.view.layoutIfNeeded()
                 try await Task.sleep(nanoseconds: 25_000_000)
-                if case .loading = pubVM.state, loaderContinuation != nil {
+                if case .loading = pubVM.state,
+                   loaderContinuation != nil,
+                   Self.accessibilityFrame(matchingText: "Retry posting my score", in: host) != nil {
                     break
                 }
             }
@@ -607,7 +610,9 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
 
-            let loadingBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.publicBoardHeading, in: host))
+            let loadingStepFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.stepBreakdownHeading, in: host))
+            let loadingRetryFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: "Retry posting my score", in: host))
+            let loadingSpan = loadingRetryFrame.minY - loadingStepFrame.minY
             XCTAssertFalse(Self.accessibilityText(in: host).contains("Pure Luck played today's game 10,000 times."))
             if let outDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_704A_PLACEHOLDER_DIR"], !outDir.isEmpty {
                 let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
@@ -638,7 +643,10 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
 
-            let loadedBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.publicBoardHeading, in: host))
+            let loadedStepFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.stepBreakdownHeading, in: host))
+            let loadedRetryFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: "Retry posting my score", in: host))
+            let loadedSpan = loadedRetryFrame.minY - loadedStepFrame.minY
+            loadedWithCurveRetryMinY = loadedRetryFrame.minY
             XCTAssertFalse(Self.accessibilityText(in: host).localizedCaseInsensitiveContains("random games"))
             if let outDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_704A_PLACEHOLDER_DIR"], !outDir.isEmpty {
                 let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
@@ -652,9 +660,9 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                 try XCTUnwrap(img.pngData()).write(to: dirURL.appendingPathComponent("704a-placeholder-loaded-390.png"))
             }
             XCTAssertLessThanOrEqual(
-                abs(loadedBackFrame.minY - loadingBackFrame.minY),
+                abs(loadedSpan - loadingSpan),
                 2.0,
-                "backTomorrowCard shifted from \(loadingBackFrame.minY) to \(loadedBackFrame.minY) when score curve arrived"
+                "Below-curve span shifted from \(loadingSpan) to \(loadedSpan) when score curve arrived"
             )
         }
 
@@ -725,11 +733,13 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                 window.rootViewController = nil
             }
 
-            for _ in 0..<12 {
+            for _ in 0..<40 {
                 host.view.setNeedsLayout()
                 host.view.layoutIfNeeded()
                 try await Task.sleep(nanoseconds: 25_000_000)
-                if case .loading = pubVM.state, loaderContinuation != nil {
+                if case .loading = pubVM.state,
+                   loaderContinuation != nil,
+                   Self.accessibilityFrame(matchingText: "Retry posting my score", in: host) != nil {
                     break
                 }
             }
@@ -738,7 +748,9 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                 host.view.layoutIfNeeded()
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
-            let loadingBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.publicBoardHeading, in: host))
+            let loadingStepFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.stepBreakdownHeading, in: host))
+            let loadingRetryFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: "Retry posting my score", in: host))
+            let loadingSpan = loadingRetryFrame.minY - loadingStepFrame.minY
 
             switch outcome {
             case .success(let resp):
@@ -760,13 +772,22 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
 
-            let collapsedBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.publicBoardHeading, in: host))
+            let collapsedStepFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.stepBreakdownHeading, in: host))
+            let collapsedRetryFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: "Retry posting my score", in: host))
+            let collapsedSpan = collapsedRetryFrame.minY - collapsedStepFrame.minY
             XCTAssertFalse(Self.accessibilityText(in: host).contains("Pure Luck played today's game 10,000 times."))
             XCTAssertLessThan(
-                collapsedBackFrame.minY,
-                loadingBackFrame.minY - 120.0,
-                "Placeholder did not close when board finished without a curve or failed: before=\(loadingBackFrame.minY), after=\(collapsedBackFrame.minY)"
+                collapsedSpan,
+                loadingSpan - 120.0,
+                "Placeholder did not close when board finished without a curve or failed: beforeSpan=\(loadingSpan), afterSpan=\(collapsedSpan)"
             )
+            if case .success = outcome {
+                XCTAssertLessThan(
+                    collapsedRetryFrame.minY,
+                    loadedWithCurveRetryMinY - 120.0,
+                    "Retry button below curve did not move up vs loaded-with-curve: withCurve=\(loadedWithCurveRetryMinY), withoutCurve=\(collapsedRetryFrame.minY)"
+                )
+            }
         }
     }
 

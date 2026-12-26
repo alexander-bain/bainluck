@@ -1122,7 +1122,8 @@ final class DailyGameViewModel12619: ObservableObject {
                 answers: answers,
                 timedOutIndices: Array(timedOutIndices).sorted(),
                 stepTimes: submissionStepTimes,
-                packVersion: playedPackVersion ?? edition?.packVersion
+                packVersion: playedPackVersion ?? edition?.packVersion,
+                accountUserID: accountUserID
             )
             if completedCount == pack.cards.count {
                 tracker.saveLocalCompletion(snapshot)
