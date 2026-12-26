@@ -185,6 +185,22 @@ def test_the_three_sorts_of_card_are_kept_apart():
         assert tap(True, kind=kind) is None
 
 
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        ("Sports", "Sports"),
+        ("Stars", "Stars"),
+        # Showdown stores the first and prints the second (#15557).
+        ("Screen and music", "Movies, TV and music"),
+        ("", "Odd stuff"),
+    ],
+)
+def test_a_topic_is_called_what_its_card_calls_it(stored, shown):
+    said = chances.card_chance(card(topic=stored), taps(5, 5, stored))
+    assert said["confidence_basis"]["topic"] == shown
+    assert said["confidence_basis"]["text"] == f"Based on your past {shown} calls"
+
+
 def test_a_slider_is_right_within_ten_and_says_so():
     assert [slide(miss).right for miss in (0, 10, 11)] == [True, True, False]
     assert slide(None) is None and slide(float("nan")) is None and slide(101) is None

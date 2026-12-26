@@ -104,11 +104,15 @@ class Guess:
     about: frozenset[str]
 
 
+#: What the card calls a topic when that is not its stored name (#15557).
+SHOWN_AS = {"Screen and music": TOPIC_LABELS["screen"]}
+
+
 def topic_subject(raw_topic: Any) -> Subject:
     """The card's topic, called what the card calls it."""
     key = topic_key(raw_topic)
     name = " ".join(str(raw_topic or "").split())
-    return Subject(f"topic:{key}", name or TOPIC_LABELS[key])
+    return Subject(f"topic:{key}", SHOWN_AS.get(name, name) or TOPIC_LABELS[key])
 
 
 def entity_subject(entity_id: int, name: str) -> Subject:
