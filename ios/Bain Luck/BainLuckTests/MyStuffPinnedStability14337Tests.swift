@@ -934,7 +934,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
                     || box.text.contains("Couldn’t load your")
                     || box.text.contains("teams' futures")
                     || box.text.contains("teams’ futures")
-                    || box.text.contains("Your teams are still saved")
+                    || box.text.contains("Your teams are still here")
             },
             "Late team-futures error must still appear below existing sections; saw: \(afterBoxes.map(\.text))"
         )
@@ -1295,6 +1295,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         let harness = mountHarness(
             MyStuffView(viewModelForTest: vm)
                 .environment(\.followManager295A, follow)
+                .environment(\.firstRunChecklistStore364A, makeDismissedChecklistStore(defaults: defaults))
                 .environmentObject(pins)
                 .environmentObject(nav)
                 .environmentObject(auth),
@@ -1389,6 +1390,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         let failHarness = mountHarness(
             MyStuffView(viewModelForTest: failingVM)
                 .environment(\.followManager295A, follow)
+                .environment(\.firstRunChecklistStore364A, makeDismissedChecklistStore(defaults: defaults))
                 .environmentObject(pins)
                 .environmentObject(nav)
                 .environmentObject(auth),
@@ -1444,6 +1446,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         let settledHarness = mountHarness(
             MyStuffView(viewModelForTest: preloadedVM)
                 .environment(\.followManager295A, follow)
+                .environment(\.firstRunChecklistStore364A, makeDismissedChecklistStore(defaults: defaults))
                 .environmentObject(pins)
                 .environmentObject(nav)
                 .environmentObject(auth),
@@ -1457,6 +1460,390 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
             settledBoxes.contains { $0.text.contains("Team Futures") || $0.text.contains("Harbor Hawks championship futures") },
             "Pre-settled TeamFuturesSection must still render; saw \(settledBoxes.map(\.text))"
         )
+    }
+
+    // MARK: - #16327: a pinned card shows its current number after a return and after a pull
+
+    private final class ReadCount16327: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        func add() {
+            lock.lock()
+            count += 1
+            lock.unlock()
+        }
+
+        func value() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
+    }
+
+    private let cupPin16327 = SavedPin(type: "future", value: 9163271)
+
+    private func makeCupCard16327(chance: Double) throws -> FeedFuturesData {
+        let detail = try decodeJSON(FuturesMarketDetail.self, """
+        {
+          "id": 9163271,
+          "name": "Metropolis Cup winner",
+          "status": "open",
+          "outcome_count": 3,
+          "outcomes": [
+            {"id": 1, "name": "Northside Hawks", "probability": \(chance)},
+            {"id": 2, "name": "Harbor Foxes", "probability": 0.2},
+            {"id": 3, "name": "River City Owls", "probability": 0.1}
+          ]
+        }
+        """)
+        return FeedFuturesData(savedPinDetail: detail)
+    }
+
+    /// The chance the pinned slot draws for the invented market, as the screen picks it.
+    private func drawnChance16327(_ model: SavedPinContentViewModel) -> Double? {
+        let state = MyStuffPinnedSlotState14337.resolve(pin: cupPin16327, feed: [], content: model.content)
+        guard case .market(let card) = state else { return nil }
+        return card.topOutcomes?.first?.probability
+    }
+
+    /// My Stuff beside another tab, with one pin and nothing else on it.
+    private func mountMyStuffTab16327(
+        pinned pin: SavedPin,
+        content pinContent: SavedPinContentViewModel
+    ) throws -> (harness: HostedHarness14337, nav: NavigationCoordinator, landingVM: MyStuffLandingViewModel295A) {
+        let emptyDiscover = try makeDiscoverFeedResponse()
+        let defaults = makeIsolatedDefaults()
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+        pinManager.togglePin(type: pin.type, id: pin.value)
+        let landingVM = MyStuffLandingViewModel295A(
+            defaults: defaults,
+            singleSubjectHydrator: { _ in MyStuffLandingViewModel295A.HydratedSubjectPack() },
+            discoverFetcher: { emptyDiscover },
+            coldOpenSettleWindow: 0.05
+        )
+        let nav = NavigationCoordinator()
+        nav.selectedTab = .myStuff
+
+        let tabContainer = TabView(selection: Binding(get: { nav.selectedTab }, set: { nav.selectedTab = $0 })) {
+            MyStuffView(landingVMForTest: landingVM, pinContentForTest: pinContent)
+                .tag(AppTab.myStuff)
+                .tabItem { Label("My Stuff", systemImage: "person.fill") }
+            Text("Discover Placeholder")
+                .tag(AppTab.discover)
+                .tabItem { Label("Discover", systemImage: "safari") }
+        }
+        .environment(\.followManager295A, FollowManager295A(defaults: defaults))
+        .environment(\.firstRunChecklistStore364A, makeDismissedChecklistStore(defaults: defaults))
+        .environmentObject(pinManager)
+        .environmentObject(nav)
+        .environmentObject(AuthManager(restoreOnInit: false))
+
+        return (mountHarness(tabContainer), nav, landingVM)
+    }
+
+    func testReturningToMyStuffReadsAPinnedCardAgain16327() async throws {
+        UserDefaults.standard.set(true, forKey: SiriProbabilityTipRule12315.dismissedKey)
+        defer { UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey) }
+
+        let before = try makeCupCard16327(chance: 0.42)
+        let after = try makeCupCard16327(chance: 0.61)
+        let hasMoved = FlagBox14337(false)
+        let isOffline = FlagBox14337(false)
+        let reads = ReadCount16327()
+        let pinContent = SavedPinContentViewModel { _ in
+            reads.add()
+            if isOffline.get() { return .failed }
+            return .market(hasMoved.get() ? after : before)
+        }
+
+        let (harness, nav, landingVM) = try mountMyStuffTab16327(pinned: cupPin16327, content: pinContent)
+        defer { harness.tearDown() }
+        for _ in 0..<40 where drawnChance16327(pinContent) == nil || !landingVM.hasSettledInitialLoad {
+            try? await Task.sleep(for: .milliseconds(25))
+            _ = harness.pumpAndSnapshot(loops: 2)
+        }
+        XCTAssertEqual(drawnChance16327(pinContent), 0.42)
+
+        // To another tab and back, until the pin has been asked for again.
+        func leaveAndReturn() async {
+            nav.selectedTab = .discover
+            _ = harness.pumpAndSnapshot(loops: 4)
+            let readsBefore = reads.value()
+            nav.selectedTab = .myStuff
+            for _ in 0..<40 where reads.value() == readsBefore {
+                try? await Task.sleep(for: .milliseconds(25))
+                _ = harness.pumpAndSnapshot(loops: 2)
+            }
+            XCTAssertGreaterThan(reads.value(), readsBefore, "Coming back must read the pin again")
+            _ = harness.pumpAndSnapshot(loops: 4)
+        }
+
+        // Nothing has moved: the same card with the same number.
+        await leaveAndReturn()
+        XCTAssertEqual(drawnChance16327(pinContent), 0.42)
+
+        // The market moves while the reader is away.
+        hasMoved.set(true)
+        await leaveAndReturn()
+        for _ in 0..<40 where drawnChance16327(pinContent) != 0.61 {
+            try? await Task.sleep(for: .milliseconds(25))
+            _ = harness.pumpAndSnapshot(loops: 2)
+        }
+        XCTAssertEqual(drawnChance16327(pinContent), 0.61)
+
+        // A read that fails keeps the card and its last number.
+        isOffline.set(true)
+        await leaveAndReturn()
+        XCTAssertEqual(drawnChance16327(pinContent), 0.61)
+    }
+
+    /// Each time the screen comes back it also starts a plain load of its own. That load used to
+    /// call off a re-read that was still on its way, and the old number stayed up.
+    func testAPlainLoadDoesNotCallOffARereadStillOnItsWay16327() async throws {
+        let before = try makeCupCard16327(chance: 0.42)
+        let after = try makeCupCard16327(chance: 0.61)
+        let hasMoved = FlagBox14337(false)
+        let gate = AsyncGate14337()
+        let reads = ReadCount16327()
+        let model = SavedPinContentViewModel { _ in
+            reads.add()
+            guard hasMoved.get() else { return .market(before) }
+            await gate.wait()
+            return .market(after)
+        }
+        await model.load([cupPin16327])
+        XCTAssertEqual(drawnChance16327(model), 0.42)
+
+        hasMoved.set(true)
+        let pin = cupPin16327
+        let reread = Task { await model.load([pin], refresh: true) }
+        for _ in 0..<100 where reads.value() < 2 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(drawnChance16327(model), 0.42, "The last card stays up while it is read again")
+        let plain = Task { await model.load([pin]) }
+        for _ in 0..<100 where reads.value() < 3 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        gate.open()
+        await reread.value
+        await plain.value
+        XCTAssertEqual(drawnChance16327(model), 0.61)
+
+        // Once it has answered, a plain load reads nothing again.
+        let readsBefore = reads.value()
+        await model.load([pin])
+        XCTAssertEqual(reads.value(), readsBefore)
+    }
+
+    /// The server behind the app's real client. Only the wire is replaced, so the client's own
+    /// 15-second copy of a game answers here as it does in the app.
+    private nonisolated final class PinnedGameServer16327: URLProtocol, @unchecked Sendable {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var homeScore: Int?
+        nonisolated(unsafe) private static var askedFresh: [Bool] = []
+
+        static func makeClient(homeScore: Int) -> APIClient {
+            serve(homeScore: homeScore)
+            lock.lock()
+            askedFresh = []
+            lock.unlock()
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [PinnedGameServer16327.self]
+            return APIClient(session: URLSession(configuration: configuration))
+        }
+
+        /// The home side's score from now on. Nil is a phone with no connection.
+        static func serve(homeScore next: Int?) {
+            lock.lock()
+            homeScore = next
+            lock.unlock()
+        }
+
+        /// One entry for each read of the game that left the phone: did it ask for a fresh one?
+        static var reads: [Bool] {
+            lock.lock()
+            defer { lock.unlock() }
+            return askedFresh
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            Self.lock.lock()
+            Self.askedFresh.append(request.url?.query?.contains("fresh=true") == true)
+            let score = Self.homeScore
+            Self.lock.unlock()
+            guard let score else {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
+            let body = """
+            {"id": 9163273, "sport": "basketball_nba", "status": "live",
+             "home_team": "Harbor Herons", "away_team": "Ridge Foxes",
+             "commence_time": "2026-12-03T02:00:00Z", "home_score": \(score), "away_score": 60,
+             "current_odds": {"home_probability": 0.6, "away_probability": 0.4}}
+            """
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+
+    private let gamePin16327 = SavedPin(type: "event", value: 9163273)
+
+    /// The home side's score on the card in the pinned slot, as the screen picks it.
+    private func drawnScore16327(_ model: SavedPinContentViewModel) -> Int? {
+        let state = MyStuffPinnedSlotState14337.resolve(pin: gamePin16327, feed: [], content: model.content)
+        guard case .event(let card) = state else { return nil }
+        return card.homeScore
+    }
+
+    /// The client answers a second read of a game from its own copy for 15 seconds. A pull or a
+    /// return inside those seconds used to get that copy, and the old score stayed up.
+    func testARereadOfAPinnedGameGoesPastTheClientsOwnCopy16327() async throws {
+        let client = PinnedGameServer16327.makeClient(homeScore: 60)
+        let model = SavedPinContentViewModel(client: client)
+        await model.load([gamePin16327])
+        XCTAssertEqual(drawnScore16327(model), 60)
+
+        // The score moves, and an ordinary read still answers with the copy.
+        PinnedGameServer16327.serve(homeScore: 62)
+        let copy = try await client.fetchEvent(id: gamePin16327.value)
+        XCTAssertEqual(copy.homeScore, 60)
+        XCTAssertEqual(PinnedGameServer16327.reads, [false], "That read never left the phone")
+
+        await model.load([gamePin16327], refresh: true)
+        XCTAssertEqual(drawnScore16327(model), 62)
+        XCTAssertEqual(PinnedGameServer16327.reads, [false, true])
+
+        // With no connection the last good card stays up.
+        PinnedGameServer16327.serve(homeScore: nil)
+        await model.load([gamePin16327], refresh: true)
+        XCTAssertEqual(drawnScore16327(model), 62)
+        XCTAssertEqual(PinnedGameServer16327.reads, [false, true, true])
+    }
+
+    /// The same on the screen itself. `refresh` is what the reader does there.
+    private func checkAPinnedGameFollows16327(
+        _ name: String,
+        refresh: (HostedHarness14337, NavigationCoordinator) throws -> Void
+    ) async throws {
+        UserDefaults.standard.set(true, forKey: SiriProbabilityTipRule12315.dismissedKey)
+        defer { UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey) }
+
+        let pinContent = SavedPinContentViewModel(client: PinnedGameServer16327.makeClient(homeScore: 60))
+        let (harness, nav, landingVM) = try mountMyStuffTab16327(pinned: gamePin16327, content: pinContent)
+        defer { harness.tearDown() }
+
+        func pump(until done: () -> Bool) async {
+            for turn in 0..<60 where turn < 8 || !done() {
+                try? await Task.sleep(for: .milliseconds(25))
+                _ = harness.pumpAndSnapshot(loops: 2)
+            }
+        }
+        func picture(_ step: String) throws {
+            guard let outDir = renderOutDir() else { return }
+            try harness.pumpAndSnapshot(loops: 2).pngData()?
+                .write(to: outDir.appendingPathComponent("pinned-game-16327-\(name)-\(step).png"))
+        }
+
+        await pump { drawnScore16327(pinContent) == 60 && landingVM.hasSettledInitialLoad }
+        XCTAssertEqual(drawnScore16327(pinContent), 60)
+        try picture("1-before")
+        let opening = PinnedGameServer16327.reads.count
+
+        PinnedGameServer16327.serve(homeScore: 62)
+        try refresh(harness, nav)
+        await pump { drawnScore16327(pinContent) == 62 && !landingVM.loading }
+        XCTAssertEqual(drawnScore16327(pinContent), 62)
+        XCTAssertFalse(landingVM.loading, "The page must not be left at Loading your stuff")
+        try picture("2-after")
+
+        // With no connection the last good card stays up.
+        PinnedGameServer16327.serve(homeScore: nil)
+        let answered = PinnedGameServer16327.reads.count
+        try refresh(harness, nav)
+        await pump { PinnedGameServer16327.reads.count > answered }
+        XCTAssertGreaterThan(PinnedGameServer16327.reads.count, answered)
+        XCTAssertEqual(drawnScore16327(pinContent), 62)
+        try picture("3-no-connection")
+
+        XCTAssertFalse(PinnedGameServer16327.reads.dropFirst(opening).contains(false), "Each asked for a fresh game")
+    }
+
+    func testComingBackToMyStuffShowsAPinnedGamesNewScore16327() async throws {
+        try await checkAPinnedGameFollows16327("return") { harness, nav in
+            nav.selectedTab = .discover
+            _ = harness.pumpAndSnapshot(loops: 4)
+            nav.selectedTab = .myStuff
+        }
+    }
+
+    func testPullingMyStuffShowsAPinnedGamesNewScore16327() async throws {
+        try await checkAPinnedGameFollows16327("pull") { harness, _ in
+            let control = try XCTUnwrap(refreshControl16327(under: harness.window), "My Stuff offers a pull")
+            control.sendActions(for: .valueChanged)
+        }
+    }
+
+    /// SwiftUI hangs its refresh control on the scroll view, and a finger's pull fires its value change.
+    private func refreshControl16327(under view: UIView) -> UIRefreshControl? {
+        if let control = (view as? UIScrollView)?.refreshControl { return control }
+        for child in view.subviews {
+            if let control = refreshControl16327(under: child) { return control }
+        }
+        return nil
+    }
+
+    /// A market row prints the whole number the server fitted, as the market's own page does.
+    func testAMarketRowPrintsTheServedWholeNumber16327() async throws {
+        let item = try decodeJSON(FeedItem.self, """
+        {"type": "futures", "score": 80, "reason": "Your team",
+         "data": {"id": 9163272, "name": "Metropolis Cup winner", "status": "open", "outcome_count": 3,
+          "top_outcomes": [
+            {"id": 1, "name": "Northside Hawks", "probability": 0.504, "rendered_percent": 51},
+            {"id": 2, "name": "Harbor Foxes", "probability": 0.3, "rendered_percent": 30},
+            {"id": 3, "name": "River City Owls", "probability": 0.196, "rendered_percent": 19}
+          ]}}
+        """)
+        let emptyDiscover = try makeDiscoverFeedResponse()
+        let landingVM = MyStuffLandingViewModel295A(
+            defaults: makeIsolatedDefaults(),
+            subjectHydrator: { _ in [] },
+            discoverFetcher: { emptyDiscover }
+        )
+        await landingVM.refresh(
+            followedSubjects: [],
+            savedPins: [],
+            pinContent: [:],
+            signedInItems: [item],
+            signedInTeamFutures: nil,
+            signedInFeedLoaded: true
+        )
+        let row = try XCTUnwrap(landingVM.nextMarkets.first)
+        XCTAssertEqual(row.renderedPercent, 51)
+        XCTAssertEqual(formatProbability(row.probability, renderedPercent: row.renderedPercent), "51%")
+        XCTAssertEqual(formatProbability(row.probability), "50%", "The number the row used to print")
+
+        // A served whole number belongs to one reading: same name, same chance.
+        let outcomes = item.futures?.topOutcomes
+        XCTAssertEqual(
+            MyStuffLandingViewModel295A.servedPercent16327(name: "Harbor Foxes", probability: 0.3, in: outcomes), 30)
+        XCTAssertNil(
+            MyStuffLandingViewModel295A.servedPercent16327(name: "Harbor Foxes", probability: 0.36, in: outcomes))
+        XCTAssertNil(
+            MyStuffLandingViewModel295A.servedPercent16327(name: "Northside Hawks", probability: 0.504, in: nil))
+
+        let view = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Bain Luck/Views/MyStuffLandingView295A.swift")
+        let source = try String(contentsOf: view, encoding: .utf8)
+        XCTAssertFalse(source.contains("formatProbability(market.probability)"), "A row rounds the number itself")
     }
 
     #endif

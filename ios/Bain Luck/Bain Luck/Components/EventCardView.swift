@@ -141,7 +141,7 @@ struct EventCardView: View {
     @State private var isHovered = false
     #endif
 
-    /// "Today 7:00 PM", "Tomorrow 3:30 PM", or "Mar 8 7:00 PM" — or, when the
+    /// "Today 7:00 PM PT", "Tomorrow 3:30 PM PT", or "Mar 8 7:00 PM PT" — or, when the
     /// venue has not announced the start (#8841), "Sep 29 · TBD" with no clock.
     private var formattedDateTimeString: String? {
         if event.startIsTbd == true {
@@ -151,7 +151,7 @@ struct EventCardView: View {
         let calendar = Calendar.current
         let timeFormatter = DateFormatter()
         timeFormatter.dateFormat = "h:mm a"
-        let timeStr = timeFormatter.string(from: date)
+        let timeStr = "\(timeFormatter.string(from: date)) \(clockZoneLabel(for: date))"
 
         if calendar.isDateInToday(date) {
             return "Today \(timeStr)"
@@ -1293,6 +1293,9 @@ struct EventCardView: View {
     ) -> some View {
         let displayName = side == .away ? shortTeamNames.away : shortTeamNames.home
         let isLoser = isFinished && !won && outcome != .draw
+        let nameTakesWholeRow = usesAccessibilityGrowth466A && GameCardAXLayout466A.nameNeedsWholeRow(
+            displayName, fontSize: nameFontSize, cardWidth: measuredCardWidth
+        )
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 6) {
                 TeamLogoView(
@@ -1326,7 +1329,9 @@ struct EventCardView: View {
                             .accessibilityHidden(true)
                     }
                 }
-                Spacer(minLength: 0)
+                if !nameTakesWholeRow {
+                    Spacer(minLength: 0)
+                }
             }
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Spacer(minLength: 0)

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import contextvars
+import time
 from types import SimpleNamespace
 import pytest
 from tests.test_live_blend_refresh import (
@@ -13,10 +14,60 @@ from tests.test_live_blend_refresh import (
 )
 
 
+@pytest.fixture
+async def waiting_clock(monkeypatch):
+    """The loop's clock counts waiting, never work.
+
+    ``wait_for(flush, 0.25)`` is here to catch a flush that WAITS: for the held
+    history writer, or out a bound of its own. On the real clock it also caught
+    a runner that was only slow (#15825, two reds in one hour). So the loop's
+    clock stands still while Python or a worker thread runs, and when nothing
+    can run it moves by exactly the delay asked for, at once.
+    """
+    loop = asyncio.get_running_loop()
+    select, run_in_executor = loop._selector.select, loop.run_in_executor
+    now, in_threads = [loop.time()], [0]
+
+    def thread_done(_future):
+        in_threads[0] -= 1
+
+    def counted_thread(*args):
+        future = run_in_executor(*args)
+        in_threads[0] += 1
+        future.add_done_callback(thread_done)
+        return future
+
+    def wait(timeout=None):
+        ready = select(0)
+        if ready or (timeout is not None and timeout <= 0):
+            return ready
+        if timeout is None or in_threads[0]:
+            return select(None)
+        now[0] += timeout
+        return ready
+
+    monkeypatch.setattr(loop, "time", lambda: now[0])
+    monkeypatch.setattr(loop, "run_in_executor", counted_thread)
+    monkeypatch.setattr(loop._selector, "select", wait)
+
+
+async def test_the_waiting_clock_fails_a_wait_and_forgives_a_slow_machine(waiting_clock):
+    async def slow_work():
+        time.sleep(0.3)
+        await asyncio.to_thread(time.sleep, 0.3)
+        await asyncio.sleep(0.2)
+        return "done"
+
+    assert await asyncio.wait_for(slow_work(), 0.25) == "done"
+    for held in (asyncio.Event().wait(), asyncio.sleep(0.3)):
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(held, 0.25)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["kalshi", "polymarket"])
 async def test_second_changed_quote_commits_and_publishes_before_old_history(
-    monkeypatch, source
+    monkeypatch, waiting_clock, source
 ):
     from app.tasks.kalshi_ws import _KalshiPriceOwner
     from app.tasks.polymarket_ws import _PMStampOwner
@@ -204,7 +255,7 @@ def _ready_rig(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["kalshi", "polymarket"])
 async def test_real_price_flush_second_same_game_frame_precedes_old_history(
-    monkeypatch, source
+    monkeypatch, waiting_clock, source
 ):
     """Execute shipped price closures, not a manually relaunched refresher."""
     r, session, frames, price = _ready_rig(monkeypatch)
@@ -372,7 +423,7 @@ async def test_cancelled_publication_keeps_committed_history(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_full_backlog_publishes_next_stamp_at_once_and_keeps_every_due_point(
-    monkeypatch,
+    monkeypatch, waiting_clock,
 ):
     """#11138/#11181: past the ordinary backlog the next due stamp commits and
     publishes without waiting on the chart writer, and still owes its point at
@@ -459,7 +510,7 @@ async def test_full_history_retains_final_changed_quote_without_a_future_tick(mo
 
 @pytest.mark.asyncio
 async def test_long_held_writer_keeps_every_due_observation_at_its_own_time(
-    monkeypatch,
+    monkeypatch, waiting_clock,
 ):
     """#11181: through a long hold every due observation is owed, not only the
     last one, and each headline publishes at once. Growth is the ordinary
@@ -513,7 +564,7 @@ async def test_long_held_writer_keeps_every_due_observation_at_its_own_time(
 
 @pytest.mark.asyncio
 async def test_past_the_memory_bound_stamp_never_waits_and_custody_keeps_the_point(
-    monkeypatch,
+    monkeypatch, waiting_clock,
 ):
     """#11181: past ordinary backlog + memory bound a due stamp still publishes
     at once, and its point is not dropped: it lives in its custody row alone,
@@ -701,7 +752,7 @@ async def test_failed_full_history_still_publishes_stamp_then_pays_both_points(
 
 @pytest.mark.asyncio
 async def test_failed_writer_past_the_memory_bound_still_publishes_and_keeps_both(
-    monkeypatch,
+    monkeypatch, waiting_clock,
 ):
     """A failed chart writer at the memory bound does not refuse the stamp
     (master did, before COMMIT). The queued point retries at its time and the

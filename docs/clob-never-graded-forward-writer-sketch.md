@@ -1,6 +1,12 @@
 # CLOB `never_graded` forward writer — DESIGN SKETCH (CAL-P086A)
 
-**Status: SKETCH. Nothing here is built, scheduled, or licensed to write.**
+**Status (Dec 23, 2026): v1 is built and scheduled (#1912).** The task is
+`app.tasks.clob_never_graded_forward`; its bounds live in
+`clob_resolve.clob_resolve_drain`. It selects by resolution date (the last 30
+days), not by the `resolution_gate` stamp of section 4, writes only the two
+confident tiers, and stops by itself after 2,000 markets until the sample check
+is read. The old backlog stays with the attended repair. The rest of this page is
+the design as it was written, before any of it was built.
 This document exists so the next window starts from a design instead of a finding.
 It is item 3 of CAL-P086A, whose directive says in as many words: *"design-only
 sketch for the CLOB cohort's writer (the class with NO writer at all), consuming

@@ -1778,9 +1778,23 @@ class Entity(Base):
         back_populates="entity", cascade="all, delete-orphan"
     )
 
+    # #13903: one row per (kind, external_ref). Declared here as well as in the
+    # migration (`uq_entity_kind_ref_13903`) so `--autogenerate` does not emit a
+    # revision that drops it. Partial: a row need not have an anchor (a team
+    # folded in from `teams` has none); two rows may not share one. The catalog
+    # loader's `ON CONFLICT (kind, external_ref) WHERE external_ref IS NOT NULL`
+    # names exactly this index and is refused without it.
     __table_args__ = (
         Index("ix_entities_kind_sport_key", "kind", "sport_key"),
         Index("ix_entities_date_window", "date_window_start", "date_window_end"),
+        Index(
+            "uq_entities_kind_external_ref",
+            "kind",
+            "external_ref",
+            unique=True,
+            postgresql_where=text("external_ref IS NOT NULL"),
+            sqlite_where=text("external_ref IS NOT NULL"),
+        ),
     )
 
 
@@ -2802,6 +2816,25 @@ class DnplNamespaceRetirement(Base):
             "length(policy_fingerprint) BETWEEN 1 AND 128)",
             name="dnpl_authority_identity",
         ).ddl_if(dialect="postgresql"),
+    )
+
+
+class DnplAutoRebindEvent(Base):
+    """Durable log of automatic DNPL rebinds on Redis primary switch (#14652)."""
+
+    __tablename__ = "dnpl_auto_rebind_events"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    bound_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP")
+    )
+    old_incarnation: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    new_incarnation: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    redis_run_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    redis_master_replid: Mapped[str] = mapped_column(String(40), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    __table_args__ = (
+        Index("ix_dnpl_auto_rebind_events_bound_at", "bound_at"),
     )
 
 

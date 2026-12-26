@@ -1138,6 +1138,8 @@ final class GroupingMachinery12288Tests: XCTestCase {
     }
 
     // Minimal offline CI fallback when `/renders-12288/live_machinery_preview_12288.json` is not on disk.
+    // `feed_item` has the shape the server sends (`compose_roundup_feed_item` in
+    // `backend/app/utils/roundup_containers.py`): always a typed bundle with its `collection_ref`.
     private static let embeddedFallbackPreviewJSON = """
     {
       "public_switch_enabled": false,
@@ -1153,8 +1155,48 @@ final class GroupingMachinery12288Tests: XCTestCase {
             "footer": ""
           },
           "feed_item": {
+            "type": "bundle",
+            "score": 0.0,
+            "reason": "January 2027 FOMC Rate Decision prices No change at 58%",
+            "headline": "January 2027 FOMC Rate Decision prices No change at 58%",
+            "context_summary": null,
             "data": {
+              "id": "roundup:machinery-fed-and-macro",
+              "title": "January 2027 FOMC Rate Decision prices No change at 58%",
+              "kind": "roundup",
+              "story_key": "roundup:machinery-fed-and-macro",
+              "shared_question": null,
+              "item_count": 2,
+              "member_ids": [501, 502],
+              "items": [
+                {
+                  "type": "futures", "score": 0.0, "reason": "Cut 25 bps", "headline": "Cut 25 bps",
+                  "data": {"id": 501, "name": "January 2027 FOMC Rate Decision"}
+                },
+                {
+                  "type": "futures", "score": 0.0, "reason": "No change", "headline": "No change",
+                  "data": {"id": 502, "name": "U.S. Recession in 2027"}
+                }
+              ],
+              "collection_ref": {
+                "slug": "machinery-fed-and-macro",
+                "href": "/containers/fed-and-macro",
+                "name": "Fed & U.S. Macro",
+                "revision": 1001,
+                "collection_count": 2
+              },
               "roundup": {
+                "kicker": "ECONOMICS · FEDERAL RESERVE",
+                "tag": "ECONOMICS",
+                "footer": "",
+                "rows": [
+                  {"market_id": 501, "outcome_id": 1, "label": "Cut 25 bps", "probability": 0.31, "rendered_percent": 31, "unfloored_percent": 31},
+                  {"market_id": 501, "outcome_id": 2, "label": "No change", "probability": 0.58, "rendered_percent": 58, "unfloored_percent": 58},
+                  {"market_id": 501, "outcome_id": 3, "label": "Hike 25 bps", "probability": 0.11, "rendered_percent": 11, "unfloored_percent": 11}
+                ],
+                "relations": ["same_event", "same_measure", "sibling", "movement"],
+                "level": "member",
+                "destination_href": "/containers/fed-and-macro",
                 "machinery_card": {
                   "slug": "machinery-fed-and-macro",
                   "form_id": "contender_spotlight",

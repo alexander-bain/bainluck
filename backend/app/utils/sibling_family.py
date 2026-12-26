@@ -1555,14 +1555,15 @@ def select_sibling_family(
             or m.get("price_observed_at")
             or m.get("updated_at")
         )
-        obs = (
-            _iso_utc(
-                target_outcome.get("observed_at")
-                or target_outcome.get("last_updated")
-                or target_outcome.get("updated_at")
-            )
-            or market_observed
+        obs = _iso_utc(
+            target_outcome.get("observed_at")
+            or target_outcome.get("last_updated")
+            or target_outcome.get("updated_at")
         )
+        # #12562: a stored row says when its own price was seen. The market's stamp
+        # also moves when only its text is edited, so it never stands in for one.
+        if obs is None and "observed_at" not in target_outcome:
+            obs = market_observed
 
         prior_prob: Optional[float] = prob
         if prior_prob is None and is_open:

@@ -42,12 +42,14 @@ from app.utils.name_normalization import (
     shared_token_rivals as _shared_token_rivals,
 )
 from app.utils.espn_candidate_selection import (
+    held_game_named_by_row,
     prefer_distinct_matches as _prefer_distinct_matches,
     select_authorized_espn_candidate as _select_authorized_espn_candidate,
 )
 from app.utils.espn_id_stamp import (
     REFUSED as _ESPN_STAMP_REFUSED,
     STAMPED as _ESPN_STAMP_STAMPED,
+    espn_game_own_row,
     espn_id_holder,
     stamp_espn_id_if_unheld,
 )
@@ -1170,6 +1172,17 @@ async def register_espn_team_identities(
 # Event ↔ ESPN matching
 # ---------------------------------------------------------------------------
 
+def _one_game_a_day_sport(event) -> bool:
+    """True when two clubs do not play each other twice in a day in this sport.
+
+    Baseball does (a doubleheader), so there a held game says nothing about
+    which game a row is. A row whose sport was not loaded answers False, which
+    leaves it matched exactly as before.
+    """
+    sport_key = getattr(getattr(event, "sport", None), "key", None)
+    return bool(sport_key) and not sport_key.startswith("baseball")
+
+
 def match_event_to_espn(event, espn_events, espn_by_id, claimed_espn_ids, espn_names_match):
     """Match one of our events to an ESPN scoreboard entry.
 
@@ -1201,19 +1214,26 @@ def match_event_to_espn(event, espn_events, espn_by_id, claimed_espn_ids, espn_n
     # 2. Fall back to name matching — nearest candidate, and only if the
     #    same-game gate authorizes it. An unverifiable match stamps nothing.
     home_names, away_names = get_event_name_variations(event)
+
+    def _name_match(ee) -> bool:
+        return (
+            espn_names_match(home_names, ee.home_team)
+            and espn_names_match(away_names, ee.away_team)
+        )
+
+    # #8810: of two same-kickoff name hits, the one that is not a
+    # shared-suffix rival (Bristol Rovers, not Tranmere Rovers).
+    def _distinct_match(ee) -> bool:
+        return (
+            espn_team_matches_distinctly(home_names, ee.home_team)
+            and espn_team_matches_distinctly(away_names, ee.away_team)
+        )
+
     matched, reason = select_authorized_espn_candidate(
         espn_events,
         getattr(event, "commence_time", None),
-        is_name_match=lambda ee: (
-            espn_names_match(home_names, ee.home_team)
-            and espn_names_match(away_names, ee.away_team)
-        ),
-        # #8810: of two same-kickoff name hits, the one that is not a
-        # shared-suffix rival (Bristol Rovers, not Tranmere Rovers).
-        is_distinct_match=lambda ee: (
-            espn_team_matches_distinctly(home_names, ee.home_team)
-            and espn_team_matches_distinctly(away_names, ee.away_team)
-        ),
+        is_name_match=_name_match,
+        is_distinct_match=_distinct_match,
         exclude_ids=claimed_espn_ids,
         # FF1/#2058: an id we already hold is ESPN's own identity evidence.
         # Passed for the callers that need it, but note it cannot fire from
@@ -1224,6 +1244,19 @@ def match_event_to_espn(event, espn_events, espn_by_id, claimed_espn_ids, espn_n
         # is the conservative outcome and is intended.
         anchor_espn_id=getattr(event, "espn_id", None),
     )
+    if matched is not None and _one_game_a_day_sport(event):
+        # #14432: a second copy of a game another row holds is not handed the
+        # next game whose names look alike.
+        own_game = held_game_named_by_row(
+            espn_events,
+            event.commence_time,
+            free_match=matched,
+            held_ids=claimed_espn_ids,
+            is_name_match=_name_match,
+            is_distinct_match=_distinct_match,
+        )
+        if own_game is not None:
+            matched, reason = None, f"second-copy-of-held-{own_game.espn_id}"
     if matched is not None:
         return matched, "name"
     if reason not in ("no-name-match",):
@@ -3015,7 +3048,33 @@ async def sync_scheduled_events(session, sport_key, espn_events, stats):
                 ),
             )
             if same_day_hits:
-                matched_espn = same_day_hits[0]
+                # The nearest start, so a doubleheader's second row is asked
+                # about its own game and not whichever ESPN listed first.
+                matched_espn = min(
+                    same_day_hits,
+                    key=lambda ee: abs((ee.date - event.commence_time).total_seconds()),
+                )
+                # #14432: another row already IS this game, so this row is a
+                # second copy and takes nothing from it: not the start, not the
+                # start's source, not the clubs. Its own venue keeps its start,
+                # which is what lets the reader rule open the real game.
+                own_row = await espn_game_own_row(
+                    session,
+                    matched_espn.espn_id,
+                    espn_start_time(matched_espn) or event.commence_time,
+                    exclude_event_id=event.id,
+                )
+                if own_row is not None:
+                    stats["scheduled_second_copies"] = (
+                        stats.get("scheduled_second_copies", 0) + 1
+                    )
+                    logger.info(
+                        "ESPN: scheduled event %s (%s vs %s) is a second copy of "
+                        "event %s (espn_id=%s); left alone (#14432)",
+                        event.id, event.home_team_name, event.away_team_name,
+                        own_row, matched_espn.espn_id,
+                    )
+                    continue
 
         # 3. Commence_time proximity fallback REMOVED
         # Caused massive logo contamination for college sports.
@@ -3541,13 +3600,17 @@ async def backfill_missing_scores(session, stats):
     # RECALLS a candidate and then requires both teams to agree, so its failure
     # mode and its cost are different. `test_the_backfill_rail_keeps_its_aliases_6215`
     # pins the nine.
-    from app.utils.name_normalization import names_match as _canonical_names_match
+    #
+    # #15647 is the narrower refusal this rail does take: it writes a score, and
+    # South Dakota's final is never South Dakota State's. None of the nine is one
+    # school's name inside another's, so all nine still match.
+    from app.utils.name_normalization import names_match_one_team
     from sqlalchemy.orm import selectinload
 
     def names_match(our_names: list, espn_name: str) -> bool:
         if not espn_name:
             return False
-        return any(_canonical_names_match(name, espn_name) for name in our_names if name)
+        return any(names_match_one_team(name, espn_name) for name in our_names if name)
 
     score_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
     missing_scores_result = await session.execute(

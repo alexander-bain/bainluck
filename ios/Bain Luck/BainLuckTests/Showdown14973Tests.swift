@@ -145,7 +145,7 @@ final class Showdown14973Tests: XCTestCase {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let smallBank = makeBank(count: 6)
+        let smallBank = makeBank(count: 4)
         let vm = ShowdownViewModel14973(
             cardsFetcher: {
                 RodeoCardsResponse14919(
@@ -470,7 +470,7 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-guess-ax5-390.png",
             dynamicType: .accessibility5,
             height: 1450,
-            expectedWords: ["Card 4 of 10", guessVM.currentCard?.topic.rawValue ?? "Sports", "Synthetic"]
+            expectedWords: ["Card 4 of 10", guessVM.currentCard?.topic.label ?? "Sports", "Synthetic"]
         )
 
         // 3) Reveal phase on Card 4 (Drawing 5 parity) — default + AX5

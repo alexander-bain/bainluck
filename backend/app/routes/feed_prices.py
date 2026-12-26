@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 from app.models import Event, FuturesMarket
 from app.services import get_db
 from app.utils.aggregation import newest_source_reading_time
+from app.utils.discover_image_policy import apply_discover_image_policy_in_place
 from app.utils.draw_priced_winner import printable_away
 from app.utils.futures_market_snapshot import from_plain, to_plain
 from app.utils.game_state import normalize_live_game_state
@@ -146,8 +147,21 @@ async def _event_cards(db, ids, now):
                 )
         # Opening-only/final-unresolved has no fresh quote, even if history has
         # a last value. The item can clear its price with an explicit disposition.
+        #
+        # #13608: neither has a game with a draw whose three chances the scorer held
+        # back (home, draw and away travel together or not at all). A LIVE one stays
+        # "updated": its score and clock are fresh, and the league and event lists
+        # drop a withheld card whole.
+        held_back = (
+            data.get("status") != "live"
+            and "hero_probability_draw" in data
+            and data["hero_probability_draw"] is None
+        )
         dispositions[f"event-{eid}"] = (
-            "updated" if hero is not None and hero.source in ("blend", "settled")
+            "updated"
+            if hero is not None
+            and hero.source in ("blend", "settled")
+            and not held_back
             else "withheld"
         )
     await enrich_event_team_data(db, items)
@@ -213,6 +227,9 @@ async def _market_cards(db, ids, now):
     )
     by_id = {market.id: market for market in snapshots}
     for item in items:
+        # #14080: the picture the list would show now. The page takes it when another
+        # name leads, so the old leader's logo never stands beside the new one's number.
+        apply_discover_image_policy_in_place(item)
         data = item["data"]
         market = by_id[data["id"]]
         clocks = clocks_by_id[market.id]

@@ -1627,19 +1627,37 @@ async def load_unified_game_reads(
                 else:
                     seen_ids: set[int] = set()
                     fold_abs_list: list[int] = []
-                    if isinstance(rev, dict):
-                        for raw_k in rev:
-                            try:
-                                kid = int(raw_k)
-                            except (TypeError, ValueError):
-                                continue
-                            if (
-                                kid != eid
-                                and kid not in flipped_abs_ids
-                                and kid not in seen_ids
-                            ):
-                                seen_ids.add(kid)
-                                fold_abs_list.append(kid)
+                    # #16534: the vector also names a reversed tennis row, whose
+                    # stored prices stand the other way round. Its reading is
+                    # already in ``sources``, turned; its id goes no further. If it
+                    # cannot be told which rows those are, no labelled row's is used.
+                    rev_rows = rev if isinstance(rev, dict) else {}
+                    turned_ids: frozenset[int] = frozenset()
+                    if len(rev_rows) > 1:
+                        try:
+                            async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
+                                turned_ids = await _pd_mod.turned_series_event_ids(db, ev)
+                        except Exception:
+                            if not fault_tolerant_external:
+                                raise
+                            logger.exception(
+                                "unified game read: reversed rows unknown for event %s", eid
+                            )
+                            complete = False
+                            rev_rows = {}
+                    for raw_k in rev_rows:
+                        try:
+                            kid = int(raw_k)
+                        except (TypeError, ValueError):
+                            continue
+                        if (
+                            kid != eid
+                            and kid not in flipped_abs_ids
+                            and kid not in turned_ids
+                            and kid not in seen_ids
+                        ):
+                            seen_ids.add(kid)
+                            fold_abs_list.append(kid)
                     for r in non_flipped_abs:
                         rid = int(r.id)
                         if rid != eid and rid not in seen_ids:

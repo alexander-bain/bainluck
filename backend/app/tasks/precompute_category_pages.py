@@ -3077,6 +3077,15 @@ def _publish_machinery_feed_from_prewarm_base(
         decode_week_leader_card,
         week_prop_leaders_licensed,
     )
+    from app.utils.feed_cache import (
+        FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
+        dumps_feed_cache,
+        feed_page_base_built_at,
+        feed_page_base_last_good_max_age_s,
+        keep_newer_spare,
+        payload_contains_live_event,
+        strip_live_and_started_items_for_last_good,
+    )
     from app.utils.machinery_auto_promote import filter_machinery_groupings_by_gate
     from app.utils.machinery_proposal_feedback import (
         MACHINERY_KILLED_SLUGS_KEY,
@@ -3285,6 +3294,30 @@ def _publish_machinery_feed_from_prewarm_base(
             (bundle["manifest_key"], int(bundle["manifest_ttl"]), bundle["manifest_json"])
         )
     _redis_setex_batch(rc, write_entries)
+
+    # #16613: the spare a late reader gets. Without it such a reader got the plain
+    # page's spare and lost every grouping. Live and started games are taken out, as
+    # in the plain one. The page itself is out already, so a failure here is only a
+    # late reader without groupings.
+    spare_body = strip_live_and_started_items_for_last_good(
+        json.loads(bundle["page_base_json"]), now=now_ts
+    )
+    spare_ttl = min(
+        FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
+        feed_page_base_last_good_max_age_s(live=payload_contains_live_event(spare_body)),
+    )
+    spare_origin = feed_page_base_built_at(spare_body)
+    if spare_origin is not None:
+        try:
+            keep_newer_spare(
+                rc,
+                bundle["page_base_key"],
+                dumps_feed_cache(spare_body),
+                origin=spare_origin,
+                ttl_s=spare_ttl,
+            )
+        except Exception:
+            logger.warning("No spare kept of machinery Discover %s", label, exc_info=True)
 
     public_kind_count = len(producers) + int(leaders_licensed)
     if clean_empty_slugs:
@@ -4464,6 +4497,113 @@ async def _warm_season_answers(rc, slug: str, grid: dict, session) -> dict:
         return {"outcome": "error", "error": str(exc)[:200]}
 
 
+#: #13609: how long a rebuild started by a reader may take. Builds measure 5 to 25 seconds;
+#: the hourly pass is still the one that waits longer for a league that needs it.
+GRID_REFRESH_TIMEOUT_S = 60.0
+
+
+async def _refresh_playoff_grid(slug: str) -> dict:
+    """Rebuild one league's grid because a reader was served an aging copy (#13609)."""
+    from app.tasks.redis_state import get_redis_client
+
+    if slug not in GRID_WARM_LEAGUES:
+        return {"terminal": "skipped", "reason": "unknown_league"}
+    result = await _warm_one_grid(get_redis_client(), slug, GRID_REFRESH_TIMEOUT_S)
+    # An empty build is an answer too: three leagues have nothing to show out of season.
+    built = result["outcome"] in {"ok", "empty"}
+    return {"terminal": "complete" if built else "failed", "league": slug, **result}
+
+
+async def _warm_one_grid(rc, slug: str, deadline_s: float) -> dict:
+    """Build one league's grid and publish it. Returns what happened; never raises.
+
+    🔴 An empty build never overwrites a good grid: the write owns the 24 h ``:stale`` mirror
+    too, so an empty payload here does not merely fail to help, it removes the fallback.
+    """
+    import asyncio
+    import time as _time
+
+    from app.routes.playoffs import _grid_payload_usable, get_playoff_grid
+    from app.tasks.base import get_task_session
+
+    started = _time.monotonic()
+    try:
+        async with get_task_session() as session:
+            result = await asyncio.wait_for(
+                get_playoff_grid(slug, hours=None, top=10, debug=False, db=session),
+                timeout=deadline_s,
+            )
+            # Publish only what the READER would accept as last-good.
+            if not _grid_payload_usable(result):
+                outcome = {
+                    "outcome": "empty",
+                    "duration_s": round(_time.monotonic() - started, 1),
+                    "teams": len(result.get("teams") or [])
+                    if isinstance(result, dict) else 0,
+                    "columns": len(result.get("columns") or [])
+                    if isinstance(result, dict) else 0,
+                }
+                logger.warning(
+                    "Grid warm for %s built an unusable/empty payload in "
+                    "%.1fs — keeping last-good (LAT-P131)",
+                    slug, outcome["duration_s"],
+                )
+                return outcome
+
+            payload = json.dumps(result, default=str)
+            cache_key = f"bainluck:category:playoffs:{slug}"
+            rc.setex(cache_key, 3600, payload)
+            rc.setex(f"{cache_key}:stale", 86400, payload)
+            _record_grid_market_ids(rc, slug, result)
+            try:
+                from app.services.league_context import write_league_context_from_grid_sync
+
+                write_league_context_from_grid_sync(rc, slug, result)
+            except Exception:
+                logger.debug("league_context warm skipped for %s", slug, exc_info=True)
+            outcome = {
+                "outcome": "ok",
+                "duration_s": round(_time.monotonic() - started, 1),
+                "teams": len(result.get("teams") or []),
+                "columns": len(result.get("columns") or []),
+            }
+            logger.info(
+                "Warmed %s grid in %.1fs (%d teams)",
+                slug, outcome["duration_s"], outcome["teams"],
+            )
+            # T2-1 (#5058). The season answers a team card carries are
+            # elected here, off the reader's path, from the grid that
+            # was just published — so the dropdown's "Make Playoffs"
+            # and the grid page's cannot be two different numbers.
+            #
+            # 🔴 Rides the warm, never blocks it. The grid is the
+            # load-bearing product and this is its passenger: any
+            # failure is logged and the league is still `ok`. It is
+            # also placed AFTER the grid write on purpose — a
+            # projection that raised before `rc.setex` would take the
+            # grid cache down with it.
+            outcome["season_answers"] = await _warm_season_answers(rc, slug, result, session)
+            return outcome
+    except asyncio.TimeoutError:
+        logger.error(
+            "Grid warm TIMEOUT for %s after %.1fs — the request path will "
+            "rebuild cold and may degrade (#1484)",
+            slug, deadline_s,
+        )
+        return {
+            "outcome": "timeout",
+            "duration_s": round(_time.monotonic() - started, 1),
+            "timeout_s": round(deadline_s, 1),
+        }
+    except Exception as exc:
+        logger.exception("Failed to precompute %s grid", slug)
+        return {
+            "outcome": "error",
+            "duration_s": round(_time.monotonic() - started, 1),
+            "error": str(exc)[:200],
+        }
+
+
 async def _precompute_grids(report: dict | None = None):
     """Pre-warm championship grid caches for every league that can be built.
 
@@ -4524,10 +4664,7 @@ async def _precompute_grids(report: dict | None = None):
       ncaa-women-basketball, all 0 teams / 0 columns when measured), so this is
       the ordinary case for a widened list, not a hypothetical.
     """
-    from app.tasks.base import get_task_session
-    from app.routes.playoffs import get_playoff_grid, _grid_payload_usable
     from app.tasks.redis_state import get_redis_client
-    import asyncio
     import time as _time
 
     rc = get_redis_client()
@@ -4561,84 +4698,9 @@ async def _precompute_grids(report: dict | None = None):
         started = _time.monotonic()
         leagues[slug] = {"outcome": "started"}
         try:
-            async with get_task_session() as session:
-                result = await asyncio.wait_for(
-                    get_playoff_grid(slug, hours=None, top=10, debug=False, db=session),
-                    timeout=deadline_s,
-                )
-                # Publish only what the READER would accept as last-good. See the
-                # docstring: this write owns the 24h `:stale` mirror too, so an
-                # empty payload here does not merely fail to help — it removes
-                # the fallback the route falls back to.
-                if not _grid_payload_usable(result):
-                    leagues[slug] = {
-                        "outcome": "empty",
-                        "duration_s": round(_time.monotonic() - started, 1),
-                        "teams": len(result.get("teams") or [])
-                        if isinstance(result, dict) else 0,
-                        "columns": len(result.get("columns") or [])
-                        if isinstance(result, dict) else 0,
-                    }
-                    logger.warning(
-                        "Grid warm for %s built an unusable/empty payload in "
-                        "%.1fs — keeping last-good (LAT-P131)",
-                        slug, leagues[slug]["duration_s"],
-                    )
-                else:
-                    payload = json.dumps(result, default=str)
-                    cache_key = f"bainluck:category:playoffs:{slug}"
-                    rc.setex(cache_key, 3600, payload)
-                    rc.setex(f"{cache_key}:stale", 86400, payload)
-                    _record_grid_market_ids(rc, slug, result)
-                    try:
-                        from app.services.league_context import write_league_context_from_grid_sync
-
-                        write_league_context_from_grid_sync(rc, slug, result)
-                    except Exception:
-                        logger.debug("league_context warm skipped for %s", slug, exc_info=True)
-                    warmed.append(slug)
-                    leagues[slug] = {
-                        "outcome": "ok",
-                        "duration_s": round(_time.monotonic() - started, 1),
-                        "teams": len(result.get("teams") or []),
-                        "columns": len(result.get("columns") or []),
-                    }
-                    logger.info(
-                        "Warmed %s grid in %.1fs (%d teams)",
-                        slug, leagues[slug]["duration_s"], leagues[slug]["teams"],
-                    )
-                    # T2-1 (#5058). The season answers a team card carries are
-                    # elected here, off the reader's path, from the grid that
-                    # was just published — so the dropdown's "Make Playoffs"
-                    # and the grid page's cannot be two different numbers.
-                    #
-                    # 🔴 Rides the warm, never blocks it. The grid is the
-                    # load-bearing product and this is its passenger: any
-                    # failure is logged and the league is still `ok`. It is
-                    # also placed AFTER the grid write on purpose — a
-                    # projection that raised before `rc.setex` would take the
-                    # grid cache down with it.
-                    leagues[slug]["season_answers"] = (
-                        await _warm_season_answers(rc, slug, result, session)
-                    )
-        except asyncio.TimeoutError:
-            leagues[slug] = {
-                "outcome": "timeout",
-                "duration_s": round(_time.monotonic() - started, 1),
-                "timeout_s": round(deadline_s, 1),
-            }
-            logger.error(
-                "Grid warm TIMEOUT for %s after %.1fs — the request path will "
-                "rebuild cold and may degrade (#1484)",
-                slug, deadline_s,
-            )
-        except Exception as exc:
-            leagues[slug] = {
-                "outcome": "error",
-                "duration_s": round(_time.monotonic() - started, 1),
-                "error": str(exc)[:200],
-            }
-            logger.exception("Failed to precompute %s grid", slug)
+            leagues[slug] = await _warm_one_grid(rc, slug, deadline_s)
+            if leagues[slug]["outcome"] == "ok":
+                warmed.append(slug)
         finally:
             # Charge the pass for the wall time actually spent, whatever the
             # outcome. A `finally` and not four call sites: a league that raises

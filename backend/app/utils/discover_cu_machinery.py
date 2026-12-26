@@ -1,0 +1,637 @@
+"""Entity-grounded CU comparisons for both the reader and a frozen catalog replay."""
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import timedelta
+from decimal import Decimal
+from itertools import pairwise
+from types import SimpleNamespace
+
+from app.utils.cu_frame import (
+    _NUMBER,
+    _normalize_window_date,
+    _title_without_dates,
+    sanitize_cu_frame,
+)
+from app.utils.discover_comparison_inputs import instant
+from app.utils.discover_entity_art import resolve_entity_art
+from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
+from app.utils.futures_liveness import (
+    BOOK_REFUSED_KEY,
+    ENTITY_LINKS_METADATA_KEY,
+    VENUE_SETTLED_KEY,
+    leg_is_graded,
+    market_reads_settled,
+    served_market_status,
+)
+
+MAX_AGE = timedelta(hours=12)
+# Minimum precision of a canonical ISO window for one period. Keep the
+# full grounded date in the key even when a coarser one would suffice.
+# A date cannot distinguish times within a day, or define both ends of
+# a multi-year or unbounded span. Those need richer structured slots.
+_MIN_WINDOW_LENGTH = {"annual": 4, "quarterly": 7, "monthly": 7, "weekly": 10, "daily": 10}
+_SIGNS = {"gt": ">", "gte": "≥", "lt": "<", "lte": "≤", "eq": "="}
+_SCALES = {"k": 3, "m": 6, "b": 9, "t": 12}
+_SUBJECTS = {
+    "team": "Team",
+    "person": "Person",
+    "organisation": "Organization",
+    "place": "Place",
+    "creative_work": "Title",
+    "competition": "Competition",
+    "event_concept": "Event",
+}
+
+
+@dataclass
+class Replay:
+    cards: list = field(default_factory=list)
+    market_rejections: Counter = field(default_factory=Counter)
+    group_rejections: Counter = field(default_factory=Counter)
+    candidates: int = 0
+    artwork: Counter = field(default_factory=Counter)
+    displayed: Counter = field(default_factory=Counter)
+
+
+class Rejected(ValueError):
+    """One primary reason per rejected input or candidate group."""
+
+
+def _require(ok, reason):
+    if not ok:
+        raise Rejected(reason)
+
+
+def _id(x):
+    return type(x) is int and x > 0
+
+
+def _text(x):
+    return isinstance(x, str) and x and x == x.strip()
+
+
+def _number(value):
+    _require(type(value) in (int, float, Decimal), "missing_quote")
+    point = Decimal(str(value))
+    _require(point.is_finite(), "bad_quote")
+    return point
+
+
+def _book(m, now):
+    meta = m["market_metadata"]
+    _require(
+        m.get("status") == "open"
+        and m.get("event_id") is None
+        and m.get("settled_at") is None
+        and not m.get("resolved")
+        and meta.get(BOOK_REFUSED_KEY) is None
+        and meta.get(VENUE_SETTLED_KEY) is None,
+        "not_live",
+    )
+    legs = m.get("outcomes")
+    _require(
+        isinstance(legs, (list, tuple)) and legs and all(isinstance(o, dict) for o in legs),
+        "missing_legs",
+    )
+    record = SimpleNamespace(
+        status=m["status"],
+        market_metadata=meta,
+        mutually_exclusive=m.get("mutually_exclusive"),
+        outcomes=[
+            SimpleNamespace(
+                is_winner=o.get("is_winner"), resolution_source=o.get("resolution_source")
+            )
+            for o in legs
+        ],
+    )
+    _require(
+        served_market_status(record) == "open" and not market_reads_settled(record, now=now),
+        "settled",
+    )
+    deadlines = [instant(m.get("resolution_date"))]
+    if m.get("expiration_time") is not None:
+        deadlines.append(instant(m["expiration_time"]))
+    _require(all(t and t > now for t in deadlines), "closed")
+    seen = set()
+    for o in legs:
+        _require(
+            _id(o.get("id"))
+            and _id(o.get("market_id"))
+            and o["market_id"] == m["id"]
+            and _text(o.get("external_id"))
+            and o["external_id"] not in seen,
+            "wrong_outcome",
+        )
+        seen.add(o["external_id"])
+        _require(
+            not leg_is_graded(o.get("is_winner"), o.get("resolution_source"))
+            and o.get("resolution_source") is None
+            and o.get("status", "open") == "open",
+            "settled",
+        )
+        stamp = instant(o.get("last_updated"))
+        _require(stamp and now - MAX_AGE < stamp <= now, "quote_age")
+        deadlines.append(stamp + MAX_AGE)
+        bid, p, ask = (
+            _number(o.get(k)) for k in ("current_yes_bid", "current_probability", "current_yes_ask")
+        )
+        _require(0 < bid <= p <= ask < 1, "bad_book")
+        _require(ask - bid <= Decimal("0.10"), "wide_spread")
+    return min(deadlines)
+
+
+def _level(frame):
+    value = frame["value"]
+    if value is None:
+        return None
+    token = value.lower().replace(",", "").replace("−", "-")
+    exponent = _SCALES.get(token[-1], 0)
+    _require(len(token) <= 24, "unsafe_value")
+    return Decimal(token[:-1] if exponent else token).scaleb(exponent)
+
+
+def _unit(frame):
+    unit = frame["unit"]
+    if unit is None:
+        return ""
+    # Case is significant for physical units. Never assume a currency from a magnitude.
+    return {"$": "USD", "US$": "USD", "percent": "%"}.get(unit, unit)
+
+
+def _ids(payload, slot):
+    ids = payload.get(slot)
+    _require(
+        isinstance(ids, list) and all(_id(x) for x in ids) and len(set(ids)) == len(ids),
+        "invalid_links",
+    )
+    return ids
+
+
+def _printed_window_matches(window, title):
+    """Recheck the stored ISO date against actual literals, including unpadded days."""
+    if not isinstance(window, str) or len(window) not in (7, 10) or not window[:4].isdigit():
+        return False
+    # The writer accepts up to 40 characters, with the year first or last.
+    # Only the writer decides which spellings are dates. Require its exact
+    # normalized output, including day/month precision, for the same title.
+    year = window[:4]
+    start = title.find(year)
+    while start != -1:
+        end = start + len(year)
+        for i in range(start - 1, max(-1, end - 41), -1):
+            if title[i].isalnum() and (not i or not title[i - 1].isalnum()):
+                if _normalize_window_date(title[i:end], title) == window:
+                    return True
+        if title[end : end + 1] == "-":
+            for stop in range(start + 6, min(len(title), start + 10) + 1):
+                if _normalize_window_date(title[start:stop], title) == window:
+                    return True
+        start = title.find(year, end)
+    return False
+
+
+def _validated_frame(raw, title):
+    drops = {}
+    frame, _ = sanitize_cu_frame(raw, title=title, slot_drops=drops)
+    _require(frame is not None, "invalid_frame")
+    window = raw.get("window_date")
+    if "window_date" in drops and _printed_window_matches(window, title):
+        drops.pop("window_date")
+        frame["window_date"] = window
+    _require(frame["window_date"] and not frame["window_date"].startswith("--"), "missing_window")
+    _require(frame["horizon_kind"], "missing_horizon")
+    _require(not drops, "invalid_slots")
+    minimum = _MIN_WINDOW_LENGTH.get(frame["horizon_kind"])
+    _require(minimum and len(frame["window_date"]) >= minimum, "ambiguous_window")
+    return frame
+
+
+def _bind(m, entities):
+    meta = m.get("market_metadata")
+    _require(isinstance(meta, dict), "no_profile")
+    profile = meta.get(DISCOVER_LLM_METADATA_KEY, meta.get("cu_profile"))
+    _require(isinstance(profile, dict) and profile.get("schema_version") == 2, "no_profile")
+    raw = profile.get("frame")
+    _require(isinstance(raw, dict) and not profile.get("frame_drop_reason"), "no_frame")
+    links = meta.get(ENTITY_LINKS_METADATA_KEY)
+    _require(isinstance(links, dict) and _text(links.get("batch")), "no_links")
+    title, options = _ids(links, "title"), _ids(links, "options")
+    _require(
+        _text(m.get("name"))
+        and _text(m.get("external_id"))
+        and _text(m.get("category"))
+        and m.get("source") in ("kalshi", "polymarket"),
+        "bad_market",
+    )
+    frame = _validated_frame(raw, m["name"])
+    window = frame["window_date"]
+    _require(
+        not profile.get("frame_slot_drops") and profile.get("junk_flags") in (None, [], ["ladder"]),
+        "invalid_slots",
+    )
+    multi = m.get("market_type") == "field"
+    if multi:
+        _require(_text(m.get("group_id")) and len(options) >= 3, "missing_field_links")
+        subjects = options
+    else:
+        _require(
+            m.get("market_type") in ("claim", "container_member")
+            and len(title) == 1
+            and not options,
+            "ambiguous_subject",
+        )
+        primary = profile.get("subject_entity_id")
+        _require(primary is None or (_id(primary) and primary == title[0]), "subject_conflict")
+        subjects = title
+    for eid in subjects:
+        e = entities.get(eid)
+        _require(
+            isinstance(e, dict)
+            and _id(e.get("id"))
+            and e["id"] == eid
+            and _text(e.get("kind"))
+            and _text(e.get("canonical_name"))
+            and e.get("kind") in _SUBJECTS
+            and isinstance(e.get("sport_key") or "", str),
+            "unknown_entity",
+        )
+    kinds = {(entities[i]["kind"], entities[i].get("sport_key") or "") for i in subjects}
+    _require(len(kinds) == 1, "mixed_entities")
+    kind, sport = kinds.pop()
+    cmp = frame["comparator"]
+    measure = frame["measure"]
+    level = _level(frame)
+    unit = _unit(frame)
+    podium = multi and measure == "ranking" and cmp == "eq"
+    if podium:
+        _require(m.get("mutually_exclusive") is True and level in (1, 2, 3), "bad_rank")
+    elif level is not None:
+        _require(cmp in ("gt", "gte", "lt", "lte") and unit, "bad_threshold")
+    else:
+        _require(multi and cmp is None, "missing_value")
+    if not multi and profile.get("subject_resolved") is True and primary is None:
+        ref = profile.get("subject_ref")
+        _require(_text(ref) and ref == entities[title[0]].get("external_ref"), "subject_conflict")
+    if not multi and kind in ("competition", "event_concept"):
+        # A league mentioned as context is not evidence for an unlinked player.
+        _require(
+            primary == title[0] or profile.get("subject_resolved") is True, "ambiguous_subject"
+        )
+    key = (
+        m["source"],
+        m["category"],
+        kind,
+        sport,
+        measure,
+        unit,
+        cmp or "",
+        frame["horizon_kind"],
+        window,
+        m["group_id"] if multi else "",
+        links["batch"],
+    )
+    return key, level, subjects
+
+
+def _align(m, subjects, entities):
+    legs = m["outcomes"]
+    if len(subjects) == 1:
+        entity = entities[subjects[0]]
+        for o in legs:
+            if o.get("team_id") is not None:
+                _require(
+                    entity["kind"] == "team"
+                    and _id(o["team_id"])
+                    and entity.get("source_team_id") == o["team_id"],
+                    "option_team",
+                )
+        if len(legs) == 1 and m["market_type"] == "claim":
+            _require(_text(legs[0].get("name")) and legs[0]["name"] != "No", "ambiguous_leg")
+            return {subjects[0]: legs[0]}
+        _require(
+            len(legs) == 2
+            and all(_text(o.get("name")) for o in legs)
+            and {o.get("name") for o in legs} == {"Yes", "No"},
+            "ambiguous_leg",
+        )
+        return {subjects[0]: next(o for o in legs if o["name"] == "Yes")}
+    # cu_entity_links.options is a sorted SET, never an outcome-position array.
+    _require(len(legs) == len(subjects), "incomplete_field")
+    names = {entities[i]["canonical_name"]: i for i in subjects}
+    _require(len(names) == len(subjects), "ambiguous_name")
+    bound = {}
+    for o in legs:
+        _require(_text(o.get("name")), "option_identity")
+        eid = names.get(o["name"])
+        _require(eid and eid not in bound, "option_identity")
+        if o.get("team_id") is not None:
+            _require(
+                entities[eid]["kind"] == "team"
+                and _id(o["team_id"])
+                and entities[eid].get("source_team_id") == o["team_id"],
+                "option_team",
+            )
+        bound[eid] = o
+    return bound
+
+
+def _check_curve(points, cmp):
+    for left, right in pairwise(points):
+        if cmp in ("lt", "lte"):
+            left, right = right, left
+        _require(
+            all(
+                left[k] > right[k]
+                for k in ("current_probability", "current_yes_bid", "current_yes_ask")
+            ),
+            "non_monotone",
+        )
+
+
+def _column(level, cmp, unit):
+    if level is None:
+        return "Chance"
+    if cmp == "eq":
+        return f"#{int(level)}"
+    value = format(level, "f")
+    if "." in value:
+        value = value.rstrip("0").rstrip(".")
+    suffix = "%" if unit == "%" else " " + unit
+    return _SIGNS[cmp] + " " + value + suffix
+
+
+def _table(key, entries, entities, now, duplicate_legs):
+    source, _, kind, _, measure, unit, cmp, horizon, window, group, _ = key
+    podium = cmp == "eq"
+    matrix = defaultdict(dict)
+    deadlines = []
+    stamps = []
+    for market, level, subjects in entries:
+        deadlines.append(_book(market, now))
+        for o in market["outcomes"]:
+            _require(o["id"] not in duplicate_legs, "duplicate_leg")
+            stamps.append(instant(o["last_updated"]))
+        for eid, leg in _align(market, subjects, entities).items():
+            _require(level not in matrix[eid], "duplicate_rung")
+            matrix[eid][level] = (str(market["id"]), leg)
+    _require(len(matrix) >= 3, "too_few_entities")
+    _require(len({entities[i]["canonical_name"] for i in matrix}) == len(matrix), "ambiguous_name")
+    levels = set().union(*(set(points) for points in matrix.values()))
+    _require(all(set(points) == levels for points in matrix.values()), "missing_rung")
+    _require(None not in levels or len(levels) == 1, "mixed_levels")
+    levels = sorted(levels)
+    if podium:
+        _require(levels in ([1, 2], [1, 2, 3]), "incomplete_podium")
+        # One entity cannot occupy two slots. A field can have one winner per slot.
+        for points in matrix.values():
+            _require(
+                sum(_number(o["current_yes_bid"]) for _, o in points.values()) <= 1,
+                "impossible_podium",
+            )
+        for level in levels:
+            _require(
+                sum(_number(points[level][1]["current_yes_bid"]) for points in matrix.values())
+                <= 1,
+                "impossible_podium",
+            )
+    elif cmp:
+        for points in matrix.values():
+            _check_curve([points[x][1] for x in levels], cmp)
+    # Validate the entire curve first. Show only actual rungs, never estimates.
+    if len(levels) > 3:
+        levels = [levels[0], levels[len(levels) // 2], levels[-1]]
+    rows = []
+    for eid, points in matrix.items():
+        cells = [points[x] for x in levels]
+        rows.append(
+            dict(
+                name=entities[eid]["canonical_name"],
+                entity_id=eid,
+                cell_markets=[mid for mid, _ in cells],
+                outcome_ids=[str(o["id"]) for _, o in cells],
+                probabilities=[float(o["current_probability"]) for _, o in cells],
+            )
+        )
+    rows.sort(key=lambda r: (-r["probabilities"][0], r["entity_id"]))
+    highs = [max(r["probabilities"][j] for r in rows) for j in range(len(levels))]
+    # The existing table has space for six. A hidden leader must leave
+    # its column neutral even when a visible probability rounds to a tie.
+    rows = rows[:6]
+    highs = [
+        high if any(r["probabilities"][j] == high for r in rows) else None
+        for j, high in enumerate(highs)
+    ]
+    mode = "podium" if podium else "field" if group else "threshold"
+    title = measure.replace("price", "value").replace("_", " ").capitalize()
+    if group and not cmp:
+        title = entries[0][0]["name"]
+    else:
+        title = f"{title} · {window}"
+    return dict(
+        kind="milestones",
+        cu=mode,
+        source=source,
+        subject=_SUBJECTS[kind],
+        title=title,
+        section={"field": "Field", "podium": "Podium", "threshold": "Thresholds"}[mode],
+        columns=[_column(x, cmp, unit) for x in levels],
+        by_subject=True,
+        field_highs=highs,
+        market_ids=sorted({mid for r in rows for mid in r["cell_markets"]}, key=int),
+        rows=rows,
+        oldest_quote=min(stamps).isoformat(),
+        expires_at=min(deadlines).isoformat(),
+    )
+
+
+def _rung_signatures(m, level=None):
+    """Negative evidence only. Never extract an entity or a new rung from a title."""
+    name = m.get("name")
+    if not _text(name) or not _text(m.get("source")):
+        return
+    # Keep the exact subject, statistic and period. On a bound contract only
+    # mask the CU-validated quantity. A rejected contract may have no frame.
+    undated = _title_without_dates(name) if level is not None else None
+    for match in _NUMBER.finditer(name):
+        left, right = name[: match.start()], name[match.end() :]
+        if level is not None:
+            token = match.group()
+            if len(token) > 24 or _level({"value": token}) != level:
+                continue
+            # A day or year can equal the threshold. The literal must survive
+            # CU date removal at this position, not just somewhere in the title.
+            if _title_without_dates(left) + token + _title_without_dates(right) != undated:
+                continue
+        yield m["source"], left, right
+
+
+def _without_subject(text, name):
+    before, found, after = text.partition(name)
+    if not found:
+        # Missing subject text must differ from a name at the end (empty suffix).
+        return text, None
+    _require(
+        not before[-1:].isalnum() and not after[:1].isalnum() and name not in after,
+        "ambiguous_subject",
+    )
+    return before, after
+
+
+def _claim_signatures(entries, entities):
+    """Only the quantity position shared by all claims can identify missing siblings."""
+    # People can lack a sport on the registry. Preserve market-level context.
+    sport = entries[0][0].get("llm_sport_category")
+    common = None
+    signatures = defaultdict(set)
+    for m, level, (eid,) in entries:
+        _require(m.get("llm_sport_category") == sport, "mixed_sports")
+        # Only an exact, already linked subject and the validated number may
+        # vary. Keep qualifiers such as the particular statistic verbatim.
+        name = entities[eid]["canonical_name"]
+        shapes = set()
+        for source, left, right in _rung_signatures(m, level):
+            if name in m["name"] and name not in left and name not in right:
+                continue
+            shape = (_without_subject(left, name), _without_subject(right, name))
+            shapes.add(shape)
+            signatures[shape].add(((source, left, right), eid))
+        common = shapes if common is None else common & shapes
+        _require(common, "mixed_wording")
+    _require(len(common) == 1, "ambiguous_rung")
+    return signatures[common.pop()]
+
+
+def _count_counterpart(signature, measure, unit):
+    """Look for a split count only to veto a table, never to supply a cell."""
+    # Only the exact CU count noun next to the quantity can lose a trailing
+    # s. Do not stem names, time periods, arbitrary units or other words.
+    if not measure.isalpha() or not measure.endswith("s") or unit not in (measure, measure[:-1]):
+        return None
+    source, left, right = signature
+    gap = "+ " if right.startswith("+ ") else " "
+    label = gap + unit
+    if not right.startswith(label):
+        return None
+    tail = right[len(label) :]
+    if tail and (tail[0].isalnum() or tail[0] == "_"):
+        return None
+    alternate = measure[:-1] if unit == measure else measure
+    return source, left, gap + alternate + tail
+
+
+def _group_vetoes(groups, rejected, entities):
+    """An unbound sibling cannot be made safe by omitting it before _book."""
+    fields = defaultdict(set)
+    curves = defaultdict(set)
+    singles = defaultdict(set)
+    blocked = {}
+    for key, entries in groups.items():
+        first = entries[0][0]
+        if first["market_type"] == "field":
+            fields[first["source"], first["group_id"]].add(key)
+            continue
+        try:
+            _, _, _, _, measure, unit, *_ = key
+            for signature, eid in _claim_signatures(entries, entities):
+                curves[signature].add(key)
+                if other := _count_counterpart(signature, measure, unit):
+                    if unit == measure:
+                        source, left, right = other
+                        singles[source, left + "1" + right].add((key, eid))
+                    else:
+                        curves[other].add(key)
+        except Rejected as exc:
+            blocked[key] = str(exc)
+    # A linked singular may have bound under a separate unit. Neither
+    # partial group may bypass validation of the other group's book.
+    if singles:
+        for key, entries in groups.items():
+            if entries[0][0]["market_type"] == "field":
+                continue
+            for m, level, (eid,) in entries:
+                if level == 1:
+                    # Identical wording can refer to different linked subjects.
+                    for other, subject in singles.get((m["source"], m["name"]), ()):
+                        if eid == subject:
+                            blocked[key] = blocked[other] = "split_unit"
+    for m in rejected:
+        if m.get("status") != "open" or m.get("event_id") is not None:
+            continue
+        if _text(m.get("source")) and _text(m.get("group_id")):
+            for key in fields.get((m["source"], m["group_id"]), ()):
+                blocked[key] = "unbound_sibling"
+        if singles and _text(m.get("source")) and _text(m.get("name")):
+            for key, _ in singles.get((m["source"], m["name"]), ()):
+                blocked[key] = "unbound_sibling"
+        if curves:
+            for signature in _rung_signatures(m):
+                for key in curves.get(signature, ()):
+                    blocked[key] = "unbound_sibling"
+    return blocked
+
+
+def build_cu_comparisons(
+    markets, entities, teams, *, as_of, reserved_market_ids, excluded_parents=()
+):
+    """Return additional tables and disjoint primary rejection counts. Never modify inputs."""
+    now = instant(as_of)
+    if now is None:
+        raise ValueError("as_of must include timezone")
+    result = Replay()
+    used = {str(x) for x in reserved_market_ids}
+    groups = defaultdict(list)
+    items = list(markets)
+    ids = Counter(m.get("id") for m in items if _id(m.get("id")))
+    venues = Counter(
+        (m.get("source"), m.get("external_id"))
+        for m in items
+        if _text(m.get("source")) and _text(m.get("external_id"))
+    )
+    legs = Counter(
+        o["id"]
+        for m in items
+        if isinstance(m.get("outcomes"), (list, tuple))
+        for o in m["outcomes"]
+        if isinstance(o, dict) and _id(o.get("id"))
+    )
+    duplicate_legs = {k for k, n in legs.items() if n != 1}
+    rejected = list(excluded_parents)
+    for m in items:
+        try:
+            _require(
+                _id(m.get("id"))
+                and ids[m["id"]] == 1
+                and _text(m.get("source"))
+                and _text(m.get("external_id"))
+                and venues[m.get("source"), m.get("external_id")] == 1,
+                "invalid_identity",
+            )
+            _require(str(m["id"]) not in used, "reserved")
+            key, level, subjects = _bind(m, entities)
+            groups[key].append((m, level, subjects))
+        except Rejected as exc:
+            result.market_rejections[str(exc)] += 1
+            rejected.append(m)
+    result.candidates = len(groups)
+    vetoes = _group_vetoes(groups, rejected, entities) if groups else {}
+    for key, entries in sorted(groups.items()):
+        if key in vetoes:
+            result.group_rejections[vetoes[key]] += 1
+            continue
+        try:
+            card = _table(key, entries, entities, now, duplicate_legs)
+            _require(used.isdisjoint(card["market_ids"]), "reserved")
+        except Rejected as exc:
+            result.group_rejections[str(exc)] += 1
+            continue
+        used.update(card["market_ids"])
+        result.cards.append(card)
+        for row in card["rows"]:
+            eid = row["entity_id"]
+            kind = entities[eid]["kind"]
+            result.displayed[kind] += 1
+            if art := resolve_entity_art(eid, entities, teams):
+                row["entity_art"] = art
+                result.artwork[kind] += 1
+    return result

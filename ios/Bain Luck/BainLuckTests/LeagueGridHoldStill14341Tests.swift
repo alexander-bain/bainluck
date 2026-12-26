@@ -42,6 +42,54 @@ final class LeagueGridHoldStill14341Tests: XCTestCase {
         case failed
     }
 
+    /// A league page in a window. The grid answers at once. The games and markets answer when the test
+    /// lets them, so "slow" means an order here and not a number of milliseconds.
+    @MainActor
+    private struct HostedLeague14341 {
+        let window: UIWindow
+        let container: TraitContainer14341
+        let viewModel: LeagueGridViewModel
+        let gridAnswer: HeldAnswer12982
+        let marketsAnswer: HeldAnswer12982
+        let suiteName: String
+
+        /// Waits until the page has asked for both, and gives it time to draw the grid if it wanted to.
+        func waitUntilOnlyTheGridHasAnswered() async {
+            let askedForBoth = await waitUntil12982({
+                gridAnswer.wasAskedFor && marketsAnswer.wasAskedFor
+            }, each: { layOut() })
+            XCTAssertTrue(askedForBoth, "The league page never asked for both the grid and the markets")
+            await settle()
+        }
+
+        /// Lets the games and markets answer, and waits until the page has taken that answer.
+        func letTheMarketsAnswer() async {
+            marketsAnswer.release()
+            let loaded = await waitUntil12982({ !viewModel.loading }, each: { layOut() })
+            XCTAssertTrue(loaded, "The league page is still loading although both answers are there")
+            await settle()
+        }
+
+        func close() {
+            marketsAnswer.release()
+            window.isHidden = true
+            window.rootViewController = nil
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        }
+
+        private func layOut() {
+            container.view.setNeedsLayout()
+            container.view.layoutIfNeeded()
+        }
+
+        private func settle() async {
+            for _ in 0..<12 {
+                layOut()
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
+    }
+
     private func decodeJSON<T: Decodable>(_ type: T.Type, json: String) throws -> T {
         let dec = JSONDecoder()
         dec.keyDecodingStrategy = .convertFromSnakeCase
@@ -137,14 +185,15 @@ final class LeagueGridHoldStill14341Tests: XCTestCase {
     }
 
     private func makeHostedLeague(
-        gridDelayMs: UInt64,
-        marketsDelayMs: UInt64,
         marketsShouldFail: Bool = false,
         dynamicTypeSize: DynamicTypeSize = .large,
         height: CGFloat = 1120
-    ) throws -> (UIWindow, TraitContainer14341, String) {
+    ) throws -> HostedLeague14341 {
         let grid = try makeGridFixture()
         let markets = try makeLeagueMarketsFixture()
+        let gridAnswer = HeldAnswer12982()
+        gridAnswer.release()
+        let marketsAnswer = HeldAnswer12982()
 
         let suiteName = "league-hold-still-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -158,15 +207,11 @@ final class LeagueGridHoldStill14341Tests: XCTestCase {
             slug: "nfl",
             useSharedCache: false,
             gridFetch: { _ in
-                if gridDelayMs > 0 {
-                    try await Task.sleep(for: .milliseconds(gridDelayMs))
-                }
+                await gridAnswer.wait()
                 return grid
             },
             leagueMarketsFetch: { _ in
-                if marketsDelayMs > 0 {
-                    try await Task.sleep(for: .milliseconds(marketsDelayMs))
-                }
+                await marketsAnswer.wait()
                 if marketsShouldFail {
                     throw MockLeagueError14341.failed
                 }
@@ -218,7 +263,14 @@ final class LeagueGridHoldStill14341Tests: XCTestCase {
         window.makeKeyAndVisible()
         container.view.setNeedsLayout()
         container.view.layoutIfNeeded()
-        return (window, container, suiteName)
+        return HostedLeague14341(
+            window: window,
+            container: container,
+            viewModel: viewModel,
+            gridAnswer: gridAnswer,
+            marketsAnswer: marketsAnswer,
+            suiteName: suiteName
+        )
     }
 
     private func snapshot(_ container: UIViewController, height: CGFloat) -> UIImage {
@@ -266,30 +318,21 @@ final class LeagueGridHoldStill14341Tests: XCTestCase {
 
     func testSlowLeagueMarketsWaitsForAtomicFirstFrameHoldStillDefault() async throws {
         let height: CGFloat = 1120
-        let (window, container, suiteName) = try makeHostedLeague(
-            gridDelayMs: 50,
-            marketsDelayMs: 280,
-            dynamicTypeSize: .large,
-            height: height
-        )
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            UserDefaults.standard.removePersistentDomain(forName: suiteName)
-        }
+        let hosted = try makeHostedLeague(dynamicTypeSize: .large, height: height)
+        defer { hosted.close() }
 
-        // At 150ms, grid finished (50ms) while leagueMarkets (280ms) is still in flight.
+        // The grid has answered while leagueMarkets is still in flight.
         // Page must stay on skeleton rather than drawing Championship Probabilities first
         // and shoving it down when games arrive later.
-        try? await Task.sleep(for: .milliseconds(150))
-        let obsLoading = try ocrObservations(snapshot(container, height: height), heightPt: height)
+        await hosted.waitUntilOnlyTheGridHasAnswered()
+        let obsLoading = try ocrObservations(snapshot(hosted.container, height: height), heightPt: height)
         let loadingText = obsLoading.map(\.text).joined(separator: " ")
         XCTAssertFalse(loadingText.localizedCaseInsensitiveContains("Philadelphia Eagles"), "Grid painted before leagueMarkets resolved: \(loadingText)")
         XCTAssertFalse(loadingText.localizedCaseInsensitiveContains("Loading games"), "Transient Loading games row should never appear: \(loadingText)")
 
         // Both endpoints resolved -> frame 1 reveals Upcoming + Championship Probabilities together.
-        try? await Task.sleep(for: .milliseconds(320))
-        let img0 = snapshot(container, height: height)
+        await hosted.letTheMarketsAnswer()
+        let img0 = snapshot(hosted.container, height: height)
         try saveRenderIfRequested(img0, filename: "league-after-default-390.png")
         let obs0 = try ocrObservations(img0, heightPt: height)
         let text0 = obs0.map(\.text).joined(separator: " ")
@@ -303,7 +346,7 @@ final class LeagueGridHoldStill14341Tests: XCTestCase {
         let champY0 = try XCTUnwrap(topY(containing: "Championship Probabilities", in: obs0))
 
         try? await Task.sleep(for: .milliseconds(550))
-        let obs1 = try ocrObservations(snapshot(container, height: height), heightPt: height)
+        let obs1 = try ocrObservations(snapshot(hosted.container, height: height), heightPt: height)
         let upcomingY1 = try XCTUnwrap(topY(containing: "Upcoming", in: obs1))
         let champY1 = try XCTUnwrap(topY(containing: "Championship Probabilities", in: obs1))
 
@@ -311,7 +354,7 @@ final class LeagueGridHoldStill14341Tests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(champY1 - champY0), 1.0, "Championship Probabilities shifted 0s->1s (\(champY0) -> \(champY1))")
 
         try? await Task.sleep(for: .milliseconds(1950))
-        let obs3 = try ocrObservations(snapshot(container, height: height), heightPt: height)
+        let obs3 = try ocrObservations(snapshot(hosted.container, height: height), heightPt: height)
         let upcomingY3 = try XCTUnwrap(topY(containing: "Upcoming", in: obs3))
         let champY3 = try XCTUnwrap(topY(containing: "Championship Probabilities", in: obs3))
 
@@ -321,20 +364,12 @@ final class LeagueGridHoldStill14341Tests: XCTestCase {
 
     func testSlowLeagueMarketsHoldStillXXXLarge() async throws {
         let height: CGFloat = 1480
-        let (window, container, suiteName) = try makeHostedLeague(
-            gridDelayMs: 50,
-            marketsDelayMs: 240,
-            dynamicTypeSize: .xxxLarge,
-            height: height
-        )
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            UserDefaults.standard.removePersistentDomain(forName: suiteName)
-        }
+        let hosted = try makeHostedLeague(dynamicTypeSize: .xxxLarge, height: height)
+        defer { hosted.close() }
 
-        try? await Task.sleep(for: .milliseconds(480))
-        let img0 = snapshot(container, height: height)
+        await hosted.waitUntilOnlyTheGridHasAnswered()
+        await hosted.letTheMarketsAnswer()
+        let img0 = snapshot(hosted.container, height: height)
         try saveRenderIfRequested(img0, filename: "league-after-xxxl-390.png")
         let obs0 = try ocrObservations(img0, heightPt: height)
         let text0 = obs0.map(\.text).joined(separator: " ")
@@ -345,7 +380,7 @@ final class LeagueGridHoldStill14341Tests: XCTestCase {
         let champY0 = try XCTUnwrap(topY(containing: "Championship Probabilities", in: obs0))
 
         try? await Task.sleep(for: .milliseconds(600))
-        let obs1 = try ocrObservations(snapshot(container, height: height), heightPt: height)
+        let obs1 = try ocrObservations(snapshot(hosted.container, height: height), heightPt: height)
         let upcomingY1 = try XCTUnwrap(topY(containing: "Upcoming", in: obs1))
         let champY1 = try XCTUnwrap(topY(containing: "Championship Probabilities", in: obs1))
 
@@ -355,21 +390,12 @@ final class LeagueGridHoldStill14341Tests: XCTestCase {
 
     func testLeagueMarketsFailureStillRevealsGridWithoutBannerOrShift() async throws {
         let height: CGFloat = 1120
-        let (window, container, suiteName) = try makeHostedLeague(
-            gridDelayMs: 40,
-            marketsDelayMs: 220,
-            marketsShouldFail: true,
-            dynamicTypeSize: .large,
-            height: height
-        )
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            UserDefaults.standard.removePersistentDomain(forName: suiteName)
-        }
+        let hosted = try makeHostedLeague(marketsShouldFail: true, dynamicTypeSize: .large, height: height)
+        defer { hosted.close() }
 
-        try? await Task.sleep(for: .milliseconds(450))
-        let obs0 = try ocrObservations(snapshot(container, height: height), heightPt: height)
+        await hosted.waitUntilOnlyTheGridHasAnswered()
+        await hosted.letTheMarketsAnswer()
+        let obs0 = try ocrObservations(snapshot(hosted.container, height: height), heightPt: height)
         let text0 = obs0.map(\.text).joined(separator: " ")
         XCTAssertTrue(text0.localizedCaseInsensitiveContains("Championship Probabilities"), "Grid failed to reveal when markets errored: \(text0)")
         XCTAssertTrue(text0.localizedCaseInsensitiveContains("Philadelphia Eagles"), "Grid team missing when markets errored: \(text0)")
@@ -377,7 +403,7 @@ final class LeagueGridHoldStill14341Tests: XCTestCase {
         let champY0 = try XCTUnwrap(topY(containing: "Championship Probabilities", in: obs0))
 
         try? await Task.sleep(for: .milliseconds(550))
-        let obs1 = try ocrObservations(snapshot(container, height: height), heightPt: height)
+        let obs1 = try ocrObservations(snapshot(hosted.container, height: height), heightPt: height)
         let champY1 = try XCTUnwrap(topY(containing: "Championship Probabilities", in: obs1))
         XCTAssertLessThanOrEqual(abs(champY1 - champY0), 1.0, "Championship Probabilities shifted after markets failure")
     }

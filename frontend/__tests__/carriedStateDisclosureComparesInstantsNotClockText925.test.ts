@@ -33,8 +33,8 @@ import { carriedStateDisclosure } from "@/lib/chartGameState";
 
 /** `Sep 22, 8:00 PM` — a month-and-day prefix, whatever the month happens to be. */
 const DATE_TOKEN = /\b[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M\b/;
-/** `8:00 PM` with nothing before it. */
-const BARE_CLOCK = /^\w+(?: and \w+)? as of \d{1,2}:\d{2} [AP]M$/;
+/** `8:00 PM UTC` with nothing before it. */
+const BARE_CLOCK = /^\w+(?: and \w+)? as of \d{1,2}:\d{2} [AP]M \S+$/;
 
 const POINT = "2026-09-23T08:00:00Z";
 /** Exactly 24h earlier: another calendar day in every zone. */

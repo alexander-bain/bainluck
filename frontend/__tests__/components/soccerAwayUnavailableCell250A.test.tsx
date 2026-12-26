@@ -108,7 +108,7 @@ function renderHeadline(
     servedAwayProb: isFinished ? null : (event.current_odds?.away_probability ?? null),
     homePct: isFinished ? null : (event.current_odds?.home_rendered_percent ?? null),
     servedAwayPct: isFinished ? null : (event.current_odds?.away_rendered_percent ?? null),
-    probSourceLabel: "Bain Luck blend",
+    probSourceLabel: "Combined probability",
     tenthsOptIn: isLive,
     settledWinnerSide: null,
     gameMarkets: null,

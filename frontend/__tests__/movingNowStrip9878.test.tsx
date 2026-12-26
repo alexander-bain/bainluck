@@ -329,7 +329,7 @@ describe("the strip's states", () => {
 
   it("an honest empty answer says so in one line", () => {
     const html = renderToStaticMarkup(<BreakingRipplesView data={answer([])} />);
-    expect(text(html)).toBe("Moving now No market has moved sharply in the last day.");
+    expect(text(html)).toBe("Moving now No market has moved much in the last day.");
     expect(html).not.toContain("<article");
     expect(html).not.toContain('role="alert"');
   });

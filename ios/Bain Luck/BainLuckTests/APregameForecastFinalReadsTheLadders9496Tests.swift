@@ -154,12 +154,17 @@ final class APregameForecastFinalReadsTheLadders9496Tests: XCTestCase {
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Bain Luck/Views/EventDetailView.swift"), encoding: .utf8)
-        let squashed = source.filter { !$0.isWhitespace }
+        let gate = try XCTUnwrap(
+            ProjectTree.conditions(wrapping: "ScoreDifferentialChartView(", in: source),
+            "the Score Differential chart has no plain gate of its own, or is mounted more than once")
+        XCTAssertTrue(gate.contains("(isLive||isFinished)"),
+                      "the Score Differential chart is no longer gated to live and finished games: \(gate)")
         // #10549 and #13000 added narrower clauses — missing-score suppression
         // and projection replacement — which only ever tighten this gate.
-        XCTAssertTrue(squashed.contains(
-            "iflethistory=vm.history,(isLive||isFinished),event.scoreSourceUnavailable!=true,!projectionReplacesDifferential{ScoreDifferentialChartView("),
-            "the Score Differential chart is no longer gated to live and finished games")
+        for clause in ["lethistory=vm.history", "event.scoreSourceUnavailable!=true", "!projectionReplacesDifferential"] {
+            XCTAssertTrue(gate.contains(clause), "the Score Differential chart lost the condition \(clause): \(gate)")
+        }
+        let squashed = source.filter { !$0.isWhitespace }
         XCTAssertEqual(squashed.components(separatedBy: "ScoreDifferentialChartView(").count - 1, 1)
     }
 }

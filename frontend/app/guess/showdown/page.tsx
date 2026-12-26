@@ -12,6 +12,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
+import RadarProgressStrip from "@/components/radar/RadarProgressStrip";
+import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
+import { estimatePreAnswerReadout, type GuessSkillProfile } from "@/lib/guess/skillProfile";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { isServedRodeoCardId, readerSafeRoundActionError } from "@/lib/guess/api";
@@ -20,6 +23,7 @@ import {
   hasRodeoCardWords,
   RODEO_TOPICS,
   sanitizeRodeoBank,
+  topicLabel,
   type RodeoCard,
   type RodeoTopic,
 } from "@/lib/guess/rodeo";
@@ -77,6 +81,7 @@ import {
   SHOWDOWN_QUIET,
   ShowdownBoard,
   ShowdownChanceChart,
+  ShowdownResultRules,
   ShowdownSharedResult,
   ShowdownSliderList,
 } from "./ShowdownSharedResult";
@@ -118,6 +123,19 @@ function ShowdownGame({
     return valid.length > 0 ? valid : sanitizeRodeoBank(RODEO_BANK);
   }, [bank]);
   const auth = useOptionalAuthContext();
+  /** Rounds saved to the account on this page, so the radar's bar reads again after each. */
+  const [savedRounds, setSavedRounds] = useState(0);
+  // Latest saved skill profile (refreshed after each confirmed save for the NEXT deal).
+  const skillProfile = useGuessSkillProfile({ refreshKey: savedRounds });
+  // Per-round lock captured when card 1 is revealed (#16694): unlocked on card 1 before
+  // reveal so an in-flight post-save refresh updates card 1 immediately, then locked for
+  // the rest of the round (and final screen) so later saves never shift an active round.
+  const [lockedRoundSkill, setLockedRoundSkill] = useState<{
+    locked: boolean;
+    profile: GuessSkillProfile | null;
+  }>({ locked: false, profile: null });
+  const activeSkill = lockedRoundSkill.locked ? lockedRoundSkill.profile : skillProfile;
+  const lastInitialSkillRef = useRef<{ roundKey: string; profile: GuessSkillProfile | null } | null>(null);
   const authUserKey = auth?.user?.uid ?? null;
   const freshAnswers = useMemo(() => playableBank.map((c) => c.answer), [playableBank]);
   const [saved] = useState(() => loadShowdownRound(authUserKey, playableBank));
@@ -225,6 +243,7 @@ function ShowdownGame({
       getToken: auth.getToken,
     });
     setAccountSyncPending(res.remaining.length > 0);
+    if (res.remaining.length === 0) setSavedRounds((n) => n + 1);
   }, [auth, authUserKey]);
 
   useEffect(() => {
@@ -295,19 +314,34 @@ function ShowdownGame({
         dealt.map((c) => c.id),
         nextRoundId,
       );
+      const isSoloDeal = fresh.filter((s) => !s.isLuck).length === 1;
+      const initialSkillOpts =
+        isSoloDeal && skillProfile && skillProfile.total_picks > 0
+          ? {
+              remainingTopics: dealt.map((c) => c.topic),
+              seatSkills: fresh.map((seat) => (seat.isLuck ? null : skillProfile)),
+            }
+          : undefined;
+      lastInitialSkillRef.current = {
+        roundKey,
+        profile: initialSkillOpts ? skillProfile : null,
+      };
       const initial = placeChancesByCards(
         fresh,
         SHOWDOWN_CARDS,
         freshAnswers,
         seededShowdownChanceRandom(roundKey, 0),
+        4000,
+        initialSkillOpts,
       );
       setHistory([initial.first]);
       setSecondHistory([initial.second]);
+      setLockedRoundSkill({ locked: false, profile: null });
       setPhase("guess");
       trackGuessShowdownStart({ player_count: typed.length });
       if (typeof window !== "undefined") window.scrollTo(0, 0);
     },
-    [freshAnswers, names, playableBank, readLabel, rememberShownCard, seen, served, typed.length],
+    [freshAnswers, names, playableBank, readLabel, rememberShownCard, seen, served, skillProfile, typed.length],
   );
 
   const start = useCallback(() => {
@@ -363,6 +397,7 @@ function ShowdownGame({
       );
       setHistory([initial.first]);
       setSecondHistory([initial.second]);
+      setLockedRoundSkill({ locked: false, profile: null });
       setPhase("guess");
       trackGuessShowdownStart({ player_count: typed.length });
       if (typeof window !== "undefined") window.scrollTo(0, 0);
@@ -386,17 +421,30 @@ function ShowdownGame({
       cards.map((c) => c.id),
       roundIdRef.current,
     );
+    if (!lockedRoundSkill.locked) {
+      setLockedRoundSkill({ locked: true, profile: activeSkill });
+    }
+    const humanSeats = next.filter((seat) => !seat.isLuck).length;
+    const skillOpts =
+      activeSkill && activeSkill.total_picks > 0 && humanSeats === 1
+        ? {
+            remainingTopics: cards.slice(index + 1).map((c) => c.topic),
+            seatSkills: next.map((seat) => (seat.isLuck ? null : activeSkill)),
+          }
+        : undefined;
     const nextChances = placeChancesByCards(
       next,
       SHOWDOWN_CARDS - (index + 1),
       answers,
       seededShowdownChanceRandom(roundKey, index + 1),
+      4000,
+      skillOpts,
     );
     setHistory((h) => [...h, nextChances.first]);
     setSecondHistory((h) => [...h, nextChances.second]);
     setPhase("reveal");
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [answers, card, guesses, index, luckGuess, seats]);
+  }, [activeSkill, answers, card, cards, guesses, index, lockedRoundSkill.locked, luckGuess, seats]);
 
   const submitServerRound = useCallback(async () => {
     if (!serverRound || submitting) return;
@@ -446,6 +494,7 @@ function ShowdownGame({
         ).then((res) => {
           if (requestAuthKey === currentAuthKeyRef.current) {
             setAccountSyncPending(!res.saved);
+            if (res.saved) setSavedRounds((n) => n + 1);
           }
         });
       }
@@ -465,6 +514,9 @@ function ShowdownGame({
 
   const advanceServerCard = useCallback(() => {
     if (!serverRound) return;
+    if (index === 0 && !lockedRoundSkill.locked) {
+      setLockedRoundSkill({ locked: true, profile: activeSkill });
+    }
     if (index + 1 < SHOWDOWN_CARDS) {
       const nextGuessesByCard = [...serverRound.guessesByCard.slice(0, index), [...guesses]];
       setServerRound({ ...serverRound, guessesByCard: nextGuessesByCard });
@@ -476,7 +528,7 @@ function ShowdownGame({
       return;
     }
     void submitServerRound();
-  }, [cards, guesses, index, names, rememberShownCard, serverRound, submitServerRound]);
+  }, [activeSkill, cards, guesses, index, lockedRoundSkill.locked, names, rememberShownCard, serverRound, submitServerRound]);
 
   const advance = useCallback(() => {
     if (index + 1 < SHOWDOWN_CARDS) {
@@ -500,6 +552,7 @@ function ShowdownGame({
           { getToken: auth.getToken },
         ).then((res) => {
           setAccountSyncPending(!res.saved);
+          if (res.saved) setSavedRounds((n) => n + 1);
         });
       }
       setPhase("final");
@@ -532,8 +585,54 @@ function ShowdownGame({
     setFinalServerRound(null);
     setServerRound(null);
     setSubmitError(null);
+    setLockedRoundSkill({ locked: false, profile: null });
+    lastInitialSkillRef.current = null;
     setPhase("setup");
   }, []);
+
+  // If a post-save /api/radar/skill refresh finishes while the player is already
+  // looking at Card 1 before reveal, recompute "Before card 1" odds so the new
+  // deal matches a fresh page reload + deal identically (#16694).
+  useEffect(() => {
+    if (
+      lockedRoundSkill.locked ||
+      phase !== "guess" ||
+      index !== 0 ||
+      serverRound !== null ||
+      cards.length !== SHOWDOWN_CARDS ||
+      seats.length === 0 ||
+      !seats.every((s) => s.misses.length === 0)
+    ) {
+      return;
+    }
+    const isSolo = seats.filter((s) => !s.isLuck).length === 1;
+    if (!isSolo || !skillProfile || skillProfile.total_picks <= 0) return;
+    const roundKey = showdownRoundKey(
+      cards.map((c) => c.id),
+      roundIdRef.current,
+    );
+    if (
+      lastInitialSkillRef.current &&
+      lastInitialSkillRef.current.roundKey === roundKey &&
+      lastInitialSkillRef.current.profile === skillProfile
+    ) {
+      return;
+    }
+    lastInitialSkillRef.current = { roundKey, profile: skillProfile };
+    const initial = placeChancesByCards(
+      seats,
+      SHOWDOWN_CARDS,
+      answers,
+      seededShowdownChanceRandom(roundKey, 0),
+      4000,
+      {
+        remainingTopics: cards.map((c) => c.topic),
+        seatSkills: seats.map((seat) => (seat.isLuck ? null : skillProfile)),
+      },
+    );
+    setHistory([initial.first]);
+    setSecondHistory([initial.second]);
+  }, [answers, cards, index, lockedRoundSkill.locked, phase, seats, serverRound, skillProfile]);
 
   const chances = history[history.length - 1] ?? [];
   const secondChances = secondHistory[secondHistory.length - 1] ?? [];
@@ -663,10 +762,20 @@ function ShowdownGame({
           </p>
           <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-card">
             <span className="inline-block rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary">
-              {card.topic}
+              {topicLabel(card.topic)}
             </span>
             <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
             <p className="text-sm leading-snug text-text-secondary" data-testid="showdown-context">{card.sub}</p>
+            {phase === "guess" &&
+              seats.filter((seat) => !seat.isLuck).length === 1 &&
+              (() => {
+                const readout = estimatePreAnswerReadout({ kind: "chance", topic: card.topic }, activeSkill);
+                return readout ? (
+                  <p className="text-xs font-semibold text-text-secondary" data-testid="showdown-personal-hit-chance">
+                    {readout.line}
+                  </p>
+                ) : null;
+              })()}
 
             {phase === "guess" ? (
               <>
@@ -789,9 +898,7 @@ function ShowdownGame({
             <h2 className="text-2xl font-black leading-tight text-text-primary">
               {won.map((w) => w.name).join(" and ")} {won.length > 1 ? "tie" : "wins"} with {won[0]?.cardsWon ?? 0} of {SHOWDOWN_CARDS} cards
             </h2>
-            <p className="text-base text-text-primary" data-testid="showdown-rule-line">
-              {SHOWDOWN_CARD_RULE_LINE}
-            </p>
+            <ShowdownResultRules standings={finalRows} winners={won} />
             {luckTookMostCards && (
               <div className="space-y-1.5 rounded-2xl border border-surface-border bg-surface-elevated p-3">
                 <p className="text-sm font-bold text-text-primary" data-testid="showdown-luck-won-note">
@@ -825,7 +932,16 @@ function ShowdownGame({
             <button type="button" className={SHOWDOWN_PRIMARY} onClick={() => void start()} data-testid="showdown-again">
               {unseenCount(bankIds, seen) >= SHOWDOWN_CARDS ? "Same players, ten new cards" : "Same players, ten more cards"}
             </button>
-            <button type="button" className={`${SHOWDOWN_QUIET} w-full`} onClick={() => setPhase("setup")} data-testid="showdown-change">
+            <button
+              type="button"
+              className={`${SHOWDOWN_QUIET} w-full`}
+              onClick={() => {
+                setLockedRoundSkill({ locked: false, profile: null });
+                lastInitialSkillRef.current = null;
+                setPhase("setup");
+              }}
+              data-testid="showdown-change"
+            >
               Change players
             </button>
           </div>
@@ -847,6 +963,12 @@ function ShowdownGame({
           />
           <ShowdownChanceChart series={chanceSeries} />
         </>
+      )}
+
+      {/* #16662: how far this round took the next edition of their radar. It reads
+          again once the round is saved to the account. */}
+      {phase === "final" && auth?.isAuthenticated && (
+        <RadarProgressStrip surface="game" refreshKey={savedRounds} />
       )}
 
       <p className="text-sm text-text-secondary" data-testid="showdown-footnote">

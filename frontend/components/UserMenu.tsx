@@ -12,7 +12,7 @@ import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuthContext } from "@/components/AuthProvider";
-import { isGuessLandingPath } from "@/lib/analytics/consentBanner";
+import { isGuessLandingPath, isRoundLandingPath } from "@/lib/analytics/consentBanner";
 import { preloadFirebaseAuth } from "@/lib/firebase";
 
 export default function UserMenu() {
@@ -46,8 +46,9 @@ export default function UserMenu() {
   if (!isAuthAvailable) return null;
 
   // Call 203: on the game's pages, a signed-out visitor does not see a bare
-  // "Sign in" in the site header next to "No account".
-  if (!isAuthenticated && isGuessLandingPath(pathname)) return null;
+  // "Sign in" in the site header next to "No account". A round (#16556) asks for the
+  // sign-in itself, after the warm-up, and one door is enough.
+  if (!isAuthenticated && (isGuessLandingPath(pathname) || isRoundLandingPath(pathname))) return null;
 
   if (!isAuthenticated) {
     return (

@@ -12,6 +12,9 @@ Proves against real PostgreSQL partial unique indexes and cascades:
    Daily AND leaves the device's ``guess_group_entries`` row untouched.
 3. Cross-account isolation: Account B cannot read Account A's games, cannot
    overwrite Account A's game, and cannot pass ``user_id`` in requests.
+4. #16675: a served Rodeo or Showdown card's answer is saved with the market its
+   bank card points to, not the card's own number, and a failed read of the bank
+   (which poisons a PostgreSQL transaction) does not take the save down.
 """
 
 from __future__ import annotations
@@ -35,12 +38,14 @@ from app.models.models import (
     FuturesMarket,
     FuturesOutcome,
     GuessGroupEntry,
+    GuessRodeoCard,
     GuessUserAnswer,
     GuessUserGame,
     User,
 )
 from app.routes import guess_sync as guess_sync_routes
 from app.services.database import get_db, get_db_rw
+from app.utils import guess_served_cards
 
 DB_URL = os.environ.get("SEARCH_TEST_DATABASE_URL")
 
@@ -63,6 +68,7 @@ async def _ensure_sync_tables(engine) -> None:
         FuturesOutcome.__table__,
         Container.__table__,
         EventEdge.__table__,
+        GuessRodeoCard.__table__,
     ]
     seen: dict[str, object] = {}
     while pending:
@@ -159,9 +165,150 @@ async def _assert_group_attachment_waits_for_uncommitted_first_daily_save():
         await engine.dispose()
 
 
+# ── #16675: a served card's answer is saved with its real market ─────────────
+#
+# These run inside the one gated test below, like the helper above, so the hosted
+# gate keeps its exact count. Nothing is committed: each works in one transaction
+# and rolls it back. SQLite cannot show the second one. On PostgreSQL a statement
+# that fails poisons the whole transaction, so a failed read of the card bank would
+# take the player's save down with it unless that read sits in its own savepoint.
+
+
+async def _made_up_served_card(db):
+    """A player, a market with one outcome, and a bank card about that outcome."""
+    tag = uuid4().hex
+    user = User(firebase_uid=tag, email=f"{tag}@example.invalid", display_name="Fixture")
+    market = FuturesMarket(
+        source="kalshi",
+        external_id=f"MADE-UP-{tag}",
+        name="Made-up awards market",
+        category="made-up-awards-16675",
+        status="open",
+    )
+    db.add_all([user, market])
+    await db.flush()
+    outcome = FuturesOutcome(
+        market_id=market.id, external_id="yes", name="Made-up Nominee", current_probability=0.4
+    )
+    db.add(outcome)
+    await db.flush()
+    card = GuessRodeoCard(
+        market_id=market.id,
+        outcome_id=outcome.id,
+        card_kind="single_outcome",
+        card_key=f"made-up-{tag}",
+        prompt="A made-up nominee wins",
+        topic="Screen and music",
+        formula={},
+        tags={},
+    )
+    db.add(card)
+    await db.flush()
+    return user, market, outcome, card
+
+
+def _served_card_game(kind: str, answers: list[tuple[str, int | None]]):
+    return guess_sync_routes.GuessUserGameSaveIn(
+        game_kind=kind,
+        day_pt=date(2025, 11, 15),
+        client_game_id=uuid4().hex,
+        answers=[
+            {
+                "card_index": index,
+                "card_id": card_id,
+                "card_kind": "chance",
+                "market_id": sent_market,
+                "outcome_id": None,
+                "topic": "Screen and music",
+                "guess_value": 60,
+                "answer_value": 40,
+            }
+            for index, (card_id, sent_market) in enumerate(answers)
+        ],
+    )
+
+
+async def _saved_answer(db, user_id: int, card_id: str):
+    return (
+        await db.execute(
+            select(
+                GuessUserAnswer.market_id,
+                GuessUserAnswer.outcome_id,
+                GuessUserAnswer.categories_snapshot,
+            ).where(GuessUserAnswer.user_id == user_id, GuessUserAnswer.card_id == card_id)
+        )
+    ).one()
+
+
+async def _assert_a_served_card_is_saved_with_its_real_market():
+    assert DB_URL is not None
+    engine = create_async_engine(DB_URL)
+    try:
+        await _ensure_sync_tables(engine)
+        for kind in ("rodeo", "showdown"):
+            async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+                try:
+                    user, market, outcome, card = await _made_up_served_card(db)
+                    card_id = f"srv-{card.id}"
+                    # The website's old habit: the card's own number in the market field.
+                    status, _row = await guess_sync_routes._save_user_game(
+                        db,
+                        user_id=user.id,
+                        payload=_served_card_game(kind, [(card_id, int(card.id))]),
+                    )
+                    assert status == "saved"
+                    saved_market, saved_outcome, snapshot = await _saved_answer(db, user.id, card_id)
+                    assert (saved_market, saved_outcome) == (market.id, outcome.id), kind
+                    assert "category:made-up-awards-16675" in snapshot
+                    assert "outcome:Made-up Nominee" in snapshot
+                finally:
+                    await db.rollback()
+    finally:
+        await engine.dispose()
+
+
+async def _assert_a_failed_read_of_the_card_bank_does_not_take_the_save_down(monkeypatch):
+    assert DB_URL is not None
+
+    async def broken(db, _numbers):
+        # A real failed statement, which poisons a PostgreSQL transaction.
+        await db.execute(text("SELECT 1 FROM no_such_table_16675"))
+        return {}
+
+    engine = create_async_engine(DB_URL)
+    try:
+        await _ensure_sync_tables(engine)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+            try:
+                user, market, _outcome, card = await _made_up_served_card(db)
+                old_habit, real_sent = f"srv-{card.id}", f"srv-{card.id + 1_000_000}"
+                with monkeypatch.context() as patch:
+                    patch.setattr(guess_served_cards, "bank_card_targets", broken)
+                    status, _row = await guess_sync_routes._save_user_game(
+                        db,
+                        user_id=user.id,
+                        payload=_served_card_game(
+                            "rodeo", [(old_habit, int(card.id)), (real_sent, int(market.id))]
+                        ),
+                    )
+                assert status == "saved"
+                # The card number was not kept as a market; the real market sent was.
+                assert (await _saved_answer(db, user.id, old_habit))[:2] == (None, None)
+                kept_market, _o, snapshot = await _saved_answer(db, user.id, real_sent)
+                assert kept_market == market.id
+                # And the transaction went on working after the failed read.
+                assert "category:made-up-awards-16675" in snapshot
+            finally:
+                await db.rollback()
+    finally:
+        await engine.dispose()
+
+
 async def test_guess_user_games_sync_pg_idempotency_rule2_and_isolation(monkeypatch):
     assert DB_URL is not None
     await _assert_group_attachment_waits_for_uncommitted_first_daily_save()
+    await _assert_a_served_card_is_saved_with_its_real_market()
+    await _assert_a_failed_read_of_the_card_bank_does_not_take_the_save_down(monkeypatch)
 
     day = date(2025, 11, 15)
     prev_day = date(2025, 11, 14)

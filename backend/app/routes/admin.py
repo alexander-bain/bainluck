@@ -88,6 +88,7 @@ class AccessLevelUpdateIn(BaseModel):
 
 _CANONICAL_ACCESS_LEVELS: dict[str, str] = {
     "reader": "reader",
+    "friend": "friend",
     "labeler": "labeler",
     "admin": "admin",
     "owner": "owner",
@@ -3107,6 +3108,7 @@ from app.routes.admin_providers import router as providers_router  # noqa: E402
 from app.routes.admin_events import router as events_router  # noqa: E402
 from app.routes.admin_teams import router as teams_router  # noqa: E402
 from app.routes.admin_repairs import router as repairs_router  # noqa: E402
+from app.routes.admin_grader_invites import router as grader_invites_router  # noqa: E402
 
 router.include_router(celery_router)
 router.include_router(matching_router)
@@ -3117,3 +3119,4 @@ router.include_router(providers_router)
 router.include_router(events_router)
 router.include_router(teams_router)
 router.include_router(repairs_router)
+router.include_router(grader_invites_router)

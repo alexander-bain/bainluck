@@ -45,7 +45,7 @@ FINISHED_TTL = 45.0
 SETTLED_FINISHED_TTL = 300.0
 FINISHED_STALE_GRACE = 1500.0
 SCHEDULED_TTL = 15.0
-SCHEDULED_STALE_GRACE = 45.0
+SCHEDULED_STALE_GRACE = 900.0
 RECENTLY_FINISHED_WINDOW = timedelta(minutes=30)
 
 #: Per-process ceiling on cached body bytes. Oldest entries go first.

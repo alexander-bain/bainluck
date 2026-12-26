@@ -33,6 +33,7 @@ from app.models.models import (
 )
 from app.services.database import get_db, get_db_rw
 from app.utils.guess_daily import _acquire_advisory_lock, today_pt
+from app.utils.guess_served_cards import with_bank_card_markets
 
 router = APIRouter(prefix="/api/guess/me", tags=["guess"])
 logger = logging.getLogger(__name__)
@@ -751,6 +752,11 @@ async def _save_user_game(
     clean_client_id = _clean_client_game_id(payload.client_game_id)
     _validate_meta_json(payload.meta_json)
     _validate_answers(payload.answers)
+    # #16675: a served Rodeo or Showdown card is saved under its card number. Its
+    # market comes from the card bank, whatever the client put in the market field.
+    payload = payload.model_copy(
+        update={"answers": await with_bank_card_markets(db, payload.answers)}
+    )
 
     # Use the same transaction lock as signed group submissions. One key per
     # account keeps multi-day carry-ins independent of their input order.
@@ -926,6 +932,21 @@ async def get_my_guess_games(
     anchor_today = today_pt()
     target_day = day or anchor_today
 
+    # Read before the day's games: a save landing between the two reads is then added below, so the
+    # count never holds a day that ``daily_played`` says is still open (#15310).
+    daily_days = set(
+        (
+            await db.scalars(
+                select(GuessUserGame.day_pt)
+                .where(
+                    GuessUserGame.user_id == uid,
+                    GuessUserGame.game_kind == "daily",
+                )
+                .distinct()
+            )
+        ).all()
+    )
+
     stmt = select(GuessUserGame).where(
         GuessUserGame.user_id == uid,
         GuessUserGame.day_pt == target_day,
@@ -964,19 +985,8 @@ async def get_my_guess_games(
         (g for g in serialized_games if g["game_kind"] == "daily"),
         None,
     )
-
-    daily_days = set(
-        (
-            await db.scalars(
-                select(GuessUserGame.day_pt)
-                .where(
-                    GuessUserGame.user_id == uid,
-                    GuessUserGame.game_kind == "daily",
-                )
-                .distinct()
-            )
-        ).all()
-    )
+    if daily_game is not None:
+        daily_days.add(target_day)
 
     return {
         "day_pt": target_day.isoformat(),

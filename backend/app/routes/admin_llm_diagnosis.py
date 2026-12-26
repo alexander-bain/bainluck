@@ -121,7 +121,7 @@ Given these current system metrics, identify the top 3 issues or anomalies. For 
 2. Title: short description (under 10 words)
 3. Explanation: 1-2 sentences in plain English
 4. Claude prompt: a ready-to-paste prompt for Claude Code to investigate/fix this issue
-5. Admin page: which admin page to check (/admin, /admin/discover-quality, /admin/matching, /admin/source-intelligence, /admin/taxonomy, /admin/eval, /admin/bug-reports)
+5. Admin page: which admin page to check (/admin, /admin/analytics, /admin/discover-quality, /admin/matching, /admin/matching?tab=sources, /admin/matching?tab=categories, /admin/bug-reports)
 
 Current metrics:
 {json.dumps(metrics, indent=2)}

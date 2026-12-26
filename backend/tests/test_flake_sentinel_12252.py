@@ -173,6 +173,101 @@ def test_the_report_names_tests_seen_once_and_says_partial_when_the_read_stopped
     assert "PARTIAL" in text and T1 in text and "search-recall: 1" in text
 
 
+# --- one bad answer from GitHub costs one CI run, not the week (#15549) ------
+
+
+class _Ci:
+    """GitHub, with some answers it will not give. ``refused`` maps a piece of a path to
+    the HTTP code it is answered with; every other read holds a fail-then-pass of T1."""
+
+    def __init__(self, runs, refused):
+        self.runs, self.refused = runs, refused
+        self.calls, self.unread, self.runs_asked, self.runs_read = 0, [], 0, 0
+        self.at = fs._iso(fs.dt.datetime.now(fs.dt.timezone.utc) - fs.dt.timedelta(days=1))
+
+    def _answer(self, path):
+        self.calls += 1
+        for piece, code in self.refused.items():
+            if piece in path:
+                raise fs.urllib.error.HTTPError(f"https://api.github.com{path}", code, "no", {}, None)
+
+    def _job(self, run_id, attempt):
+        return {"id": run_id * 10 + attempt, "name": "backend-tests (8)", "run_id": run_id,
+                "run_attempt": attempt, "started_at": f"{self.at[:-1]}.{attempt}Z",
+                "conclusion": "failure" if attempt == 1 else "success"}
+
+    def get(self, path):
+        self._answer(path)
+        if "/workflows/" in path:
+            first, self.runs = self.runs, []  # the first day's page holds them all
+            return {"workflow_runs": first}
+        if "/artifacts?" in path:
+            return {"artifacts": []}
+        if "/issues?" in path:
+            return []
+        run_id = int(path.split("/runs/")[1].split("/")[0])
+        attempts = [int(path.split("/attempts/")[1].split("/")[0])] if "/attempts/" in path else [1, 2]
+        return {"jobs": [self._job(run_id, n) for n in attempts]}
+
+    def raw(self, path):
+        self._answer(path)
+        return f"FAILED {T1} - boom".encode()
+
+
+def _run_main(monkeypatch, capsys, refused, runs=(1, 2, 3)):
+    ci = _Ci([{"id": n, "head_sha": str(n) * 40, "run_attempt": 2, "conclusion": "success"}
+              for n in runs], refused)
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(fs, "Api", lambda _token: ci)
+    return fs.main([]), capsys.readouterr().out
+
+
+def test_one_unreadable_run_does_not_cost_the_flaky_test_the_others_hold(filed, monkeypatch, capsys):
+    code, text = _run_main(monkeypatch, capsys, {"/runs/1/": 502})
+    assert code == 0
+    assert [kw["title"] for kw in filed] == [f"Flaky: {T1}"]
+    assert "Not read (2)" in text and "PARTIAL" not in text
+    assert "run 1, attempt 1: job list (GitHub answered 502, then GitHub answered 502)" in text
+
+
+def test_a_job_list_github_cannot_build_whole_is_read_attempt_by_attempt(filed, monkeypatch, capsys):
+    """Run 49982884681 had eight attempts and answered 502 for six days."""
+    code, text = _run_main(monkeypatch, capsys, {"jobs?filter=all": 502}, runs=(1, 2))
+    assert code == 0 and "Not read" not in text
+    assert [kw["title"] for kw in filed] == [f"Flaky: {T1}"]
+    assert "(2 events" not in text and "2 events" in text
+
+
+def test_an_expired_log_is_named_and_the_rest_is_filed(filed, monkeypatch, capsys):
+    code, text = _run_main(monkeypatch, capsys, {"/jobs/11/logs": 404})
+    assert code == 0 and [kw["title"] for kw in filed] == [f"Flaky: {T1}"]
+    assert "run 1, attempt 1: log of backend-tests (8) (GitHub answered 404)" in text
+
+
+@pytest.mark.parametrize(
+    ("refused", "said"),
+    [
+        ({"/runs/": 502}, "only 0 of 3 CI runs could be read"),
+        ({"/workflows/": 502}, "GitHub answered 502"),
+        ({"/issues?": 502}, "GitHub answered 502"),  # no open list, no filing blind
+    ],
+)
+def test_the_job_still_ends_red_when_nothing_could_be_read(filed, monkeypatch, capsys, refused, said):
+    code, text = _run_main(monkeypatch, capsys, refused)
+    assert code == 1 and "PARTIAL" in text and said in text
+    assert filed == []
+
+
+def test_a_week_mostly_unread_files_what_it_read_and_still_ends_red(filed, monkeypatch, capsys):
+    """Two readable runs of five: their flaky test is filed, and the job does not end
+    green on a week it did not see."""
+    refused = {f"/runs/{n}/": 502 for n in (1, 2, 3)}
+    code, text = _run_main(monkeypatch, capsys, refused, runs=(1, 2, 3, 4, 5))
+    assert code == 1 and "only 2 of 5 CI runs could be read" in text
+    assert [kw["title"] for kw in filed] == [f"Flaky: {T1}"]
+
+
 # --- the quarantine (conftest) ----------------------------------------------
 
 def _rep(when="call", failed=True, nodeid=T1):
@@ -349,9 +444,9 @@ def test_55a_retry_is_written_only_when_retry_passes(monkeypatch, tmp_path, caps
 def test_rig_bursts_file_one_rig_issue_per_job_per_day_without_quarantine(filed):
     burst_tests = [f"tests/integration/test_rig_burst_{idx}_pg.py::test_case" for idx in range(13)]
     # Five bursts in shared-tail-2 on 2026-11-06 -> 1 Rig issue; 1 burst in shared-tail on 2026-11-06 -> 1 Rig issue;
-    # 1 burst in shared-tail-2 on 2026-11-07 -> 1 distinct Rig issue; plus stale burst (>7d) ignored.
+    # 1 burst in shared-tail-2 on 2026-11-07 -> 1 distinct Rig issue; plus a burst from before the last daily run, which is not filed.
     events = [
-        fs.Event(t, f"sha{r}", r, 1, "database-integration (shared-tail-2)", f"2026-11-06T0{r}:30:00Z", "retry")
+        fs.Event(t, f"sha{r}", r, 1, "database-integration (shared-tail-2)", f"2026-11-06T1{r}:30:00Z", "retry")
         for r in range(1, 6)
         for t in burst_tests
     ] + [
@@ -361,7 +456,7 @@ def test_rig_bursts_file_one_rig_issue_per_job_per_day_without_quarantine(filed)
         fs.Event(t, "shac1", 12, 1, "database-integration (shared-tail-2)", "2026-11-07T02:00:00Z", "retry")
         for t in burst_tests[:5]
     ] + [
-        fs.Event(t, "shaold", 13, 1, "database-integration (shared-tail-2)", "2026-10-25T02:00:00Z", "retry")
+        fs.Event(t, "shaold", 13, 1, "database-integration (shared-tail-2)", "2026-11-05T02:00:00Z", "retry")
         for t in burst_tests[:5]
     ]
 
@@ -375,7 +470,7 @@ def test_rig_bursts_file_one_rig_issue_per_job_per_day_without_quarantine(filed)
     assert len(dry_lines) == 3
     assert all("would file/update" in ln for ln in dry_lines)
 
-    # Real run files 1 issue per (job, UTC day) within WINDOW_DAYS = 3 issues, NEVER quarantined
+    # Real run files 1 issue per (job, UTC day) since the last daily run = 3 issues, NEVER quarantined
     lines = fs.file_rig_bursts(bursts, NOW, dry=False)
     assert len(filed) == 3
     assert len(lines) == 3
@@ -399,5 +494,74 @@ def test_rig_bursts_file_one_rig_issue_per_job_per_day_without_quarantine(filed)
         assert fs.QUARANTINE_LABEL not in call["labels"]
 
     summary = fs.report(events, [], [], SimpleNamespace(calls=5), None, rig_bursts=bursts, rig_filed=lines)
-    assert "**Rig burst issues (one per job per day, never quarantined):**" in summary
+    assert "**Rig burst issues (one per run that lost several jobs, else one per job per day; never quarantined):**" in summary
     assert "Rig: 13 tests failed together in database-integration (shared-tail-2)" in summary
+
+
+def test_a_run_whose_database_never_started_is_one_issue_and_last_weeks_is_none_16518(filed):
+    """On Dec 23, 2026 one run of a week before was filed as nine issues."""
+    shards = ["isolated", "isolated-2", "shared", "shared-2", "shared-middle"]
+
+    def lost(run, day, jobs):
+        return [
+            fs.Event(f"tests/integration/test_made_up_{i}_pg.py::test_case", f"sha{run}", run, 1,
+                     f"database-integration ({job})", f"{day}T21:14:00Z", "rerun")
+            for job in jobs for i in range(6)
+        ]
+
+    events = [
+        *lost(31, "2026-11-06", shards),        # the database never started: every shard
+        *lost(32, "2026-11-06", ["isolated"]),  # another run lost one job only
+        *lost(33, "2026-11-01", shards),        # last week's, passed since: history
+    ]
+    _, bursts = fs.split_rig_bursts(events)
+    assert len(bursts) == 11
+    assert fs.flaky(events) == {}
+
+    lines = fs.file_rig_bursts(bursts, NOW, dry=False)
+    assert [call["title"] for call in filed] == [
+        "Rig: 5 jobs lost their tests together in one run",
+        "Rig: 6 tests failed together in database-integration (isolated)",
+    ]
+    whole = filed[0]
+    assert all(f"`database-integration ({job})`: 6 tests" in whole["body"] for job in shards)
+    assert "run 31, attempt 1" in whole["body"] and "run 32" not in whole["body"]
+    assert (fs.RIG_MARKER_KEY, whole["fingerprint"]) in declared_fingerprints(whole["body"])
+    assert fs.QUARANTINE_LABEL not in whole["labels"]
+    # The same run read again tomorrow finds its own ticket, not a second one.
+    assert fs.whole_run_issue(list(reversed([b for b in bursts if b["run_id"] == 31])))["fingerprint"] == whole["fingerprint"]
+    # Nothing is hidden: the report still names every burst of the week.
+    summary = fs.report(events, [], [], SimpleNamespace(calls=5), None, rig_bursts=bursts, rig_filed=lines)
+    assert summary.count("[run 33, attempt 1]") == 5
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_the_order_of_the_history_changes_no_ticket_16518(filed, newest_first):
+    """GitHub lists runs newest first, a saved history may not. The tickets are the same."""
+
+    def lost(run, attempt, at, jobs):
+        return [
+            fs.Event(f"tests/integration/test_made_up_{i}_pg.py::test_case", f"sha{run}", run, attempt,
+                     f"database-integration ({job})", at, "retry")
+            for job in jobs for i in range(6)
+        ]
+
+    events = [
+        *lost(40, 1, "2026-10-30T09:00:00Z", ["shared", "isolated"]),  # history
+        *lost(41, 1, "2026-11-06T13:00:00Z", ["shared", "isolated"]),
+        *lost(41, 2, "2026-11-06T14:00:00Z", ["shared", "isolated"]),  # the retry fell over as well
+        *lost(42, 1, "2026-11-06T15:00:00Z", ["shared-2"]),
+        *lost(43, 1, "2026-11-06T16:00:00Z", ["shared-2"]),            # the same job, the same day
+    ]
+    _, bursts = fs.split_rig_bursts(events[::-1] if newest_first else events)
+    fs.file_rig_bursts(bursts, NOW, dry=False)
+
+    assert [call["title"] for call in filed] == [
+        "Rig: 2 jobs lost their tests together in one run",
+        "Rig: 2 jobs lost their tests together in one run",
+        "Rig: 6 tests failed together in database-integration (shared-2)",
+    ]
+    assert ["attempt 1" in filed[0]["body"], "attempt 2" in filed[1]["body"]] == [True, True]
+    assert len({call["fingerprint"] for call in filed}) == 3
+    assert all(run in filed[2]["body"] for run in ("42", "43"))
+    assert not any("sha40" in call["body"] for call in filed)

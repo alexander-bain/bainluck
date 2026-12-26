@@ -1,0 +1,81 @@
+.ranks caption {
+  caption-side: bottom;
+  padding-top: 8px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--kit-secondary);
+}
+/* Reserve room for the image without splitting names like Philadelphia. */
+.ranks.illustrated th:first-child {
+  width: 41%;
+}
+.ranks.pair th:first-child {
+  width: 48%;
+}
+.contender {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  container-type: inline-size;
+}
+.contender img {
+  flex: none;
+  object-fit: contain;
+}
+.contender .portrait {
+  object-fit: cover;
+  border-radius: 50%;
+  background: var(--kit-track);
+}
+.credit {
+  color: var(--kit-secondary);
+  font-size: 12px;
+  margin-top: 6px;
+}
+@container (max-width: 103px) {
+  .contender img { display: none; }
+}
+@container (max-width: 135px) {
+  .ranks.pair .contender img { display: none; }
+}
+.ranks tbody td a {
+  min-height: 44px;
+  flex-direction: column;
+  gap: 5px;
+}
+.scale {
+  width: 72%;
+  height: 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, currentColor 15%, transparent);
+  overflow: hidden;
+}
+.scale span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: currentColor;
+}
+
+.ranks th[aria-sort] a {
+  color: var(--kit-accent);
+  font-weight: 750;
+  border-radius: 0;
+  box-shadow: inset 0 -2px currentColor;
+}
+
+.ranks .stage {
+  flex-direction: column;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.threshold {
+  display: block;
+  padding: 10px 0;
+  text-align: center;
+}
+.ranks th[aria-sort] .threshold {
+  color: var(--kit-accent);
+  box-shadow: inset 0 -2px currentColor;
+}

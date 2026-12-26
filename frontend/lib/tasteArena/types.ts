@@ -54,6 +54,7 @@ export interface DuelCardOption {
 export interface DuelCard {
   id: number;
   title: string;
+  subtitle?: string | null;
   category: string;
   date_line: string;
   kind: "binary" | "multi";

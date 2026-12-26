@@ -1005,8 +1005,8 @@ async def test_condition2_superseded_is_exact_planted_different_quote_survives_p
 
 async def test_condition3_refresh_ends_spacing_difference_and_logs_count_pg(caplog):
     """Condition 3 (Option A): confirm pre-refresh Mismatch B dense spacing difference, then run
-    ONE maintain_futures_chart_cache_async -> charts_brought_back_in_step == 2 and cached == live
-    timestamp-for-timestamp on all 3 routes.
+    the daily comparison (it marks 2) and the next run -> charts_brought_back_in_step == 2 and
+    cached == live timestamp-for-timestamp on all 3 routes.
     """
     async with _isolated_pg_schema() as Session:
         real_now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
@@ -1055,7 +1055,15 @@ async def test_condition3_refresh_ends_spacing_difference_and_logs_count_pg(capl
                 label="condition3 pre-refresh step parity",
             )
 
-        # Run ONE maintain_futures_chart_cache_async and assert summary + log report 2 rebuilt charts.
+        # The comparison closes one run and marks both; the stored charts are still served.
+        async with Session() as s:
+            found = await maintain_futures_chart_cache_async(s, now=real_now, force_fold_check=True)
+            assert (found["fold_check"], found["charts_found_out_of_step"]) == ("finished", 2)
+            assert found["charts_brought_back_in_step"] == 0
+            still_served = await _run_history(s, 8430, hours=4320, outcome_id=target_oid, bypass_cache=False)
+            assert _history_points_by_outcome(still_served) == _history_points_by_outcome(pre_cached_so)
+
+        # The next run rebuilds them, and the summary + log report 2 rebuilt charts.
         with caplog.at_level(logging.INFO, logger="app.services.futures_chart_cache"):
             async with Session() as s:
                 summary = await maintain_futures_chart_cache_async(s, now=real_now)
@@ -1077,8 +1085,9 @@ async def test_condition3_refresh_ends_spacing_difference_and_logs_count_pg(capl
             post_live_so = await _run_history(s, 8430, hours=4320, outcome_id=target_oid, bypass_cache=True)
             assert _history_points_by_outcome(post_cached_so) == _history_points_by_outcome(post_live_so)
 
-            summary2 = await maintain_futures_chart_cache_async(s, now=real_now)
+            summary2 = await maintain_futures_chart_cache_async(s, now=real_now, force_fold_check=True)
             assert summary2["charts_brought_back_in_step"] == 0
+            assert (summary2["fold_check"], summary2["charts_found_out_of_step"]) == ("finished", 0)
 
 
 async def test_resumable_stop_refresh_settled_and_lru_eviction_pg():
@@ -1365,6 +1374,8 @@ async def test_corrupt_cached_blob_falls_back_live_and_rebuilds_in_maintenance_p
             futures_cc_service, "flush_recorded_chart_cache_reads", AsyncMock(return_value=0)
         )
         async with Session() as s:
+            found = await maintain_futures_chart_cache_async(s, now=base_now, force_fold_check=True)
+            assert found["charts_found_out_of_step"] >= 1
             maint = await maintain_futures_chart_cache_async(s, now=base_now)
             assert maint["terminal"] == "complete"
             assert maint["charts_brought_back_in_step"] >= 1
@@ -1378,3 +1389,89 @@ async def test_corrupt_cached_blob_falls_back_live_and_rebuilds_in_maintenance_p
                 enqueue_on_miss=False,
             )
             assert rebuilt.hit is True
+
+
+async def test_a_signature_out_of_time_leaves_the_chart_and_the_callers_limit_alone_pg(monkeypatch):
+    """The signature runs in a savepoint under its own 5 seconds (#14002).
+
+    The database itself raises the "out of time" error here, so nothing waits: the outer
+    transaction must survive it, store the chart as ready, and get its own limit back.
+    """
+    svc = futures_cc_service
+    now = datetime(2020, 5, 1, 12, 0, tzinfo=UTC)
+    async with _isolated_pg_schema() as Session:
+        async with Session() as s:
+            await _seed_dense_market(
+                s, market_id=8811, n_outcomes=3, n_instants=20, step_hours=12.0, end_ts=now - timedelta(hours=1)
+            )
+
+        async def _limit(db) -> str:
+            return (await db.execute(text("SELECT current_setting('statement_timeout')"))).scalar_one()
+
+        inside: list[str] = []
+        after: list[str] = []
+        real_upsert = svc._upsert_cache_row
+
+        async def _runs_out(db, **_kw):
+            inside.append(await _limit(db))
+            await db.execute(
+                text(
+                    "DO $$ BEGIN RAISE EXCEPTION 'canceling statement due to statement timeout'"
+                    " USING ERRCODE = '57014'; END $$"
+                )
+            )
+
+        async def _store(db, *, market_id, scope_key, values):
+            if values.get("fill_status") == "ready":
+                after.append(await _limit(db))
+            return await real_upsert(db, market_id=market_id, scope_key=scope_key, values=values)
+
+        monkeypatch.setattr(svc, "_compute_prefix_fold_signature", _runs_out)
+        monkeypatch.setattr(svc, "_upsert_cache_row", _store)
+        for scope in (market_scope_key(hours=720), market_scope_key(full_range=True)):
+            async with Session() as s:
+                res = await fill_futures_chart_cache_scope_async(s, 8811, scope, now=now)
+                assert res["terminal"] == "complete", res
+        assert inside == ["5s", "5s"]
+        assert after == ["15s", "15s"]
+        async with Session() as s:
+            rows = (await s.execute(select(FuturesChartCache))).scalars().all()
+            assert len(rows) == 2
+            assert all(r.fill_status == "ready" and not r.dirty and r.row_count for r in rows)
+            assert {r.fold_sig_text for r in rows} == {svc.FOLD_SIG_TOO_SLOW}
+
+
+async def test_a_full_range_build_finds_its_first_reading_without_walking_the_table_pg():
+    """``min(captured_at)`` over a list of outcomes read every older row of the table (#14002)."""
+    svc = futures_cc_service
+    now = datetime(2020, 5, 1, 12, 0, tzinfo=UTC)
+    async with _isolated_pg_schema() as Session:
+        async with Session() as s:
+            _, old = await _seed_dense_market(
+                s, market_id=8821, n_outcomes=4, n_instants=500, step_hours=8.0, end_ts=now - timedelta(days=30)
+            )
+            _, young = await _seed_dense_market(
+                s, market_id=8822, n_outcomes=4, n_instants=20, step_hours=1.0, end_ts=now
+            )
+            await s.execute(text("ANALYZE futures_odds_snapshots"))
+            await s.commit()
+            for oids in (old, young):
+                plain = (
+                    await s.execute(
+                        select(func.min(FuturesOddsSnapshot.captured_at)).where(
+                            FuturesOddsSnapshot.outcome_id.in_(oids),
+                            FuturesOddsSnapshot.probability.is_not(None),
+                        )
+                    )
+                ).scalar_one()
+                assert await svc._first_reading_at(s, oids) == plain
+            assert await svc._first_reading_at(s, [987_654_321]) is None
+            plan = "\n".join(
+                r[0]
+                for r in (
+                    await s.execute(text(f"EXPLAIN {svc._FIRST_READING_SQL.text}"), {"oids": young})
+                ).all()
+            )
+        assert "Seq Scan" not in plan, plan
+        assert "ix_futures_odds_snapshots_captured_at" not in plan, plan
+        assert "Index Scan using idx_fos_outcome_captured" in plan, plan

@@ -4,15 +4,17 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
-import { type AdminAccessLevel } from "@/lib/adminAccountSession";
+import { AdminSectionHeader } from "@/components/admin/AdminSectionPage";
+import InviteLinks from "@/components/admin/InviteLinks";
 import { adminFetchJSON } from "@/lib/adminFetch";
+import { adminSection } from "@/lib/adminSections";
 
 interface AccessAccountRow {
   id: number;
   email: string | null;
   display_name: string | null;
   access_level: string;
-  effective_level: AdminAccessLevel;
+  effective_level: string;
   label_allowed_categories?: string[] | null;
   created_at: string | null;
 }
@@ -24,7 +26,7 @@ interface AccessLevelsListResponse {
   label_category_labels?: Record<string, string>;
 }
 
-const LEVELS = ["reader", "labeler", "admin", "owner"] as const;
+const LEVELS = ["reader", "friend", "labeler", "admin", "owner"] as const;
 const DEFAULT_LABEL_CATEGORIES = [
   "sports",
   "politics",
@@ -98,7 +100,7 @@ export default function AdminAccessLevelsPage() {
         email: string | null;
         from_level: string;
         access_level: string;
-        effective_level: AdminAccessLevel;
+        effective_level: string;
       }>(`/api/admin/access-levels/${userId}`, secret, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -189,20 +191,26 @@ export default function AdminAccessLevelsPage() {
   }
 
   return (
-    <div className="max-w-4xl space-y-4">
+    <div className="max-w-4xl space-y-8 pb-10">
+      <AdminSectionHeader section={adminSection("access")} />
+      <InviteLinks />
+
+      <section aria-label="Accounts" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-text-primary">
+          <h2 className="text-lg font-bold text-text-primary">
             Account Access Levels
-          </h1>
-          <p className="mt-1 text-xs text-text-muted">
-            Signed in as owner ({currentEmail || "owner"}). New accounts default to reader; changes are logged with actor, time, previous level, and new level.
+          </h2>
+          <p className="mt-1 text-sm text-text-secondary-strong">
+            Signed in as owner ({currentEmail || "owner"}). A new account starts as a reader. An invite link makes it a
+            friend, which opens the unpaid rounds at /grade and nothing else. A labeler is a paid helper. Every change is
+            logged.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Link
             href="/grade/label/results"
-            className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-accent-brand hover:bg-surface-elevated"
+            className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-kit-accent hover:bg-surface-elevated"
           >
             Helper labeling results
           </Link>
@@ -217,7 +225,7 @@ export default function AdminAccessLevelsPage() {
       </div>
 
       {statusMessage && (
-        <div className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-xs text-accent-success">
+        <div className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-xs text-kit-accent">
           {statusMessage}
         </div>
       )}
@@ -248,7 +256,7 @@ export default function AdminAccessLevelsPage() {
             ) : accounts.length === 0 ? (
               <tr>
                 <td colSpan={5} className="px-3 py-4 text-text-muted">
-                  No signed-in accounts found.
+                  {error ? "The accounts could not be loaded." : "No signed-in accounts found."}
                 </td>
               </tr>
             ) : (
@@ -298,7 +306,7 @@ export default function AdminAccessLevelsPage() {
                           onClick={() => void updateCategories(acct.id, null)}
                           className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
                             isUnrestricted
-                              ? "border-accent-brand bg-surface-elevated text-accent-brand"
+                              ? "border-kit-accent bg-accent-brand/10 text-kit-accent"
                               : "border-surface-border bg-surface-card text-text-secondary hover:bg-surface-elevated"
                           }`}
                         >
@@ -315,7 +323,7 @@ export default function AdminAccessLevelsPage() {
                               onClick={() => toggleCategory(acct, cat)}
                               className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
                                 selected
-                                  ? "border-accent-brand bg-surface-elevated text-accent-brand"
+                                  ? "border-kit-accent bg-accent-brand/10 text-kit-accent"
                                   : "border-surface-border bg-surface-card text-text-muted hover:bg-surface-elevated"
                               }`}
                             >
@@ -332,6 +340,7 @@ export default function AdminAccessLevelsPage() {
           </tbody>
         </table>
       </div>
+      </section>
     </div>
   );
 }

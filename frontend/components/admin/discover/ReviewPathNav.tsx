@@ -42,10 +42,10 @@ export default function ReviewPathNav({
   ];
 
   return (
-    <div className="sticky top-0 z-20 -mx-4 border-y border-surface-border bg-bg-surface/95 px-4 py-2 backdrop-blur">
+    <div className="sticky top-0 z-20 -mx-4 border-y border-surface-border bg-surface-deep/95 px-4 py-2 backdrop-blur">
       <div className="flex items-center gap-2 overflow-x-auto">
         <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
-          Review Path
+          Jump to
         </span>
         {links.map((link, index) => (
           <a

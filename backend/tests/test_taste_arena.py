@@ -189,7 +189,16 @@ def test_clover_evolution_stages():
 
 def _patch_store(fake_read, fake_publish, fake_publish_cas):
     from contextlib import ExitStack
+
+    from app.services import cu_label_inbox
+
     stack = ExitStack()
+    # A staged pair also stamps the inbox's first-shown record (#16355), which
+    # reads and writes through the inbox module's own names.
+    stack.enter_context(patch.object(cu_label_inbox, "read_snapshot", fake_read))
+    stack.enter_context(
+        patch.object(cu_label_inbox, "publish_cas_snapshot_in_txn", fake_publish_cas)
+    )
     stack.enter_context(patch.object(svc, "read_snapshot", fake_read))
     stack.enter_context(patch.object(svc, "publish_snapshot", fake_publish))
     stack.enter_context(patch.object(svc, "publish_cas_snapshot", fake_publish_cas))
@@ -286,6 +295,10 @@ def test_turn_writes_ranking_grade_and_updates_wallet(verdict, expected_grade):
         assert row.grade == expected_grade
         assert row.served_card_json["verdict"] == verdict
         assert row.served_card_json["issue_tags"] == ["too_niche"]
+        # #16556, 3A: a saved pick names its person by account number, never by name.
+        assert row.grader == "user:42"
+        assert row.served_card_json["grader_id"] == 42 == row.served_card_json["user_id"]
+        assert row.served_card_json["audience"] == "helpers"
 
 
 def test_turn_stage_up_triggers_when_crossing_threshold():
@@ -784,8 +797,6 @@ def test_concurrent_turn_and_mark_paid_preserve_both_updates():
                 svc.submit_duel_turn(
                     db,
                     user_id=92,
-                    user_email="h@example.com",
-                    user_display_name="Helper",
                     level="labeler",
                     duel_id="duel_concurrent_1",
                     card_a_id=500001,
@@ -1237,7 +1248,10 @@ def test_served_duels_evicts_by_explicit_insertion_order_under_sorted_keys_json(
     dealt_ids: list[str] = []
     with (
         _patch_store(_sorting_read, fake_publish, fake_cas),
-        patch.object(svc.secrets, "token_hex", side_effect=tokens),
+        # The service's own name for the library, never the library's function: that one
+        # is shared by the whole test process, and on Dec 23 something else in it took one
+        # of these 21, so the last deal had none left and master went red (#992).
+        patch.object(svc, "secrets", SimpleNamespace(token_hex=MagicMock(side_effect=tokens))),
     ):
         client = TestClient(app)
         for _ in range(21):
@@ -5056,5 +5070,87 @@ def test_practice_retry_excludes_game_venue_fun_single_and_fun_pair_formats(
         assert blocked["deck"]["mode"] == "practice_exhausted"
 
 
+def test_first_deal_asked_for_twice_with_one_key_is_one_offer():
+    """#16313: the first reply is lost, the page is opened again, the pair is still there."""
+    owner_uid, drafts_svc, _make_set, _RecoveryDB = _build_recovery_test_helpers()
+    batch_id = "label-drafts-w9-combos-first1"
+    # 48 of 50 answered in the inbox, so the first Arena pair is also the last one.
+    db = _RecoveryDB([(batch_id, f"f1:{i:02d}", f"user:{owner_uid}") for i in range(48)])
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={batch_id: _make_set("f1", 50, "multi")},
+        source="labeling",
+    )
+    app, _ = _build_test_app(level="owner", user_id=owner_uid, db=db)
+    url = "/api/admin/taste-arena/next-duel?client_request_id=first-load"
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        lost = TestClient(app).get(url).json()
+        assert lost["deck"]["mode"] == "staged_wave"
+        svc._PENDING_DUELS.clear()  # another worker answers the second request
+
+        reopened = TestClient(app).get(url).json()
+        assert reopened == lost
+        assert len(store[svc.profile_identity(owner_uid)].payload["served_duels"]) == 1
+
+        # Without the key the pair counts as offered, as it did before.
+        no_key = TestClient(app).get("/api/admin/taste-arena/next-duel").json()
+        assert no_key["deck"]["mode"] == "no_pairs_left"
 
 
+def test_another_grader_with_the_same_first_key_gets_their_own_pair():
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    url = "/api/admin/taste-arena/next-duel?client_request_id=first-load"
+    pairs = {}
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        for uid in (71, 72):
+            app, _ = _build_test_app(level="labeler", user_id=uid)
+            first = TestClient(app).get(url).json()
+            again = TestClient(app).get(url).json()
+            assert again["duel_id"] == first["duel_id"]
+            pairs[uid] = first["duel_id"]
+        assert pairs[71] != pairs[72]
+        for uid in (71, 72):
+            served = store[svc.profile_identity(uid)].payload["served_duels"]
+            assert list(served) == [pairs[uid]]
+
+
+def test_a_pair_that_comes_back_shows_todays_progress():
+    """#16313: two single cards were answered in the inbox while the pair waited."""
+    owner_uid, drafts_svc, _make_set, _RecoveryDB = _build_recovery_test_helpers()
+    batch_id = "label-drafts-w9-combos-back01"
+    db = _RecoveryDB([(batch_id, f"b1:{i:02d}", f"user:{owner_uid}") for i in range(44)])
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={batch_id: _make_set("b1", 50, "multi")},
+        source="labeling",
+    )
+    app, _ = _build_test_app(level="owner", user_id=owner_uid, db=db)
+    url = "/api/admin/taste-arena/next-duel?client_request_id=waiting"
+
+    def _counts(deck: dict) -> tuple[int, int, int]:
+        return tuple(
+            deck[f"{name}_cards"]
+            for name in ("answered", "remaining", "offered_unanswered")
+        )
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        dealt = TestClient(app).get(url).json()
+        assert _counts(dealt["deck"]) == (44, 6, 0)
+        assert TestClient(app).get(url).json() == dealt
+
+        profile = store[svc.profile_identity(owner_uid)].payload
+        served = profile["served_duels"][dealt["duel_id"]]
+        pair = {served[side]["draft_item_key"] for side in ("card_a", "card_b")}
+        elsewhere = [f"b1:{i:02d}" for i in range(44, 50) if f"b1:{i:02d}" not in pair][:2]
+        db.draft_rows += [(batch_id, key, f"user:{owner_uid}") for key in elsewhere]
+
+        back = TestClient(app).get(url).json()
+        assert back["duel_id"] == dealt["duel_id"]
+        assert _counts(back["deck"]) == (46, 4, 0)
+        as_dealt = {"answered_cards": 44, "completed_cards": 44, "remaining_cards": 6}
+        assert back["deck"] | as_dealt == dealt["deck"]

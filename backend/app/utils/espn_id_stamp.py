@@ -54,11 +54,14 @@ that never got it.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from sqlalchemy import select
 
 from app.models import Event
+from app.utils.espn_candidate_selection import NAME_ONLY_SAME_GAME_SECONDS
+from app.utils.event_completion import RETIRED_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +97,40 @@ async def espn_id_holder(
     # the query is already LIMIT 1, and this is the one result-API shape every
     # async session double in the suite already implements.
     rows = result.scalars().all()
+    return rows[0] if rows else None
+
+
+async def espn_game_own_row(
+    session,
+    espn_id: Optional[str],
+    game_start: Optional[datetime],
+    *,
+    exclude_event_id: Optional[int] = None,
+) -> Optional[int]:
+    """The OTHER row that already is this ESPN game, or None (#14432).
+
+    :func:`espn_id_holder` answers "may I write this id here?". This answers
+    "is the row in my hand a second copy?", and a yes means none of the game's
+    facts belong on it. Only the id used to be refused, after the start and its
+    source had been written: eight copies of one women's college game had their
+    starts moved 1,656 times in one day.
+
+    The holder must be a row a reader can open, and its own start must agree with
+    the game's. An id left on a retired row, or on one that starts hours away, is a
+    wrong id (#1947); the row in hand may be the real game, so it keeps being read
+    as before.
+    """
+    if not espn_id or game_start is None:
+        return None
+    window = timedelta(seconds=NAME_ONLY_SAME_GAME_SECONDS)
+    stmt = select(Event.id).where(
+        Event.espn_id == espn_id,
+        Event.status.notin_(RETIRED_STATUSES),
+        Event.commence_time.between(game_start - window, game_start + window),
+    )
+    if exclude_event_id is not None:
+        stmt = stmt.where(Event.id != exclude_event_id)
+    rows = (await session.execute(stmt.limit(1))).scalars().all()
     return rows[0] if rows else None
 
 

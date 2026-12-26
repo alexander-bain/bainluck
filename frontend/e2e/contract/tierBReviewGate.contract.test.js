@@ -191,12 +191,59 @@ test('closed, draft and unlabeled PRs stop before querying checks', async () => 
 test('the installed action is gated and pytest uses separate narrow executable permissions', () => {
   assert.match(workflow, /actions: read/);
   assert.match(workflow, /checks: write/);
-  assert.match(workflow, /anthropics\/claude-code-action@v1\n        if: steps.ci.outputs.ready == 'true'/);
+  assert.match(
+    workflow,
+    /anthropics\/claude-code-action@v1\n        if: steps\.ci\.outputs\.ready == 'true' && steps\.still_needed\.outputs\.proceed == 'true'/,
+  );
+  assert.match(
+    workflow,
+    /id: review_started\n        if: steps\.ci\.outputs\.ready == 'true' && steps\.still_needed\.outputs\.proceed == 'true'/,
+  );
   for (const command of ['cd:*', 'python -m pytest:*', 'python3 -m pytest:*', 'echo:*', 'tail:*']) {
     assert.ok(workflow.includes(`Bash(${command})`), command);
   }
   assert.ok(!workflow.includes('Bash(python3:*)'));
   assert.ok(!workflow.includes('--dangerously-skip-permissions'));
+});
+
+test('the pre-launch recheck stops moved, draft, closed, unlabeled, and already-reviewed PRs', async () => {
+  const recheckSource = workflow.match(
+    /      - name: Recheck PR head and verdict before starting paid review[\s\S]*?          script: \|\n([\s\S]*?)(?=      - name: Record the review start)/,
+  )[1];
+  const recheck = new (Object.getPrototypeOf(async function () {}).constructor)(
+    'github', 'context', 'core', 'process', recheckSource,
+  );
+  const runRecheck = async ({pr, reviews = [], evalCandidate = false} = {}) => {
+    const outputs = [], notices = [];
+    const current = {
+      state: 'open', draft: false, head: {sha: 'head'}, labels: [{name: 'tier-b'}], ...pr,
+    };
+    const api = {
+      rest: {pulls: {get: async () => ({data: current}), listReviews: async () => reviews}},
+      paginate: async (fn, args) => fn(args),
+    };
+    await recheck(
+      api,
+      {repo: {owner: 'owner', repo: 'repo'}},
+      {setOutput: (k, v) => outputs.push([k, v]), notice: (m) => notices.push(m)},
+      {env: {REVIEW_PR: '61', REVIEW_HEAD: 'head', EVAL_CANDIDATE: evalCandidate ? 'true' : ''}},
+    );
+    return {outputs, notices};
+  };
+
+  assert.deepEqual((await runRecheck()).outputs, [['proceed', 'true']]);
+  assert.deepEqual((await runRecheck({evalCandidate: true, pr: {state: 'closed'}})).outputs, [['proceed', 'true']]);
+  for (const bad of [{head: {sha: 'moved'}}, {draft: true}, {state: 'closed'}, {labels: []}, {labels: [{name: 'tier-b'}, {name: 'eval-candidate'}]}]) {
+    assert.deepEqual((await runRecheck({pr: bad})).outputs, []);
+  }
+  assert.deepEqual(
+    (await runRecheck({reviews: [{user: {login: 'claude[bot]'}, commit_id: 'head', state: 'APPROVED'}]})).outputs,
+    [],
+  );
+  assert.deepEqual(
+    (await runRecheck({reviews: [{user: {login: 'claude[bot]'}, commit_id: 'old', state: 'APPROVED'}]})).outputs,
+    [['proceed', 'true']],
+  );
 });
 
 

@@ -60,6 +60,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from app.models import Team, Event, Sport, FuturesMarket, FuturesOutcome, TeamIdentityMapping
 from app.services import get_db
+from app.services.same_instant_refutation import same_instant_refuted_on_page
 from app.utils import season_windows
 from app.utils.proven_duplicates import (
     folded_probability_sources_batch,
@@ -159,6 +160,37 @@ def _fold_rail(rows: list, rail: str, team_slug: str) -> list:
             rail,
         )
     return rows[:EVENT_CARD_LIMIT]
+
+
+async def _drop_refuted_listings(db, team_id: int, *rails: list) -> tuple[list, ...]:
+    """The rails without a listing both of whose teams were playing someone else.
+
+    #14596: the Lafayette Leopards' page listed "@ Morehead St Eagles", no result.
+    That was Louisiana's game under the Leopards' name, and the Leopards' real
+    final of the same evening sat right above it. Search and the league page have
+    dropped such a listing since #7345; this is the same verdict on the third
+    surface. The twin fold cannot do it: Louisiana's game is not on this page.
+
+    It asks the database nothing unless a rail holds a past row with no score and
+    no provider id, and any failure serves the rails as they were read.
+    """
+    try:
+        refuted = await same_instant_refuted_on_page(db, [e for r in rails for e in r])
+    except Exception:  # noqa: BLE001 — a gate may not cost a reader their rail
+        logger.exception(
+            "team page: refuted-listing gate failed for team %s; serving the rails "
+            "unfiltered",
+            team_id,
+        )
+        return rails
+    if refuted:
+        logger.info(
+            "team page: %d refuted listing(s) left off team %s (%s)",
+            len(refuted),
+            team_id,
+            list(refuted.items())[:20],
+        )
+    return tuple([e for e in rail if e.id not in refuted] for rail in rails)
 
 
 async def _club_row_identity(
@@ -611,7 +643,15 @@ async def get_team(identifier: str, debug_timing: bool = False, db: AsyncSession
         # prints. Running the row fold first also means the batch lookup in
         # `_folded_briefs` runs over deduped rows, and lets the union this fold
         # writes onto the survivor be the fallback that lookup degrades to.
-        upcoming_rows = _fold_rail(list(upcoming_r.scalars().all()), "upcoming", team.slug)
+        # #14596 — before the fold, so a listing for a game neither team played can
+        # never be the row a fold keeps.
+        _upcoming_raw, _recent_raw = await _drop_refuted_listings(
+            db,
+            team.id,
+            list(upcoming_r.scalars().all()),
+            list(recent_r.scalars().all()),
+        )
+        upcoming_rows = _fold_rail(_upcoming_raw, "upcoming", team.slug)
         # ── #6346 on the OTHER surface that spends `recent_or_unreported_condition` ──
         #
         # #6346 took "Liverpool — Manchester United · No result reported" off
@@ -635,7 +675,6 @@ async def get_team(identifier: str, debug_timing: bool = False, db: AsyncSession
         #
         # Wrapped, because this rail is Priority #3 and the file's own rule two
         # paragraphs down is that an optional step never takes the page with it.
-        _recent_raw = list(recent_r.scalars().all())
         try:
             _recent_raw = [e for e in _recent_raw if not commence_time_was_never_a_kickoff(e)]
         except Exception:  # noqa: BLE001 — a gate may not cost a reader their rail

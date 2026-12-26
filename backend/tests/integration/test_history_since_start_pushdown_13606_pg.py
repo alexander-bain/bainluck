@@ -15,7 +15,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -33,6 +33,7 @@ from app.routes.events import (
     get_event_odds_history_cached,
 )
 from app.utils import event_history_cache as ehc
+from app.utils.newest_book_price import newest_book_price_query, newest_book_rows_query
 
 DB_URL = os.environ.get("DELAY_CONTRACT_DATABASE_URL")
 UTC = timezone.utc
@@ -544,6 +545,41 @@ async def test_explain_uses_composite_indexes_and_avoids_captured_at_traps(pg_se
                 indexes & allowed_indexes
             ), f"{label} did not use composite index: {indexes}"
 
+    # #14141: a game no sportsbook has priced, asked for its newest price while the statistics
+    # overrate how many rows a game has. The plain question walks the whole table by time.
+    snap = events_route.OddsSnapshot
+    game = 999_999_999
+    plain = (
+        select(snap.home_win_probability)
+        .where(snap.event_id == game, snap.home_win_probability.isnot(None))
+        .order_by(snap.captured_at.desc())
+        .limit(1)
+    )
+    async with engine.connect() as conn:
+        await conn.exec_driver_sql(
+            "ALTER TABLE odds_snapshots ALTER COLUMN event_id SET (n_distinct = 1)"
+        )
+        await conn.exec_driver_sql("ANALYZE odds_snapshots")
+        await conn.exec_driver_sql("SET LOCAL plan_cache_mode = force_generic_plan")
+        used: dict[str, set[str]] = {}
+        for label, stmt in (
+            ("plain", plain),
+            ("price", newest_book_price_query(game)),
+            ("rows", newest_book_rows_query(game, limit=10)),
+        ):
+            sql = str(
+                stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+            ).replace(str(game), "$1")
+            await conn.exec_driver_sql(f"PREPARE newest_{label} (int) AS {sql}")
+            res = await conn.exec_driver_sql(f"EXPLAIN (FORMAT JSON) EXECUTE newest_{label} ({game})")
+            nodes = list(_walk_plan_nodes(res.scalar_one()[0]["Plan"]))
+            used[label] = {n["Index Name"] for n in nodes if n.get("Index Name")}
+        await conn.rollback()
+    assert "ix_odds_snapshots_captured_at" in used["plain"], used  # the trap was really set
+    for label in ("price", "rows"):
+        assert used[label], used
+        assert "ix_odds_snapshots_captured_at" not in used[label], used
+
 
 async def test_since_start_pushdown_matches_full_oracle_on_normal_game(
     pg_seeded, monkeypatch
@@ -702,6 +738,7 @@ async def test_snapshots_with_split_budget_pg_matches_range_all_oracle(
     assert len(e2e_since) == len(bd_rows) + 5
     assert {r.id for r in e2e_since} == {r.id for r in bd_rows + win_rows}
     await _assert_live_scheduled_pushdown_matches_oracle(pg_seeded, monkeypatch)
+    await _assert_live_since_start_pushdown_matches_oracle(pg_seeded, monkeypatch)
 
 
 async def _assert_live_scheduled_pushdown_matches_oracle(
@@ -783,3 +820,343 @@ async def _assert_live_scheduled_pushdown_matches_oracle(
             assert pushed[key]["is_live"] == oracle[key]["is_live"]
         else:
             assert pushed[key] == oracle[key], f"1360605 mismatch on {key}"
+
+
+def _frozen_clock(at: datetime):
+    """Pin ``events_route.datetime.now()`` to one instant across reads."""
+
+    class _AcceptsRealDatetimes(type(datetime)):
+        def __instancecheck__(cls, obj):
+            return isinstance(obj, datetime)
+
+    class _Frozen(datetime, metaclass=_AcceptsRealDatetimes):
+        @classmethod
+        def now(cls, tz=None):
+            return at if tz is None else at.astimezone(tz)
+
+        @classmethod
+        def utcnow(cls):
+            return at.astimezone(UTC).replace(tzinfo=None)
+
+    return _Frozen
+
+
+async def _assert_live_since_start_pushdown_matches_oracle(
+    pg_seeded, monkeypatch
+):
+    """#16718: live since_start pushdown matches non-PG oracle and fresh=True at 6/24/48/168h."""
+    from app.tasks import event_chart_backfill as ecb
+
+    engine, _, _ = pg_seeded
+    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    kickoff = (datetime.now(UTC) - timedelta(hours=2)).replace(second=0, microsecond=0)
+    now_dt = kickoff + timedelta(hours=2, seconds=30)
+
+    # Fixture 1360606: 118 post-kickoff kalshi rows + 1 row 120h pre-kickoff + expired/valid carry odds.
+    # Fixture 1360607: 140 pre-kickoff kalshi rows + 12 in-game rows.
+    # Fixture 1360608: covered-candle case (23 in-game + 2 live pregame + 1 covered candle -> 25 eligible -> enqueue=True at 6/24/48/168h).
+    # Fixture 1360609: ordinary-reading control (23 in-game + 3 live pregame -> 26 eligible -> enqueue=True at 6h, False at 24/48/168h).
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO events (id, sport_id, external_id, home_team_name, away_team_name, "
+                "commence_time, status, commence_time_source, completed_at, "
+                "win_probability_sources, box_score_data) "
+                "VALUES (1360606, 2, 'ext_6', 'Miami Heat', 'New York Knicks', "
+                ":ct, 'live', 'espn', NULL, '{}'::jsonb, '{}'::jsonb)"
+            ),
+            {"ct": kickoff},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO futures_markets (id, source, external_id, sport_id, event_id, name, category, "
+                "mutually_exclusive, status, created_at) "
+                "VALUES (77006, 'kalshi', 'KXNBA-1360606', 2, 1360606, 'Heat vs Knicks', 'winner', true, 'open', :created)"
+            ),
+            {"created": kickoff - timedelta(hours=125)},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, "
+                "away_win_probability, reading_count) VALUES "
+                "(1360606, 'kalshi', :old_t, 0.50, 0.50, 1)"
+            ),
+            {"old_t": kickoff - timedelta(hours=120)},
+        )
+        await conn.execute(
+            text(
+                """
+                INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, away_win_probability, reading_count)
+                SELECT 1360606, 'kalshi',
+                       CAST(:ct AS timestamptz) + (g * interval '1 minute'),
+                       0.52, 0.48, 1
+                FROM generate_series(1, 118) g
+                """
+            ),
+            {"ct": kickoff},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO odds_snapshots (event_id, bookmaker, captured_at, home_win_probability, "
+                "away_win_probability, reading_count, valid_until) VALUES "
+                "(1360606, 'draftkings', :exp_t, 0.49, 0.51, 1, :exp_vu), "
+                "(1360606, 'fanduel', :carry_t, 0.53, 0.47, 1, :carry_vu)"
+            ),
+            {
+                "exp_t": kickoff - timedelta(hours=120),
+                "exp_vu": kickoff - timedelta(hours=118),
+                "carry_t": kickoff - timedelta(hours=120),
+                "carry_vu": kickoff + timedelta(minutes=30),
+            },
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO events (id, sport_id, external_id, home_team_name, away_team_name, "
+                "commence_time, status, commence_time_source, completed_at, "
+                "win_probability_sources, box_score_data) "
+                "VALUES (1360607, 2, 'ext_7', 'Miami Heat', 'New York Knicks', "
+                ":ct, 'live', 'espn', NULL, '{}'::jsonb, '{}'::jsonb)"
+            ),
+            {"ct": kickoff},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO futures_markets (id, source, external_id, sport_id, event_id, name, category, "
+                "mutually_exclusive, status, created_at) "
+                "VALUES (77007, 'kalshi', 'KXNBA-1360607', 2, 1360607, 'Heat vs Knicks', 'winner', true, 'open', :created)"
+            ),
+            {"created": kickoff - timedelta(days=6)},
+        )
+        await conn.execute(
+            text(
+                """
+                INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, away_win_probability, reading_count)
+                SELECT 1360607, 'kalshi',
+                       CAST(:ct AS timestamptz) - interval '120 hours' + (g * interval '1 minute'),
+                       0.50, 0.50, 1
+                FROM generate_series(0, 139) g
+                """
+            ),
+            {"ct": kickoff},
+        )
+        await conn.execute(
+            text(
+                """
+                INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, away_win_probability, reading_count)
+                SELECT 1360607, 'kalshi',
+                       CAST(:ct AS timestamptz) + (g * interval '5 minutes'),
+                       0.54, 0.46, 1
+                FROM generate_series(1, 12) g
+                """
+            ),
+            {"ct": kickoff},
+        )
+        for eid, ext_id, mid, m_ext, mid_state in (
+            (
+                1360608,
+                "ext_8",
+                77008,
+                "KXNBA-1360608",
+                '{"poll_type":"history_backfill","backfill_source":"kalshi_candlesticks"}',
+            ),
+            (1360609, "ext_9", 77009, "KXNBA-1360609", "{}"),
+        ):
+            await conn.execute(
+                text(
+                    "INSERT INTO events (id, sport_id, external_id, home_team_name, away_team_name, "
+                    "commence_time, status, commence_time_source, completed_at, "
+                    "win_probability_sources, box_score_data) "
+                    "VALUES (:eid, 2, :ext_id, 'Miami Heat', 'New York Knicks', "
+                    ":ct, 'live', 'espn', NULL, '{}'::jsonb, '{}'::jsonb)"
+                ),
+                {"eid": eid, "ext_id": ext_id, "ct": kickoff},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO futures_markets (id, source, external_id, sport_id, event_id, name, category, "
+                    "mutually_exclusive, status, created_at) "
+                    "VALUES (:mid, 'kalshi', :m_ext, 2, :eid, 'Heat vs Knicks', 'winner', true, 'open', :created)"
+                ),
+                {"mid": mid, "m_ext": m_ext, "eid": eid, "created": kickoff - timedelta(hours=24)},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, "
+                    "away_win_probability, reading_count, game_state) VALUES "
+                    "(:eid, 'kalshi', :t1, 0.50, 0.50, 1, '{}'::jsonb), "
+                    "(:eid, 'kalshi', :t2, 0.55, 0.45, 1, CAST(:mid_state AS jsonb)), "
+                    "(:eid, 'kalshi', :t3, 0.51, 0.49, 1, '{}'::jsonb)"
+                ),
+                {
+                    "eid": eid,
+                    "t1": kickoff - timedelta(minutes=600),
+                    "t2": kickoff - timedelta(minutes=595),
+                    "t3": kickoff - timedelta(minutes=590),
+                    "mid_state": mid_state,
+                },
+            )
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, away_win_probability, reading_count, game_state)
+                    SELECT :eid, 'kalshi',
+                           CAST(:ct AS timestamptz) + ((g * 5) * interval '1 minute'),
+                           0.52, 0.48, 1, '{}'::jsonb
+                    FROM generate_series(2, 24) g
+                    """
+                ),
+                {"eid": eid, "ct": kickoff},
+            )
+        # Fixtures 1360610-1360612 (#16718 Checker 120-point cutoff):
+        # Two covered candles at -27m and -24m straddling the -25m lookback boundary,
+        # bracketed by ordinary readings at -30m and -20m.
+        # - 1360610: in-game minutes 4..120 (117 shown) -> 119 eligible -> enqueue=True
+        # - 1360611: in-game minutes 5..120 (116 shown) -> 118 eligible -> enqueue=True
+        # - 1360612: in-game minutes 3..120 (118 shown) -> 120 eligible -> enqueue=False
+        for eid, ext_id, mid, m_ext, start_min, home_team, away_team in (
+            (1360610, "ext_10", 77010, "KXNBA-1360610", 4, "Atlanta Hawks", "Chicago Bulls"),
+            (1360611, "ext_11", 77011, "KXNBA-1360611", 5, "Denver Nuggets", "Utah Jazz"),
+            (1360612, "ext_12", 77012, "KXNBA-1360612", 3, "Phoenix Suns", "Dallas Mavericks"),
+        ):
+            await conn.execute(
+                text(
+                    "INSERT INTO events (id, sport_id, external_id, home_team_name, away_team_name, "
+                    "commence_time, status, commence_time_source, completed_at, "
+                    "win_probability_sources, box_score_data) "
+                    "VALUES (:eid, 2, :ext_id, :home_team, :away_team, "
+                    ":ct, 'live', 'espn', NULL, '{}'::jsonb, '{}'::jsonb)"
+                ),
+                {"eid": eid, "ext_id": ext_id, "home_team": home_team, "away_team": away_team, "ct": kickoff},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO futures_markets (id, source, external_id, sport_id, event_id, name, category, "
+                    "mutually_exclusive, status, created_at) "
+                    "VALUES (:mid, 'kalshi', :m_ext, 2, :eid, :m_name, 'winner', true, 'open', :created)"
+                ),
+                {"mid": mid, "m_ext": m_ext, "eid": eid, "m_name": f"{home_team} vs {away_team}", "created": kickoff - timedelta(hours=120)},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, "
+                    "away_win_probability, reading_count, game_state) VALUES "
+                    "(:eid, 'kalshi', :t30, 0.50, 0.50, 1, '{}'::jsonb), "
+                    "(:eid, 'kalshi', :t27, 0.55, 0.45, 1, CAST(:candle AS jsonb)), "
+                    "(:eid, 'kalshi', :t24, 0.54, 0.46, 1, CAST(:candle AS jsonb)), "
+                    "(:eid, 'kalshi', :t20, 0.51, 0.49, 1, '{}'::jsonb)"
+                ),
+                {
+                    "eid": eid,
+                    "t30": kickoff - timedelta(minutes=30),
+                    "t27": kickoff - timedelta(minutes=27),
+                    "t24": kickoff - timedelta(minutes=24),
+                    "t20": kickoff - timedelta(minutes=20),
+                    "candle": '{"poll_type":"history_backfill","backfill_source":"kalshi_candlesticks"}',
+                },
+            )
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, away_win_probability, reading_count, game_state)
+                    SELECT :eid, 'kalshi',
+                           CAST(:ct AS timestamptz) + (g * interval '1 minute'),
+                           0.52, 0.48, 1, '{}'::jsonb
+                    FROM generate_series(:start_min, 120) g
+                    """
+                ),
+                {"eid": eid, "ct": kickoff, "start_min": start_min},
+            )
+
+    async def _stub_plan(
+        db,
+        event,
+        *,
+        served_points,
+        allow_claim=True,
+        prefetched_first_venue_market_at=None,
+    ):
+        threshold = 26 if event.id in (1360608, 1360609) else ecb.THIN_MAX_EXPECTED_POINTS
+        return {
+            "enqueue": served_points < threshold,
+            "served_points": served_points,
+        }
+
+    monkeypatch.setattr(ecb, "plan_on_demand_fill", _stub_plan)
+    monkeypatch.setattr(
+        "app.tasks.backfill_event_chart_history.apply_async", lambda **kw: None
+    )
+
+    async def _fetch(event_id: int, hours: int, *, fresh: bool = False) -> dict:
+        ehc._reset_for_tests()
+        async with maker() as db:
+            resp = await get_event_odds_history_cached(
+                event_id,
+                hours=hours,
+                chart_range=EVENT_HISTORY_RANGE_SINCE_START,
+                response=None,
+                db=db,
+                fresh=fresh,
+            )
+        return json.loads(resp.body)
+
+    monkeypatch.setattr(events_route, "datetime", _frozen_clock(now_dt))
+    for event_id, expected_by_hours in (
+        (1360606, {24: (True, 119, True), 48: (True, 119, True), 168: (True, None, False)}),
+        (1360607, {24: (False, 12, True), 48: (False, 12, True), 168: (True, None, False)}),
+        (1360608, {6: (False, 23, True), 24: (True, 25, True), 48: (True, 25, True), 168: (True, 25, True)}),
+        (1360609, {6: (False, 23, True), 24: (True, 26, False), 48: (True, 26, False), 168: (True, 26, False)}),
+        (1360610, {6: (True, 119, True), 24: (True, 119, True), 48: (True, 119, True), 168: (True, 119, True)}),
+        (1360611, {6: (True, 118, True), 24: (True, 118, True), 48: (True, 118, True), 168: (True, 118, True)}),
+        (1360612, {6: (True, 120, False), 24: (True, 120, False), 48: (True, 120, False), 168: (True, 120, False)}),
+    ):
+        for hours, (exp_omitted, exp_pts, exp_enqueue) in expected_by_hours.items():
+            with monkeypatch.context() as mp:
+                mp.setattr(events_route, "_is_postgresql_session", lambda db: True)
+                pushed = await _fetch(event_id, hours, fresh=False)
+                fresh_payload = await _fetch(event_id, hours, fresh=True)
+            with monkeypatch.context() as mp:
+                mp.setattr(events_route, "_is_postgresql_session", lambda db: False)
+                oracle = await _fetch(event_id, hours, fresh=False)
+
+            assert pushed["pre_window_omitted"] == oracle["pre_window_omitted"] == fresh_payload["pre_window_omitted"] is exp_omitted, (event_id, hours)
+            if event_id in (1360610, 1360611, 1360612):
+                expected_shown = {1360610: 117, 1360611: 116, 1360612: 118}[event_id]
+                assert (
+                    len(pushed["win_prob_history"]["kalshi"])
+                    == len(oracle["win_prob_history"]["kalshi"])
+                    == len(fresh_payload["win_prob_history"]["kalshi"])
+                    == expected_shown
+                ), (event_id, hours)
+            if exp_pts is not None:
+                assert (
+                    pushed["on_demand_backfill"]["served_points"]
+                    == oracle["on_demand_backfill"]["served_points"]
+                    == fresh_payload["on_demand_backfill"]["served_points"]
+                    == exp_pts
+                ), (
+                    event_id,
+                    hours,
+                    pushed["on_demand_backfill"]["served_points"],
+                    oracle["on_demand_backfill"]["served_points"],
+                    fresh_payload["on_demand_backfill"]["served_points"],
+                )
+            else:
+                assert pushed["on_demand_backfill"]["served_points"] >= ecb.THIN_MAX_EXPECTED_POINTS
+                assert oracle["on_demand_backfill"]["served_points"] >= ecb.THIN_MAX_EXPECTED_POINTS
+                assert fresh_payload["on_demand_backfill"]["served_points"] >= ecb.THIN_MAX_EXPECTED_POINTS
+            assert (
+                pushed["on_demand_backfill"]["enqueue"]
+                == oracle["on_demand_backfill"]["enqueue"]
+                == fresh_payload["on_demand_backfill"]["enqueue"]
+                is exp_enqueue
+            ), (event_id, hours)
+            for key in _EQUIVALENCE_KEYS:
+                if key == "time_domain":
+                    assert pushed[key]["start"] == oracle[key]["start"]
+                    assert pushed[key]["is_live"] == oracle[key]["is_live"]
+                elif key == "on_demand_backfill":
+                    assert pushed[key]["enqueue"] == oracle[key]["enqueue"]
+                    assert pushed[key]["enqueue"] == fresh_payload[key]["enqueue"]
+                else:
+                    assert pushed[key] == oracle[key], f"{event_id} {hours}h oracle mismatch on {key}"
+                    assert pushed[key] == fresh_payload[key], f"{event_id} {hours}h fresh mismatch on {key}"

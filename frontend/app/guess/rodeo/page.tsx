@@ -24,6 +24,7 @@ import {
 } from "@/lib/guess/analytics";
 import {
   byTopic,
+  currentRunPlays,
   dealUnplayedFirst,
   handicap,
   HANDICAP_CARDS,
@@ -38,12 +39,13 @@ import {
   RODEO_WINDOW,
   sanitizeRodeoBank,
   SPREAD_DEAL_NEAR,
+  topicLabel,
   type RodeoCard,
   type RodeoPlay,
   yardstickLine,
 } from "@/lib/guess/rodeo";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
-import { isServedRodeoCardId } from "@/lib/guess/api";
+import { isServedRodeoCardId, loadVotedDownCardIds } from "@/lib/guess/api";
 import { useRodeoDeck, type ServedDeckSourceState } from "@/lib/guess/rodeoServed";
 import {
   clearRodeo,
@@ -198,6 +200,7 @@ function RodeoGame({
       Math.random,
       loadShowdownSeen(),
       saved.run,
+      loadVotedDownCardIds(),
     );
     setPlays(saved.plays);
     setBest(resumed.best);
@@ -207,8 +210,10 @@ function RodeoGame({
     if (frame) {
       setOrder(index < 0 ? resumed.order : [index, ...resumed.order.filter((i) => i !== index)]);
       setRun(frame.run);
+      setRunPlays(currentRunPlays(saved.plays, frame.run));
     } else {
       setRun(resumed.run);
+      setRunPlays(currentRunPlays(saved.plays, resumed.run));
       setOrder(resumed.order);
     }
     setPhase(frame?.phase ?? "guess");
@@ -271,7 +276,14 @@ function RodeoGame({
   }, [card.id, dealt, revealing]);
 
   const lock = useCallback(() => {
-    const play: RodeoPlay = { cardId: card.id, topic: card.topic, answer: card.answer, guess };
+    const play: RodeoPlay = {
+      cardId: card.id,
+      topic: card.topic,
+      answer: card.answer,
+      guess,
+      // #16675: the card's market travels with the play, so the saved answer names it.
+      ...(card.marketId !== undefined ? { marketId: card.marketId } : {}),
+    };
     const miss = missOf(play);
     const cardSafe = isSafe(miss);
     const nextPlays = [...plays, play];
@@ -321,7 +333,7 @@ function RodeoGame({
       setRunPlays([]);
     }
     setRestored(null);
-    const nextPosition = occupiesDeckPosition ? position + 1 : position;
+    let nextPosition = occupiesDeckPosition ? position + 1 : position;
     if (occupiesDeckPosition && nextPosition % order.length === 0) {
       const recentTailIds = order
         .slice(-SPREAD_DEAL_NEAR)
@@ -334,8 +346,12 @@ function RodeoGame({
           Math.random,
           card?.id ?? null,
           recentTailIds,
+          loadVotedDownCardIds(),
         ),
       );
+      // A deal without the cards voted down can be shorter than the last one,
+      // so each deal is read from its own first card.
+      nextPosition = 0;
     }
     setPosition(nextPosition);
     setGuess(50);
@@ -381,7 +397,7 @@ function RodeoGame({
 
         <div className={`${PANEL} space-y-2 sm:space-y-3`} data-testid="rodeo-card">
           <span className="inline-block rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary">
-            {card.topic}
+            {topicLabel(card.topic)}
           </span>
           <h2 className="text-[21px] font-black leading-tight text-text-primary sm:text-2xl">{card.prompt}</h2>
           <p className="text-sm leading-snug text-text-secondary" data-testid="rodeo-context">{card.sub}</p>
@@ -521,7 +537,7 @@ function RodeoGame({
                 <tbody>
                   {topics.map((line) => (
                     <tr key={line.topic} className="border-t border-surface-border">
-                      <td className="py-1.5">{line.topic}</td>
+                      <td className="py-1.5">{topicLabel(line.topic)}</td>
                       <td className="py-1.5 text-right">{line.cards}</td>
                       <td className="py-1.5 text-right">{oneDecimal(line.averageMiss)}</td>
                     </tr>

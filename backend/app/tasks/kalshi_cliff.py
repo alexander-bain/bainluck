@@ -145,9 +145,9 @@ MAX_EXISTENCE_PROBES = 200
 LOOKBACK_DAYS = 120
 
 #: Share of the per-run budget reserved for the AT-RISK live-tier pass
-#: (``3 * limit // 4 = 300/hr = 7,200/day`` at default ``limit=400``), beating
-#: both ~3,240/day current edge inflow and historical 5,200–6,500/day peaks
-#: while still leaving headroom for the main pass.
+#: (``3 * limit // 4 = 1,200/hr = 28,800/day`` at the scheduled ``limit=1600``),
+#: beating both ~3,240/day current edge inflow and historical 5,200–6,500/day
+#: peaks while still leaving headroom for the main pass.
 AT_RISK_BUDGET_NUMERATOR = 3
 AT_RISK_BUDGET_DENOMINATOR = 4
 MIN_AT_RISK_LIMIT = 25
@@ -172,6 +172,26 @@ LIVE_CANDLE_BATCH_SIZE = 10
 CONSECUTIVE_FETCH_ERROR_STOP = 3
 HISTORICAL_PACING_S = 0.25
 HISTORICAL_429_RETRY_S = 1.0
+
+#: #683 — the older pass: outcomes that settled BEFORE the 86-day line, which the
+#: two passes above never select. The line was the reach of Kalshi's live address;
+#: its archive answers for markets back to 2021-07 (`app/utils/kalshi_retention`,
+#: measured 2026-12-02), and `_drain_one` already sends old rows there.
+#: Outcomes per run, and the time a run must still have left to spend on one.
+OLDER_LIMIT = 400
+OLDER_MIN_TIME_LEFT_S = 150
+#: Runs in which the same outcome may fail to read, while the venue answers other
+#: reads, before the pass moves past it. The pass walks one way and nobody watches
+#: it, so one address the archive always refuses must not hold every outcome behind
+#: it. In an outage nothing else is answered either, and nothing is counted.
+OLDER_MAX_TRIES = 3
+#: One statement looks at one week. Settled markets have no index on their date, so
+#: ordering the whole history in one go would sort every outcome ever stored; a week
+#: keeps each statement small. Empty weeks are stepped over, this many a run.
+OLDER_SLICE_DAYS = 7
+OLDER_MAX_SLICES = 6
+#: Before Kalshi listed anything: the walk is finished once it gets here.
+OLDER_FLOOR = datetime(2021, 6, 1, tzinfo=timezone.utc)
 
 #: How many runs of (remaining, cursor) the convergence check looks back over.
 #: Liveness is what made both #1892 and #1586 read healthy; a derivative needs
@@ -228,6 +248,16 @@ def _default_state() -> dict[str, Any]:
         # the other's progress.
         "at_risk_cursor_date": None,
         "at_risk_cursor_id": 0,
+        # #683: the older pass walks BACK from the 86-day line on its own place.
+        # None means "not started": it begins at the line, never at the epoch.
+        "older_cursor_date": None,
+        "older_cursor_id": 0,
+        "older_stuck_id": None,
+        "older_stuck_runs": 0,
+        "older_outcomes_seen": 0,
+        "older_with_history": 0,
+        "older_snapshots_created": 0,
+        "older_fetch_errors": 0,
         "outcomes_seen": 0,
         "snapshots_created": 0,
         "snapshots_skipped_duplicate": 0,
@@ -433,6 +463,47 @@ _AT_RISK_SQL = """
       )
       AND (fm.resolution_date, fo.id) > (:cursor_date, :cursor_id)
     ORDER BY fm.resolution_date ASC, fo.id ASC
+    LIMIT :limit
+"""
+
+# --------------------------------------------------------------------------
+# The OLDER pass (#683)
+# --------------------------------------------------------------------------
+#
+# The same question as `_COHORT_SQL`, on the other side of the line and in the
+# other direction: newest first, so the games people still look up come first,
+# and strictly below the pass's own place, so no row is ever asked twice. Nothing
+# expires in the archive, so there is no floor to hold (gotcha #41): rows only
+# join at the young end, behind the place, after the main pass has had them. The
+# CTE and LATERAL are the shape the counts below already needed, for their reason.
+_OLDER_SQL = """
+    /* older_pass */
+    WITH matched_markets AS MATERIALIZED (
+        SELECT fm.id, fm.resolution_date
+        FROM futures_markets fm
+        WHERE fm.source = 'kalshi'
+          AND fm.status = 'resolved'
+          AND fm.resolution_date IS NOT NULL
+          AND fm.resolution_date < now() - make_interval(days => :purge_days)
+          AND fm.resolution_date >= :slice_start
+          AND fm.resolution_date <= :cursor_date
+    )
+    SELECT sub.id               AS outcome_id,
+           sub.external_id      AS ticker,
+           fm.resolution_date   AS resolution_date
+    FROM matched_markets fm
+    CROSS JOIN LATERAL (
+        SELECT fo.id, fo.external_id
+        FROM futures_outcomes fo
+        WHERE fo.market_id = fm.id
+          AND fo.external_id IS NOT NULL
+          AND (fm.resolution_date, fo.id) < (:cursor_date, :cursor_id)
+          AND NOT EXISTS (
+              SELECT 1 FROM futures_odds_snapshots fos
+              WHERE fos.outcome_id = fo.id
+          )
+    ) sub
+    ORDER BY fm.resolution_date DESC, sub.id DESC
     LIMIT :limit
 """
 
@@ -701,6 +772,20 @@ def _at_risk_cursor_params(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _older_cursor_params(state: dict[str, Any], line: datetime) -> dict[str, Any]:
+    """Where the older pass resumes. Same bind contract as ``_cursor_params``.
+
+    This walk goes BACK in time, so the epoch — the harmless answer for the two
+    passes above — would mean "finished" here. A place that is missing, does not
+    parse or is somehow newer than the line starts at the line instead.
+    """
+    raw = state.get("older_cursor_date")
+    place = _as_cursor_datetime(raw)
+    if not raw or place == _EPOCH or place > line:
+        return {"cursor_date": line, "cursor_id": 0}
+    return {"cursor_date": place, "cursor_id": int(state.get("older_cursor_id") or 0)}
+
+
 # --------------------------------------------------------------------------
 # Convergence — "is it alive" is the question that hid both defects
 # --------------------------------------------------------------------------
@@ -841,6 +926,153 @@ async def _resolve_historical_cutoff(service: Any) -> tuple[datetime, str]:
     )
 
 
+_OLDER_PLACE_KEYS = (
+    "older_cursor_date", "older_cursor_id", "older_stuck_id", "older_stuck_runs",
+)
+
+
+def _time_for_older(deadline: Optional[float]) -> bool:
+    return deadline is None or deadline - _monotonic() > OLDER_MIN_TIME_LEFT_S
+
+
+async def _run_older_pass(
+    *,
+    session,
+    service,
+    state: dict[str, Any],
+    base: dict[str, int],
+    run: dict[str, int],
+    historical_cutoff: datetime,
+    deadline: Optional[float],
+) -> dict[str, Any]:
+    """Pass 3 (#683): one page of outcomes that settled before the 86-day line.
+
+    Runs after the other two are finished and saved, only while more than
+    ``OLDER_MIN_TIME_LEFT_S`` of the caller's budget is left, on its own limit,
+    place and counters. ``_drain_one`` does the reading and the writing exactly as
+    it does for the other passes; its counts go to a tally of this pass's own, so
+    the main numbers keep meaning what they meant.
+    """
+    out: dict[str, Any] = {
+        "limit": OLDER_LIMIT,
+        "outcomes_seen": 0,
+        "with_history": 0,
+        "snapshots_created": 0,
+        "no_history_at_venue": 0,
+        "fetch_errors": 0,
+        "moved_past_after_failures": 0,
+        "exhausted": False,
+        "stopped": None,
+        "errors": [],
+    }
+    if not _time_for_older(deadline):
+        out["stopped"] = "no_time_left"
+        return out
+
+    line = _now() - timedelta(days=PROVABLY_PURGED_AGE_DAYS)
+    tally: dict[str, int] = {}
+    place_held = False
+    failures_in_a_row = 0
+    # Where the walk stood at the last commit. A failure puts it back here, so a
+    # place is never ahead of the rows it claims were stored.
+    saved = {key: state.get(key) for key in _OLDER_PLACE_KEYS}
+    try:
+        for _ in range(OLDER_MAX_SLICES):
+            place = _older_cursor_params(state, line)
+            if place["cursor_date"] <= OLDER_FLOOR:
+                out["exhausted"], out["stopped"] = True, "finished"
+                break
+            slice_start = place["cursor_date"] - timedelta(days=OLDER_SLICE_DAYS)
+            want = OLDER_LIMIT - run["older_outcomes_seen"]
+            rows = (
+                await session.execute(
+                    text(_OLDER_SQL),
+                    {
+                        "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                        "slice_start": slice_start,
+                        "limit": want,
+                        **place,
+                    },
+                )
+            ).fetchall()
+            for row in rows:
+                if not _time_for_older(deadline):
+                    out["stopped"] = "out_of_time"
+                    break
+                errors_before = tally.get("fetch_errors", 0)
+                await _drain_one(
+                    session=session,
+                    service=service,
+                    outcome_id=row.outcome_id,
+                    ticker=row.ticker,
+                    resolution_date=row.resolution_date,
+                    run=tally,
+                    errors=out["errors"],
+                    probe_empties=False,
+                    historical_cutoff=historical_cutoff,
+                    deadline=deadline,
+                )
+                run["older_outcomes_seen"] += 1
+                run["older_with_history"] = tally.get("outcomes_with_history", 0)
+                run["older_snapshots_created"] = tally.get("snapshots_created", 0)
+                run["older_fetch_errors"] = tally.get("fetch_errors", 0)
+
+                failed = tally.get("fetch_errors", 0) > errors_before
+                failures_in_a_row = failures_in_a_row + 1 if failed else 0
+                if failed and not place_held:
+                    # #14884's rule: a read that failed is asked again, so the
+                    # place stays in front of it — until OLDER_MAX_TRIES runs in
+                    # which the venue answered something else.
+                    answered = (
+                        run["outcomes_seen"]
+                        + run["at_risk_outcomes_seen"]
+                        + run["older_outcomes_seen"]
+                        - run["fetch_errors"]
+                        - tally["fetch_errors"]
+                    )
+                    same = state.get("older_stuck_id") == int(row.outcome_id)
+                    tries = int(state.get("older_stuck_runs") or 0) if same else 0
+                    tries += 1 if answered > 0 else 0
+                    state["older_stuck_id"] = int(row.outcome_id)
+                    state["older_stuck_runs"] = tries
+                    if tries < OLDER_MAX_TRIES:
+                        place_held = True
+                    else:
+                        out["moved_past_after_failures"] += 1
+                if not place_held:
+                    state["older_cursor_date"] = row.resolution_date.isoformat()
+                    state["older_cursor_id"] = int(row.outcome_id)
+
+                if run["older_outcomes_seen"] % CHECKPOINT_EVERY == 0:
+                    await session.commit()
+                    saved = {key: state.get(key) for key in _OLDER_PLACE_KEYS}
+                    _checkpoint(state, base, run)
+                if failures_in_a_row >= CONSECUTIVE_FETCH_ERROR_STOP:
+                    out["stopped"] = "venue_errors"
+                    break
+                await asyncio.sleep(HISTORICAL_PACING_S)
+            if out["stopped"] or place_held or len(rows) >= want:
+                break
+            # The whole week is done: the next one starts strictly before it.
+            state["older_cursor_date"] = slice_start.isoformat()
+            state["older_cursor_id"] = 0
+        await session.commit()
+    except Exception:
+        state.update(saved)
+        raise
+
+    out["outcomes_seen"] = run["older_outcomes_seen"]
+    out["with_history"] = run["older_with_history"]
+    out["snapshots_created"] = run["older_snapshots_created"]
+    out["fetch_errors"] = run["older_fetch_errors"]
+    out["no_history_at_venue"] = sum(
+        tally.get(key, 0)
+        for key in ("empty_purged", "empty_present", "empty_unprobed", "degenerate_candles")
+    )
+    out["errors"] = out["errors"][:5]
+    return out
+
+
 async def run_cliff_drain(
     limit: int = 400,
     deadline: Optional[float] = None,
@@ -868,6 +1100,9 @@ async def run_cliff_drain(
        historical-only storage.
     2. **main** (``limit``) — the one-way drain across the full recovery window,
        routing each row to live or historical based on ``historical_cutoff``.
+    3. **older** (``OLDER_LIMIT``) — outcomes that settled before that window,
+       read from the archive, newest first, and only in time the first two left
+       (#683, :func:`_run_older_pass`). It cannot fail the run.
 
     ``include_diagnostics`` defaults to ``False`` so hourly scheduled runs skip
     the non-verdict 5-query age-band + 7d scan sweep unless an operator explicitly
@@ -905,7 +1140,12 @@ async def run_cliff_drain(
         "historical_fallback_to_live": 0,
         "opening_probabilities_set": 0,
         "fetch_errors": 0,
+        "older_outcomes_seen": 0,
+        "older_with_history": 0,
+        "older_snapshots_created": 0,
+        "older_fetch_errors": 0,
     }
+    older: dict[str, Any] = {"outcomes_seen": 0, "stopped": "not_reached"}
     # Cumulative totals as they stood BEFORE this run — the base every
     # checkpoint adds the run deltas to, so repeated checkpoints are idempotent.
     base = {key: int(state.get(key) or 0) for key in run}
@@ -1129,6 +1369,43 @@ async def run_cliff_drain(
                     )
 
             await session.commit()
+            checkpoint_ok = _checkpoint(state, base, run) and checkpoint_ok
+
+            # --- pass 3: before the 86-day line, from the archive (#683) -----
+            # In its own try: the two passes above are finished and saved, so a
+            # slow or failed older page is reported, never this run's verdict.
+            try:
+                older = await _run_older_pass(
+                    session=session,
+                    service=service,
+                    state=state,
+                    base=base,
+                    run=run,
+                    historical_cutoff=historical_cutoff,
+                    deadline=deadline,
+                )
+            except Exception as exc:
+                logger.warning("cliff drain: older pass failed: %s", exc)
+                await session.rollback()
+                older = {
+                    "outcomes_seen": run["older_outcomes_seen"],
+                    "stopped": "error",
+                    "errors": [str(exc)[:200]],
+                }
+            logger.info(
+                "cliff drain: older pass read %d outcome(s) that settled before "
+                "the %d-day line, %d gained history (%d snapshots), %d had none "
+                "at the venue, %d failed reads; stopped=%s exhausted=%s, now at %s",
+                older["outcomes_seen"],
+                PROVABLY_PURGED_AGE_DAYS,
+                older.get("with_history", 0),
+                older.get("snapshots_created", 0),
+                older.get("no_history_at_venue", 0),
+                older.get("fetch_errors", 0),
+                older.get("stopped"),
+                older.get("exhausted"),
+                state.get("older_cursor_date"),
+            )
     except Exception as exc:
         logger.error("cliff drain: run failed: %s", exc)
         errors.append(f"run_error: {str(exc)[:200]}")
@@ -1242,8 +1519,12 @@ async def run_cliff_drain(
             "live_fallback_to_historical": state["live_fallback_to_historical"],
             "historical_fallback_to_live": state["historical_fallback_to_live"],
             "opening_probabilities_set": state["opening_probabilities_set"],
+            "older_outcomes_seen": state["older_outcomes_seen"],
+            "older_with_history": state["older_with_history"],
+            "older_snapshots_created": state["older_snapshots_created"],
             "runs": state["runs"],
         },
+        "older": older,
         "fetched": state["outcomes_seen"],
         "remaining": remaining,
         "convergence": conv,
@@ -1265,6 +1546,8 @@ async def run_cliff_drain(
             "cursor_id": state["cursor_id"],
             "at_risk_cursor_date": state["at_risk_cursor_date"],
             "at_risk_cursor_id": state["at_risk_cursor_id"],
+            "older_cursor_date": state["older_cursor_date"],
+            "older_cursor_id": state["older_cursor_id"],
             "checkpoint_written": checkpoint_ok,
         },
         "window": {
@@ -1871,8 +2154,10 @@ class _LiveBatchFetcher:
         """Return ``(batched, candles, error, fetched_now)`` for row ``idx``."""
         if not callable(self._batch_fn) or not self._is_live(res_dt):
             return False, None, None, False
+        # `pop`: a row is asked for once, so a long run holds one batch of candles
+        # at a time, not every batch it has read (#14296).
         if idx <= self._fetched_up_to:
-            return True, self._prefetched.get(idx), self._batch_error, False
+            return True, self._prefetched.pop(idx, None), self._batch_error, False
 
         chunk: list[tuple[int, Any, int, int]] = []
         min_start: int | None = None
@@ -1920,7 +2205,7 @@ class _LiveBatchFetcher:
                 if c.get("t") is None or s_ts <= int(c["t"]) <= e_ts
             ]
         self._fetched_up_to = chunk[-1][0]
-        return True, self._prefetched.get(idx), None, True
+        return True, self._prefetched.pop(idx, None), None, True
 
 
 async def _drain_one(

@@ -188,13 +188,17 @@ GAME_HORIZON_HOURS = _env_int("VENUE_POLL_30S_GAME_HORIZON_HOURS", 168)
 HISTORY_MIN_INTERVAL_S = _env_float("VENUE_POLL_30S_HISTORY_MIN_INTERVAL_S", 120.0)
 HISTORY_BIG_MOVE = _env_float("VENUE_POLL_30S_HISTORY_BIG_MOVE", 0.03)
 # Open unchanged legs read healthy by the poll restamp ``last_updated`` once
-# older than 12h + per-leg deterministic jitter in [0, 12h) (every leg inside
-# 24h, well inside the 48h gate, with no synchronized 12h wave).
+# older than 3h + per-leg deterministic jitter in [0, 2h): every leg is confirmed
+# again inside 5h, with no synchronized wave. The website and the app print an
+# age at 6h (``sourceAge.ts``, ``SourceAge.swift``), so a quiet price read every
+# 30 seconds never reads as old (#11964; at 12h + 12h it did for up to 18h). The
+# writes stay under the cap below: at 12h + 12h no pass restamped more than 3
+# markets, and this is about 4.5 times as many.
 UNCHANGED_RESTAMP_AFTER_S = _env_float(
-    "VENUE_POLL_30S_UNCHANGED_RESTAMP_AFTER_S", 12 * 3600
+    "VENUE_POLL_30S_UNCHANGED_RESTAMP_AFTER_S", 3 * 3600
 )
 UNCHANGED_RESTAMP_SPREAD_S = _env_float(
-    "VENUE_POLL_30S_UNCHANGED_RESTAMP_SPREAD_S", 12 * 3600
+    "VENUE_POLL_30S_UNCHANGED_RESTAMP_SPREAD_S", 2 * 3600
 )
 UNCHANGED_RESTAMP_MAX_MARKETS_PER_PASS = _env_int(
     "VENUE_POLL_30S_RESTAMP_MAX_MARKETS", 40

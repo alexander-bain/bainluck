@@ -33,7 +33,6 @@ from app.utils.music_image_guard import (
     is_music_market_ineligible_for_tmdb,
     sanitize_market_image_fields,
 )
-
 from app.utils.nation_flags import flag_url as nation_flag_url
 
 logger = logging.getLogger(__name__)
@@ -542,10 +541,10 @@ _PARTY_OR_BUCKET_OUTCOME_RE = re.compile(
     r")$",
     re.IGNORECASE,
 )
-_PERSON_TOKEN = r"(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ\.\-']*)"
+_PERSON_TOKEN = r"(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-ÞĀ-Ž](?:[^\W\d_]|[.\-'’])*)"
 _PERSON_HEADLINE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        rf"^Will\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,4}}?)\s+"
+        rf"^Will\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ](?:[^\W\d_]|[\-'’])*(?:\s+{_PERSON_TOKEN}){{1,4}}?)\s+"
         r"(?i:join|attend|testify|publicly\s+testify|resign|step\s+down|win|beat|divorce|leave|endorse|pardon|visit|meet|release|announce|confirm|perform|host|star\s+in|be\s+(?:time\s+person|named|cast|elected|appointed|impeached|arrested))\b"
     ),
     re.compile(
@@ -673,10 +672,18 @@ def _load_verified_register() -> dict[str, dict[str, str]]:
             "source_page": str(entry.get("source_page") or ""),
             "verified_subject": verified,
         }
+        if entry.get("player_sport"):
+            record["player_sport"] = str(entry["player_sport"])
         for alias in entry.get("aliases") or []:
             norm = _fold_ascii(str(alias))
             if norm and norm not in index:
                 index[norm] = record
+        if record["kind"] == "person":
+            # Reverse lookup for an already illustrated card re-entering the feed.
+            index[f"portrait:{url}"] = record
+        # Its own name too, for `_SUBJECT_BACKDROPS`. The colon keeps it out of every
+        # title match: a folded title has none.
+        index[f"key:{entry.get('entity_key')}"] = record
     _REGISTER_CACHE.append(index)
     return index
 
@@ -775,7 +782,8 @@ def compute_initials(label: str | None, *, ticker_ok: bool = True) -> str:
 
 
 def _first_meaningful_outcome_name(top_outcomes: list[dict[str, Any]] | None) -> str | None:
-    for out in top_outcomes or []:
+    """The leader's name, or None when the leader is no name of its own ("Other", "Yes", "Above 5")."""
+    for out in (top_outcomes or [])[:1]:
         if not isinstance(out, dict):
             continue
         name = str(out.get("name") or out.get("label") or "").strip()
@@ -807,6 +815,41 @@ def _looks_like_person_name(text: str | None) -> bool:
     return all(t[0].isupper() for t in tokens if t[0].isalpha())
 
 
+_PERSON_SUFFIX = re.compile(r"\b(?:jr|sr|ii|iii|iv|junior|senior)\b", re.IGNORECASE)
+_QUESTION_NAME = re.compile(
+    rf"^Will\s+({_PERSON_TOKEN}(?:\s+{_PERSON_TOKEN}){{1,5}}"
+    rf"(?:\s+(?i:{_PERSON_SUFFIX.pattern})\.?(?:['’]s)?)?)(?=\s+[a-z]|\?)"
+)
+
+
+def _question_named_subject(title: str) -> tuple[str, str] | None:
+    """Protect a registered name even when the verb has no headline template."""
+    match = _QUESTION_NAME.match(title)
+    if not match:
+        return None
+    label = match[1]
+    registry = _load_verified_register()
+    folded = _fold_ascii(label)
+    # Strip only the final possessive in "De'Anna May Jr.’s next film".
+    # A business may have the possessive in its registered name.
+    if label.endswith(("'s", "’s")):
+        if entry := registry.get(folded):
+            return entry["kind"], label
+        label = label[:-2]
+        folded = _fold_ascii(label)
+    # A title can be about a company or a work, even if its name contains
+    # a person's full name. Preserve exact non-person matches.
+    if entry := registry.get(folded):
+        return ("person", label) if entry["kind"] == "person" else None
+    # "Morgan Jamie Hale" cannot borrow the picture of "Jamie Hale".
+    # Check whole words and skip single surnames and reverse lookup keys.
+    padded = f" {folded} "
+    for alias, entry in registry.items():
+        if " " in alias and entry["kind"] == "person" and f" {alias} " in padded:
+            return "person", label
+    return None
+
+
 def classify_market_visual_subject(
     name: str | None,
     category: str | None = None,
@@ -829,6 +872,12 @@ def classify_market_visual_subject(
                 person_raw = "Vladimir Putin"
             bg, acc = _palette_for(person_raw, "person")
             return VisualSubject("person", person_raw, compute_initials(person_raw, ticker_ok=False), bg, acc)
+
+    # A name in the question outranks the leading outcome.
+    if named := _question_named_subject(title):
+        kind, label = named
+        bg, acc = _palette_for(label, kind)
+        return VisualSubject(kind, label, compute_initials(label, ticker_ok=False), bg, acc)
 
     # 2. Song / music / album / chart / music festival
     if _MUSIC_TITLE_RE.search(title):
@@ -862,8 +911,8 @@ def classify_market_visual_subject(
 
     if cat in _TEAM_SPORT_CATS or _TEAM_TITLE_RE.search(title):
         subj = lead_outcome or title
-        if " vs " in subj.lower():
-            subj = re.split(r"\s+vs\.?\s+", subj, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+        # "Georgia vs Texas", "Georgia beats Texas": the side named first.
+        subj = re.split(r"\s+(?:vs\.?|beats?|defeats?)\s+", subj, maxsplit=1, flags=re.IGNORECASE)[0].strip()
         bg, acc = _palette_for(subj, "team")
         return VisualSubject("team", subj, compute_initials(subj, ticker_ok=False), bg, acc)
 
@@ -970,6 +1019,35 @@ _TECH_KEYWORD_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: The section's general picture gives way to one that shows the market's subject
+#: (#14080). By section alone, a Mars landing had a server rack, snow in
+#: Philadelphia had lightning over Dallas, and a festival's headliners had the Oscar
+#: statuette, which stands for an award and for nothing else. Per section, read in
+#: order; each name is an `entity_key` of the verified register. A subject without a
+#: fitting verified picture keeps its section's.
+_SPACE = r"mars|moon|lunar|artemis|starship|nasa|astronauts?|asteroids?|spacecraft|space\s+station"
+_GAMES = r"video\s+games?|valve|steam|playstation|nintendo|xbox|gta\s+vi|half-life|elder\s+scrolls"
+_MUSIC = r"headliners?|stagecoach|music\s+festival|concerts?|albums?|songs?|halftime\s+show"
+_SUBJECT_BACKDROPS: dict[str, tuple[tuple[re.Pattern[str], str], ...]] = {
+    section: tuple((re.compile(rf"\b(?:{words})\b"), entity_key) for words, entity_key in subjects)
+    for section, subjects in {
+        "domain-fallback-tech": ((_SPACE, "batch2-space-race"), (_GAMES, "batch4-game-awards-2026")),
+        "domain-fallback-weather": ((r"snows?|snowfall|blizzard", "batch8-climate-water-energy"),),
+        "domain-fallback-economics": (
+            (r"crude\s+oil|oil\s+production|petroleum", "wti-crude-oil-pumpjack"),
+            (r"european\s+central\s+bank|ecb", "team-europe-flag"),
+        ),
+        "domain-fallback-basketball": ((r"baseball", "hanbat-baseball-stadium"),),
+        "domain-fallback-entertainment": (
+            (_GAMES, "batch4-game-awards-2026"),
+            (_MUSIC, "batch8-music-and-grammys-2026"),
+            (r"cast|films?|movies?|sequel|trailer", "batch3-cast-delayed-cancelled"),
+            # Whatever is left: neon light tubes, which claim nothing.
+            (r"\w+", "batch6-pop-culture-oddities"),
+        ),
+    }.items()
+}
+
 
 def _lookup_domain_fallback_entry(
     name: str | None,
@@ -1018,6 +1096,11 @@ def _lookup_domain_fallback_entry(
 
     if not alias:
         return None
+    for subject_re, entity_key in _SUBJECT_BACKDROPS.get(alias, ()):
+        if subject_re.search(title_low) and (entry := reg.get(f"key:{entity_key}")):
+            return entry, False
+    if cat_low == "esports" and (entry := reg.get("key:batch4-game-awards-2026")):
+        return entry, False
     entry = reg.get(_fold_ascii(alias))
     return (entry, False) if entry else None
 
@@ -1046,35 +1129,150 @@ def _append_candidate_with_song_parts(candidates: list[str], value: str | None) 
                 candidates.append(part)
 
 
+def _named_person(subject: VisualSubject, name: str | None) -> str | None:
+    """Only enforce a full name when we identified a person, not a whole event."""
+    if subject.kind != "person" or subject.label == name:
+        return None
+    label = subject.label
+    # Some headline patterns capture the opening verb ("Will J.D. Vance ...").
+    # Keep a real first name in a leader label or in "Will Will Smith ...".
+    if (
+        (name or "").startswith(label + " ")
+        and label.startswith("Will ")
+        and label.count(" ") >= 2
+    ):
+        label = label[5:]
+    return _fold_ascii(label)
+
+
+_NBA_HEADSHOT = "https://a.espncdn.com/i/headshots/nba/players/full/"
+
+
+def _is_player_headshot(url: str | None) -> bool:
+    return bool(
+        url
+        and url.startswith(
+            (
+                _NBA_HEADSHOT,
+                "https://a.espncdn.com/i/headshots/college-football/players/full/",
+                "https://a.espncdn.com/i/headshots/nfl/players/full/",
+                "https://a.espncdn.com/i/headshots/nhl/players/full/",
+            )
+        )
+    )
+
+
+_NFL_TOTAL = re.compile(
+    r"Pro Football: (.+) (20[0-9]{2})-([0-9]{2}) Regular Season "
+    r"((?:Passing|Rushing|Receiving) (?:Yards|Touchdowns)|Receptions)"
+)
+
+
+def _nfl_total_portrait(
+    match: re.Match[str], outcomes: list[dict[str, Any]], reg: dict[str, dict[str, str]]
+) -> dict[str, str] | None:
+    """A season total names the athlete in the title. Its leader is a number."""
+    if (int(match[2]) + 1) % 100 != int(match[3]):
+        return None
+    unit = match[4].lower().replace("touchdowns", "TDs")
+    rung = re.compile(r"[0-9]+(?:,[0-9]{3})*(?:\.5)?\+ " + re.escape(unit))
+    if not outcomes or not all(
+        isinstance(o, dict) and rung.fullmatch(str(o.get("name") or "")) for o in outcomes
+    ):
+        return None
+    player = reg.get(_fold_ascii(match[1]))
+    if not player or player.get("kind") != "person" or player.get("presentation") != "portrait":
+        return None
+
+    # These previously registered portraits predate the player_sport field.
+    # Only preserve the same exact title subject, never a fragment or another leader.
+    if not player.get("player_sport"):
+        if match[1] == "Jaxson Dart" and reg.get("key:jaxson-dart") is player:
+            return player
+        if player["verified_subject"].startswith(match[1] + ", NFL ") and player["url"].startswith(
+            "https://a.espncdn.com/i/headshots/nfl/players/full/"
+        ):
+            return player
+        return None
+    if (
+        player.get("player_sport") != "football"
+        or player.get("verified_subject") != f"{match[1]}, NFL player"
+    ):
+        return None
+    photo = re.fullmatch(
+        r"https://a\.espncdn\.com/i/headshots/nfl/players/full/([1-9][0-9]*)\.png",
+        player.get("url", ""),
+    )
+    if not photo or player.get("source_page") != f"https://www.espn.com/nfl/player/_/id/{photo[1]}":
+        return None
+    return player
+
+
 def _lookup_verified_entry(
     name: str | None,
     subject: VisualSubject,
     top_outcomes: list[dict[str, Any]] | None = None,
+    *,
+    category: str | None = None,
+    exact_only: bool = False,
 ) -> dict[str, str] | None:
     reg = _load_verified_register()
+    if match := _NFL_TOTAL.fullmatch(name or ""):
+        if (category or "").strip().lower() != "football":
+            return None
+        return _nfl_total_portrait(match, top_outcomes or [], reg)
     candidates: list[str] = []
     _append_candidate_with_song_parts(candidates, subject.label)
-    for out in (top_outcomes or [])[:4]:
-        if not isinstance(out, dict):
-            continue
-        out_name = str(out.get("name") or out.get("label") or "").strip()
-        if not out_name or _PARTY_OR_BUCKET_OUTCOME_RE.match(out_name):
-            continue
-        _append_candidate_with_song_parts(candidates, out_name)
+    # Only the leader lends its picture (#14080). The card's big number is the
+    # leader's: "Nscale 28%" under the logo of the firm in second place misleads.
+    leader = _first_meaningful_outcome_name(top_outcomes)
+    _append_candidate_with_song_parts(candidates, leader)
     if name:
         _append_candidate_with_song_parts(candidates, name)
+
+    # A shorter phrase or a second name must not override the full subject.
+    person = _named_person(subject, name)
 
     # Exact alias match first
     for cand in candidates:
         norm = _fold_ascii(cand)
         if norm in reg:
+            # A full name alone can identify a namesake in another sport.
+            sport = reg[norm].get("player_sport")
+            if sport:
+                if sport != (category or "").strip().lower():
+                    continue
+                if norm not in (person, _fold_ascii(leader)):
+                    continue
+            # Do not treat a fragment split off a song label as a player.
+            elif reg[norm]["url"].startswith(_NBA_HEADSHOT) and norm not in (
+                person, _fold_ascii(leader), _fold_ascii(name)
+            ):
+                continue
+            if person and reg[norm]["kind"] == "person" and norm != person:
+                continue
             return reg[norm]
+
+    if exact_only:
+        return None
 
     # Substring phrase match on longer registered aliases (>= 8 chars) against market title
     norm_title = f" {_fold_ascii(name)} "
     if len(norm_title) > 4:
         for alias_norm, entry in reg.items():
             if len(alias_norm) >= 8 and f" {alias_norm} " in norm_title:
+                if entry["kind"] == "person":
+                    # A longer headline can mention a different player.
+                    # Complete player names were checked above.
+                    if entry.get("player_sport") or entry["url"].startswith(_NBA_HEADSHOT):
+                        continue
+                    if person and alias_norm != person:
+                        continue
+                    # A bare title can mention a relative without matching a
+                    # headline template (e.g. "Pat Doe Jr. for governor?").
+                    tail = norm_title.partition(f" {alias_norm} ")[2]
+                    if _PERSON_SUFFIX.match(tail):
+                        continue
                 return entry
     return None
 
@@ -1116,6 +1314,28 @@ def resolve_discover_market_image(
         existing, image_width, image_height, name
     )
 
+    # A cached registered portrait has to pass the same name check on replay.
+    # Otherwise a previous leader or a shorter family name can bypass it.
+    cached = _load_verified_register().get(f"portrait:{existing}") if existing else None
+    fallback_presentation = "photo"
+    if cached and _is_player_headshot(existing):
+        # A field can change leaders to a surname, a bucket or a team.
+        # Re-select the portrait and its credit from the current field below.
+        existing = None
+    elif cached:
+        # TMDB serves both portraits and stills. Preserve the registered
+        # crop only when today's subject resolves to this same portrait.
+        match = _lookup_verified_entry(name, subject, top_outcomes, category=category)
+        if match and match["url"] == existing:
+            if match["kind"] == "person" and match["presentation"] == "portrait":
+                fallback_presentation = "portrait"
+        elif (
+            _named_person(subject, name)
+            or _PERSON_SUFFIX.search(name or "")
+            or subject.label.endswith(("'s", "’s"))
+        ):
+            existing = None
+
     # 1. Keep existing real non-stock art if valid for this subject
     if existing and not is_pexels_url(existing):
         if (
@@ -1125,7 +1345,7 @@ def resolve_discover_market_image(
         ):
             existing = None
         else:
-            pres = _presentation_for_url(existing, "photo")
+            pres = _presentation_for_url(existing, fallback_presentation)
             credit = (
                 "TMDB"
                 if is_tmdb_url(existing)
@@ -1145,7 +1365,7 @@ def resolve_discover_market_image(
             }
 
     # 2. Check verified entity/landmark register
-    verified = _lookup_verified_entry(name, subject, top_outcomes)
+    verified = _lookup_verified_entry(name, subject, top_outcomes, category=category)
     if verified and not (
         is_music_market_ineligible_for_tmdb(name)
         and is_tmdb_url(verified.get("url"))
@@ -1158,12 +1378,6 @@ def resolve_discover_market_image(
         logo_url = _lookup_team_or_nation_logo(subject.label)
         if not logo_url and name:
             logo_url = _lookup_team_or_nation_logo(name)
-        if not logo_url and top_outcomes:
-            for out in top_outcomes[:3]:
-                if isinstance(out, dict):
-                    logo_url = _lookup_team_or_nation_logo(out.get("name") or out.get("label"))
-                    if logo_url:
-                        break
         if logo_url:
             is_espn_logo = _url_host_matches(logo_url, "espncdn.com")
             return {
@@ -1208,12 +1422,8 @@ def resolve_discover_market_image(
         )
         if is_sports_context:
             any_team_logo = _lookup_team_or_nation_logo(name)
-            if not any_team_logo and top_outcomes:
-                for out in top_outcomes[:3]:
-                    if isinstance(out, dict):
-                        any_team_logo = _lookup_team_or_nation_logo(out.get("name") or out.get("label"))
-                        if any_team_logo:
-                            break
+            if not any_team_logo:
+                any_team_logo = _lookup_team_or_nation_logo(_first_meaningful_outcome_name((top_outcomes or [])[:3]))
             if any_team_logo and _url_host_matches(any_team_logo, "espncdn.com"):
                 return {
                     "image_url": any_team_logo,
@@ -1257,18 +1467,23 @@ def resolve_discover_market_image(
                 "image_url": url,
                 "image_width": None,
                 "image_height": None,
-                "image_presentation": "backdrop",
+                # A flag is shown whole, like every other flag.
+                "image_presentation": "logo" if fallback_entry["presentation"] == "logo" else "backdrop",
                 "image_monogram": None,
             }
 
-    # 5. Deterministic `initials on a colour` monogram fallback (zero stock photos on entities)
+    # Keep the suffix for identity, but use the family name for the initial.
+    initials = subject.initials
+    parts = subject.label.split()
+    if subject.kind == "person" and len(parts) >= 3 and _PERSON_SUFFIX.fullmatch(parts[-1].rstrip(".")):
+        initials = compute_initials(" ".join(parts[:-1]), ticker_ok=False)
     return {
         "image_url": None,
         "image_width": None,
         "image_height": None,
         "image_presentation": None,
         "image_monogram": {
-            "initials": subject.initials,
+            "initials": initials,
             "label": subject.label,
             "kind": subject.kind,
             "bg_hex": subject.bg_hex,
@@ -1419,6 +1634,151 @@ _DEDICATED_BUNDLE_STORY_ALIASES: frozenset[str] = frozenset(
 )
 
 
+_NEXT_TEAM = re.compile(r"(.+) Next Team")
+_PLAYER_TOTALS = {
+    ("hockey", ": Regular Season Goals"): re.compile(r"[1-9][0-9]*\+ goals"),
+    ("hockey", ": Regular Season Points"): re.compile(r"[1-9][0-9]*\+ Points"),
+    ("football", " Career Regular Season Passing Yards"): re.compile(
+        r"[1-9][0-9]{0,2}(?:,[0-9]{3})+\+ passing yards"
+    ),
+}
+
+
+def _field_player(data: dict[str, Any], sport: str) -> str | None:
+    """Only a destination or a numeric threshold can stand below the named player."""
+    title = data.get("name")
+    outcomes = data.get("top_outcomes")
+    if (
+        not isinstance(title, str)
+        or not isinstance(outcomes, list)
+        or not outcomes
+        or not all(isinstance(o, dict) and isinstance(o.get("name"), str) for o in outcomes)
+    ):
+        return None
+    labels = [o["name"] for o in outcomes]
+    if data.get("mutually_exclusive") is True:
+        match = _NEXT_TEAM.fullmatch(title)
+        if not match or sport not in ("basketball", "football"):
+            return None
+        # Share the exact venue city labels, including the LA and New York suffixes.
+        from app.utils.discover_football_wins import _CLUBS
+        from app.utils.discover_season_totals import _NBA
+
+        if sport == "basketball":
+            # The feed expands both LA abbreviations before image selection.
+            teams = {*_NBA.values(), "Los Angeles Clippers", "Los Angeles Lakers"}
+        else:
+            teams = {city for city, _ in _CLUBS.values()}
+        if all(label in teams or label == "Retires / No Team" for label in labels):
+            return match[1]
+    elif data.get("mutually_exclusive") is False:
+        for (category, suffix), rung in _PLAYER_TOTALS.items():
+            if (
+                sport == category
+                and title.endswith(suffix)
+                and all(rung.fullmatch(s) for s in labels)
+            ):
+                return title.removesuffix(suffix)
+    return None
+
+
+def _named_field_portrait(data: dict[str, Any]) -> dict[str, Any] | None:
+    """For a single Kalshi field, the title names the player whose future is priced."""
+    sport = data.get("llm_sport_category")
+    if (
+        data.get("source") != "kalshi"
+        or type(data.get("source_count")) is not int
+        or data.get("source_count") != 1
+        or data.get("sources") != ["kalshi"]
+        or data.get("market_type") != "field"
+        or data.get("status") != "open"
+        or data.get("resolved")
+        or data.get("winner")
+        or sport not in ("basketball", "football", "hockey")
+    ):
+        return None
+    name = _field_player(data, sport)
+    if not name:
+        return None
+    league = {"basketball": "nba", "football": "nfl", "hockey": "nhl"}[sport]
+    reg = _load_verified_register()
+    # Older NBA records (including Towns) predate player_sport. Require
+    # the league key, full verified subject and matching ESPN ID even then.
+    alias = _fold_ascii(name)
+    player = reg.get(alias)
+    if (
+        not player
+        or reg.get("key:" + alias.replace(" ", "-") + "-" + league) is not player
+        or player.get("kind") != "person"
+        or player.get("presentation") != "portrait"
+        or player.get("player_sport", "basketball") != sport
+        or player.get("verified_subject") != f"{name}, {league.upper()} player"
+        or player.get("credit") != "ESPN " + league.upper()
+    ):
+        return None
+    page = re.fullmatch(
+        rf"https://www\.espn\.com/{league}/player/_/id/([1-9][0-9]*)",
+        player.get("source_page") or "",
+    )
+    if (
+        not page
+        or player.get("url")
+        != f"https://a.espncdn.com/i/headshots/{league}/players/full/{page[1]}.png"
+        or reg.get("portrait:" + player["url"]) is not player
+    ):
+        return None
+
+    # Treat cached headshots as replaceable, as in resolve_discover_market_image.
+    # Preserve real artwork and credits. Only reclaim the exact generic sport image.
+    url = data.get("image_url")
+    if (
+        url
+        and not is_pexels_url(url)
+        and not (_is_player_headshot(url) and reg.get("portrait:" + url))
+    ):
+        backdrop = reg.get(_fold_ascii(_DISCOVER_DOMAIN_FALLBACK_ALIASES[sport]))
+        if (
+            not backdrop
+            or url != backdrop["url"]
+            or data.get("image_presentation") not in ("photo", "backdrop")
+            or any(
+                data.get(k)
+                for k in ("image_credit", "image_author", "image_license", "image_source_page")
+            )
+        ):
+            return None
+    return _entry_to_resolved_dict(player)
+
+
+def _player_over_cached_backdrop(data: dict[str, Any], category: str | None) -> dict[str, Any] | None:
+    """A prior feed pass can leave the sport's generic picture on a newly identified player."""
+    # A second pass can label the same fallback URL as a photo. Never displace
+    # a credited picture or infer that another picture from this host is generic.
+    if data.get("image_presentation") not in ("backdrop", "photo") or not data.get("image_url"):
+        return None
+    sport = (category or "").strip().lower()
+    if sport not in {"football", "basketball", "hockey"}:
+        return None
+    if any(data.get(k) for k in ("image_credit", "image_author", "image_license", "image_source_page")):
+        return None
+    reg = _load_verified_register()
+    backdrop = reg.get(_fold_ascii(_DISCOVER_DOMAIN_FALLBACK_ALIASES[sport]))
+    if not backdrop or data.get("image_url") != backdrop["url"]:
+        return None
+
+    name, outcomes = data.get("name"), data.get("top_outcomes")
+    subject = classify_market_visual_subject(name, category, outcomes)
+    player = _lookup_verified_entry(name, subject, outcomes, category=category, exact_only=True)
+    if (
+        player
+        and player.get("player_sport") == sport
+        and player["presentation"] == "portrait"
+        and _is_player_headshot(player["url"])
+    ):
+        return _entry_to_resolved_dict(player)
+    return None
+
+
 def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
     """Return a shallow-copied feed item with Discover image policy applied."""
     if not isinstance(item, dict):
@@ -1435,16 +1795,28 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
             or raw_data.get("top_outcomes")
         ):
             return item
-        resolved = resolve_discover_market_image(
-            name=raw_data.get("name"),
-            category=raw_data.get("llm_sport_category") or raw_data.get("category"),
-            top_outcomes=raw_data.get("top_outcomes"),
-            image_url=raw_data.get("image_url"),
-            image_width=raw_data.get("image_width"),
-            image_height=raw_data.get("image_height"),
-            allow_domain_fallback=True,
+        category = raw_data.get("llm_sport_category") or raw_data.get("category")
+        resolved = (
+            _named_field_portrait(raw_data)
+            or _player_over_cached_backdrop(raw_data, category)
+            or resolve_discover_market_image(
+                name=raw_data.get("name"),
+                category=category,
+                top_outcomes=raw_data.get("top_outcomes"),
+                image_url=raw_data.get("image_url"),
+                image_width=raw_data.get("image_width"),
+                image_height=raw_data.get("image_height"),
+                allow_domain_fallback=True,
+            )
         )
         new_data = {**raw_data, **resolved}
+        if (
+            resolved["image_url"] != raw_data.get("image_url")
+            or (_is_player_headshot(resolved["image_url"]) and resolved.get("image_source_page"))
+        ):
+            for credit in ("image_credit", "image_author", "image_license", "image_source_page"):
+                if credit not in resolved:
+                    new_data.pop(credit, None)
         return {**item, "data": new_data}
 
     if kind == "tournament":

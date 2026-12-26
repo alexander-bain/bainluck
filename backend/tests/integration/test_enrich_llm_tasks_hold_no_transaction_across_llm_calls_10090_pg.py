@@ -870,6 +870,120 @@ async def test_snippets_hold_nothing_while_they_wait_on_the_next_markets_llm_cal
 
 
 # ---------------------------------------------------------------------------
+# #11727: every job writes its own keys only
+#
+# Hooks, Discover metadata and snippets replaced the whole column with the copy they
+# had read before the LLM call. CU v2 merged already (above), but took an array for
+# no notes at all.
+# ---------------------------------------------------------------------------
+
+
+def _another_job_saves_a_key():
+    """On its own connection, while the model answers for the first market."""
+    import psycopg2
+
+    conn = psycopg2.connect(DB_URL.replace("postgresql+asyncpg://", "postgresql://", 1))
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE futures_markets SET market_metadata = market_metadata || "
+                "'{\"saved_meanwhile\": 1}'::jsonb "
+                "WHERE id = %s AND jsonb_typeof(market_metadata) = 'object'",
+                (M1,),
+            )
+    finally:
+        conn.close()
+
+
+async def _run_one_market(job, pg_engine, monkeypatch):
+    """The real job over the first market. Returns its stats and its own keys."""
+    from app.tasks import enrich_markets
+    from app.utils.hook_staleness import HOOK_POLICY_METADATA_KEY, HOOK_PROB_METADATA_KEY
+
+    monkeypatch.setattr(enrich_markets, "get_task_session", _tagged_task_session)
+    monkeypatch.setattr("app.services.llm._get_client", lambda: object())
+    if job == "hooks":
+        async with pg_engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE events SET status = 'scheduled', commence_time = :c WHERE id = :i"),
+                {"c": datetime.now(timezone.utc) + timedelta(hours=3), "i": EVENT_ID},
+            )
+            await conn.execute(
+                text("UPDATE futures_markets SET llm_sport_category = 'politics' WHERE id = :i"),
+                {"i": M1},
+            )
+
+        def _chat(*_args, **_kwargs):
+            _another_job_saves_a_key()
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=HOOK))])
+
+        monkeypatch.setattr(enrich_markets, "complete_chat", _chat)
+        stats = await enrich_markets.enrich_market_hooks(limit=1)
+        return stats, {HOOK_POLICY_METADATA_KEY, HOOK_PROB_METADATA_KEY}
+    if job in ("discover", "profiles"):
+        reply = _LLMStub(_discover_payload() if job == "discover" else _cu_payload())
+
+        def _detailed(*args, **kwargs):
+            _another_job_saves_a_key()
+            return reply(*args, **kwargs)
+
+        async def _served(_session, _now):
+            return [M1]
+
+        monkeypatch.setattr(enrich_markets, "complete_chat_detailed", _detailed)
+        monkeypatch.setattr(enrich_markets, "_discover_served_market_ids", _served)
+        if job == "discover":
+            stats = await enrich_markets.enrich_discover_llm_metadata(limit=1)
+        else:
+            profiled = await enrich_markets.enrich_cu_v2_profiles(limit=1)
+            stats = {"processed": profiled["generated"], "errors": profiled["errors"]}
+        return stats, {enrich_markets.DISCOVER_LLM_METADATA_KEY}
+
+    async def _rephrase(*_args):
+        _another_job_saves_a_key()
+        return SNIPPET
+
+    monkeypatch.setattr(enrich_markets, "_llm_rephrase_snippet", _rephrase)
+    monkeypatch.setattr(
+        "app.utils.snippet_angles.select_angle",
+        lambda ctx: SimpleNamespace(angle_type="leader", template="Falcons are favoured"),
+    )
+    return await enrich_markets.enrich_snippet_angles(limit=1), {"snippet_v2"}
+
+
+@pytest.mark.parametrize("job", ["hooks", "discover", "snippets", "profiles"])
+@pytest.mark.parametrize(
+    ("stored", "kept"),
+    [
+        ({"venue": {"id": "a"}}, {"venue": {"id": "a"}, "saved_meanwhile": 1}),
+        # #219E: the array a jsonb concat once left keeps the object inside it.
+        (
+            [None, {"shape": {"kind": "binary"}, "venue": {"id": "a"}}, {"other": 1}],
+            {"shape": {"kind": "binary"}, "venue": {"id": "a"}},
+        ),
+        ([None, 3], {}),
+        (None, {}),
+    ],
+    ids=["object", "array", "array-without-an-object", "json-null"],
+)
+async def test_a_job_writes_its_own_keys_and_keeps_every_other(
+    pg_engine, monkeypatch, job, stored, kept
+):
+    async with pg_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE futures_markets SET market_metadata = CAST(:m AS jsonb) WHERE id = :i"),
+            {"m": json.dumps(stored), "i": M1},
+        )
+
+    stats, own = await _run_one_market(job, pg_engine, monkeypatch)
+
+    assert (stats["processed"], stats["errors"]) == (1, 0)
+    metadata = (await _rows(pg_engine))[M1]["market_metadata"]
+    assert own <= set(metadata)
+    assert {key: value for key, value in metadata.items() if key not in own} == kept
+
+
+# ---------------------------------------------------------------------------
 # #16369: three more writers read tied options in option-id order (#13917)
 # ---------------------------------------------------------------------------
 
@@ -960,6 +1074,74 @@ def _assert_every_arrival_reads(expected, results):
 
 def _option_names(prompt):
     return re.findall(r"Option [A-K]", prompt)
+
+
+async def test_hooks_are_about_the_leader_the_card_shows_in_any_arrival_order(
+    pg_engine, monkeypatch, arrivals
+):
+    """The hook writer and the cards must pick one leader, or the hook is hidden (#16369)."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    from app.models.models import FuturesMarket
+    from app.tasks import enrich_markets
+    from app.utils.hook_staleness import is_hook_stale
+    from app.utils.outcome_display import chance_order_key
+
+    # The hook queue only asks about a fixture that has not started, and the card
+    # ranks by chance, so the options at rank 1 share one here.
+    async with pg_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE events SET status = 'scheduled', commence_time = :c WHERE id = :i"),
+            {"c": datetime.now(timezone.utc) + timedelta(hours=3), "i": EVENT_ID},
+        )
+        await conn.execute(
+            text("UPDATE futures_markets SET llm_sport_category = 'politics' WHERE id = :m"),
+            {"m": M1},
+        )
+    prompts, leaders, hidden = [], [], []
+
+    def _chat(_kind, _client, **kwargs):
+        prompts.append(kwargs["messages"][0]["content"])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=HOOK))])
+
+    monkeypatch.setattr(enrich_markets, "complete_chat", _chat)
+
+    async for _ in arrivals():
+        async with pg_engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE futures_outcomes SET current_probability = 0.21 "
+                    "WHERE market_id = :m AND rank = 1"
+                ),
+                {"m": M1},
+            )
+            await conn.execute(
+                text("UPDATE futures_markets SET hook_description = NULL WHERE id = :m"), {"m": M1}
+            )
+        assert (await enrich_markets.enrich_market_hooks(limit=1))["generated"] == 1
+        async with enrich_markets.get_task_session() as session:
+            market = (await session.execute(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.id == M1)
+            )).scalar_one()
+        leaders.append(market.hook_leader_at_generation)
+        shown = sorted(market.outcomes, key=chance_order_key)[0]
+        hidden.append(is_hook_stale(
+            hook_description=market.hook_description,
+            hook_generated_at=market.hook_generated_at,
+            hook_leader_at_generation=market.hook_leader_at_generation,
+            current_leader_name=shown.name,
+            current_leader_probability=float(shown.current_probability),
+            market_metadata=market.market_metadata,
+        ))
+
+    _assert_every_arrival_reads("Option G", leaders)
+    _assert_every_arrival_reads(False, hidden)
+    _assert_every_arrival_reads(
+        [name for _, name, _ in TIED_LEADERS[:5]], [_option_names(prompt) for prompt in prompts]
+    )
 
 
 async def test_snippets_feature_the_same_tied_leader_in_any_arrival_order(

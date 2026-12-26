@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useCallback } from "react";
+import { ComparisonLink } from "./discover/comparisons/ComparisonLink";
 import { discoverCardForm } from "@/lib/discoverCardForm";
 import type { DiscoverFeedbackKind } from "@/lib/discoverFeedbackGate";
 import { useRouter } from "next/navigation";
@@ -20,6 +21,7 @@ import { ConceptCard } from "./discover/ConceptCard";
 import { GroupCard } from "./discover/GroupCard";
 import { ThemeBundleCard } from "./discover/ThemeBundleCard";
 import { RoundupCard } from "./discover/roundup/RoundupCard";
+import { KIT_WAITING_CLASS, KitPreviewSlot, useKitWaiting } from "./discover/kit/KitPreviewSlot";
 
 // ── Re-exports (public API) ──
 // Consumer code (discover/page.tsx) imports these from this file for backward compat.
@@ -68,10 +70,11 @@ interface DiscoverCardProps {
 // ── Main Export ──
 
 export default function DiscoverCard({ groupedItem, onDismiss, positionIndex, showProbabilityHint, pinFor, onFeedbackAttempt, nowIso, timeZone }: DiscoverCardProps) {
+  const kitWaiting = useKitWaiting();
   if (groupedItem.type === "group" && groupedItem.items) {
     return (
       // 227-A point 6: `display: contents` names the form without changing layout.
-      <div data-card-form="group" className="contents">
+      <div data-card-form="group" className={`contents${kitWaiting ? " invisible" : ""}`}>
         <GroupCard
           items={groupedItem.items}
           title={groupedItem.groupTitle || ""}
@@ -152,6 +155,7 @@ function SingleCard({ item, onDismiss, positionIndex, showProbabilityHint, pinFo
     [detailHref, router, trackAction],
   );
   const swipe = useSwipe(handleLessLike, handleSwipeLike, handleTap);
+  const kitWaiting = useKitWaiting();
 
   const cardStyle = {
     transform: `translateX(${swipe.offset}px) rotate(${swipe.offset * 0.02}deg)`,
@@ -173,7 +177,7 @@ function SingleCard({ item, onDismiss, positionIndex, showProbabilityHint, pinFo
   return (
     <div
       ref={swipe.ref}
-      className={`relative touch-pan-y select-none${detailHref ? " cursor-pointer" : ""}`}
+      className={`relative touch-pan-y select-none${detailHref ? " cursor-pointer" : ""}${kitWaiting ? KIT_WAITING_CLASS : ""}`}
       {...swipe.handlers}
     >
       {/* Swipe-reveal backdrop (L2-160 — the handoff's "swipe & tap coexistence"
@@ -200,13 +204,21 @@ function SingleCard({ item, onDismiss, positionIndex, showProbabilityHint, pinFo
         ) : item.type === "futures" ? (
           <FuturesCard item={item} data={item.data as FeedFuturesData} liked={liked} setLiked={setLikedWithTracking} onDismiss={handleLessLike} trending={trending} showProbabilityHint={showProbabilityHint} pin={pinFor?.((item.data as FeedFuturesData).id)} onDetailClick={() => trackAction("detail_click")} onShare={() => trackAction("share")} onContextExpand={() => trackAction("context_expand")} onContextCollapse={() => trackAction("context_collapse")} />
         ) : null}
+        {item.type === "futures" && !isHeldFieldCoverageNotice(item) && (
+          <ComparisonLink market={item.data as FeedFuturesData} />
+        )}
         {item.type === "tournament" && <TournamentCard data={item.data as FeedTournamentData} liked={liked} setLiked={setLikedWithTracking} onDismiss={handleLessLike} onDetailClick={() => trackAction("detail_click")} onShare={() => trackAction("share")} />}
         {/* L2-166: a `concept` item (UFC card / F1 GP / cycling grand tour) reaches
             the Discover feed too — without this branch it rendered an EMPTY card
             (the settled Tour de France WHAT-HIT marquee vanished on the landing
             page). Result-first settled grammar handled inside ConceptCard. */}
         {item.type === "concept" && <ConceptCard data={item.data as FeedConceptData} liked={liked} setLiked={setLikedWithTracking} onDismiss={handleLessLike} onDetailClick={() => trackAction("detail_click")} onShare={() => trackAction("share")} />}
-        {item.type === "bundle" && (item.data as FeedBundleData).kind === "roundup" ? (
+        {/* #13551 — behind the owner's `?kit=1` a grouped card can wear its Kit
+            v1 look. For everybody else the slot draws exactly the card below. */}
+        {item.type === "bundle" && <KitPreviewSlot headline={item.headline} data={item.data as FeedBundleData} kit={(KitPreviewCard, spec, openAll) => (
+          <KitPreviewCard item={item} spec={spec} positionIndex={positionIndex} onDismiss={onDismiss} onOpenAll={openAll} />
+        )} today={(open) =>
+        item.type === "bundle" && (item.data as FeedBundleData).kind === "roundup" ? (
           // #10357 — a round-up draws only from its own served contract and
           // opens only its own served container; it never falls through to the
           // grouped-card parts below.
@@ -222,6 +234,7 @@ function SingleCard({ item, onDismiss, positionIndex, showProbabilityHint, pinFo
           />
         ) : item.type === "bundle" && (item.data as FeedBundleData).kind === "theme" ? (
           <ThemeBundleCard
+            startOpen={open}
             items={(item.data as FeedBundleData).items}
             title={(item.data as FeedBundleData).title}
             sharedQuestion={(item.data as FeedBundleData).shared_question}
@@ -243,6 +256,7 @@ function SingleCard({ item, onDismiss, positionIndex, showProbabilityHint, pinFo
           // branch above does. Missing it is what CERT-2291 blocked D1 on: the
           // sentence was on the wire and the card still printed "N markets".
           <GroupCard
+            startOpen={open}
             items={(item.data as FeedBundleData).items}
             title={(item.data as FeedBundleData).title}
             sharedQuestion={(item.data as FeedBundleData).shared_question}
@@ -252,7 +266,7 @@ function SingleCard({ item, onDismiss, positionIndex, showProbabilityHint, pinFo
             positionIndex={positionIndex}
             onDismiss={onDismiss}
           />
-        ) : null}
+        ) : null} />}
       </div>
     </div>
   );

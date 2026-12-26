@@ -28,7 +28,9 @@ _PAIRED_REGISTER_PATH = _DATA_DIR / "groupings" / "paired_metric_register.json"
 _YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 _TRAILING_YEAR_RE = re.compile(r"\s*\(((?:19|20)\d{2})\)\s*$")
 _ENTITY_KEY_YEAR_RE = re.compile(r"-((?:19|20)\d{2})$")
-_VERIFIED_SUBJECT_YEAR_RE = re.compile(r"\(((?:19|20)\d{2})(?:\s+film)?\)", re.IGNORECASE)
+_VERIFIED_SUBJECT_YEAR_RE = re.compile(
+    r"\(((?:19|20)\d{2})(?:\s+film)?\)", re.IGNORECASE
+)
 
 _FILM_MARKET_RE = re.compile(
     r"\b(movie|movies|film|films|box\s+office|highest[\s-]+grossing|"
@@ -41,6 +43,9 @@ _PERSON_AWARD_RE = re.compile(
     r"lead\s+(?:actor|actress))\b",
     re.IGNORECASE,
 )
+
+
+_MIN_WORDS_WITHOUT_PREFIX = 4
 
 
 @dataclass(frozen=True)
@@ -79,11 +84,20 @@ def _strip_trailing_year(title: str) -> tuple[str, int | None]:
     return stripped[: m.start()].strip(), int(m.group(1))
 
 
+#: The picture sizes TMDB makes for upright posters only. `w780` is also its size for
+#: wide stills, so that address cannot promise an upright picture: the film card drew one
+#: 780 by 439 still as a cropped strip beside real posters (#15166).
+_UPRIGHT_POSTER_SIZES = frozenset({"w92", "w154", "w185", "w342", "w500"})
+
+
 def _is_tmdb_poster_url(url: Any) -> bool:
     if not isinstance(url, str):
         return False
     parsed = urlparse(url.strip())
-    return parsed.scheme == "https" and (parsed.hostname or "").lower() == "image.tmdb.org"
+    if parsed.scheme != "https" or (parsed.hostname or "").lower() != "image.tmdb.org":
+        return False
+    folder = parsed.path.split("/")  # /t/p/<size>/<file>
+    return len(folder) == 5 and folder[3].lower() in _UPRIGHT_POSTER_SIZES
 
 
 def _add_candidate(
@@ -180,6 +194,30 @@ def _load_film_poster_index() -> dict[str, tuple[FilmPosterCandidate, ...]]:
     return {key: tuple(by_url.values()) for key, by_url in buckets.items()}
 
 
+def lookup_award_poster_art(title: str, *, film_year: int) -> dict[str, str] | None:
+    """Only a full registered title and a uniquely dated, upright poster.
+
+    Award subjects have no explicit film year. Never shorten titles here.
+    A translated alias can inherit the date of the exact same poster file.
+    """
+    index = _load_film_poster_index()
+    # The general film lookup can discard punctuation and non-Latin words.
+    # A ceremony alone is too weak to disambiguate a shortened name.
+    matches = index.get(" ".join(title.lower().split()), ())
+    if len(matches) != 1:
+        return None
+    url = matches[0].url
+    years = {
+        candidate.year
+        for entries in index.values()
+        for candidate in entries
+        if candidate.url == url and candidate.year is not None
+    }
+    if years != {film_year}:
+        return None
+    return {"kind": "tmdb_poster", "url": url, "detail": str(film_year)}
+
+
 def lookup_film_poster_art(
     title: str | None,
     *,
@@ -201,12 +239,19 @@ def lookup_film_poster_art(
     active_index = index if index is not None else _load_film_poster_index()
     candidates = tuple(active_index.get(folded_key, ()))
     if not candidates:
+        # #15166: a market's row may put the franchise first ("Star Saga: The Long Road
+        # Home") where the list has the film's own title. Only a title of four words or
+        # more is looked up without its prefix, so a short common one ("The Debut") never
+        # borrows another film's poster.
+        _prefix, colon, own_title = clean_title.partition(":")
+        own_key = _fold_film_title(own_title) if colon else ""
+        if len(own_key.split()) >= _MIN_WORDS_WITHOUT_PREFIX:
+            candidates = tuple(active_index.get(own_key, ()))
+    if not candidates:
         return None
 
     if effective_year is not None:
-        filtered = [
-            c for c in candidates if c.year is None or c.year == effective_year
-        ]
+        filtered = [c for c in candidates if c.year is None or c.year == effective_year]
         if not filtered:
             return None
         exact_year = [c for c in filtered if c.year == effective_year]

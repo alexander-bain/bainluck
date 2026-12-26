@@ -79,6 +79,11 @@ DRAW_SLUGS: dict[str, str] = {
 #: half-pair.
 SINGLES_SLUGS = ("mens-singles", "womens-singles")
 
+#: The three draws whose competitions name PAIRS. The anchor pass reads them
+#: beside the singles draws (#12450) and keeps the two apart, row by row: see
+#: :func:`app.utils.espn_tennis_anchor.same_kind_competitions`.
+DOUBLES_SLUGS = ("mens-doubles", "womens-doubles", "mixed-doubles")
+
 #: ESPN's own word for a competitor that is a doubles pair rather than a person.
 #:
 #: ═══ #4124: WHY EVERY DOUBLES READ WAS SILENT ═══
@@ -631,13 +636,14 @@ def competition_sides(
     ``games`` carries the raw per-set line so a caller can print ``6-3, 7-6``
     without re-reading the payload.  ``winner`` is ``None`` — not ``False`` —
     when ESPN states nothing, because a scheduled match has no loser either.
+
+    ``name`` comes from :func:`competitor_name`, so a doubles pair has one. It
+    was read off ``athlete`` alone, which a pair does not have, and a side with
+    no name can never be told from the other one (#12450).
     """
     sides: list[dict[str, Any]] = []
     for competitor in competition.get("competitors") or []:
-        athlete = competitor.get("athlete") or {}
-        name = str(
-            athlete.get("displayName") or competitor.get("name") or ""
-        ).strip()
+        name = competitor_name(competitor)
         games: list[int] = []
         sets_won = 0
         for line in competitor.get("linescores") or []:

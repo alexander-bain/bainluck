@@ -121,7 +121,7 @@ describe("#6018 the pip speaks for the prices", () => {
       ],
     });
 
-    expect(pip(market)).toMatch(/^As of \d{1,2}:50\s?[AP]M$/);
+    expect(pip(market)).toMatch(/^As of \d{1,2}:50\s?[AP]M UTC$/);
     expect(pip(market)).not.toBe("As of Jul 21");
   });
 
@@ -230,7 +230,7 @@ describe("#6803 a priceless rung does not date the pinned card", () => {
       outcomes: ladder(),
     });
 
-    expect(pip(market)).toMatch(/^As of \d{1,2}:50\s?[AP]M$/);
+    expect(pip(market)).toMatch(/^As of \d{1,2}:50\s?[AP]M UTC$/);
     // What the reader actually saw: 128 days of understatement, bought from
     // five rungs that display no number at all.
     expect(pip(market)).not.toBe("As of May 12");

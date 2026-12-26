@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.utils.market_display_name import rewrite_question_colon_display
+from app.utils.plain_total_title import plain_total_title
 
 DB_URL = os.environ.get("SEARCH_TEST_DATABASE_URL")
 
@@ -60,7 +61,10 @@ CUBS_PROPS = [
 # What the search card PRINTS for those seeded names: #10240's one
 # question-colon rule turns "…inning?: A vs. B" into "…inning? — A vs. B" on the
 # card. The seed stores the venue's text; the ordering assertions read the card.
-CUBS_PROPS_SERVED = [rewrite_question_colon_display(n) for n in CUBS_PROPS]
+# #14642: and "O/U 2.5" is printed as "at least 3 runs".
+CUBS_PROPS_SERVED = [
+    plain_total_title(rewrite_question_colon_display(n), "baseball") for n in CUBS_PROPS
+]
 ROYALS_PROPS = [
     "Spread: Kansas City Royals (-1.5)",
     "Kansas City Royals Team Total: O/U 3.5",

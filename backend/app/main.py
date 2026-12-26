@@ -34,6 +34,7 @@ from app.routes import devices
 from app.routes import paired_metrics
 from app.routes import metrickit
 from app.routes import containers, events, event_stream, event_publications, market_stream, sports, health, futures, admin, admin_analytics, admin_backfill_linkage, admin_backfill_odds, admin_cu_labeling, admin_judgments, admin_llm_diagnosis, admin_source_health, admin_rate_limit, admin_speed_switch, admin_feed_config, admin_label_pass, admin_team_clusters, admin_cockpit, admin_file_issue, admin_cohort, admin_ranking_eval, taste_arena, auth, user, feed, feed_prices, market_moves, oscars, oscars_pool, golf, event, hub, march_madness, playoffs, tournaments, weather, economics, politics, entertainment, league_futures, predictions, og_image, teams, prop_families, feedback, calibration, evals, evals_ladder, source_intelligence, notifications, challenges, unsubscribe, telemetry, guess, guess_quality, guess_showdown, guess_sync, funnel
+from app.routes import probability_radar
 from app.services.database import init_db
 
 # Initialize Sentry error tracking
@@ -63,6 +64,10 @@ if sentry_dsn:
         traces_sample_rate=0.1,
         profiles_sample_rate=0.1,
         send_default_pii=False,
+        # Where a person's sign-in would be kept: see "What a person signs in
+        # with" in app/utils/sentry_filter.py.
+        include_local_variables=False,
+        max_request_body_size="never",
         before_send=_before_send,
         before_send_transaction=redact_transaction,
         before_breadcrumb=redact_breadcrumb,
@@ -431,6 +436,7 @@ app.include_router(guess.router)
 app.include_router(guess_sync.router)
 app.include_router(guess_quality.router)
 app.include_router(guess_showdown.router)
+app.include_router(probability_radar.router)
 app.include_router(funnel.router)
 app.include_router(funnel.admin_router, dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(notifications.router, dependencies=ADMIN_ROUTER_DEPENDENCIES)

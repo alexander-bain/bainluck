@@ -1,0 +1,45 @@
+.awards li a {
+  padding-block: 7px;
+}
+.awards b {
+  color: var(--kit-primary);
+  font-size: 13px;
+}
+.ticks {
+  position: relative;
+  height: 16px;
+  margin-inline: 3px;
+}
+.ticks span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+}
+.illustrated li a {
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+}
+.illustrated .label {
+  grid-column: 2;
+}
+.illustrated li strong {
+  grid-column: 3;
+}
+.poster {
+  position: relative;
+  grid-column: 1;
+  grid-row: 1 / 3;
+  display: grid;
+  place-items: center;
+  align-self: center;
+  width: 28px;
+  height: 42px;
+  border-radius: 6px;
+  color: var(--kit-secondary);
+  background: var(--surface-elevated);
+}
+.poster img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}

@@ -7,10 +7,12 @@ market misjudged outcomes — a daily highlight reel of market surprises.
 """
 
 import asyncio
+import calendar
 import json
 import logging
 import re
-from datetime import UTC, datetime, timedelta, timezone
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -298,6 +300,184 @@ _GENERIC_OUTCOME_RE = re.compile(
     re.IGNORECASE,
 )
 
+_MONTH_NUMBERS: dict[str, int] = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+_MONTH_PATTERN = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
+)
+_ELLIPSIS_DATE_STEM_RE = re.compile(
+    r"\b(?:on|by|before|in|until|through|after|at|prior\s+to)\s*(?:\.{2,}|…)\s*\??[\"'”’\s]*$",
+    re.IGNORECASE,
+)
+_TRAILING_ELLIPSIS_RE = re.compile(r"(?:\.{3}|…)\s*\??[\"'”’\s]*$")
+_DATE_OUTCOME_RUNG_RE = re.compile(
+    rf"\b{_MONTH_PATTERN}\s+(?:\d{{1,2}}(?:st|nd|rd|th)?(?:\s*,?\s*20\d{{2}})?|20\d{{2}})\b"
+    r"|\b20\d{2}-\d{2}-\d{2}\b|\bQ[1-4]\s+20\d{2}\b|\b20\d{2}\b",
+    re.IGNORECASE,
+)
+_MONTH_DAY_YEAR_RE = re.compile(
+    rf"\b(?P<prep>before\s+)?(?P<month>{_MONTH_PATTERN})\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?,?\s+(?P<year>20\d{{2}})\b",
+    re.IGNORECASE,
+)
+_DAY_MONTH_YEAR_RE = re.compile(
+    rf"\b(?P<prep>before\s+)?(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+(?P<month>{_MONTH_PATTERN})\s+(?P<year>20\d{{2}})\b",
+    re.IGNORECASE,
+)
+_ISO_DATE_RE = re.compile(
+    r"\b(?P<prep>before\s+)?(?P<year>20\d{2})-(?P<month>\d{2})-(?P<day>\d{2})\b",
+    re.IGNORECASE,
+)
+_MONTH_YEAR_DEADLINE_RE = re.compile(
+    rf"\b(?P<prep>in|by|before|through|until|during|for)\s+(?P<month>{_MONTH_PATTERN})\s+(?P<year>20\d{{2}})\b",
+    re.IGNORECASE,
+)
+_COMPARISON_PREFIX_RE = re.compile(
+    r"\b(?:since|from|after|than(?:\s+on)?|vs\.?|versus|compared\s+to)\s+$",
+    re.IGNORECASE,
+)
+_YEAR_RE = re.compile(r"\b(20\d{2})\b")
+
+
+def _is_ellipsis_date_ladder(
+    title: str, outcome_labels: Sequence[str] = ()
+) -> bool:
+    """True for fill-in-the-blank date-ladder stems such as ``...on...?`` or ``...by...?``."""
+    collapsed = " ".join((title or "").split())
+    if not collapsed:
+        return False
+    if _ELLIPSIS_DATE_STEM_RE.search(collapsed):
+        return True
+    if _TRAILING_ELLIPSIS_RE.search(collapsed):
+        return any(
+            _DATE_OUTCOME_RUNG_RE.search(str(label or "")) for label in outcome_labels
+        )
+    return False
+
+
+def _extract_title_dates(title: str) -> list[date]:
+    """Extract non-comparison explicit 4-digit-year dates from a market title."""
+    found: list[date] = []
+    covered_spans: list[tuple[int, int]] = []
+
+    def _is_comparison(start: int) -> bool:
+        return bool(_COMPARISON_PREFIX_RE.search(title[:start]))
+
+    def _record(start: int, end: int, d: date, before_deadline: bool) -> None:
+        if _is_comparison(start):
+            return
+        found.append(d - timedelta(days=1) if before_deadline else d)
+        covered_spans.append((start, end))
+
+    for regex in (_MONTH_DAY_YEAR_RE, _DAY_MONTH_YEAR_RE):
+        for match in regex.finditer(title):
+            month_num = _MONTH_NUMBERS.get(match.group("month").lower().rstrip("."))
+            if month_num is None:
+                continue
+            try:
+                parsed = date(int(match.group("year")), month_num, int(match.group("day")))
+            except ValueError:
+                continue
+            _record(
+                match.start(),
+                match.end(),
+                parsed,
+                bool(match.group("prep")),
+            )
+
+    for match in _ISO_DATE_RE.finditer(title):
+        try:
+            parsed = date(
+                int(match.group("year")),
+                int(match.group("month")),
+                int(match.group("day")),
+            )
+        except ValueError:
+            continue
+        _record(
+            match.start(),
+            match.end(),
+            parsed,
+            bool(match.group("prep")),
+        )
+
+    for match in _MONTH_YEAR_DEADLINE_RE.finditer(title):
+        if any(start <= match.start() < end for start, end in covered_spans):
+            continue
+        month_num = _MONTH_NUMBERS.get(match.group("month").lower().rstrip("."))
+        if month_num is None:
+            continue
+        year_num = int(match.group("year"))
+        prep = match.group("prep").lower()
+        if prep == "before":
+            parsed = date(year_num, month_num, 1) - timedelta(days=1)
+        else:
+            last_day = calendar.monthrange(year_num, month_num)[1]
+            parsed = date(year_num, month_num, last_day)
+        _record(match.start(), match.end(), parsed, False)
+
+    return found
+
+
+def _has_elapsed_title_date(
+    title: str, outcome_labels: Sequence[str], now: datetime
+) -> bool:
+    """True when every explicit event/deadline date in the title has already elapsed.
+
+    Uses a UTC-12 cutoff so an event dated "December 23, 2026" stays eligible
+    throughout December 23 across all US timezones while "December 19, 2026" is
+    dropped on December 23.
+    """
+    collapsed = " ".join((title or "").split())
+    if not collapsed:
+        return False
+    dates = _extract_title_dates(collapsed)
+    if not dates:
+        return False
+
+    cutoff_date = (_utc(now) - timedelta(hours=12)).date()
+    if any(d >= cutoff_date for d in dates):
+        return False
+
+    # Spare markets referencing a future year in the title or any outcome rung.
+    title_years = [int(y) for y in _YEAR_RE.findall(collapsed)]
+    if any(y > cutoff_date.year for y in title_years):
+        return False
+    for label in outcome_labels:
+        label_s = " ".join(str(label or "").split())
+        if not label_s:
+            continue
+        if any(int(y) > cutoff_date.year for y in _YEAR_RE.findall(label_s)):
+            return False
+        if any(d >= cutoff_date for d in _extract_title_dates(label_s)):
+            return False
+
+    return max(dates) < cutoff_date
+
 _RIPPLE_READINGS_SQL = text(
     """
     SELECT s.outcome_id, s.bookmaker, s.probability, s.yes_bid, s.yes_ask, s.captured_at
@@ -339,9 +519,12 @@ def _number(value: Any) -> float | None:
     return None if value is None else float(value)
 
 
-def _ripple_candidates(rows: list[Any]) -> list[Any]:
+def _ripple_candidates(
+    rows: list[Any], *, now: datetime | None = None
+) -> list[Any]:
     """The outcomes worth reading history for: one side of a yes-or-no market,
     the biggest stored movers of a field."""
+    clock = _utc(now) or datetime.now(UTC)
     by_market: dict[int, list[Any]] = {}
     for row in rows:
         by_market.setdefault(row.market_id, []).append(row)
@@ -349,14 +532,23 @@ def _ripple_candidates(rows: list[Any]) -> list[Any]:
     chosen: list[Any] = []
     for market_rows in by_market.values():
         first = market_rows[0]
+        title = first.market_name or ""
+        outcome_labels = [r.name for r in market_rows if r.name]
         if is_discover_junk_v9(
-            first.market_name or "",
+            title,
             first.llm_sport_category or "",
-            outcome_labels=[r.name for r in market_rows if r.name],
+            outcome_labels=outcome_labels,
         ):
             continue
         if any(r.is_winner is True for r in market_rows):
             # A result is in, whatever the market's status still says.
+            continue
+        res_date = _utc(getattr(first, "resolution_date", None))
+        if res_date is not None and res_date <= clock:
+            continue
+        if _is_ellipsis_date_ladder(title, outcome_labels):
+            continue
+        if _has_elapsed_title_date(title, outcome_labels, clock):
             continue
         names = {(r.name or "").strip().lower() for r in market_rows}
         binary = len(market_rows) == 1 or names <= {"yes", "no"}
@@ -413,7 +605,7 @@ async def build_breaking_ripples(
             )
         )
     ).all()
-    candidates = _ripple_candidates(list(rows))
+    candidates = _ripple_candidates(list(rows), now=clock)
     counts = {
         "markets": len({row.market_id for row, _binary in candidates}),
         "outcomes": len(candidates),

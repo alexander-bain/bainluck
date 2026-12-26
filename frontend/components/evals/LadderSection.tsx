@@ -419,7 +419,7 @@ function SearchHumanGradesCell({
       </div>
 
       <p className="text-caption text-text-secondary leading-snug">
-        Owner grades of what Search served, as of {dated} (
+        Owner grades of what Search served, as of <time dateTime={data.as_of}>{dated}</time> (
         <Figure truth={truth} value={String(data.practice.graded)} className="font-semibold text-text-primary">
           {data.practice.graded.toLocaleString("en-US")}
         </Figure>{" "}

@@ -184,7 +184,7 @@ def _mixed_event(event_ticker="KXNFLGAME-26SEP13KCDEN"):
     )
 
 
-async def _run_poll(session, events, *, name_patch=None):
+async def _run_poll(session, events, *, name_patch=None, left_out=0):
     """Run the REAL `_poll_kalshi_markets` against this Postgres session.
 
     Three seams, all of them the task's own boundaries — see
@@ -229,7 +229,7 @@ async def _run_poll(session, events, *, name_patch=None):
     # (it must: one bad event may not wipe a whole ingest). Unasserted, a gate
     # driving it would read a silently-skipped event as a passing round trip.
     assert stats["errors"] == [], f"the poll reported errors: {stats['errors']}"
-    assert stats["events_processed"] == len(events), (
+    assert stats["events_processed"] == len(events) - left_out, (
         f"the poll processed {stats['events_processed']}/{len(events)} events — "
         f"the fixture never reached the upsert loop. stats: {stats}"
     )
@@ -599,6 +599,51 @@ class TestAWithdrawnLegIsNotAnOutcome:
         assert got[f"{MIFE_TICKER}-27JAN"]["name"] == "Before 2027", (
             "and the live leg is renamed by the poll's own upsert on the next pass"
         )
+
+
+class TestAnEventThatOffersNothing13916:
+    """Every leg listed and none offered: no option, so no market yet."""
+
+    TICKER = "KXNFLFIRSTTD-26SEP13BUFNYJ"
+
+    def _listed(self, status):
+        legs = [_unpriced_market(self.TICKER, s, s) for s in ("AAA", "BBB")]
+        for leg in legs:
+            leg.status = status
+        return _event(self.TICKER, legs, title="First touchdown scorer")
+
+    async def _status(self, session):
+        return (
+            await session.execute(
+                text("SELECT status FROM futures_markets WHERE external_id = :t"),
+                {"t": self.TICKER},
+            )
+        ).scalar_one_or_none()
+
+    async def test_it_is_not_created_until_a_leg_is_offered(self, pg_session):
+        stats = await _run_poll(
+            pg_session, [self._listed("inactive"), _mixed_event()], left_out=1
+        )
+        assert stats["events_with_nothing_offered_skipped"] == 1
+        assert await self._status(pg_session) is None
+
+        await _run_poll(pg_session, [self._listed("active")])
+        assert await self._status(pg_session) == "open"
+        assert len(await _outcomes(pg_session, self.TICKER)) == 2
+
+    async def test_a_market_we_already_withdrew_is_not_reopened_by_it(self, pg_session):
+        await _run_poll(pg_session, [self._listed("active")])
+        await pg_session.execute(
+            text("UPDATE futures_markets SET status = 'withdrawn' WHERE external_id = :t"),
+            {"t": self.TICKER},
+        )
+        await pg_session.commit()
+
+        await _run_poll(pg_session, [self._listed("inactive")])
+        assert await self._status(pg_session) == "withdrawn"
+
+        await _run_poll(pg_session, [self._listed("active")])
+        assert await self._status(pg_session) == "open", "an offered leg reopens it"
 
 
 class TestAddedOptionSync15343:

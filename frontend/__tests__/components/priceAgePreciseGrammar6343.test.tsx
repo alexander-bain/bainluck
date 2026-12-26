@@ -89,10 +89,10 @@ const agoReal = (ms: number) => new Date(Date.now() - ms).toISOString();
  * quotes ("12 Sep, 3:51 AM") when it documents the field order web is adopting.
  */
 const SPECIMEN = "2026-09-12T03:51:18+00:00";
-const SPECIMEN_PRECISE = "12 Sep, 3:51 AM";
+const SPECIMEN_PRECISE = "12 Sep, 3:51 AM UTC";
 
-/** `d MMM, h:mm a` — native's `DateFormatter.dateFormat`, as a shape. */
-const DAY_FIRST = /^\d{1,2} [A-Z][a-z]{2}, \d{1,2}:\d{2} (AM|PM)$/;
+/** `d MMM, h:mm a` — native's `DateFormatter.dateFormat`, as a shape, then the zone (#14670). */
+const DAY_FIRST = /^\d{1,2} [A-Z][a-z]{2}, \d{1,2}:\d{2} (AM|PM) UTC$/;
 
 const mark = (observedAt: string | null | undefined, cadence?: "futures") =>
   renderToStaticMarkup(

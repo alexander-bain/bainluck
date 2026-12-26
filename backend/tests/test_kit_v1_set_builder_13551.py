@@ -19,6 +19,7 @@ from app.utils.kit_v1_set_builder import (
 )
 from app.utils.kit_v1_spec import ALLOWED_MARKS, validate_kit_v1_card
 
+JACKMAN_PORTRAIT = "https://image.tmdb.org/t/p/w185/4Xujtewxqt6aU0Y81tsS9gkjizk.jpg"
 FIXED_NOW = datetime(2026, 11, 24, 6, 40, tzinfo=timezone.utc)
 
 
@@ -196,7 +197,7 @@ def test_real_sets_fable_followups_and_shape_priority() -> None:
         assert " x " not in card_blob
         assert "ptb" not in card_blob
 
-    # 6. Genuine refusals remain blocked honestly; 387: A strips wrong Casting portrait & draws initials + valid posters
+    # 6. The casting sheet rejects the wrong portrait and uses Jackman's own photo.
     cast = by_slug["machinery-cast-delayed-cancelled"]
     assert cast["fits"] is True and cast["variant"] == "casting_sheet"
     cast_blob = json.dumps(cast["kit_card"])
@@ -207,7 +208,9 @@ def test_real_sets_fable_followups_and_shape_priority() -> None:
         for m in it["marks"]
         if m.get("mark") == "picture"
     ]
-    assert cast_pics[0]["url"] is None and cast_pics[0]["initials"] == "HJ"
+    assert "Hugh Jackman" in cast_pics[0]["alt"]
+    assert cast_pics[0]["url"] == JACKMAN_PORTRAIT
+    assert cast_pics[0]["subject_kind"] == "person"
     assert cast_pics[1]["url"] and cast_pics[2]["url"]
     assert "crests" in refused_by_slug["liga-profesional-relegation-2026"]["refusal_reason"].lower()
     assert "settled" in refused_by_slug["nfl-2026-week-11"]["refusal_reason"].lower()
@@ -1337,18 +1340,37 @@ def test_fable_point3_actor_as_role_portrait_lookup_and_mismatch_refusal() -> No
             if m["mark"] == "picture" and "Hugh Jackman" in (m.get("alt") or "")
         )
 
-    # Under default resolver (only Benedict's mismatched URL is present), Hugh must fall back to HJ.
+    # The verified actor takes precedence over the stale picture in the fixture.
     default_res = build_kit_card_for_real_set(
         cast_bundle, cast_container, now=FIXED_NOW, resolver=_default_art_resolver()
     )
     assert default_res["fits"] is True
     hugh_default = _hugh_pic(default_res)
-    assert hugh_default.get("url") is None
-    assert hugh_default.get("initials") == "HJ"
+    assert hugh_default.get("url") == JACKMAN_PORTRAIT
+    assert hugh_default["subject_kind"] == "person"
 
-    # Once Hugh Jackman has a verified portrait in the resolver, "<Actor> as <Role>" resolves it.
     base_resolver = _default_art_resolver()
 
+    class _ResolverWithoutHugh:
+        def __init__(self, substitute: str):
+            self.substitute = substitute
+
+        def resolve(self, name: str):
+            if "hugh jackman" in name.casefold():
+                return base_resolver.resolve(self.substitute)
+            return base_resolver.resolve(name)
+
+    # A missing picture and a mismatched actor must both fall back to HJ.
+    for substitute in ("Unregistered Performer", "Benedict Cumberbatch"):
+        refused = build_kit_card_for_real_set(
+            cast_bundle, cast_container, now=FIXED_NOW, resolver=_ResolverWithoutHugh(substitute)
+        )
+        assert refused["fits"] is True
+        fallback = _hugh_pic(refused)
+        assert fallback.get("url") is None
+        assert fallback["initials"] == "HJ"
+
+    # The actor-only lookup must still work if the full role has no match.
     class _ResolverWithHugh:
         def resolve(self, name: str):
             if name.strip().lower() == "hugh jackman":
@@ -1358,6 +1380,8 @@ def test_fable_point3_actor_as_role_portrait_lookup_and_mismatch_refusal() -> No
                     "initials": "HJ",
                     "detail": "Hugh Jackman TMDB portrait",
                 }
+            if "hugh jackman" in name.casefold():
+                return {"kind": "monogram", "url": None, "initials": "HJ"}
             return base_resolver.resolve(name)
 
     resolved_res = build_kit_card_for_real_set(

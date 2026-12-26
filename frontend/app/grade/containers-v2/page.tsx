@@ -304,7 +304,7 @@ function ContainersV2Session() {
       <div className="mx-auto w-full max-w-[390px] space-y-4">
         <header className="rounded-xl border border-surface-border bg-surface-card p-4">
           <div className="flex items-center justify-between gap-2 text-xs text-text-muted">
-            <Link href="/grade" className="font-semibold text-accent-brand hover:underline">
+            <Link href="/grade/arena" className="font-semibold text-accent-brand hover:underline">
               ← Grade home
             </Link>
             <span>Decision 386: A · Preview only</span>

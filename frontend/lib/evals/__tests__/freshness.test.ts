@@ -157,13 +157,13 @@ describe("evals freshness registry (Call 572)", () => {
     expect(watcherItem.note).toContain(`${health.overdue} overdue`);
   });
 
-  it("tracks all 17 committed /evals files and keeps watcher group unavailable while 3 lack receipts", () => {
+  it("tracks all 19 committed /evals files and keeps watcher group unavailable while 3 lack receipts", () => {
     const report = evaluateEvalsFreshness(PINNED_NOW, buildDefaultEvalSources());
-    expect(report.counts.total).toBe(17);
+    expect(report.counts.total).toBe(19);
     expect(report.counts.unavailable).toBe(1); // watchers: 9 fresh, 0 overdue, 3 missing
     // Partial coverage (9 fresh, 0 overdue, 3 missing) must stay unavailable at group level.
     expect(report.entries.find((e) => e.id === "watchers")?.status).toBe("unavailable");
-    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-23T14:29:04Z");
+    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-23T15:12:06Z");
     expect(report.watcherSummary).toMatchObject({
       total: 12,
       fresh: 9,
@@ -187,11 +187,11 @@ describe("evals freshness registry (Call 572)", () => {
     const anchorPast = evaluateEvalsFreshness(pastAnchor48h, buildDefaultEvalSources());
     expect(anchorPast.watcherSummary).toMatchObject({ fresh: 8, overdue: 1, missing: 3, status: "overdue" });
 
-    const atMatching48h = new Date("2026-12-25T14:29:04Z");
+    const atMatching48h = new Date("2026-12-25T15:12:06Z");
     const matchingExact = evaluateEvalsFreshness(atMatching48h, buildDefaultEvalSources());
     expect(matchingExact.watcherSummary).toMatchObject({ fresh: 1, overdue: 8, missing: 3, status: "overdue" });
 
-    const pastMatching48h = new Date("2026-12-25T14:29:05Z");
+    const pastMatching48h = new Date("2026-12-25T15:12:07Z");
     const matchingPast = evaluateEvalsFreshness(pastMatching48h, buildDefaultEvalSources());
     expect(matchingPast.watcherSummary).toMatchObject({ fresh: 0, overdue: 9, missing: 3, status: "overdue" });
 
@@ -235,6 +235,10 @@ describe("evals freshness registry (Call 572)", () => {
       { encoding: "utf8" }
     );
     const parsed = JSON.parse(out);
+    // The script keeps its own copy of the list: same records, same dates.
+    expect(
+      parsed.entries.map((e: { id: string; evidenceDate: string }) => [e.id, e.evidenceDate]).sort()
+    ).toEqual(buildDefaultEvalSources().map((e) => [e.id, e.evidenceDate]).sort());
     expect(parsed.entries.find((e: { id: string }) => e.id === "watchers").status).toBe("unavailable");
     expect(parsed.entries.find((e: { id: string }) => e.id === "speed").ownerLane).toBe("Builder E");
     expect(parsed.watcherSummary).toMatchObject({ fresh: 9, overdue: 0, missing: 3, status: "unavailable" });
@@ -352,7 +356,7 @@ describe("evals freshness registry (Call 572)", () => {
     expect(diff.committedRegistered).toBe(110);
     expect(diff.generatedRegistered).toBe(114);
     expect(diff.committedUnregistered).toBe(0);
-    expect(diff.generatedUnregistered).toBe(7);
+    expect(diff.generatedUnregistered).toBe(8);
     expect(diff.addedFamilies).toEqual(["guess_card_quality"]);
     expect(diff.changedFamilies).toEqual([
       {

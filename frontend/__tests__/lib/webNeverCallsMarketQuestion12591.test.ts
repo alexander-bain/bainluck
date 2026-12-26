@@ -190,10 +190,10 @@ describe("#12591 — web never calls a market a 'question'", () => {
     const calPageSrc = readFile("app/calibration/page.tsx");
     expect(calPageSrc).toContain("Sportsbook odds arrive in more than one market shape;");
     expect(calPageSrc).toContain(
-      "Kalshi&rsquo;s or Polymarket&rsquo;s published result for the market, or a public record that settles it.",
+      "we use each market&rsquo;s own published settlement, or a public record that settles it.",
     );
     expect(calPageSrc).toContain(
-      "The exception is a single yes-or-no market, where there is no other price in play and the venue&rsquo;s result stands on its own.",
+      "The exception is a single yes-or-no market, where there is no other probability in play and the published result stands on its own.",
     );
 
     expect(refusalMessage("card_drifted")).toBe(

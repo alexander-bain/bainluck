@@ -3534,3 +3534,336 @@ async def test_14522_elections_rain_weather_lead_top_three(
         "Will the US break its record for billion-dollar weather and climate disasters in 2026?",
         "Where will it rain on Dec 3, 2026?",
     }, weather_names
+
+
+@pytest.mark.parametrize("props", [1, 10])
+async def test_alias_recall_and_headline_on_both_http_readers(monkeypatch, props):
+    """#14073: an active headline above a prop, with expired and closed traps."""
+    from uuid import uuid4
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    from app.dependencies.auth import get_optional_user
+    from app.main import app
+    from app.models.models import FuturesMarket, FuturesOutcome
+    from app.services.database import Base, get_db, get_db_rw
+
+    cases = {
+        "niners": "San Francisco 49ers championship",
+        "wolves": "Minnesota Timberwolves championship",
+        "mahommes": "Patrick Mahomes MVP winner",
+        "wemby": "Victor Wembanyama MVP winner",
+        "gta 6": "Grand Theft Auto VI release",
+        "fed cut": "Federal Reserve rate cut",
+        "oscars": "Oscar Winner: Best Picture",
+    }
+    engine = create_async_engine(DB_URL)
+    schema = "instant_" + uuid4().hex
+    now = datetime.now(timezone.utc)
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+            await conn.execute(text(f"CREATE SCHEMA {schema}"))
+            await conn.execute(text(f"SET LOCAL search_path TO {schema},public"))
+            await conn.run_sync(Base.metadata.create_all, checkfirst=False)
+            async with AsyncSession(
+                bind=conn,
+                expire_on_commit=False,
+                join_transaction_mode="create_savepoint",
+            ) as db:
+                for i, title in enumerate(cases.values()):
+                    for j, (status, delta, tier, suffix) in enumerate(
+                        [
+                            ("open", 14, 1, ""),
+                            *(("open", 14, 5, f" prop {k}") for k in range(props)),
+                            ("closed", 14, 1, " settled"),
+                            ("open", -1, 1, " expired"),
+                        ]
+                    ):
+                        m = FuturesMarket(
+                            source="polymarket",
+                            external_id=f"sample-{i}-{j}",
+                            name=title + suffix,
+                            market_tier=tier,
+                            volume=1000 * (j + 1),
+                            status=status,
+                            resolution_date=now + timedelta(days=delta),
+                        )
+                        db.add(m)
+                        await db.flush()
+                        for answer, p in [("Yes", 0.45), ("No", 0.55)]:
+                            db.add(
+                                FuturesOutcome(
+                                    market_id=m.id,
+                                    name=answer,
+                                    current_probability=p,
+                                    external_id=m.external_id + answer,
+                                )
+                            )
+                await db.commit()
+
+            async def override():
+                async with AsyncSession(
+                    bind=conn, join_transaction_mode="create_savepoint"
+                ) as session:
+                    yield session
+
+            for dep in (get_db, get_db_rw):
+                monkeypatch.setitem(app.dependency_overrides, dep, override)
+            monkeypatch.setitem(
+                app.dependency_overrides, get_optional_user, lambda: None
+            )
+
+            def no_cache():
+                raise RuntimeError("Cold search")
+
+            monkeypatch.setattr("app.tasks.redis_state.get_redis_client", no_cache)
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as http:
+                for query, expected in cases.items():
+                    for path in ("search", "typeahead"):
+                        response = await http.get(
+                            "/api/events/" + path, params={"q": query}
+                        )
+                        assert response.status_code == 200
+                        data = response.json()
+                        if path == "search":
+                            assert data["pagination"]["page"] == 1
+                            names = [r["name"] for r in data["futures"]]
+                            assert len(names) == min(props + 1, 10)
+                            # The grouped card renders above the flat list.
+                            family = data["futures_families"][0]
+                            assert family["headline"]["name"] == expected
+                            assert len(family["members"]) == min(props, 4)
+                        else:
+                            assert len(data["suggestions"]) <= 7
+                            names = [
+                                r["text"]
+                                for r in data["suggestions"]
+                                if r["type"] == "futures"
+                            ]
+                            assert len(names) == min(props + 1, 5)
+                        assert names and names[0] == expected, (path, query, names)
+                        assert not any(
+                            n.endswith(("settled", "expired")) for n in names
+                        )
+    finally:
+        await engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# #14073 / #13897: markets reached through the thing they are about
+# ---------------------------------------------------------------------------
+# ``app.utils.cu_entity_search`` is one SQL statement, so only a database can say
+# whether it keeps its rules. Every name below is invented.
+
+_ENTITIES = [
+    # id, kind, name, public id, metadata, [(name in the registry, type, source)]
+    (
+        1,
+        "person",
+        "Avery Stone",
+        "wikidata:Q1",
+        {},
+        [("avery stone", "canonical", "seed"), ("the hawk", "common_name", "cu13903:t")],
+    ),
+    (2, "competition", "Harbor Cup", "wikidata:Q2", {}, [("harbor cup", "canonical", "seed")]),
+    (3, "place", "Stone", "wikidata:Q3", {}, [("stone", "canonical", "seed")]),
+    # A country whose only name an older team row holds: loaded with no name at all.
+    (4, "place", "Norland", "wikidata:Q4", {"no_alias": True}, []),
+    (5, "team", "Norland", None, {}, [("norland", "canonical", "seed")]),
+    # The older rows carry other things' names under ``source_name``.
+    (
+        6,
+        "team",
+        "Riverton Rovers",
+        "wikidata:Q6",
+        {},
+        [
+            ("riverton rovers", "canonical", "seed"),
+            ("avery stone", "source_name", "team_identity_mapping"),
+        ],
+    ),
+    (7, "place", "Quiet Hill", "wikidata:Q7", {}, []),
+]
+_TIED_MARKETS = {
+    # key: (title, title ties, option ties, status, days until it resolves)
+    "retire": ("Will Avery Stone retire?", [1], [], "open", 9),
+    "hawk": ("Will the Hawk sign a new deal?", [1], [], "open", None),
+    "cup": ("Harbor Cup 2030 winner", [2], [1, 6], "open", 9),
+    "closed": ("Harbor Cup 2029 winner", [2], [1], "closed", 9),
+    "past": ("Harbor Cup 2028 winner", [2], [1], "open", -1),
+    "quarry": ("Stone quarry output", [3], [], "open", 9),
+    "inn": ("Avery Inn reopens in Stone", [3], [], "open", 9),
+    "song": ("Song contest winner", [], [4], "open", 9),
+    "coach": ("Next Rovers coach", [6], [], "open", 9),
+    "mayor": ("Quiet Hill mayor", [7], [], "open", 9),
+}
+
+
+@pytest.fixture
+async def entity_board(seeded_db):
+    from app.models.models import Entity, EntityAlias, FuturesMarket
+
+    engine, maker = seeded_db
+    ids: dict[str, int] = {}
+    async with maker() as session:
+        for entity_id, kind, name, ref, metadata, names in _ENTITIES:
+            session.add(
+                Entity(
+                    id=entity_id,
+                    kind=kind,
+                    canonical_name=name,
+                    external_ref=ref,
+                    entity_metadata=metadata,
+                )
+            )
+            await session.flush()
+            for alias, alias_type, source in names:
+                session.add(
+                    EntityAlias(
+                        entity_id=entity_id,
+                        alias=alias,
+                        alias_norm=alias,
+                        alias_type=alias_type,
+                        source=source,
+                    )
+                )
+        for key, (title, in_title, in_options, status, days) in _TIED_MARKETS.items():
+            market = FuturesMarket(
+                source="kalshi",
+                external_id=f"ENTITY-{key}",
+                name=title,
+                status=status,
+                market_metadata={
+                    "cu_entity_links": {"batch": "t", "title": in_title, "options": in_options}
+                },
+                resolution_date=(
+                    None if days is None else datetime.now(timezone.utc) + timedelta(days=days)
+                ),
+            )
+            session.add(market)
+            await session.flush()
+            ids[key] = market.id
+        await session.commit()
+    return engine, maker, ids
+
+
+async def _entity_keys(board, query: str, **more) -> tuple[str, list[str], list[str]]:
+    from app.utils.cu_entity_search import find_entity_markets
+
+    _engine, maker, ids = board
+    key_of = {market_id: key for key, market_id in ids.items()}
+    async with maker() as session:
+        found = await find_entity_markets(session, query, room=10, budget_ms=5000, **more)
+    return found.state, [key_of[i] for i in found.market_ids], [h.provenance for h in found.hits]
+
+
+async def test_a_name_reaches_titles_other_wordings_and_option_lists_in_that_order(entity_board):
+    """Not the closed or finished markets, not the club that wrongly holds the name, and
+    not the inn in "Stone", a place whose name is only a part of this one."""
+    state, keys, how = await _entity_keys(entity_board, "Avery Stone")
+    assert (state, keys) == ("found", ["retire", "hawk", "cup"])
+    assert how == ["title_match", "title_entity_match", "option_entity_match"]
+    assert (await _entity_keys(entity_board, "the hawk"))[1] == ["hawk", "retire", "cup"]
+
+
+@pytest.mark.parametrize(
+    "query,state,keys",
+    [
+        ("avery stone harbor cup", "found", ["cup"]),
+        ("harbor cup avery stone", "found", ["cup"]),
+        ("avery stone champion", "found", ["cup"]),
+        ("avery stone retire", "found", ["retire"]),
+        ("avery stone etire", "no_open_market", []),
+        ("stone avery", "found", ["inn"]),
+        ("norland", "found", ["song"]),
+        ("quiet hill", "unknown_name", []),
+        ("nobody at all", "unknown_name", []),
+    ],
+)
+async def test_every_typed_word_is_answered_for(entity_board, query, state, keys):
+    assert (await _entity_keys(entity_board, query))[:2] == (state, keys)
+
+
+async def test_a_market_the_page_holds_is_not_read_again(entity_board):
+    held = [entity_board[2]["retire"], entity_board[2]["cup"]]
+    assert (await _entity_keys(entity_board, "avery stone", held=held))[1] == ["hawk"]
+
+
+async def test_a_read_that_is_cut_off_leaves_the_request_as_it_was(entity_board, monkeypatch):
+    from sqlalchemy import select, text
+
+    from app.models.models import FuturesMarket
+    from app.utils import cu_entity_search
+
+    _engine, maker, ids = entity_board
+    settings = text("SELECT current_setting('statement_timeout'), current_setting('jit')")
+    async with maker() as session:
+        await session.execute(text("SET LOCAL statement_timeout = '7s'"))
+        before = (await session.execute(settings)).one()
+        row = await session.scalar(select(FuturesMarket).where(FuturesMarket.id == ids["cup"]))
+        await cu_entity_search.find_entity_markets(session, "avery stone", room=3, budget_ms=5000)
+        assert (await session.execute(settings)).one() == before
+        monkeypatch.setattr(cu_entity_search, "ENTITY_MARKETS_SQL", "SELECT pg_sleep(20)")
+        found = await cu_entity_search.find_entity_markets(session, "avery stone", room=3)
+        assert found.state == "budget_exceeded" and found.elapsed_ms < 5000
+        assert (await session.execute(settings)).one() == before
+        assert row.name == "Harbor Cup 2030 winner", "rows already loaded stay readable"
+
+
+async def test_the_free_slots_are_filled_and_nothing_else_changes(entity_board):
+    from sqlalchemy import select
+
+    from app.models.models import FuturesMarket
+    from app.utils.cu_entity_search import fill_page
+
+    _engine, maker, ids = entity_board
+    async with maker() as session:
+        page = [
+            await session.get(FuturesMarket, ids["quarry"]),
+            await session.get(FuturesMarket, ids["retire"]),
+        ]
+        filled, found = await fill_page(
+            session,
+            "avery stone",
+            page,
+            page=3,
+            rows_by_id=lambda market_ids: select(FuturesMarket).where(
+                FuturesMarket.id.in_(market_ids)
+            ),
+            admit=lambda row: row.id != ids["hawk"],
+        )
+    assert found.state == "found"
+    assert [row.id for row in filled] == [ids["quarry"], ids["retire"], ids["cup"]]
+
+
+async def test_the_statement_is_able_to_use_its_index(entity_board):
+    import json
+    from dataclasses import asdict
+
+    from sqlalchemy import text
+
+    from app.utils import cu_entity_search as entity_search
+
+    engine, _maker, _ids = entity_board
+    params = {
+        "wanted": json.dumps([asdict(t) for t in entity_search.names_to_try("avery stone")]),
+        "catalog_tag": "cu13903:%",
+        "max_entities": 8,
+        "per_entity": 20,
+        "held": [],
+    }
+    async with engine.connect() as conn:
+        plain = await conn.execution_options(isolation_level="AUTOCOMMIT")
+        # A copy with no other index: used at all here means the two conditions agree.
+        await plain.execute(text("CREATE TEMP TABLE futures_markets (LIKE futures_markets)"))
+        await plain.execute(text(entity_search.ENTITY_LINKS_INDEX_SQL))
+        await plain.execute(text("SET enable_seqscan = off"))
+        plan = (
+            await plain.execute(text("EXPLAIN " + entity_search.ENTITY_MARKETS_SQL), params)
+        ).scalars()
+        assert entity_search.ENTITY_LINKS_INDEX_NAME in "\n".join(plan)

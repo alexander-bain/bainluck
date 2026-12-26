@@ -968,11 +968,38 @@ def _names_could_describe_same_team(ours: str, espn: str) -> bool:
     )
 
 
+def _names_two_different_teams(ours: str, team) -> bool:
+    """``New York Yankees`` and ``New York Mets``: a shared place, two nicknames.
+
+    The rival test alone reads ``N Colorado Bears`` and ``Northern Colorado
+    Bears`` as two clubs, because it cannot join ``n`` to ``northern``; the
+    shared last word says they are one.
+    """
+    from app.utils.name_normalization import normalize_name, shared_token_rivals
+
+    espn = _espn_team_name(team)
+    ours_words, espn_words = normalize_name(ours).split(), normalize_name(espn).split()
+    return (
+        bool(ours_words and espn_words)
+        and ours_words[-1] != espn_words[-1]
+        and shared_token_rivals(ours, espn)
+    )
+
+
 def _name_refusal_report_class(row, game, sport_key: str) -> str:
-    """Classify only same-date name refusals, independently of the repair verdict."""
-    for home_team, away_team in (
-        (game.home_team, game.away_team),
-        (game.away_team, game.home_team),
+    """Classify only same-date name refusals, independently of the repair verdict.
+
+    #16420: the caller has already shown that the stored id names a game on this
+    row's own date. If one side of it is this row's team beyond doubt, in the
+    same position, and the finals are equal that way round, it is the same game:
+    a team does not play twice in one day to one score. The four games this
+    alarm named from Dec 15 to 22 were all that (``Cal``/``California``,
+    ``N``/``Northern``, ``Mt.``/``Mount``, ``and``/``&``). The refusal to write a
+    score on such a row is decided elsewhere and does not change.
+    """
+    for home_team, away_team, espn_home, espn_away in (
+        (game.home_team, game.away_team, game.home_score, game.away_score),
+        (game.away_team, game.home_team, game.away_score, game.home_score),
     ):
         if _side_matches_team(
             row.home_team_name, home_team, _names_could_describe_same_team, sport_key
@@ -980,6 +1007,20 @@ def _name_refusal_report_class(row, game, sport_key: str) -> str:
             row.away_team_name, away_team, _names_could_describe_same_team, sport_key
         ):
             return NAME_NOT_PROVEN_SAME
+        if (
+            game.status != "post"
+            or espn_home is None
+            or (row.home_score, row.away_score) != (espn_home, espn_away)
+        ):
+            continue
+        for ours, team, other_ours, other_team in (
+            (row.home_team_name, home_team, row.away_team_name, away_team),
+            (row.away_team_name, away_team, row.home_team_name, home_team),
+        ):
+            if _side_matches_team(
+                ours, team, _names_match_strict, sport_key
+            ) and not _names_two_different_teams(other_ours, other_team):
+                return NAME_NOT_PROVEN_SAME
     return ESPN_ID_DRIFTED
 
 
@@ -1180,6 +1221,46 @@ def classify_espn_link(
     return (LINK_PROVEN, held, "")
 
 
+async def _boards_for_slate(espn, sport_key: str, game_date, bucket) -> list | None:
+    """The slate for one Eastern date, plus this bucket's games filed a day early.
+
+    #1132. ESPN keeps a game that starts just after Eastern midnight (7 PM in Honolulu)
+    on the board of the evening before, so asked by our own date the game is "off the
+    slate" and its frozen score can never be corrected. Only games this bucket already
+    holds the ID of are added, so nothing from the other day can be proposed by name.
+
+    College boards are asked for in full (`ESPN_FULL_SLATE_GROUPS`): the default college
+    board is ESPN's short featured list, which leaves most games off.
+
+    ``None`` when a board this bucket needs did not answer: an absence from it would be
+    read as evidence.
+    """
+    from app.services.espn_api import ESPN_FULL_SLATE_GROUPS
+    from app.utils.event_completion import espn_board_days
+
+    groups = ESPN_FULL_SLATE_GROUPS.get(sport_key)
+    extra = {"groups": groups} if groups else {}
+    own_day = game_date.strftime("%Y%m%d")
+    board = await espn.get_scoreboard(sport_key, own_day, **extra)
+    if board is None:
+        return None
+    board = list(board)
+    on_board = {str(game.espn_id) for game in board}
+    wanted: dict[str, set[str]] = {}
+    for row in bucket:
+        if row.commence_time is None or str(row.espn_id) in on_board:
+            continue
+        for day in espn_board_days(row.commence_time):
+            if day != own_day:
+                wanted.setdefault(day, set()).add(str(row.espn_id))
+    for day, espn_ids in sorted(wanted.items()):
+        evening = await espn.get_scoreboard(sport_key, day, **extra)
+        if evening is None:
+            return None
+        board += [game for game in evening if str(game.espn_id) in espn_ids]
+    return board
+
+
 async def repair(
     session,
     apply: bool,
@@ -1334,7 +1415,7 @@ async def repair(
         groups_scanned += 1
         bucket = groups.get((sport_key, game_date)) or []
         try:
-            board = await espn.get_scoreboard(sport_key, game_date.strftime("%Y%m%d"))
+            board = await _boards_for_slate(espn, sport_key, game_date, bucket)
         except Exception as exc:  # a dead slate must not kill the whole batch
             ledger.append({
                 "sport_key": sport_key, "date": game_date.isoformat(),

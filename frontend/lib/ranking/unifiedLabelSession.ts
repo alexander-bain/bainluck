@@ -451,7 +451,7 @@ export function labelRequestInit(grader: string | null): RequestInit | undefined
 
 export function batchFromSearch(search: string): string | null {
   const raw = new URLSearchParams(search).get("batch");
-  return raw && /^[A-Za-z0-9-]{1,64}$/.test(raw) ? raw : null;
+  return raw && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(raw) ? raw : null;
 }
 
 export function formatPeerMatchLine(summary: UnifiedLabelSummaryResponse): string {

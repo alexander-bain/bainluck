@@ -2297,7 +2297,16 @@ def free_background_slots(
 #: (`score-fun-night`, daily 08:20 UTC = 00:20 PST / 01:20 PDT on `background`,
 #: read + 2 slate writes for the closed Pacific day).
 #: Census over assembled `beat_schedule`: `explicit 129 implicit 37 total 166`.
-BACKGROUND_BEAT_COUNT = 166
+#: RE-DERIVED at fable/history-and-results-jobs (#1912):
+#: 166 -> 167, explicit 129 -> 130, fall-through UNMOVED at 37
+#: (`clob-never-graded-forward`, 02:41, 08:41, 14:41 & 20:41 UTC on `background`,
+#: at most 300 CLOB reads a run, two at a time, 840 s soft limit; it stops by
+#: itself after its first 2,000 graded markets).
+#: Census over assembled `beat_schedule`: `explicit 130 implicit 37 total 167`.
+#: #16719 / 900 A: `warm-related-futures-hour-10` added on `background`
+#: (hour 10 UTC outside 10:30–10:44 UTC, restoring the 22 sends dropped by hour-10 exclusion).
+#: Census over assembled `beat_schedule`: `explicit 131 implicit 37 total 168`.
+BACKGROUND_BEAT_COUNT = 168
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

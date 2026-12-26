@@ -212,8 +212,34 @@ describe("first recorded session fixes (613: A, Call 203, Call 204)", () => {
     expect(host.querySelector('[data-testid="banner-probe"]')?.textContent).toBe("SHOWN");
   });
 
+  it.each([
+    ["/grade", "HIDDEN"],
+    ["/grade/label", "SHOWN"],
+  ])("1c (#16556): a friend's round holds the privacy banner until it ends (%s)", async (path, beforeTheEnd) => {
+    jest.useFakeTimers();
+    mockPathname = path;
+    await act(async () => {
+      root?.render(
+        <AnalyticsProvider>
+          <BannerProbe />
+        </AnalyticsProvider>,
+      );
+    });
+    await flushUi();
+    act(() => {
+      jest.advanceTimersByTime(120_000);
+    });
+    const banner = () => host.querySelector('[data-testid="banner-probe"]')?.textContent;
+    expect(banner()).toBe(beforeTheEnd);
+    await act(async () => {
+      window.dispatchEvent(new Event(GUESS_FIRST_RESULT_EVENT));
+    });
+    expect(banner()).toBe("SHOWN");
+  });
+
   it("2a (Call 203): UserMenu hides the bare Sign in button on /guess/* when signed out, keeps it on other pages, and keeps avatar when signed in", async () => {
-    for (const guessPath of ["/guess/start", "/guess", "/guess/rodeo", "/guess/showdown"]) {
+    // "/grade" is a friend's round (#16556), which asks for the sign-in itself.
+    for (const guessPath of ["/guess/start", "/guess", "/guess/rodeo", "/guess/showdown", "/grade"]) {
       mockPathname = guessPath;
       await act(async () => {
         root?.render(<UserMenu />);
@@ -221,7 +247,7 @@ describe("first recorded session fixes (613: A, Call 203, Call 204)", () => {
       expect(host.textContent).toBe("");
     }
 
-    for (const otherPath of ["/", "/sports"]) {
+    for (const otherPath of ["/", "/sports", "/grade/label"]) {
       mockPathname = otherPath;
       await act(async () => {
         root?.render(<UserMenu />);

@@ -191,6 +191,8 @@ enum RacingFieldPageAdapter10868 {
         case settled(OutcomeVerdict)
         /// Settled, result unknown (`SettledResultDisplay698`).
         case resultUnknown(lastRecorded: Double?)
+        /// Called off by the venue (#12656).
+        case voided
         /// No price and no grade.
         case unpriced
     }
@@ -201,6 +203,8 @@ enum RacingFieldPageAdapter10868 {
             return .settled(verdict)
         case .resultUnknown(let last):
             return .resultUnknown(lastRecorded: last)
+        case .voided:
+            return .voided
         case .none:
             return .unpriced
         case .price(let probability):
@@ -231,7 +235,7 @@ enum RacingFieldPageAdapter10868 {
             value = .recorded(text: text, detail: detail)
         case .stale:
             value = .missing(AllMarketsCatalogView9483.noRecentPrice)
-        case .settled, .resultUnknown:
+        case .settled, .resultUnknown, .voided:
             value = .missing(Words.settledNoChance)
         case .unpriced:
             value = .missing(AllMarketsCatalogView9483.unavailablePrice)
@@ -247,6 +251,7 @@ enum RacingFieldPageAdapter10868 {
         switch reading(outcome, in: market, host: host) {
         case .settled(let verdict): words = verdict.label
         case .resultUnknown: words = Words.resultUnknown
+        case .voided: words = SettledResultDisplay698.voidedWords
         case .chance, .stale, .unpriced: words = Words.notYetConfirmed
         }
         return FieldChooserResult10868(title: Words.resultTitle, words: words)
@@ -359,7 +364,7 @@ enum RacingFieldPageAdapter10868 {
 
     static func clockWords(_ date: Date, host: Host) -> String {
         let style = Date.FormatStyle(locale: host.locale, calendar: host.calendar, timeZone: host.calendar.timeZone)
-        return date.formatted(style.month(.abbreviated).day().hour().minute())
+        return "\(date.formatted(style.month(.abbreviated).day().hour().minute())) \(clockZoneLabel(for: date, in: host.calendar.timeZone))"
     }
 
     static func joined(_ parts: [String?]) -> String? {

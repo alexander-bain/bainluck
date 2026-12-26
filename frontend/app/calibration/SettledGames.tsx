@@ -2,7 +2,7 @@
 // belong to the page's market cohort or change with its filters.
 const horizons = ["30d+", "7–30d", "1–7d", "<24h"] as const;
 const sources = {
-  betting: "Betting",
+  betting: "Sportsbooks",
   kalshi: "Kalshi",
   polymarket: "Polymarket",
   espn: "ESPN",

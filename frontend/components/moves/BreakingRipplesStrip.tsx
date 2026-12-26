@@ -154,7 +154,7 @@ export function BreakingRipplesView({
         </div>
       ) : (
         <p className="text-sm text-text-secondary-strong">
-          No market has moved sharply in the last day.
+          No market has moved much in the last day.
         </p>
       );
   } else if (error) {
