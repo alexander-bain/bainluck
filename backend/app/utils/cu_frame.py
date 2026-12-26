@@ -26,7 +26,13 @@ the precision the title gives. The model was asked to copy it and never did: on
 Dec 25 2026 none of 15,609 stored profiles had one. It answers in the form
 ``2026-12-31``, which titles do not use, and usually with the settlement date printed
 in the prompt. So code reads the title, and the model's answer only says which date is
-meant when a title states several.
+meant when a title states several that the settlement date cannot tell apart.
+
+The window is the period the title states, exactly, or it is left out. Markets are
+compared by it, so a coarser one puts different periods in one table: "month ending
+5 March" beside "month ending 19 March" as March, "Q1 2027" beside "Q2 2027" as 2027,
+the 2032/33 season beside the year 2032. A period with no stored form of its own (a
+quarter, a half, a fiscal year, a span of dates) is not stored as the year around it.
 
 **Grounding markers (#1809, gotcha #53 discipline).** An unresolved subject is
 written as an explicit ``unresolved:<string>`` marker and a market with no
@@ -158,15 +164,34 @@ _WINDOW_DATE_FORMATS = (
     ("%d %b %Y", "%Y-%m-%d"),
 )
 _MONTH_DAY_FORMATS = ("%B %d", "%b %d")
-# "2026-27", "2026–27" and "2026-2027". Consecutive years only: "2026-08" is a month.
-_SEASON = re.compile(r"((?:19|20|21)[0-9]{2})[-–]((?:19|20|21)?[0-9]{2})")
-# "before 1 July 2027", but not "win 10 March 2027 games" or "top 10 December 2026".
+# "2026-27", "2026–27", "2026/27" and "2026-2027". Consecutive years only: "2026-08" is a month.
+_SEASON = re.compile(r"((?:19|20|21)[0-9]{2})[-–—/]((?:19|20|21)?[0-9]{2})")
+# The season forms the value check's pattern above does not read.
+_SLASH_SEASON = re.compile(r"(?<![\w/.])(?:19|20|21)[0-9]{2}[/—](?:[0-9]{4}|[0-9]{2})(?![\w/])")
+# "before 1 July 2027" and "month ending 5 March 2032" give a day. In "win 10 March 2027
+# games" the number is a count. With no such word before the number nothing here can tell
+# which, so that title states no window at all.
 _DAY_BEFORE_MONTH = re.compile(
-    r"\b(?:on|by|before|until|till|after|since|through|from|to)\s+(?:the\s+)?"
+    r"\b(?:on|by|before|until|till|after|since|through|from|to|dated"
+    r"|end(?:s|ed|ing)|start(?:s|ed|ing)|begin(?:s|ning))\s+(?:the\s+)?"
     r"([0-9]{1,2}(?:st|nd|rd|th)?\s+)$",
     re.IGNORECASE,
 )
-_QUARTER_BEFORE = re.compile(r"\bQ[1-4]\s+$", re.IGNORECASE)
+_NUMBER_BEFORE = re.compile(r"(?<![\w.,/-])([0-9]{1,2})(?:st|nd|rd|th)?\s+$")
+# A part of a year or of a month: "Q4 2026", "fiscal 2027", "Fall 2027", "mid-March 2027".
+_PART_BEFORE = re.compile(
+    r"\b(?:Q[1-4]|[1-4]Q|H[12]|[12]H|FY|fiscal(?:\s+year)?"
+    r"|(?:first|second|third|fourth|1st|2nd|3rd|4th|last|final)\s+(?:quarter|half)"
+    r"|spring|summer|fall|autumn|winter|early|mid|late)[\s-]+(?:of\s+)?(?:the\s+)?$",
+    re.IGNORECASE,
+)
+_PART_AFTER = re.compile(r"\s*(?:Q[1-4]|H[12])\b", re.IGNORECASE)
+# What joins two dates into a span: "March 5 - March 19", "2025 and 2035", "May–June 2027".
+_SPAN = r"(?:[-–—/&]|to|through|thru|until|till|and)"
+_SPAN_BETWEEN = re.compile(rf"\s*{_SPAN}\s*", re.IGNORECASE)
+_MONTH_SPAN_BEFORE = re.compile(rf"\b(?:{_MONTH_NAME})\.?\s*{_SPAN}\s*$", re.IGNORECASE)
+_DIGITS_AFTER = re.compile(r"\s*[-–—/]\s*[0-9]")
+_DIGITS_BEFORE = re.compile(r"[0-9]\s*[-–—/]\s*$")
 _DEADLINE_BEFORE = re.compile(
     r"\b(?:before|by|until|till|through|after|since|ahead of|prior to|(?:end|start) of)"
     r"\s+(?:the\s+)?$",
@@ -259,19 +284,49 @@ def _stored_window(token: str) -> str | None:
 
 
 def _title_windows(title: str) -> list[tuple[int, str | None]]:
-    """Where the title states a date or a season, and its stored form (None: unreadable)."""
-    found: list[tuple[int, str | None]] = []
+    """Where the title states a date or a season, and its stored form.
+
+    None is a period that cannot be stored exactly: a span, a part of a year or of a month,
+    or a number before a month that may be its day.
+    """
+    found: list[tuple[int, int, str | None]] = []
     for match in _TITLE_DATES.finditer(title):
-        start = match.start()
-        day = _DAY_BEFORE_MONTH.search(title, 0, start) if match[0][-4:].isdigit() else None
-        if day and match[0][0].isalpha() and len(match[0].split()) == 2:
-            start = day.start(1)
-        found.append((start, _stored_window(title[start:match.end()])))
+        start, end = match.span()
+        window = _stored_window(match[0])
+        if match[0][0].isalpha() and match[0][-4:].isdigit() and len(match[0].split()) == 2:
+            day = _DAY_BEFORE_MONTH.search(title, 0, start)
+            number = _NUMBER_BEFORE.search(title, 0, start)
+            if day:
+                start = day.start(1)
+                window = _stored_window(title[start:end])
+            elif number and 1 <= int(number[1]) <= 31:
+                window = None
+        if match[0][0].isalpha() and _MONTH_SPAN_BEFORE.search(title, 0, start):
+            window = None
+        found.append((start, end, window))
     rest = _TITLE_DATES.sub(lambda match: " " * len(match[0]), title)
+    for match in _SLASH_SEASON.finditer(rest):
+        found.append((*match.span(), _stored_window(match[0])))
+    rest = _SLASH_SEASON.sub(lambda match: " " * len(match[0]), rest)
     for match in _BARE_YEAR.finditer(rest):
-        if not _is_an_amount(match):
-            found.append((match.start(), match[0]))
-    return sorted(found, key=lambda item: item[0])
+        if _is_an_amount(match):
+            continue
+        glued = _DIGITS_AFTER.match(title, match.end()) or _DIGITS_BEFORE.search(
+            title, 0, match.start()
+        )
+        found.append((*match.span(), None if glued else match[0]))
+    found.sort()
+    stated = []
+    for at, (start, end, window) in enumerate(found):
+        part = window and (len(window) == 4 or (len(window) == 7 and not _is_season(window)))
+        if part and (_PART_BEFORE.search(title, 0, start) or _PART_AFTER.match(title, end)):
+            window = None
+        before = title[found[at - 1][1] : start] if at else None
+        after = title[end : found[at + 1][0]] if at + 1 < len(found) else None
+        if any(gap is not None and _SPAN_BETWEEN.fullmatch(gap) for gap in (before, after)):
+            window = None
+        stated.append((start, window))
+    return stated
 
 
 def _window_days(window: str, near: date) -> tuple[date, date]:
@@ -311,40 +366,45 @@ def _normalize_window_date(raw: Any, title: str) -> str | None:
     return None if cut else meant
 
 
+def _settles_around(window: str, settles_on: date) -> bool:
+    """Does the market settle in this window, or soon enough after it?"""
+    first, last = _window_days(window, settles_on)
+    long = len(window) == 4 or _is_season(window)
+    latest = last + (_SETTLES_AFTER_YEAR if long else _SETTLES_AFTER_DAY)
+    return first - _SETTLES_BEFORE <= settles_on <= latest
+
+
 def _window_to_write(answer: Any, title: str, settles_on: date) -> str | None:
     """The title's own date or season, for a writer that knows when the market settles.
 
     Settling around it is what tells a window from a number that only looks like one: a
-    club founded in 1911, or a season a team qualifies for before it starts. When a title
-    states several, the model's answer says which: the one its day falls in.
+    club founded in 1911, or a season a team qualifies for before it starts. When the
+    market settles around several, the model's answer says which: the one it names, or the
+    one its day falls in. Nothing else the model answers is ever written.
     """
     stated = {window for _, window in _title_windows(title)}
     if not stated or None in stated:
         return None
-    if len(stated) > 1:
-        meant = _stored_window(answer.strip()) if isinstance(answer, str) else None
-        if meant is None or len(meant) != 10:
-            return None
-        day = date.fromisoformat(meant)
-        holding = [w for w in stated if _window_days(w, day)[0] <= day <= _window_days(w, day)[1]]
-        return holding[0] if len(holding) == 1 else None
-    (window,) = stated
-    first, last = _window_days(window, settles_on)
-    long = len(window) == 4 or _is_season(window)
-    latest = last + (_SETTLES_AFTER_YEAR if long else _SETTLES_AFTER_DAY)
-    return window if first - _SETTLES_BEFORE <= settles_on <= latest else None
+    fits = sorted(window for window in stated if _settles_around(window, settles_on))
+    if len(fits) < 2:
+        return fits[0] if fits else None
+    named = isinstance(answer, str) and len(answer) <= 40
+    meant = _stored_window(answer.strip()) if named else None
+    if meant in fits:
+        return meant
+    if meant is None or len(meant) != 10:
+        return None
+    day = date.fromisoformat(meant)
+    holding = [w for w in fits if _window_days(w, day)[0] <= day <= _window_days(w, day)[1]]
+    return holding[0] if len(holding) == 1 else None
 
 
 def _stated_horizon(title: str, window: str) -> str | None:
-    """The horizon the title's own words settle: a season it plays through, or a quarter."""
+    """``annual``, when the title's own words put the market inside a season it names."""
+    if not _is_season(window):
+        return None
     before = [title[:at] for at, stated in _title_windows(title) if stated == window]
-    if len(before) != 1:
-        return None
-    quarter = _QUARTER_BEFORE.search(before[0]) if len(window) == 4 else None
-    lead = before[0][:quarter.start()] if quarter else before[0]
-    if _DEADLINE_BEFORE.search(lead):
-        return None
-    return "quarterly" if quarter else "annual" if _is_season(window) else None
+    return "annual" if len(before) == 1 and not _DEADLINE_BEFORE.search(before[0]) else None
 
 
 def _is_an_amount(match: re.Match) -> bool:
@@ -433,8 +493,8 @@ def sanitize_cu_frame(
     optional slot log records rejected inputs on an otherwise valid frame.
 
     ``settles_on`` is the venue's settlement date, given by a writer. With it the title
-    supplies the window itself. Without it a stored window is kept or refused, never
-    changed.
+    supplies the window, or there is none: what the model answered is never written in
+    its place. Without it a stored window is kept or refused, never changed.
     """
     if raw is None:
         return None, DROP_ABSENT
@@ -474,12 +534,9 @@ def sanitize_cu_frame(
     if settles_on is not None:
         if isinstance(settles_on, datetime):
             settles_on = settles_on.date()
-        written = _window_to_write(raw.get("window_date"), title_text, settles_on)
-        frame["window_date"] = written or frame["window_date"]
-        if frame["window_date"]:
-            stated = _stated_horizon(title_text, frame["window_date"])
-            if stated and (stated == "quarterly" or frame["horizon_kind"] is None):
-                frame["horizon_kind"] = stated
+        frame["window_date"] = _window_to_write(raw.get("window_date"), title_text, settles_on)
+        if frame["window_date"] and frame["horizon_kind"] is None:
+            frame["horizon_kind"] = _stated_horizon(title_text, frame["window_date"])
     if slot_drops is not None:
         for slot in ("comparator", "horizon_kind", "window_date"):
             if frame[slot] is None and _supplied(raw.get(slot)):
