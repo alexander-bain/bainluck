@@ -17,7 +17,7 @@ from app.utils.cu_frame import (
     sanitize_cu_frame,
 )
 from app.utils.discover_comparison_inputs import instant
-from app.utils.discover_entity_art import resolve_entity_art
+from app.utils.discover_entity_art import ambiguous_art_keys, resolve_entity_art
 from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
 from app.utils.futures_liveness import (
     BOOK_REFUSED_KEY,
@@ -838,6 +838,7 @@ def build_cu_comparisons(
             rejected.append(m)
     result.candidates = len(groups)
     vetoes = _group_vetoes(groups, rejected, entities) if groups else {}
+    ambiguous = None
     for key, entries in sorted(groups.items()):
         if key in vetoes:
             result.group_rejections[vetoes[key]] += 1
@@ -850,11 +851,13 @@ def build_cu_comparisons(
             continue
         used.update(card["market_ids"])
         result.cards.append(card)
+        if ambiguous is None:
+            ambiguous = ambiguous_art_keys(entities)
         for row in card["rows"]:
             eid = row["entity_id"]
             kind = entities[eid]["kind"]
             result.displayed[kind] += 1
-            if art := resolve_entity_art(eid, entities, teams):
+            if art := resolve_entity_art(eid, entities, teams, ambiguous=ambiguous):
                 row["entity_art"] = art
                 result.artwork[kind] += 1
     return result
