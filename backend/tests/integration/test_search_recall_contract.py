@@ -4311,3 +4311,78 @@ async def test_the_entity_rows_reach_a_board_whose_options_spell_it_another_way(
         _board("hoops", _HOOPS, ("The Reds", "Lakeside"), ties=([], [9])),
     )
     assert (_titles(before), _titles(after)) == ([], [_HOOPS])
+
+
+# ---- slot ten: a market sent away late gives its slot to the next (review of #16764) ----
+
+_NINE_ABOUT_STONE = (
+    "Avery Stone to retire this year?",
+    "Will Avery Stone captain the Hawks?",
+    "Avery Stone: goals this season over 20?",
+    "Is Avery Stone traded before the deadline?",
+    "Avery Stone named player of the year?",
+    "Does Avery Stone sign a new contract?",
+    "Avery Stone to coach after playing?",
+    "Avery Stone picked for the all-star game?",
+    "Will Avery Stone miss the opener?",
+)
+
+
+def _refuse_every_price_of(monkeypatch, title):
+    """The late price check, as it is, except that it shows no price of ``title``."""
+    from app.routes import search as route
+
+    real = route._batch_search_withheld_prices
+
+    async def refusing(db, markets, shed=None):
+        withheld = await real(db, markets, shed)
+        for m in markets:
+            if m.name == title:
+                withheld[m.id] = {o.id for o in m.outcomes}
+        return withheld
+
+    monkeypatch.setattr(route, "_batch_search_withheld_prices", refusing)
+
+
+async def test_the_next_tied_market_takes_slot_ten_from_one_sent_away_late(tied_page, monkeypatch):
+    """Nine rows of the page's own and two tied markets. The better one loses every price
+    at the late check. Slot ten stayed empty; it is the other's."""
+    _refuse_every_price_of(monkeypatch, "Next captain of the Hawks")
+    own = [
+        _tied(f"own{n}", title, options=("Yes", "No"), ties=([], []), volume=1000 - n)
+        for n, title in enumerate(_NINE_ABOUT_STONE)
+    ]
+    before, after = await tied_page(
+        "avery stone",
+        *own,
+        _tied("first", "Next captain of the Hawks", volume=900),
+        _tied("next", "Harbor Open champion", volume=5),
+    )
+    assert len(_titles(before)) == 9 and sorted(_titles(before)) == sorted(_NINE_ABOUT_STONE)
+    assert _titles(after) == [*_titles(before), "Harbor Open champion"]
+    assert _same_apart_from_added_rows(before, after)
+
+
+async def test_the_next_board_found_by_words_takes_slot_ten_too(tied_page, monkeypatch):
+    """The same by the nickname's words: the better board loses every price at the late
+    check, and the board after it is seated."""
+    _refuse_every_price_of(monkeypatch, _HOOPS)
+    seeds = "Men's College Basketball Tournament: Top 2 Seeds"
+    stats = "Wins Losses Points Rebounds Assists Steals Blocks Fouls Threes".split()
+    own = [
+        _board(
+            f"own{n}",
+            f"College Basketball (M): Marlow {stat} this season?",
+            ("Over 20.5", "Under 20.5"),
+            volume=1000 - n,
+        )
+        for n, stat in enumerate(stats)
+    ]
+    before, _after = await tied_page(
+        "marlow march madness",
+        *own,
+        _board("hoops", _HOOPS, tier=2, volume=500),
+        _board("seeds", seeds, tier=3, volume=10),
+    )
+    assert len(_titles(before)) == 10 and _titles(before)[-1] == seeds
+    assert _HOOPS not in _titles(before)

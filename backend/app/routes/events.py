@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from contextlib import asynccontextmanager, suppress
 
 logger = logging.getLogger(__name__)
+
 from copy import copy as shallow_copy, deepcopy
 from dataclasses import dataclass, field, fields as dataclass_fields, replace as dataclass_replace
 from datetime import datetime, timedelta, timezone
@@ -647,6 +648,15 @@ from app.utils.sport_keys import (
 )
 
 router = APIRouter()
+
+
+def _log_safe(value: object) -> str:
+    """A value fit for ONE log line: what a reader typed cannot start a second one.
+
+    A search, a cache name or an error's text goes into the log as it came. With the
+    line breaks taken out, nothing in it can be read as a log line of its own.
+    """
+    return str(value).replace("\r", "").replace("\n", "")
 
 
 def _sport_facet_labels(sport) -> tuple[str, str]:
@@ -9164,7 +9174,9 @@ def _serve_stale_and_refresh(name: str, rebuild) -> bool:
             # Leave the existing value ALONE. A failed rebuild must not poison
             # the cache, and the ceiling above is what stops the failure being
             # invisible if it persists.
-            logger.warning("cache refresh-behind failed for %s: %s", name, exc)
+            logger.warning(
+                "cache refresh-behind failed for %s: %s", _log_safe(name), _log_safe(exc)
+            )
         finally:
             _STALE_REFRESH_INFLIGHT.discard(name)
 
@@ -11651,7 +11663,8 @@ async def _run_parallel_search_futures(
                 if not _is_query_timeout(exc):
                     raise
                 logger.error(
-                    "search parallel futures TIMED OUT for %r — degrading cleanly", q_raw
+                    "search parallel futures TIMED OUT for %r — degrading cleanly",
+                    _log_safe(q_raw),
                 )
                 await _recover_search_session(pf_db, deadline)
                 res.futures_markets_raw = []
@@ -33376,7 +33389,11 @@ async def get_line_movement_analysis(
                     news_headlines = [n.headline for n in ctx["news"][:5]]
                 await espn.close()
             except Exception as e:
-                logger.warning(f"ESPN context fetch failed for event {event_id}: {e}")
+                logger.warning(
+                    "ESPN context fetch failed for event %s: %s",
+                    _log_safe(event_id),
+                    _log_safe(e),
+                )
 
         # Merge StatPal injuries (pre-fetched in DB) with ESPN injuries
         statpal_injuries_raw = (event.win_probability_sources or {}).get("statpal_injuries", [])
@@ -33434,7 +33451,9 @@ async def get_line_movement_analysis(
                     for p in sp_rows
                 ]
         except Exception as e:
-            logger.warning(f"ScoringPlay query failed for event {event_id}: {e}")
+            logger.warning(
+                "ScoringPlay query failed for event %s: %s", _log_safe(event_id), _log_safe(e)
+            )
 
         # Fallback: JSONB blob (backward compat for events without table data)
         if not scoring_plays_data:
@@ -33471,7 +33490,9 @@ async def get_line_movement_analysis(
                     "away_stats": away_t.season_stats if away_t else None,
                 }
         except Exception as e:
-            logger.warning(f"Team stats fetch failed for event {event_id}: {e}")
+            logger.warning(
+                "Team stats fetch failed for event %s: %s", _log_safe(event_id), _log_safe(e)
+            )
 
         # #871 (Alex MC 2026-06-25): gate on EXPLANATION CONFIDENCE, not move
         # size. v1 dumped all context to an LLM whenever ANY context existed —

@@ -135,9 +135,11 @@ MUTATIONS: list[tuple[str, str, str, str]] = [
     ),
 ]
 
-#: `scan_mutation_residue.SHAPES` reads each table against its own file.
+#: `MUTATIONS` stays the one literal table of every case: the scoreboard counts it as
+#: written. These two say which file each case changes, for
+#: `scan_mutation_residue.SHAPES` and for the run below.
 SEARCH_MUTATIONS = [m for m in MUTATIONS if m[0] in IN_SEARCH_ROUTES]
-MUTATIONS = [m for m in MUTATIONS if m[0] not in IN_SEARCH_ROUTES]
+EVENTS_MUTATIONS = [m for m in MUTATIONS if m[0] not in IN_SEARCH_ROUTES]
 
 
 def _sha(path: Path) -> str:
@@ -159,7 +161,7 @@ def _run_oracles() -> tuple[bool, str]:
 
 
 def _main(target: Path = TARGET, mutations=None) -> int:
-    mutations = MUTATIONS if mutations is None else mutations
+    mutations = EVENTS_MUTATIONS if mutations is None else mutations
     original_sha = _sha(target)
     shutil.copy2(target, BACKUP)
 
@@ -226,7 +228,7 @@ def main() -> int:
     catchable.
     """
     codes = []
-    for target, mutations in ((TARGET, MUTATIONS), (SEARCH_TARGET, SEARCH_MUTATIONS)):
+    for target, mutations in ((TARGET, EVENTS_MUTATIONS), (SEARCH_TARGET, SEARCH_MUTATIONS)):
         with guarded_targets((target,), BACKUP, 'lat_p051_typeahead_concept_provenance'):
             codes.append(_main(target, mutations))
     return max(codes)

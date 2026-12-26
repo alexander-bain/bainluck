@@ -378,9 +378,11 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
 ]
 
-#: `scan_mutation_residue.SHAPES` reads each table against its own file.
+#: `MUTANTS` stays the one literal table of every case: the scoreboard counts it as
+#: written. These two say which file each case changes, for
+#: `scan_mutation_residue.SHAPES` and for the run below.
 SEARCH_MUTANTS = [m for m in MUTANTS if m[0] in IN_SEARCH_ROUTES]
-MUTANTS = [m for m in MUTANTS if m[0] not in IN_SEARCH_ROUTES]
+EVENTS_MUTANTS = [m for m in MUTANTS if m[0] not in IN_SEARCH_ROUTES]
 
 
 def sha256(path: Path) -> str:
@@ -478,7 +480,7 @@ def _battery(target: Path, mutants: list) -> int:
 
 def main() -> int:
     return max(
-        _battery(TARGET, MUTANTS),
+        _battery(TARGET, EVENTS_MUTANTS),
         _battery(SEARCH_TARGET, SEARCH_MUTANTS),
     )
 

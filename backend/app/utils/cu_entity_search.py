@@ -6,8 +6,9 @@ the people, teams, companies, places, competitions and works they name (#13903).
 This module turns those ties into Search rows: "rory mcilroy masters" reaches the
 Masters board that lists him, and "fda" reaches a title that spells the agency out.
 
-NOTHING CALLS THIS YET. The route joins it with one call to :func:`fill_page`, in its
-own change. Until then no reader sees a difference.
+ONE CALLER. ``routes/search.py`` calls :func:`fill_page` once, after the page is
+finished, and then :func:`fill_page_by_words` if a slot is still free. Both seat rows
+through :func:`offer_rows`, so a row the page sends away gives its slot to the next.
 
 THE READ (:func:`find_entity_markets`). One statement, four steps:
 
@@ -371,8 +372,11 @@ def _topic_order(title: str, query: str) -> tuple[bool, int]:
     "College Basketball (M): Top 5 Ranked Teams on Jan 11 AP Poll" is college basketball and
     is one week of it; forty such weeks would fill the page before the champion's board.
     (False, 0) for every title when the search names no topic, so those order as before.
+
+    The words are read as the name read reads them (``normalize_alias``), so the same
+    search ending in a question mark, a comma or a period is the same search here too.
     """
-    words = query.split()
+    words = normalize_alias(query).split()
     for at in range(len(words)):
         found = topic_at(words, at)
         if found is not None:
@@ -568,6 +572,45 @@ async def find_entity_markets(
     return EntitySearch(STATE_FOUND, tuple(hits[: room + SPARE_ROWS]), spent())
 
 
+async def offer_rows(
+    existing: Sequence[T],
+    found: Iterable[T],
+    hits: Sequence[EntityHit],
+    *,
+    page: int,
+    admit: Callable[[T], bool],
+    settle: Callable[[list[T], list[T]], Awaitable[list[T]]] | None = None,
+) -> list[T]:
+    """:func:`append_entity_rows`, and a slot the page takes back goes to the next row.
+
+    Some of a page's refusals can only be decided for rows it has agreed to seat: which
+    prices are withheld, whether a row is a container's parent. ``settle(page so far,
+    rows just offered)`` is that later say; it returns the rows it keeps. What it sends
+    away frees their slots, and the next rows in ``hits`` order are offered them, until
+    the page is full or the rows run out. ``admit`` is how the page stops this early: a
+    page out of time admits nobody. Nothing already on the page moves.
+    """
+    if settle is None:
+        return append_entity_rows(existing, found, hits, page=page, admit=admit)
+    out = list(existing)
+    held = {row.id for row in out}  # type: ignore[attr-defined]
+    by_id = {row.id: row for row in found}  # type: ignore[attr-defined]
+    waiting = [by_id[hit.market_id] for hit in hits if hit.market_id in by_id]
+    at = 0
+    while len(out) < page and at < len(waiting):
+        offered: list[T] = []
+        while at < len(waiting) and len(out) + len(offered) < page:
+            row = waiting[at]
+            at += 1
+            if row.id not in held and admit(row):  # type: ignore[attr-defined]
+                held.add(row.id)  # type: ignore[attr-defined]
+                offered.append(row)
+        if not offered:
+            break
+        out.extend(await settle(list(out), offered))
+    return out
+
+
 async def fill_page(
     session: AsyncSession,
     query: str,
@@ -576,12 +619,14 @@ async def fill_page(
     page: int,
     rows_by_id: Callable[[list[int]], Any],
     admit: Callable[[T], bool],
+    settle: Callable[[list[T], list[T]], Awaitable[list[T]]] | None = None,
 ) -> tuple[list[T], EntitySearch]:
     """The page with its free slots filled, and what the read did. The one call a route makes.
 
     ``rows_by_id`` is the page's own statement for a list of market ids, so its rules on
     which markets may be shown still decide. Loading runs under the caller's own bound; if
-    it is cut off, the page is what it was.
+    it is cut off, the page is what it was. ``settle`` is the page's later say on rows it
+    seated (:func:`offer_rows`): a slot it takes back goes to the next row read.
     """
     found = await find_entity_markets(
         session, query, held=[row.id for row in existing], room=page - len(existing)  # type: ignore[attr-defined]
@@ -596,7 +641,10 @@ async def fill_page(
     rows, stopped = await _aside(session, load)
     if stopped:
         return list(existing), EntitySearch(stopped, elapsed_ms=found.elapsed_ms)
-    return append_entity_rows(existing, rows or (), found.hits, page=page, admit=admit), found
+    filled = await offer_rows(
+        existing, rows or (), found.hits, page=page, admit=admit, settle=settle
+    )
+    return filled, found
 
 
 async def fill_page_by_words(
@@ -608,6 +656,7 @@ async def fill_page_by_words(
     page: int,
     rows_by_id: Callable[[list[int]], Any],
     admit: Callable[[T], bool],
+    settle: Callable[[list[T], list[T]], Awaitable[list[T]]] | None = None,
 ) -> list[T]:
     """The page, then markets a route found by words alone, in the slots still free.
 
@@ -630,4 +679,4 @@ async def fill_page_by_words(
     rows, stopped = await _aside(session, load)
     if stopped:
         return list(existing)
-    return append_entity_rows(existing, rows or (), ranked, page=page, admit=admit)
+    return await offer_rows(existing, rows or (), ranked, page=page, admit=admit, settle=settle)

@@ -120,3 +120,41 @@ def test_the_source_helper_holds_both_files():
     text = events_search_patches.events_and_search_source()
     assert text.count("\nasync def search_events(") == 1
     assert text.count("\ndef _strip_search_scaffolding(") == 1
+
+
+# --- from the review of the pull request ---------------------------------------------------
+
+
+def test_what_a_reader_typed_cannot_start_a_second_log_line():
+    assert events._log_safe("marlow\r\nERROR forged line") == "marlowERROR forged line"
+    assert events._log_safe(17) == "17" and events._log_safe(ValueError("a\nb")) == "ab"
+    assert search._log_safe is events._log_safe
+
+
+def test_no_log_line_of_the_search_route_prints_the_search_as_typed():
+    """Every one that names the search hands it to `_log_safe` first."""
+    import re
+
+    source = (BACKEND / "app" / "routes" / "search.py").read_text()
+    route = source[source.index("async def search_events(") :]
+    route = route[: route.index("\n@router.get(")]
+    calls = re.findall(r"logger\.\w+\((?:[^()]|\([^()]*\))*\)", route)
+
+    def prints_it_as_typed(call: str) -> bool:
+        told = re.sub(r'"[^"]*"', '""', call[call.index("(") + 1 :])
+        told = re.sub(r"\b\w+\([^()]*\)", "CLEANED_OR_COUNTED", told)
+        return bool(re.search(r"(?<![\w.])(q|q_raw|q_stripped)\b", told))
+
+    assert len(calls) > 20
+    assert [" ".join(call.split()) for call in calls if prints_it_as_typed(call)] == []
+    assert prints_it_as_typed('logger.info("for %r", q)')
+    assert not prints_it_as_typed('logger.info("for %r (%d)", _log_safe(q), len(q))')
+
+
+def test_the_window_read_is_called_through_the_events_module(monkeypatch):
+    """A name bound at import would not see `events._fetch_futures_window` swapped."""
+    assert not hasattr(search, "_fetch_futures_window")
+    source = (BACKEND / "app" / "routes" / "search.py").read_text()
+    assert source.count("await _events_module._fetch_futures_window(") == 1
+    assert "await _fetch_futures_window(" not in source
+    assert search._events_module is events

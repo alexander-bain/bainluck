@@ -23,7 +23,7 @@ from app.utils.cu_entity_search import (
     OPTION_WORD_MATCH,
     EntityHit,
     EntitySearch,
-    append_entity_rows,
+    offer_rows,
     rank_hits,
 )
 from app.utils.registered_futures_pairs import PRESIDENTIAL_RACE_2028 as PAIR
@@ -41,25 +41,41 @@ def market(mid, name, *, source="kalshi", legs=FIELD, **more):
     return row
 
 
-async def fill(monkeypatch, page, candidates, *, served=(), refused_prices=()):
+def _no_prices(rows, refused_prices):
+    """Every price withheld for the rows named, none for the rest."""
+    return {
+        row.id: {o.id for o in row.outcomes} if row.id in refused_prices else set() for row in rows
+    }
+
+
+async def fill(
+    monkeypatch,
+    page,
+    candidates,
+    *,
+    served=(),
+    refused_prices=(),
+    parents=(),
+    loaded=None,
+    seen=None,
+):
     """The page after the helper has been offered ``candidates``, best first."""
     hits = tuple(
         EntityHit(row.id, row.name, entity_id=1, provenance="title_entity_match")
         for row in candidates
     )
 
-    async def offered(_db, _q, existing, *, page, rows_by_id, admit):
-        rows = append_entity_rows(existing, candidates, hits, page=page, admit=admit)
+    async def offered(_db, _q, existing, *, page, rows_by_id, admit, settle=None):
+        rows = await offer_rows(
+            existing, loaded or candidates, hits, page=page, admit=admit, settle=settle
+        )
         return rows, EntitySearch("found", hits, 1.0)
 
-    withheld = {
-        row.id: {o.id for o in row.outcomes} if row.id in refused_prices else set()
-        for row in candidates
-    }
+    withheld = _no_prices(candidates, refused_prices)
     monkeypatch.setattr(route, "fill_page", offered)
     monkeypatch.setattr(route, "_batch_search_withheld_prices", AsyncMock(return_value=withheld))
-    monkeypatch.setattr(route, "_search_container_parent_ids", AsyncMock(return_value=set()))
-    seen: tuple[set, dict, list] = (set(), {}, [])
+    monkeypatch.setattr(route, "_search_container_parent_ids", AsyncMock(return_value=set(parents)))
+    seen = (set(), {}, []) if seen is None else seen
     for row in page:
         assert _admit_search_future(row, *seen)
     known: dict[int, set[int]] = {}
@@ -123,6 +139,172 @@ async def test_a_market_whose_every_price_is_refused_is_left_out(monkeypatch):
     assert added == ["Next harbor master"]
 
 
+# --- slot ten: a row sent away late gives its slot to the next (review of #16764) ------------
+
+
+@pytest.mark.parametrize("why", ["prices", "parent"])
+@pytest.mark.parametrize("returned", ["ranked", "reversed"])
+async def test_the_next_tied_market_takes_the_slot_of_one_sent_away_late(
+    monkeypatch, why, returned
+):
+    """Nine rows, two candidates, the first refused only once seated. It left slot ten empty."""
+    refused, kept = market(1, "Next captain"), market(2, "Next harbor master")
+    late = {"refused_prices": {1}} if why == "prices" else {"parents": {1}}
+    loaded = [refused, kept] if returned == "ranked" else [kept, refused]
+
+    added = await fill(monkeypatch, nine(), [refused, kept], loaded=loaded, **late)
+
+    assert added == ["Next harbor master"]
+
+
+async def test_every_candidate_sent_away_leaves_the_nine_as_they_were(monkeypatch):
+    refused = [market(1, "Next captain"), market(2, "Next harbor master")]
+    assert await fill(monkeypatch, nine(), refused, refused_prices={1, 2}) == []
+
+
+async def test_several_slots_are_refilled_in_rank_order(monkeypatch):
+    rows = [market(n, f"Harbor cup {n} winner") for n in (1, 2, 3, 4, 5)]
+    added = await fill(monkeypatch, nine()[:7], rows, refused_prices={1, 3})
+    assert added == ["Harbor cup 2 winner", "Harbor cup 4 winner", "Harbor cup 5 winner"]
+
+
+async def test_a_row_sent_away_late_leaves_no_trace_for_its_replacement(monkeypatch):
+    """Two venues' copies of one question. The first has no price; the second may be shown.
+
+    Admitting the first recorded its question, and that record would turn the second away
+    as a repeat. With the record taken back, the second is the row for that question.
+    """
+    first = market(1, "Next harbor master", source="kalshi")
+    second = market(2, "Next harbor master", source="polymarket")
+    assert await fill(monkeypatch, nine(), [first, second]) == ["Next harbor master"]
+
+    added = await fill(monkeypatch, nine(), [first, second], refused_prices={1})
+
+    assert added == ["Next harbor master"], "the second venue's copy takes the slot"
+
+
+async def test_a_card_with_no_price_to_show_never_costs_a_late_check(monkeypatch):
+    """It is turned away before it is seated: no price read, no round of its own."""
+    empty = market(1, "Next captain", legs=(("Bo Reed", None),))
+    kept = market(2, "Next harbor master")
+
+    assert await fill(monkeypatch, nine(), [empty, kept]) == ["Next harbor master"]
+
+    asked = [call.args[1] for call in route._batch_search_withheld_prices.await_args_list]
+    assert [[row.id for row in rows] for rows in asked] == [[2]]
+
+
+async def test_what_the_page_remembers_is_what_it_shows(monkeypatch):
+    """Three rounds, two of them with a row sent away. The record the rest of the route
+    reads is the one a page of exactly these rows would have left: no row sent away is
+    in it, and every row kept is."""
+    rows = [market(n, f"Harbor cup {n} winner") for n in (1, 2, 3, 4)]
+    page = nine()[:8]
+    seen: tuple[set, dict, list] = (set(), {}, [])
+
+    added = await fill(monkeypatch, page, rows, refused_prices={1, 3}, seen=seen)
+
+    assert added == ["Harbor cup 2 winner", "Harbor cup 4 winner"]
+    fresh: tuple[set, dict, list] = (set(), {}, [])
+    for row in [*page, rows[1], rows[3]]:
+        assert _admit_search_future(row, *fresh)
+    assert seen == fresh
+    assert not _admit_search_future(market(9, "Harbor cup 2 winner", source="polymarket"), *seen)
+
+
+def _mayor_pair():
+    first = market(PAIR.alias.market_id, "Harbor mayor", external_id=PAIR.alias.external_id)
+    second = market(PAIR.canonical.market_id, "Next mayor of Harbor", source="polymarket")
+    return first, second
+
+
+async def test_the_other_market_of_a_pair_may_take_the_slot_of_one_sent_away(monkeypatch):
+    """Its pair is not on the page after all, so nothing stands in its way."""
+    first, second = _mayor_pair()
+    assert await fill(monkeypatch, nine(), [first, second]) == ["Harbor mayor"]
+    assert await fill(monkeypatch, nine(), [first, second], refused_prices={first.id}) == [
+        "Next mayor of Harbor"
+    ]
+
+
+async def test_a_row_kept_in_an_earlier_round_still_stands_in_the_way_of_its_pair(monkeypatch):
+    """A later round that sends a row away must not forget the rows before it."""
+    first, second = _mayor_pair()
+    rows = [
+        market(1, "Next captain"),
+        first,
+        market(2, "Next harbor master"),
+        market(3, "Next pilot"),
+        second,
+        market(4, "Next keeper"),
+    ]
+    added = await fill(monkeypatch, nine()[:7], rows, refused_prices={1, 3})
+    assert added == ["Harbor mayor", "Next harbor master", "Next keeper"]
+
+
+@pytest.mark.parametrize("why", ["prices", "parent"])
+async def test_the_next_market_found_by_words_takes_the_slot_too(monkeypatch, why):
+    late = {"refused_prices": {41}} if why == "prices" else {"parents": {41}}
+    worded = [
+        EntityHit(41, HOOPS, 0, OPTION_WORD_MATCH, volume=9),
+        EntityHit(42, "NCAA Tournament 2030: top seeds", 0, OPTION_WORD_MATCH, volume=1),
+    ]
+
+    added, _asked = await both_reads(monkeypatch, nine(), [], worded, **late)
+
+    assert added == ["NCAA Tournament 2030: top seeds"]
+
+
+async def test_the_words_are_still_read_when_the_tied_market_was_sent_away(monkeypatch):
+    """The tied lookup filled slot ten and lost it again. The words were never asked."""
+    tied = [market(2, "Marlow regular season wins")]
+
+    added, asked = await both_reads(monkeypatch, nine(), tied, by_words(HOOPS), refused_prices={2})
+
+    assert added == [HOOPS] and asked == ["marlow march madness"]
+
+
+async def test_out_of_time_no_next_row_is_offered(monkeypatch):
+    """The late checks used what was left. The slot stays empty; the nine stay."""
+    refused, kept = market(1, "Next captain"), market(2, "Next harbor master")
+
+    async def slow_parents(_db, rows, _deadline):
+        await asyncio.sleep(0.08)
+        return {1}
+
+    hits = tuple(EntityHit(r.id, r.name, 1, "title_entity_match") for r in (refused, kept))
+
+    async def offered(_db, _q, existing, *, page, rows_by_id, admit, settle=None):
+        rows = await offer_rows(
+            existing, [refused, kept], hits, page=page, admit=admit, settle=settle
+        )
+        return rows, EntitySearch("found", hits, 1.0)
+
+    monkeypatch.setattr(route, "fill_page", offered)
+    monkeypatch.setattr(route, "_batch_search_withheld_prices", AsyncMock(return_value={}))
+    monkeypatch.setattr(route, "_search_withheld_price_ids", AsyncMock(return_value=set()))
+    monkeypatch.setattr(route, "_search_container_parent_ids", slow_parents)
+    page = nine()
+    seen: tuple[set, dict, list] = (set(), {}, [])
+    for row in page:
+        assert _admit_search_future(row, *seen)
+
+    filled = await route._fill_search_page_by_entity(
+        None,
+        "anything",
+        ["anything"],
+        page,
+        rows_by_id=None,
+        seen=seen,
+        served_event_ids=set(),
+        withheld_by_market={},
+        withheld_shed=[],
+        deadline=time.monotonic() + 0.04,
+    )
+
+    assert filled == page
+
+
 async def test_a_pair_the_page_already_holds_does_not_stop_the_rest(monkeypatch):
     """A headline step can leave a ladder beside its date. That is not this row's doing."""
     page = [
@@ -172,7 +354,15 @@ def by_words(*titles):
 
 
 async def both_reads(
-    monkeypatch, page, tied, worded, *, terms="marlow march madness", ties_take=0.0
+    monkeypatch,
+    page,
+    tied,
+    worded,
+    *,
+    terms="marlow march madness",
+    ties_take=0.0,
+    refused_prices=(),
+    parents=(),
 ):
     """The page after the tied markets and then the ones found by words were offered."""
     rows = {hit.market_id: market(hit.market_id, hit.title) for hit in worded}
@@ -182,23 +372,26 @@ async def both_reads(
         asked.append(" ".join(typed))
         return list(worded), "read"
 
-    async def loaded(_db, q, existing, hits, *, page, rows_by_id, admit):
+    async def loaded(_db, q, existing, hits, *, page, rows_by_id, admit, settle=None):
         ranked = rank_hits(q, hits)
-        return append_entity_rows(existing, rows.values(), ranked, page=page, admit=admit)
+        return await offer_rows(
+            existing, rows.values(), ranked, page=page, admit=admit, settle=settle
+        )
 
     monkeypatch.setattr(route, "_topic_word_hits", words)
     monkeypatch.setattr(route, "fill_page_by_words", loaded)
     hits = tuple(EntityHit(row.id, row.name, 1, "title_entity_match") for row in tied)
 
-    async def offered(_db, _q, existing, *, page, rows_by_id, admit):
+    async def offered(_db, _q, existing, *, page, rows_by_id, admit, settle=None):
         await asyncio.sleep(ties_take)
-        out = append_entity_rows(existing, tied, hits, page=page, admit=admit)
+        out = await offer_rows(existing, tied, hits, page=page, admit=admit, settle=settle)
         return out, EntitySearch("found", hits, 1.0)
 
+    withheld = _no_prices([*tied, *rows.values()], refused_prices)
     monkeypatch.setattr(route, "fill_page", offered)
-    monkeypatch.setattr(route, "_batch_search_withheld_prices", AsyncMock(return_value={}))
+    monkeypatch.setattr(route, "_batch_search_withheld_prices", AsyncMock(return_value=withheld))
     monkeypatch.setattr(route, "_search_withheld_price_ids", AsyncMock(return_value=set()))
-    monkeypatch.setattr(route, "_search_container_parent_ids", AsyncMock(return_value=set()))
+    monkeypatch.setattr(route, "_search_container_parent_ids", AsyncMock(return_value=set(parents)))
     seen: tuple[set, dict, list] = (set(), {}, [])
     for row in page:
         assert _admit_search_future(row, *seen)
@@ -238,10 +431,10 @@ async def test_the_words_take_only_the_slots_the_page_has_left(monkeypatch):
 
 
 async def test_the_words_are_not_read_once_the_time_is_up(monkeypatch):
-    """The ties used what was left of the request: what they found is kept, no more is asked."""
+    """The tied read used what was left of the request: nobody is seated, no more is asked."""
     tied = [market(2, "Marlow regular season wins")]
     added, asked = await both_reads(monkeypatch, [], tied, by_words(HOOPS), ties_take=0.08)
-    assert added == ["Marlow regular season wins"] and asked == []
+    assert added == [] and asked == []
 
 
 async def test_a_market_both_reads_found_is_listed_once(monkeypatch):

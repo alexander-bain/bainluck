@@ -177,7 +177,6 @@ from app.routes.events import (
     _exact_marquee_team_order_key,
     _exact_name_matches_first,
     _expanded_tsquery,
-    _fetch_futures_window,
     _fetch_sunk_slot_outcome_rows,
     _filter_headline_contenders_against_subject_page,
     _force_cache_rebuild,
@@ -215,6 +214,7 @@ from app.routes.events import (
     _lead_team_next_match_query,
     _live_twin_first,
     _load_gei_percentiles,
+    _log_safe,
     _log_search_partial_part,
     _log_search_partial_response,
     _market_facts,
@@ -448,6 +448,22 @@ async def _topic_word_hits(
     ], "read"
 
 
+def _search_seen_marks(seen: tuple[set, dict, list]) -> tuple[set, dict, int]:
+    """What `_admit_search_future` has recorded so far, to go back to."""
+    keys, by_question, boards = seen
+    return set(keys), {key: set(held) for key, held in by_question.items()}, len(boards)
+
+
+def _search_seen_restore(seen: tuple[set, dict, list], marks: tuple[set, dict, int]) -> None:
+    """Put the three records back as they were at ``marks``, in place: the route holds them."""
+    keys, by_question, boards = seen
+    keys.clear()
+    keys.update(marks[0])
+    by_question.clear()
+    by_question.update({key: set(held) for key, held in marks[1].items()})
+    del boards[marks[2] :]
+
+
 async def _fill_search_page_by_entity(
     db: AsyncSession,
     q: str,
@@ -474,18 +490,28 @@ async def _fill_search_page_by_entity(
     row here instead, before it takes a slot. A market the words found is never added again:
     ``seen`` holds its key, on the page or withdrawn from it.
 
+    A SLOT THE PAGE TAKES BACK GOES TO THE NEXT ROW. Prices and container parents can only be
+    read for rows already seated (`settle`), and a row they send away used to leave its slot
+    empty: nine rows, two candidates, the first with every price withheld, and the page stayed
+    at nine with an eligible row unread. Each lookup now offers its next row for the slot,
+    and the read by words still runs when the tied rows were all sent away. All inside
+    ``deadline``: out of time, nobody is admitted.
+
     A read that is cut off leaves today's page, so it is logged and not reported as ``degraded``.
     """
     if time.monotonic() > deadline:
         return page
     shown = list(page)
     folded = _search_ladder_member_folded_ids(page)
+    added: list = []
+    marks = [_search_seen_marks(seen)]
 
     def admit(m) -> bool:
         pair = get_registered_futures_pair(m.id)
         peer = pair.peer_for(m.id).market_id if pair else None
         if (
-            _answers_a_served_game_card(m, served_event_ids)  # #8734
+            time.monotonic() > deadline
+            or _answers_a_served_game_card(m, served_event_ids)  # #8734
             or _futures_card_has_no_answer(m)  # #6327
             # #14658: a ladder and one of its dates are never both listed.
             or _search_ladder_member_folded_ids([*shown, m]) != folded
@@ -497,29 +523,60 @@ async def _fill_search_page_by_entity(
         shown.append(m)
         return True
 
+    async def settle(so_far: list, offered: list) -> list:
+        """What the page can only say of rows it has seated: prices, parents, one question.
+
+        A row sent away here gives its slot to the next one read, so it must leave no
+        trace: the keys it recorded when it was admitted would turn its replacement away
+        (another venue's copy of the same question, say). They are taken back.
+        """
+        withheld_by_market.update(await _batch_search_withheld_prices(db, offered, withheld_shed))
+        for m in offered:
+            if m.id not in withheld_by_market:
+                withheld_by_market[m.id] = await _search_withheld_price_ids(db, m, withheld_shed)
+        refused = await _search_container_parent_ids(db, offered, deadline)  # #8375
+        refused |= _search_same_question_folded_ids(  # #8851
+            [*so_far, *offered], withheld_by_market
+        )
+        kept = [
+            m
+            for m in offered
+            if m.id not in refused
+            and not _futures_card_has_no_answer(m, withheld_by_market[m.id])  # #8661
+        ]
+        if len(kept) != len(offered):
+            _search_seen_restore(seen, marks[0])
+            del shown[len(page) + len(added) :]
+            for m in kept:
+                _admit_search_future(m, *seen)
+                shown.append(m)
+        added.extend(kept)
+        marks[0] = _search_seen_marks(seen)
+        return kept
+
     filled, found = await fill_page(
-        db, q, page, page=_SEARCH_FUTURES_PAGE, rows_by_id=rows_by_id, admit=admit
+        db,
+        q,
+        page,
+        page=_SEARCH_FUTURES_PAGE,
+        rows_by_id=rows_by_id,
+        admit=admit,
+        settle=settle,
     )
     words = "full"
     if len(filled) < _SEARCH_FUTURES_PAGE and time.monotonic() < deadline:
         hits, words = await _topic_word_hits(db, terms, deadline)
         filled = await fill_page_by_words(
-            db, q, filled, hits, page=_SEARCH_FUTURES_PAGE, rows_by_id=rows_by_id, admit=admit
+            db,
+            q,
+            filled,
+            hits,
+            page=_SEARCH_FUTURES_PAGE,
+            rows_by_id=rows_by_id,
+            admit=admit,
+            settle=settle,
         )
     new = filled[len(page) :]
-    if new:
-        withheld_by_market.update(await _batch_search_withheld_prices(db, new, withheld_shed))
-        for m in new:
-            if m.id not in withheld_by_market:
-                withheld_by_market[m.id] = await _search_withheld_price_ids(db, m, withheld_shed)
-        refused = await _search_container_parent_ids(db, new, deadline)  # #8375
-        refused |= _search_same_question_folded_ids(filled, withheld_by_market)  # #8851
-        new = [
-            m
-            for m in new
-            if m.id not in refused
-            and not _futures_card_has_no_answer(m, withheld_by_market[m.id])  # #8661
-        ]
     # Never the search text.
     logger.info(
         "search entity rows state=%s elapsed_ms=%s words=%s added=%d",
@@ -1947,7 +2004,7 @@ async def search_events(
         # LAT-P002/#1494 (1e): the count is what used to ride to H12. Degrade the
         # count to "unknown" rather than 503 the whole answer — futures and teams
         # below can still carry the response.
-        logger.warning("search count timed out for %r", q)
+        logger.warning("search count timed out for %r", _log_safe(q))
         await _recover_search_session(db, _deadline)
         total_count = 0
         # #5514: bind the name so the response can read it, and bind it to the
@@ -2169,7 +2226,9 @@ async def search_events(
             # leaves the transaction aborted, which would fail every later stage on
             # InFailedSqlTransaction. That is the #1494 (1e) failure mode, and it
             # does not care what aborted the transaction.
-            logger.warning("search word-boundary guard failed for %r: %s", q, exc)
+            logger.warning(
+                "search word-boundary guard failed for %r: %s", _log_safe(q), _log_safe(exc)
+            )
             await _recover_search_session(db, _deadline)
             # Unknown means "do not substitute": the guard exists to prevent a
             # correction, so failing it open would defeat it.
@@ -2539,7 +2598,7 @@ async def search_events(
             # old bare `pass` would have left every later stage failing on
             # InFailedSqlTransaction. Recover the session before continuing.
             if _is_query_timeout(exc):
-                logger.warning("search fuzzy fallback timed out for %r", q)
+                logger.warning("search fuzzy fallback timed out for %r", _log_safe(q))
                 await _recover_search_session(db, _deadline)
                 degraded.append("did_you_mean")
             fuzzy_corrected = None
@@ -2583,7 +2642,7 @@ async def search_events(
             await _bye_savepoint.rollback()
             if not _is_query_timeout(exc):
                 raise
-            logger.warning("search bye-finals probe timed out for %r", q)
+            logger.warning("search bye-finals probe timed out for %r", _log_safe(q))
             await _apply_search_statement_timeout(db, _deadline)
         else:
             await _bye_savepoint.commit()
@@ -2605,7 +2664,7 @@ async def search_events(
         if not _is_query_timeout(exc):
             raise
         # LAT-P002/#1494 (1e): degrade the events page rather than 503 the request.
-        logger.warning("search event page timed out for %r", q)
+        logger.warning("search event page timed out for %r", _log_safe(q))
         await _recover_search_session(db, _deadline)
         events = []
         degraded.append("events")
@@ -2628,7 +2687,7 @@ async def search_events(
         if _fixture_duplicates_dropped:
             logger.info(
                 "search collapsed %d duplicate-fixture row(s) for %r",
-                _fixture_duplicates_dropped, q,
+                _fixture_duplicates_dropped, _log_safe(q),
             )
     _mark("event_fixture_dedup")
 
@@ -3212,13 +3271,18 @@ async def search_events(
         if time.monotonic() > _deadline:
             logger.error(
                 "search deadline exceeded before futures for %r — returning an answer "
-                "with the primary result class MISSING", q
+                "with the primary result class MISSING", _log_safe(q)
             )
             futures_markets_raw = []
             degraded.append("futures")
         else:
             try:
-                futures_markets_raw, _futures_outcome_arm = await _fetch_futures_window(
+                # Through the module, not a name bound here at import: whoever swaps
+                # `events._fetch_futures_window` (a test, a mutation run) swaps this call.
+                (
+                    futures_markets_raw,
+                    _futures_outcome_arm,
+                ) = await _events_module._fetch_futures_window(
                     db,
                     _futures_window_query,
                     _futures_candidates_in,
@@ -3239,7 +3303,8 @@ async def search_events(
                     raise
                 logger.error(
                     "search futures TIMED OUT for %r — this is a recall failure, not "
-                    "load shedding: the answer is now missing its primary result class", q
+                    "load shedding: the answer is now missing its primary result class",
+                    _log_safe(q),
                 )
                 await _recover_search_session(db, _deadline)
                 futures_markets_raw = []
@@ -3934,7 +3999,7 @@ async def search_events(
             # A bonus lane must never cost the page it was meant to improve.
             logger.warning(
                 "search headline-contender lane timed out for %r — shipping the "
-                "page unchanged", q
+                "page unchanged", _log_safe(q)
             )
             # AND SAY SO, OR THE THIN PAGE IS THE ONE EVERY READER GETS (#7243's
             # residual tail). LAT-P007's rule is stated at the cache write below:
@@ -4039,7 +4104,7 @@ async def search_events(
         if _headline_promoted:
             logger.info(
                 "search promoted %d headline-contender market(s) for %r",
-                _headline_promoted, q,
+                _headline_promoted, _log_safe(q),
             )
     _mark("headline_contenders")
 

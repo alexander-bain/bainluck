@@ -194,10 +194,6 @@ MUTANTS: list[dict] = [
         "and the suppression reports nothing, because a suppression that "
         "never fires has nothing to report.",
     },
-]
-
-#: Read against SEARCH_TARGET by `scan_mutation_residue.SHAPES`.
-SEARCH_MUTANTS: list[dict] = [
     {
         "id": "M10-typeahead-sink-stops-honouring-the-rule",
         "function": "typeahead_search",
@@ -209,7 +205,13 @@ SEARCH_MUTANTS: list[dict] = [
         "which supplies the other half of the same head.",
     },
 ]
-ALL_MUTANTS = MUTANTS + SEARCH_MUTANTS
+
+#: `MUTANTS` stays the one literal table of every case: the scoreboard counts it as
+#: written. These two say which file each case changes, for
+#: `scan_mutation_residue.SHAPES`: `typeahead_search` is one of the routes that moved.
+IN_SEARCH_ROUTES = frozenset({"typeahead_search"})
+SEARCH_MUTANTS = [m for m in MUTANTS if m["function"] in IN_SEARCH_ROUTES]
+EVENTS_MUTANTS = [m for m in MUTANTS if m["function"] not in IN_SEARCH_ROUTES]
 
 
 def _mutated_function(mutant: dict):
@@ -267,7 +269,7 @@ def pytest_configure(config):  # noqa: D103 - pytest hook
     mid = os.environ.get("LATP118_MUTANT")
     if not mid:
         return
-    mutant = next((m for m in ALL_MUTANTS if m["id"] == mid), None)
+    mutant = next((m for m in MUTANTS if m["id"] == mid), None)
     if mutant is None:
         raise SystemExit(f"HARNESS: unknown mutant {mid!r}")
     _apply(mutant)
@@ -282,7 +284,7 @@ def main() -> int:
     env.pop("LATP118_MUTANT", None)
 
     print(f"LAT-P118 mutation run — oracles: {', '.join(ORACLES)}")
-    print(f"{len(ALL_MUTANTS)} mutants\n")
+    print(f"{len(MUTANTS)} mutants\n")
 
     base = subprocess.run(
         [sys.executable, "-m", "pytest", *ORACLES, "-q"],
@@ -298,7 +300,7 @@ def main() -> int:
     print("baseline: GREEN (exit 0)\n")
 
     survivors, harness_errors = [], []
-    for m in ALL_MUTANTS:
+    for m in MUTANTS:
         env["LATP118_MUTANT"] = m["id"]
         r = subprocess.run(
             [
@@ -336,8 +338,8 @@ def main() -> int:
         print(f"{len(harness_errors)} mutant(s) could not be run — this is not a grade.")
         return 2
 
-    killed = len(ALL_MUTANTS) - len(survivors)
-    print(f"{killed}/{len(ALL_MUTANTS)} mutants killed")
+    killed = len(MUTANTS) - len(survivors)
+    print(f"{killed}/{len(MUTANTS)} mutants killed")
     if survivors:
         print("SURVIVORS — each is a missing assertion, not a passing grade:")
         for s in survivors:

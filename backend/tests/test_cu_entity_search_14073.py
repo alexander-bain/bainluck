@@ -32,6 +32,7 @@ from app.utils.cu_entity_search import (
     fill_page_by_words,
     find_entity_markets,
     names_to_try,
+    offer_rows,
     provenance_of,
     rank_hits,
 )
@@ -500,6 +501,115 @@ def test_one_days_slice_is_last_unless_its_month_was_typed():
 def test_a_search_with_no_nickname_is_ordered_as_it_was(query):
     """No topic rule applies: volume decides, the week's included."""
     assert titles_for(query, HOOPS, ACC, WEEK)[0] == WEEK
+
+
+@pytest.mark.parametrize("nickname", sorted(" ".join(words) for words in search.TOPIC_LEADS))
+@pytest.mark.parametrize("ending", ["?", ",", ".", "!", " ?", "?!"])
+@pytest.mark.parametrize("matched", [OPTION_WORD_MATCH, OPTION_ENTITY_MATCH])
+def test_the_same_search_with_punctuation_is_ordered_the_same(nickname, ending, matched):
+    """A final question mark, comma or period put the week's slice over the board."""
+    board = hit(1, HOOPS + ": Final Four", matched, volume=1)
+    week = hit(2, WEEK, matched, volume=9)
+    plain = ids(rank_hits(f"marlow {nickname}", [week, board]))
+    assert plain == [1, 2]
+    assert ids(rank_hits(f"marlow {nickname}{ending}", [week, board])) == plain
+    assert ids(rank_hits(f"Marlow, {nickname.title()}{ending}", [week, board])) == plain
+
+
+@pytest.mark.parametrize("typed", ["jan.", "jan,", "january?", "Jan. 11?"])
+def test_a_month_typed_with_punctuation_is_still_asked_for(typed):
+    assert titles_for(f"marlow march madness {typed}", ACC, WEEK) == [WEEK, ACC]
+    assert titles_for(f"marlow march madness, {typed}", ACC, WEEK) == [WEEK, ACC]
+
+
+# --- a slot the page takes back goes to the next row ---------------------------------------
+
+
+async def seat(old, offered_ids, *, page=4, refuse=(), admit=lambda row: True, say=None):
+    """Offer rows by id, best first; ``refuse`` is what the page's later say sends away."""
+    asked: list[tuple[list[int], list[int]]] = []
+
+    async def settle(so_far, offered):
+        asked.append((ids_of(so_far), ids_of(offered)))
+        return [row for row in offered if row.id not in refuse]
+
+    hits = [hit(m, f"{CUP} {m}") for m in offered_ids]
+    out = await offer_rows(
+        rows_for(*old),
+        rows_for(*reversed(offered_ids)),
+        hits,
+        page=page,
+        admit=admit,
+        settle=say if say is not None else settle,
+    )
+    return ids_of(out), asked
+
+
+async def test_the_next_row_takes_the_slot_of_one_sent_away():
+    assert await seat((1, 2, 3), (5, 6), refuse={5}) == (
+        [1, 2, 3, 6],
+        [([1, 2, 3], [5]), ([1, 2, 3], [6])],
+    )
+
+
+async def test_rows_are_offered_only_as_far_as_there_are_slots():
+    got, asked = await seat((1, 2), (5, 6, 7, 8), refuse={6})
+    assert got == [1, 2, 5, 7]
+    assert asked == [([1, 2], [5, 6]), ([1, 2, 5], [7])], "8 is never offered: the page is full"
+
+
+async def test_when_every_row_is_sent_away_the_page_is_what_it_was():
+    got, asked = await seat((1, 2, 3), (5, 6, 7), refuse={5, 6, 7})
+    assert got == [1, 2, 3] and [offered for _so_far, offered in asked] == [[5], [6], [7]]
+
+
+async def test_a_row_the_page_will_not_admit_is_never_settled():
+    got, asked = await seat((1, 2, 3), (5, 6), admit=lambda row: row.id != 5)
+    assert got == [1, 2, 3, 6] and asked == [([1, 2, 3], [6])]
+
+
+async def test_a_full_page_or_no_rows_settles_nothing():
+    assert await seat((1, 2, 3, 4), (5,)) == ([1, 2, 3, 4], [])
+    assert await seat((1, 2), ()) == ([1, 2], [])
+    assert await seat((1, 2), (1, 2)) == ([1, 2], []), "a row already held is not offered"
+
+
+async def test_with_no_later_say_the_rows_are_seated_as_before():
+    hits = [hit(m, f"{CUP} {m}") for m in (5, 6, 7)]
+    out = await offer_rows(rows_for(1, 2), rows_for(7, 6, 5), hits, page=4, admit=lambda r: True)
+    assert ids_of(out) == [1, 2, 5, 6]
+
+
+async def test_the_page_a_route_fills_passes_its_later_say_through():
+    """`fill_page` and `fill_page_by_words` both: the route hands one `settle` to each."""
+
+    async def settle(so_far, offered):
+        return [row for row in offered if row.id != 5]
+
+    session = PageSession([db_row(5, volume=9), db_row(6)], rows_for(5, 6))
+    filled, found = await fill_page(
+        session,
+        "avery stone",
+        rows_for(1, 2, 3),
+        page=4,
+        rows_by_id=tuple,
+        admit=lambda row: True,
+        settle=settle,
+    )
+    assert found.state == search.STATE_FOUND and ids_of(filled) == [1, 2, 3, 6]
+
+    session = PageSession([], rows_for(5, 6))
+    filled = await fill_page_by_words(
+        session,
+        "avery stone",
+        rows_for(1, 2, 3),
+        worded(5, 6),
+        page=4,
+        rows_by_id=tuple,
+        admit=lambda row: True,
+        settle=lambda so_far, offered: settle(so_far, [r for r in offered if r.id != 6]),
+    )
+    assert ids_of(filled) == [1, 2, 3], "6 is sent away first, then 5: both lookups refill"
 
 
 def test_the_longest_nickname_at_a_place_is_the_one_read(monkeypatch):

@@ -438,7 +438,8 @@ class TestTheRoutesActuallyAskTheQuestion:
             and getattr(c.func, "id", None) == "_futures_card_has_no_answer"
         }
         # #14073: the rows added to that same page's free slots are asked too, by the
-        # helper that adds them and its inner `admit`.
-        assert askers == {"search_events", "_fill_search_page_by_entity", "admit"}, (
+        # helper that adds them and its two inner functions: `admit` before a row is
+        # seated, `settle` once its withheld prices are known.
+        assert askers == {"search_events", "_fill_search_page_by_entity", "admit", "settle"}, (
             f"the withdrawal reached a surface it was not measured on: {askers}"
         )
