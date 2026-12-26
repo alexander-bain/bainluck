@@ -18,6 +18,7 @@ import atexit
 import gc
 import logging
 import os
+import re
 import signal
 import sys
 import time
@@ -280,15 +281,207 @@ async def heartbeat(arms=HEARTBEAT_ARMS):
             gc.callbacks.remove(on_gc)
 
 
+def _arm_identity_changed_restart():
+    """Register live `identity_changed` clean-exit controller without importing app DB."""
+    try:
+        from app.utils.dnpl_restart_signal import (
+            FAILED_PRIMARY_ENV,
+            IdentityChangedRestartController,
+            is_stay_committed_latch,
+            parse_failed_primary,
+            register_identity_changed_controller,
+        )
+
+        raw_latch = os.getenv(FAILED_PRIMARY_ENV)
+        controller = IdentityChangedRestartController(
+            latched_failed_primary=parse_failed_primary(raw_latch),
+            stay_committed=is_stay_committed_latch(raw_latch),
+        )
+        register_identity_changed_controller(controller)
+        return controller, asyncio.create_task(controller.restart_event.wait())
+    except Exception:
+        logger.debug("Identity-changed restart controller unavailable", exc_info=True)
+        return None, None
+
+
+def _disarm_identity_changed_restart(controller) -> None:
+    if controller is None:
+        return
+    try:
+        from app.utils.dnpl_restart_signal import (
+            get_identity_changed_controller,
+            register_identity_changed_controller,
+        )
+
+        if get_identity_changed_controller() is controller:
+            register_identity_changed_controller(None)
+    except Exception:
+        # Best-effort cleanup on shutdown; never block worker exit.
+        pass
+
+
+DNPL_STARTUP_REBIND_OFF_PREFIX = "DNPL_STARTUP_REBIND_OFF"
+DNPL_STARTUP_REBIND_DISABLED_PREFIX = "DNPL_STARTUP_REBIND_DISABLED"
+_REBIND_REASON_RE = re.compile(r"^[A-Za-z0-9_:-]{1,64}\Z")
+_HEX40_RE = re.compile(r"[0-9a-fA-F]{40}")
+_REBIND_OFF_STATUSES = {
+    "error": "error",
+    "refused": "refused",
+    "uncertain": "uncertain",
+}
+
+
+def _sanitize_rebind_reason(raw: object) -> str:
+    """Allow only short alphanumeric/token reason codes; drop URLs, IDs, and free text."""
+    if not isinstance(raw, str):
+        return "unspecified"
+    if "://" in raw or "@" in raw or _HEX40_RE.search(raw):
+        return "unspecified"
+    if not _REBIND_REASON_RE.fullmatch(raw):
+        return "unspecified"
+    return raw
+
+
+def _emit_startup_rebind_off(
+    code: str,
+    *,
+    reason: object = "unspecified",
+    latch_mode: str = "stay_committed",
+) -> None:
+    """Emit one stable, sanitized ERROR signal whenever startup leaves previews off."""
+    safe_latch = latch_mode if latch_mode in ("stay_committed", "failed_primary") else "stay_committed"
+    logger.error(
+        "%s code=%s reason=%s latch=%s fallback_mode=committed_only",
+        DNPL_STARTUP_REBIND_OFF_PREFIX,
+        code,
+        _sanitize_rebind_reason(reason),
+        safe_latch,
+    )
+
+
+async def run_startup_auto_rebind():
+    """#14652: run bounded startup DNPL rebind in a short-lived helper subprocess."""
+    from app.utils.dnpl_restart_signal import (
+        FAILED_PRIMARY_ENV,
+        STAY_COMMITTED_SENTINEL,
+    )
+
+    has_db = bool(os.getenv("DATABASE_URL"))
+    has_redis = bool(os.getenv("REDIS_URL"))
+    if not (has_db and has_redis):
+        if not has_db and not has_redis:
+            missing_reason = "missing_database_and_redis_url"
+        elif not has_db:
+            missing_reason = "missing_database_url"
+        else:
+            missing_reason = "missing_redis_url"
+        os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+        _emit_startup_rebind_off("missing_config", reason=missing_reason, latch_mode="stay_committed")
+        return None
+
+    env = dict(os.environ)
+    env.pop(FAILED_PRIMARY_ENV, None)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "app.services.dnpl_auto_rebind",
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            stdout=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        try:
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+            _emit_startup_rebind_off("timeout", reason="subprocess_timeout")
+            return None
+        if proc.returncode not in (0, None):
+            os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+            rc_token = f"exit_{abs(int(proc.returncode))}"
+            _emit_startup_rebind_off("abnormal_exit", reason=rc_token)
+            return None
+        lines = [line.strip() for line in stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
+        if not lines:
+            os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+            _emit_startup_rebind_off("missing_output", reason="empty_stdout")
+            return None
+        import json
+
+        try:
+            summary = json.loads(lines[-1])
+        except ValueError:
+            summary = None
+        if not isinstance(summary, dict):
+            os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+            _emit_startup_rebind_off("malformed_output", reason="invalid_json")
+            return None
+        failed_primary = summary.get("failed_primary")
+        status = summary.get("status")
+        reason = summary.get("reason")
+        if status == "disabled" or (status == "refused" and reason == "disabled_or_seed"):
+            os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+            logger.info(
+                "%s reason=%s fallback_mode=committed_only",
+                DNPL_STARTUP_REBIND_DISABLED_PREFIX,
+                _sanitize_rebind_reason(reason or "disabled"),
+            )
+            return summary
+        has_failed_primary = isinstance(failed_primary, str) and bool(failed_primary)
+        if has_failed_primary:
+            os.environ[FAILED_PRIMARY_ENV] = failed_primary
+            latch_mode = (
+                "stay_committed"
+                if failed_primary == STAY_COMMITTED_SENTINEL
+                else "failed_primary"
+            )
+            code = _REBIND_OFF_STATUSES.get(status, "unknown_status")
+            _emit_startup_rebind_off(code, reason=reason, latch_mode=latch_mode)
+            return summary
+        if status not in ("bound", "noop"):
+            os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+            code = _REBIND_OFF_STATUSES.get(status, "unknown_status")
+            _emit_startup_rebind_off(code, reason=reason, latch_mode="stay_committed")
+            return summary
+        os.environ.pop(FAILED_PRIMARY_ENV, None)
+        return summary
+    except Exception as exc:
+        os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+        _emit_startup_rebind_off("spawn_error", reason=type(exc).__name__)
+        return None
+
+
 async def main():
     logger.info("Starting WebSocket consumers (Kalshi + Polymarket + shadow)")
-    await asyncio.gather(
-        run_kalshi(),
-        run_polymarket(),
-        run_kalshi_shadow(),
-        run_polymarket_shadow(),
-        heartbeat(),
-    )
+    controller, restart_task = _arm_identity_changed_restart()
+    tasks = [
+        asyncio.create_task(coro())
+        for coro in (
+            run_kalshi,
+            run_polymarket,
+            run_kalshi_shadow,
+            run_polymarket_shadow,
+            heartbeat,
+        )
+    ]
+    wait_for = [*tasks, restart_task] if restart_task is not None else list(tasks)
+    try:
+        done, _ = await asyncio.wait(
+            wait_for, return_when=asyncio.FIRST_COMPLETED,
+        )
+        if restart_task is not None and restart_task in done:
+            logger.warning("WebSocket consumers draining and exiting after DNPL identity_changed")
+            return
+        for task in done:
+            task.result()
+    finally:
+        for task in wait_for:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*wait_for, return_exceptions=True)
+        _disarm_identity_changed_restart(controller)
 
 
 @contextmanager
@@ -321,15 +514,25 @@ async def run_venue(venue):
     stop = asyncio.Event()
     _tune_gc_young_generation(venue)
     sampler = _start_cpu_sampler(venue)
+    controller, restart_task = _arm_identity_changed_restart()
     with _stop_signals(stop):
         logger.info("Starting %s WebSocket process pid=%d", venue, os.getpid())
         tasks = [asyncio.create_task(arm()) for arm in arms]
         tasks.append(asyncio.create_task(heartbeat((venue,))))
         stopped = asyncio.create_task(stop.wait())
+        wait_for = [*tasks, stopped]
+        if restart_task is not None:
+            wait_for.append(restart_task)
         try:
             done, _ = await asyncio.wait(
-                [*tasks, stopped], return_when=asyncio.FIRST_COMPLETED,
+                wait_for, return_when=asyncio.FIRST_COMPLETED,
             )
+            if restart_task is not None and restart_task in done:
+                logger.warning(
+                    "%s WebSocket process draining and exiting after DNPL identity_changed",
+                    venue,
+                )
+                return
             if stopped not in done:
                 for task in done:
                     task.result()  # propagate a failed arm; never silently lose it
@@ -337,10 +540,11 @@ async def run_venue(venue):
         finally:
             # Signal handlers only set the event, so a second TERM while this
             # gather awaits a drain cannot cancel the drain again.
-            for task in [*tasks, stopped]:
+            for task in wait_for:
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(*tasks, stopped, return_exceptions=True)
+            await asyncio.gather(*wait_for, return_exceptions=True)
+            _disarm_identity_changed_restart(controller)
             if sampler is not None:
                 sampler.stop()
 
@@ -460,6 +664,10 @@ async def supervise_venues():
             )
             if stopped in done:
                 return 0
+            for waiter in done:
+                if waiter.result() == 0:
+                    logger.info("WebSocket child exited cleanly for restart; stopping sibling")
+                    return 0
             logger.error("WebSocket child exited unexpectedly; stopping sibling")
             return 1
         finally:
@@ -472,6 +680,7 @@ async def entrypoint(venue=None):
     if venue is not None:
         await run_venue(venue)
         return 0
+    await run_startup_auto_rebind()
     if os.getenv("WS_VENUE_PROCESSES") == "1":
         return await supervise_venues()
     await main()
