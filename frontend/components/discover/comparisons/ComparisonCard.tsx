@@ -10,6 +10,8 @@ import styles from "./comparisons.module.css";
 import controls from "./scoreLines.module.css";
 import art from "./ladderArt.module.css";
 import podium from "./podium.module.css";
+import { ThresholdKey, needsKey, columnLetter } from "./ThresholdKey";
+import keys from "./thresholdKey.module.css";
 import { AwardCountCard, type AwardCount } from "./AwardCountCard";
 import { CollegeWinsChart, type CollegeWins } from "./CollegeWinsChart";
 import { FootballWinsTable, type FootballWins } from "./FootballWinsTable";
@@ -117,6 +119,7 @@ function RankTable({ card }: { card: Podium | Milestones }) {
   const bySubject = milestones && card.by_subject;
   const subjects = milestones && card.cu ? "contenders" : milestones && card.subject === "City" ? "cities" : milestones ? card.subject.toLowerCase() + "s" : "";
   const columns = milestones ? card.columns : card.market_ids;
+  const keyed = milestones && card.cu && needsKey(columns);
   function label(i: number, spoken = false) {
     if (milestones) return card.columns[i];
     if (card.rank_type === "top") return "Top " + card.columns[i];
@@ -182,7 +185,14 @@ function RankTable({ card }: { card: Podium | Milestones }) {
           <th scope="col">{milestones ? card.subject : "Contender"}</th>
           {columns.map((id, index) => (
             <th scope="col" key={id} aria-sort={index === column ? "descending" : undefined}>
-              {bySubject ? <span className={podium.threshold}>{label(index)}</span> : (
+              {keyed ? (
+                <span className={podium.threshold}>
+                  <span className={keys.letter}>{columnLetter(index)}</span>
+                  <span className="sr-only"> {label(index)}</span>
+                </span>
+              ) : bySubject ? (
+                <span className={card.cu ? podium.threshold + " " + keys.compact : podium.threshold}>{label(index)}</span>
+              ) : (
                 <Link prefetch={false} href={`/futures/${card.market_ids[index]}`} aria-label={`Open market for ${label(index, true)}`}
                   className={milestones ? podium.stage : undefined}>
                   {team ? <span style={{ maxWidth: "4em" }}>{label(index)}</span> : label(index)}
@@ -236,7 +246,9 @@ function RankTable({ card }: { card: Podium | Milestones }) {
   );
   return (
     <>
-      {columns.length > 1 && <label className={controls.picker}>
+      {keyed ? (
+        <ThresholdKey columns={columns} column={column} onSort={setColumn} />
+      ) : columns.length > 1 && <label className={controls.picker}>
         <span className="sr-only">{milestones ? "Sort by chance" : "Sort contenders by finish"}</span>
         <select value={column} onChange={event => setColumn(Number(event.currentTarget.value))}>
           {columns.map((id, index) => (

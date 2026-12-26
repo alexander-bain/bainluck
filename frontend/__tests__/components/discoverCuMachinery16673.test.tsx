@@ -84,3 +84,42 @@ it.each(["", "cu=0", "cu=1"])("passes the CU flag only on explicit opt-in (%s)",
   const url = (global.fetch as jest.Mock).mock.calls[0][0];
   expect(new URL(url, "https://example.invalid").searchParams.get("cu")).toBe(query === "cu=1" ? "1" : null);
 });
+
+it.each(["threshold", "field"] as const)("keeps long %s labels visible and linked after sorting", cu => {
+  const columns = ["≥ 10000 USD", "≥ 9007199254740993.01 USD", "≥ 9007199254740993.02 USD"];
+  const rows = table.rows.map((row, i) => ({
+    ...row,
+    probabilities: [...row.probabilities, [.33, .31, .18][i]],
+    cell_markets: [...row.cell_markets!, String(7 + i)],
+    outcome_ids: [...row.outcome_ids, String(17 + i)],
+  }));
+  act(() => root.render(<ComparisonCard card={{
+    ...table, cu, columns, rows, field_highs: [.88, .55, .33],
+    market_ids: [...table.market_ids, "7", "8", "9"],
+  }} />));
+  const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="group"] button'));
+  expect(buttons.map(b => b.children[1].textContent)).toEqual([
+    "≥ 10,000 USD", "≥ 9,007,199,254,740,993.01 USD", "≥ 9,007,199,254,740,993.02 USD",
+  ]);
+  const heads = Array.from(host.querySelectorAll("thead th")).slice(1);
+  expect(heads.map(th => th.textContent)).toEqual(columns.map((text, i) => "ABC"[i] + " " + text));
+  for (const index of [1, 2, 0]) {
+    act(() => buttons[index].click());
+    expect(buttons.filter(b => b.getAttribute("aria-pressed") === "true")).toEqual([buttons[index]]);
+    expect(heads.filter(th => th.getAttribute("aria-sort") === "descending")).toEqual([heads[index]]);
+    const sorted = [...rows].sort((a, b) => b.probabilities[index] - a.probabilities[index]);
+    const links = Array.from(host.querySelectorAll("tbody a"));
+    expect(links.map(a => a.getAttribute("href"))).toEqual(
+      sorted.flatMap(row => row.cell_markets.map(id => "/futures/" + id))
+    );
+    links.forEach((link, i) => expect(link.getAttribute("aria-label")).toContain(columns[i % 3]));
+  }
+});
+
+it("leaves the existing comparison picker alone for long non-CU labels", () => {
+  act(() => root.render(<ComparisonCard card={{
+    ...table, cu: undefined, columns: ["10 touchdowns", "12 touchdowns"],
+  }} />));
+  expect(host.querySelectorAll("select option")).toHaveLength(2);
+  expect(host.querySelector('[role="group"]')).toBeNull();
+});
