@@ -122,7 +122,7 @@ struct EntertainmentView: View {
             guard viewModel.data == nil else { return }
             await viewModel.load()
         }
-        .refreshable { await viewModel.load() }
+        .refreshable { await Task { await viewModel.load() }.value } // iOS ends the pull's own task early (#16703)
     }
 
     // MARK: - Main content
