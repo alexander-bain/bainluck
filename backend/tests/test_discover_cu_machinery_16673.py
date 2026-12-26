@@ -7,14 +7,20 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, literal, select
 from sqlalchemy.dialects import postgresql
 
 from app.routes import discover_comparisons as route
 from app.utils import discover_entity_art as art
 from app.utils.cu_frame import sanitize_cu_frame
+from app.utils.discover_cu_catalog import _shape_columns
 from app.utils.discover_cu_machinery import build_cu_comparisons
 from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
-from app.utils.futures_liveness import BOOK_REFUSED_KEY, ENTITY_LINKS_METADATA_KEY
+from app.utils.futures_liveness import (
+    BOOK_REFUSED_KEY,
+    ENTITY_LINKS_METADATA_KEY,
+    MARKET_SHAPE_METADATA_KEY,
+)
 
 NOW = datetime(2032, 1, 1, 12, tzinfo=UTC)
 NAMES = ("Lakehaven", "Juniper Bay", "Eastmere", "Port Marlow", "Aster Vale")
@@ -274,6 +280,92 @@ def _with_deadline(entries, literal):
         m["name"] = f"Will {subject} have at least {frame['value']} wins by {literal}?"
 
 
+def test_offline_projection_preserves_classifier_boolean():
+    shape = dict(exhaustive=True, expected_winners=1, outcome_relation="competitors", outcome_count=8)
+    meta = literal({MARKET_SHAPE_METADATA_KEY: shape}, type_=postgresql.JSONB)
+    with create_engine("sqlite://").connect() as db:
+        row = db.execute(select(*_shape_columns(meta))).mappings().one()
+    assert row["shape_exhaustive"] is True
+    assert dict(row) == {"shape_" + k: v for k, v in shape.items()}
+
+
+def _eight_way_field(side, shift=0):
+    entities = deepcopy(ENTITIES)
+    for i in (6, 7, 8):
+        entities[i] = dict(entities[1], id=i, canonical_name=f"Club {i}", source_team_id=None)
+    m = sample()[-1]
+    meta = m["market_metadata"]
+    meta[ENTITY_LINKS_METADATA_KEY]["options"] = list(entities)
+    meta[MARKET_SHAPE_METADATA_KEY] = dict(
+        exhaustive=True, expected_winners=1, outcome_relation="competitors", outcome_count=8
+    )
+    m["outcomes"] = []
+    # Only the last, hidden option changes. The chosen side totals exactly 100 + shift cents.
+    for i, cents in enumerate((20, 17, 15, 13, 12, 10, 8, 5 + shift), 1):
+        bid = cents if side == "bid" else cents - 2
+        m["outcomes"].append(
+            dict(
+                id=7000 + i,
+                external_id=f"leg-{i}",
+                market_id=m["id"],
+                name=entities[i]["canonical_name"],
+                current_yes_bid=bid / 100,
+                current_probability=(bid + 1) / 100,
+                current_yes_ask=(bid + 2) / 100,
+                last_updated=NOW,
+            )
+        )
+    return m, entities
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("side,shift", [("bid", 1), ("ask", -1)])
+def test_exhaustive_field_checks_hidden_quotes_before_slicing(monkeypatch, source, side, shift):
+    valid, entities = _eight_way_field(side)
+    invalid, _ = _eight_way_field(side, shift)
+    valid["source"] = invalid["source"] = source
+    invalid["outcomes"].reverse()
+    (card,) = _shelf(monkeypatch, [valid], entities, [])
+    assert card["market_ids"] == ["70"]
+    assert [row["outcome_ids"] for row in card["rows"]] == [[str(i)] for i in range(7001, 7007)]
+    assert "shape" not in card
+    assert _shelf(monkeypatch, [invalid], entities, []) == []
+    result = build_cu_comparisons(
+        [invalid, *sample()[:15]], entities, {}, as_of=NOW, reserved_market_ids=()
+    )
+    assert result.group_rejections == {"impossible_field": 1}
+    assert [c["cu"] for c in result.cards] == ["threshold"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"exhaustive": False},
+        {"expected_winners": 2},
+        {"outcome_relation": "independent_participation"},
+        {"outcome_relation": "cumulative_thresholds"},
+        None,
+    ],
+)
+def test_mutually_exclusive_default_cannot_prove_one_winner(change):
+    m, entities = _eight_way_field("bid", 1)
+    meta = m["market_metadata"]
+    if change is None:
+        del meta[MARKET_SHAPE_METADATA_KEY]
+    else:
+        meta[MARKET_SHAPE_METADATA_KEY].update(change)
+    assert m["mutually_exclusive"]
+    assert build_cu_comparisons([m], entities, {}, as_of=NOW, reserved_market_ids=()).cards
+
+
+@pytest.mark.parametrize("change", [{"outcome_count": 6}, {"outcome_relation": ["competitors"]}])
+def test_bad_field_evidence_does_not_break_other_tables(monkeypatch, change):
+    m, entities = _eight_way_field("ask")
+    m["market_metadata"][MARKET_SHAPE_METADATA_KEY].update(change)
+    cards = _shelf(monkeypatch, [m, *sample()[:15]], entities, [])
+    assert [c["cu"] for c in cards] == ["threshold"]
+
+
 def _shelf(monkeypatch, entries, entities, omissions):
     def db_result(rows):
         result = Mock()
@@ -290,6 +382,7 @@ def _shelf(monkeypatch, entries, entities, omissions):
             profile=meta[DISCOVER_LLM_METADATA_KEY],
             alternate=None,
             links=meta[ENTITY_LINKS_METADATA_KEY],
+            **{"shape_" + k: v for k, v in meta.get(MARKET_SHAPE_METADATA_KEY, {}).items()},
         )
 
     plain = db_result([])
@@ -319,6 +412,13 @@ def _shelf(monkeypatch, entries, entities, omissions):
     assert query.await_count == 13
     assert cards[0] == baseline[0]
     assert all("61" not in x["market_ids"] for x in cards[1:])
+    parents_query = query.await_args_list[-4].args[0]
+    assert {k for k in parents_query.selected_columns.keys() if k.startswith("shape_")} == {
+        "shape_exhaustive",
+        "shape_expected_winners",
+        "shape_outcome_relation",
+        "shape_outcome_count",
+    }
     last = query.await_args_list[-1].args[0]
     assert set(last.selected_columns.keys()) == {"source", "group_id", "name", "status"}
     assert "market_metadata" not in str(last)

@@ -8,12 +8,21 @@ from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
 from app.utils.futures_liveness import (
     BOOK_REFUSED_KEY,
     ENTITY_LINKS_METADATA_KEY,
+    MARKET_SHAPE_METADATA_KEY,
     VENUE_SETTLED_KEY,
 )
 
+_FIELD_SHAPE = ("exhaustive", "expected_winners", "outcome_relation", "outcome_count")
 _MAX_MARKETS = 4096
 _MAX_ROWS = 24000
 _MAX_SIBLINGS = 32768
+
+
+def _shape_columns(meta):
+    # Keep JSON booleans intact in both PostgreSQL and offline SQLite replays.
+    # SQLite's JSON_EXTRACT turns true into 1, which cannot prove exclusivity.
+    shape = meta[MARKET_SHAPE_METADATA_KEY]
+    return [shape.op("->")(k).label("shape_" + k) for k in _FIELD_SHAPE]
 
 
 async def read_cu_catalog(db, now):
@@ -39,6 +48,7 @@ async def read_cu_catalog(db, now):
             meta[ENTITY_LINKS_METADATA_KEY].label("links"),
             profile.label("profile"),
             legacy.label("alternate"),
+            *_shape_columns(meta),
         )
         .where(
             market.source.in_(("kalshi", "polymarket")),
@@ -67,6 +77,7 @@ async def read_cu_catalog(db, now):
         m["market_metadata"] = {
             DISCOVER_LLM_METADATA_KEY: profile if profile is not None else alternate,
             ENTITY_LINKS_METADATA_KEY: links,
+            MARKET_SHAPE_METADATA_KEY: {k: m.pop("shape_" + k, None) for k in _FIELD_SHAPE},
         }
         m["outcomes"] = []
         parents[m["id"]] = m
