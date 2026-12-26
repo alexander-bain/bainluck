@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import shlex
 from types import SimpleNamespace
 
 import pytest
@@ -45,6 +46,16 @@ def test_the_app_is_pointed_at_the_same_database_even_if_the_shell_names_another
     mine = "postgresql+asyncpg://u@127.0.0.1/bl_replay"
     assert replay.main(["run", "--database", mine, "--catalog", "none"]) == 0
     assert seen == [mine]
+
+
+def test_the_commands_in_its_own_help_are_ones_it_accepts():
+    """The load example once named an option that only run has, and stopped there."""
+    text = replay.__doc__.replace("\\\n", " ")
+    commands = [shlex.split(line) for line in text.splitlines() if "python3 scripts/" in line]
+    assert [c[2] for c in commands] == ["load", "run"]
+    for command in commands:
+        args = replay.build_parser().parse_args(command[2:])
+        assert args.database == "URL"
 
 
 def write_lines(path, rows) -> str:
@@ -159,6 +170,7 @@ def test_the_totals_say_what_was_gained_and_what_was_lost():
     assert (totals["before"]["right_market_first"], totals["after"]["right_market_first"]) == (1, 1)
     assert (totals["before"]["empty_page"], totals["after"]["empty_page"]) == (1, 0)
     assert totals["pages_where_an_old_row_moved"] == 1
+    assert totals["after_is"].startswith("candidates, before the route drops")
     assert totals["right_first_lost"] == 1
 
 

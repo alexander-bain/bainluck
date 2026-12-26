@@ -11,6 +11,11 @@ HOW. ``load`` builds a throwaway database on this machine from the snapshot file
 the page as "before", then adds what ``app.utils.cu_entity_search`` finds in the
 slots that page has left, and keeps that as "after".
 
+"AFTER" COUNTS CANDIDATES. The added rows have not been through the route's own rules:
+it drops a second copy of a board (``_admit_search_future``) and withdraws a card with
+no answer to show (``_futures_card_has_no_answer``), so a reader can see fewer rows
+than this counts. Every total says so.
+
 THREE SETS OF SEARCHES.
 
 * ``gold``   the probes of ``search_gold_probes.json`` whose market is in the snapshot.
@@ -24,7 +29,7 @@ from the ties, so a wrong or missing tie counts against the entity rows.
 
 ``--cut-off`` repeats the run with Search's two option reads stopped before they
 start. That is what production does when they run past their second: in the week to
-Dec 25 2026 the split read was cut off 190 times across 511 searches.
+Dec 25 2026 the split read was cut off more than once for every three searches.
 
 WHAT IT IS NOT. Not the owner's right-first number on /evals/search: that one is
 graded by people on live pages and cannot be recomputed here. Prices and volumes are
@@ -34,8 +39,8 @@ held-out markets, whose rows are dropped before anything looks at them, and the
 script refuses to run without it.
 
     python3 scripts/evals/entity_search_replay.py load --database URL \\
-        --markets a.jsonl.gz --markets b.jsonl.gz --catalog c.jsonl.gz \\
-        --links l.jsonl.gz --holders holders.csv --leave-out sealed.json
+        --markets a.jsonl.gz --markets b.jsonl.gz --links l.jsonl.gz \\
+        --holders holders.csv --leave-out sealed.json
     python3 scripts/evals/entity_search_replay.py run --database URL \\
         --catalog c.jsonl.gz --per-kind 60 --topics 200 --out result.json
 """
@@ -61,6 +66,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 PROBES = Path(__file__).with_name("search_gold_probes.json")
 PAGE = 10
+AFTER_IS = "candidates, before the route drops second copies and cards with no answer"
 LINKS_KEY = "cu_entity_links"
 
 
@@ -121,7 +127,7 @@ def kept_in_place(before: list[int], after: list[int]) -> bool:
 
 def tally(results: list[dict[str, Any]]) -> dict[str, Any]:
     """Counts only: no search text and no market name leaves the run in a total."""
-    out: dict[str, Any] = {"searches": len(results)}
+    out: dict[str, Any] = {"searches": len(results), "after_is": AFTER_IS}
     for side in ("before", "after"):
         rows = [r[side] for r in results]
         out[side] = {
@@ -190,7 +196,7 @@ async def build(args: argparse.Namespace) -> None:
     import sqlalchemy as sa
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    import app.models.models  # noqa: F401 - registers every table
+    # Importing the module also registers every other table on Base.
     from app.models.models import Entity, EntityAlias, FuturesMarket, FuturesOutcome
     from app.services.database import Base
     from app.services.entity_registry import normalize_alias
@@ -474,7 +480,7 @@ async def replay(args: argparse.Namespace) -> dict[str, Any]:
     return {"totals": totals, "rows": detail}
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     load = sub.add_parser("load", help="build the throwaway database from the snapshot files")
@@ -492,7 +498,11 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--out")
     for command in (load, run):
         command.add_argument("--database", required=True)
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     # Set, not defaulted: the app opens its own connections from this variable, and one
     # left over from another shell would send half the replay to another database.
     os.environ["DATABASE_URL"] = local_only(args.database)
