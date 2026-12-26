@@ -228,7 +228,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     const text = container.textContent ?? "";
     expect(text).toContain("Labeling");
     expect(text).not.toContain("Quick Phone Labeling");
-    expect(text).toContain("Waiting for you");
+    expect(text).toContain("What’s waiting for you");
     expect(text).not.toContain("Choose a question style");
     expect(text).toContain("Finished");
     expect(text).not.toContain("Owner / gold reviewer");

@@ -96,3 +96,19 @@ export async function judge(
       !count(receipt.id) || receipt.id === 0) throw new Error();
   return receipt;
 }
+
+/**
+ * Remove a grade given earlier in this round, so another can take its place and the
+ * count stays the same. False when the server finds no such grade of ours: it says 403
+ * for one that is already gone, which is what a second try meets when only the reply to
+ * the first was lost. Saving the new grade settles that, because the server refuses a
+ * card that still has one.
+ */
+export async function takeBack(secret: string, signal: AbortSignal, id: number): Promise<boolean> {
+  const response = await adminFetch(`/api/admin/ranking-judgments/${id}`, secret, {
+    method: "DELETE", cache: "no-store", signal,
+  });
+  if (response.status === 403 || response.status === 404) return false;
+  if (!response.ok) throw new Error();
+  return true;
+}

@@ -21,6 +21,8 @@ import { useSearchParams } from "next/navigation";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import FriendsRound, { RoundLoading } from "@/components/grade/FriendsRound";
+import GradeSwitch from "@/app/grade/label/GradeSwitch";
+import { WhoseRound, type OtherPage } from "@/hooks/useFriendsRound";
 import type DiscoverCardView from "@/components/DiscoverCard";
 import { useRetryNotice } from "@/lib/ranking/useRetryNotice";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
@@ -110,7 +112,22 @@ function GradeEntryRouter() {
       </>
     );
   }
-  return <FriendsRound />;
+  return <FriendsRoundPage />;
+}
+
+/** The round, with the owner's way back to the grading inbox above it. Nobody else sees one. */
+function FriendsRoundPage() {
+  const [whose, setWhose] = useState<OtherPage>(null);
+  return (
+    <WhoseRound.Provider value={setWhose}>
+      {whose === "owner" && (
+        <div className="mx-auto w-full max-w-[27rem] md:max-w-3xl">
+          <GradeSwitch here="friends" />
+        </div>
+      )}
+      <FriendsRound />
+    </WhoseRound.Provider>
+  );
 }
 
 function TasteArenaEntryPill() {

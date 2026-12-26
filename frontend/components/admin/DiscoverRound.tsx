@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import LabelingCard from "@/components/admin/LabelingCard";
 import {
-  drawRound, judge, selection,
+  drawRound, judge, selection, takeBack,
   type Counts, type Receipt, type Round, type Verdict,
 } from "@/lib/ranking/discoverRound";
 
@@ -33,6 +33,12 @@ type RoundProps = {
   skips: React.MutableRefObject<Set<number>>;
 };
 
+/** One card of the round so far: a grade, a skip, or a change whose reply never came. */
+interface Turn {
+  receipt: Receipt | null;
+  sure: boolean;
+}
+
 /** The inbox stays mounted under the dialog, including any unfinished edits. */
 export default function DiscoverRound(props: RoundProps) {
   const { mode, accessLevel, secret } = useAdminAuth();
@@ -46,15 +52,21 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState<Round>();
   const [counts, setCounts] = useState<Counts>();
-  // A null entry is a local skip. It has no receipt to delete.
-  const [history, setHistory] = useState<(Receipt | null)[]>([]);
+  // A skip is local. It has no receipt to delete.
+  const [history, setHistory] = useState<Turn[]>([]);
+  // The earlier card being looked at again. Null is the next card nobody has seen yet.
+  const [again, setAgain] = useState<number | null>(null);
   const [finished, setFinished] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [stale, setStale] = useState<number[]>([]);
-  const card = round?.items[history.length];
+  const place = again ?? history.length;
+  const card = round?.items[place];
+  const earlier = again === null ? null : history[again];
+  const named = (value: Verdict) => round?.choices.find((choice) => choice.value === value)?.label;
   const done = round && (!card || finished);
-  const answered = history.filter(Boolean).length;
+  const answered = history.filter(({ receipt, sure }) => receipt && sure).length;
+  const unsure = history.filter(({ sure }) => !sure).length;
   useEffect(() => {
     const node = dialog.current!;
     node.showModal();
@@ -67,7 +79,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     if (dialog.current) dialog.current.scrollTop = 0;
   }, [card, done]);
 
-  async function run(task: (signal: AbortSignal) => Promise<void>, failure: string) {
+  async function run(task: (signal: AbortSignal) => Promise<void>, failure: string | (() => string)) {
     if (pending.current) return;
     const request = new AbortController();
     pending.current = request;
@@ -77,7 +89,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     try {
       await task(request.signal);
     } catch {
-      if (!request.signal.aborted) setError(failure);
+      if (!request.signal.aborted) setError(typeof failure === "string" ? failure : failure());
     } finally {
       pending.current = null;
       setBusy(false);
@@ -96,7 +108,55 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     }, "Could not load a verified round. Try again.");
   }
 
+  /** One card back. Nothing is sent until another grade is chosen. */
+  function back() {
+    if (pending.current || place === 0) return;
+    setError("");
+    setNotice("");
+    setFinished(false);
+    setAgain(place - 1);
+  }
+
+  function next() {
+    if (pending.current || again === null) return;
+    setError("");
+    setNotice("");
+    setAgain(again + 1 < history.length ? again + 1 : null);
+  }
+
+  const settle = (index: number, turn: Turn) =>
+    setHistory((all) => all.map((old, i) => (i === index ? turn : old)));
+
+  /** Replace the grade on an earlier card. The old one goes first: the server keeps one for each card. */
+  function regrade(index: number, label: Verdict) {
+    if (!card || stale.includes(card.market_id)) return;
+    const { receipt: old, sure } = history[index];
+    if (sure && old?.label === label) return next();
+    // What is left to believe if the next reply never comes.
+    let unconfirmed: Turn = { receipt: old, sure: false };
+    void run(async (signal) => {
+      const removed = old ? await takeBack(secret, signal, old.id) : false;
+      if (removed) unconfirmed = { receipt: null, sure: false };
+      const receipt = await judge(secret, signal, card, label);
+      if (receipt === "stale") {
+        setStale([...stale, card.market_id]);
+        settle(index, removed ? { receipt: null, sure: true } : unconfirmed);
+        if (removed) setNotice("Your earlier grade was taken back.");
+        return;
+      }
+      skips.current.delete(card.market_id);
+      settle(index, { receipt, sure: true });
+      setCounts(receipt);
+      setAgain(index + 1 < history.length ? index + 1 : null);
+      setNotice(old ? "Grade changed." : "Grade saved.");
+    }, () => {
+      settle(index, unconfirmed);
+      return "Could not confirm that change. Choose again.";
+    });
+  }
+
   function answer(label: Verdict) {
+    if (again !== null) return regrade(again, label);
     if (!card || stale.includes(card.market_id)) return;
     void run(async (signal) => {
       const receipt = await judge(secret, signal, card, label);
@@ -105,7 +165,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
         return;
       }
       setCounts(receipt);
-      setHistory([...history, receipt]);
+      setHistory([...history, { receipt, sure: true }]);
       setNotice("Grade saved.");
     }, "Could not confirm this answer. Check before trying again.");
   }
@@ -115,13 +175,15 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     setError("");
     skips.current.add(card.market_id);
     setNotice("Skipped");
-    setHistory([...history, null]);
+    setHistory([...history, { receipt: null, sure: true }]);
   }
 
   function leave() {
     if (busy) return;
-    if (card && history.length && !finished) setFinished(true);
-    else close();
+    if (card && history.length && !finished) {
+      setAgain(null);
+      setFinished(true);
+    } else close();
   }
 
   return (
@@ -148,7 +210,8 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
           <dl className="divide-y divide-surface-border rounded-xl bg-surface-card px-4 text-sm tabular-nums">
             {[
               ["Answered this round", answered],
-              ["Skipped this round", history.length - answered],
+              ["Skipped this round", history.length - answered - unsure],
+              ...(unsure ? [["Not confirmed", unsure] as const] : []),
               ["Discover judgments stored", counts?.total],
               ["Held back for testing", counts?.held_back],
             ].map(([title, n]) => (
@@ -156,28 +219,42 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
             ))}
           </dl>
           <button type="button" className={primary} disabled={busy} onClick={start}>{busy ? "Loading…" : "Start a fresh round"}</button>
+          {history.length > 0 && (
+            <button type="button" className={secondary + " w-full"} disabled={busy} onClick={back}>Back to last card</button>
+          )}
         </div>
       ) : card && (
         <>
-          <div aria-live="polite" className="mb-3 flex flex-wrap justify-between gap-2 text-sm font-medium">
-            <span>{selection[card.selection_reason]}</span>
-            <span className="tabular-nums text-text-secondary-strong">{history.length + 1} of {round.items.length}</span>
+          <div className="mb-3 flex items-center gap-2 text-sm font-medium">
+            <button type="button" disabled={busy || place === 0} className={secondary} onClick={back}>← Back</button>
+            {again !== null && <button type="button" disabled={busy} className={secondary} onClick={next}>Next →</button>}
+            <div aria-live="polite" className="flex grow flex-wrap items-center justify-between gap-x-2">
+              <span>{again === null && selection[card.selection_reason]}</span>
+              <span className="tabular-nums text-text-secondary-strong">{place + 1} of {round.items.length}</span>
+            </div>
           </div>
+          {earlier && (
+            <p role="status" data-testid="discover-earlier-grade" className="mb-3 text-sm text-text-secondary-strong">
+              {!earlier.sure ? "We could not confirm the grade on this card. Choose again."
+                : earlier.receipt ? <>You chose <strong className="text-text-primary">{named(earlier.receipt.label)}</strong>. Tap another to change it.</>
+                  : "This card has no grade yet."}
+            </p>
+          )}
           <div className="[overflow-wrap:anywhere]"><LabelingCard inbox card={card} /></div>
           {stale.includes(card.market_id) ? (
             <p role="alert" className="mt-3 text-sm text-kit-warn">No new answer saved. The card changed or is unavailable, or you already reviewed this story.</p>
           ) : (
             <div className="mt-4 grid grid-cols-2 gap-2">
               {round.choices.map(({ value, label, hint }) => (
-                <button key={value} type="button" disabled={busy}
-                  className={secondary + " py-2"} onClick={() => answer(value)}>
+                <button key={value} type="button" disabled={busy} aria-pressed={earlier ? earlier.sure && earlier.receipt?.label === value : undefined}
+                  className={secondary + " py-2 aria-pressed:border-kit-accent aria-pressed:bg-kit-accent/10"} onClick={() => answer(value)}>
                   {label}<span className="block text-xs font-normal text-text-secondary-strong">{hint}</span>
                 </button>
               ))}
-              <button type="button" disabled={busy} className={secondary} onClick={skip}>Skip</button>
+              {again === null && <button type="button" disabled={busy} className={secondary} onClick={skip}>Skip</button>}
             </div>
           )}
-          {stale.includes(card.market_id) && <button type="button" disabled={busy}
+          {again === null && stale.includes(card.market_id) && <button type="button" disabled={busy}
             className={secondary + " mt-3"} onClick={skip}>Skip</button>}
         </>
       )}
