@@ -42306,6 +42306,15 @@ _team_cache_time: float = 0
 _TEAM_CACHE_TTL = 300  # 5 minutes
 
 
+def _team_cache_age_s(now: float) -> float:
+    """How long ago the team cache was filled, on the monotonic clock.
+
+    The one place the fill time is read. Every writer of it is in another function,
+    which is what lets a reader of the code (and the scanner) see that none is dead.
+    """
+    return now - _team_cache_time
+
+
 @dataclass(frozen=True)
 class TeamSnapshot:
     """A detached, plain-data copy of the `Team` columns the routes read.
@@ -43325,7 +43334,7 @@ async def _build_team_lookup(db: AsyncSession, team_names: list[str]) -> dict:
     names_set = set(team_names)
     now = time.monotonic()
     if _team_cache:
-        age = now - _team_cache_time
+        age = _team_cache_age_s(now)
         if age < _TEAM_CACHE_TTL or (
             age < _TEAM_CACHE_TTL * _STALE_SERVE_CEILING
             and _serve_stale_and_refresh("team_lookup", _rebuild_team_lookup)
@@ -43981,7 +43990,7 @@ def _compute_standings_context(
                 if abs(hr - ar) <= 2:
                     stakes = "Division rivals"
             except (KeyError, ValueError, TypeError):
-                pass
+                pass  # a rank that is missing or not a number: no badge, not an error
 
         # Fighting for top seed
         if not stakes:
@@ -43993,7 +44002,7 @@ def _compute_standings_context(
                 if hr <= 3 and ar <= 3:
                     stakes = "Top seed matchup"
             except (ValueError, TypeError):
-                pass
+                pass  # no league rank for one side: no badge, not an error
 
         # Games back context
         if not stakes and hs.get("gb") is not None and aws.get("gb") is not None:
@@ -44002,7 +44011,7 @@ def _compute_standings_context(
                 if diff <= 2:
                     stakes = f"{diff:.1f} games apart in standings".rstrip("0").rstrip(".")
             except (ValueError, TypeError):
-                pass
+                pass  # "games back" that is not a number ("-", "E"): no badge, not an error
 
     if stakes:
         context["stakes"] = stakes
