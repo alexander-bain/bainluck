@@ -1029,20 +1029,22 @@ def compose_container_caption(
         return None
     if raw_caption.get("kind") == COMPARISON_KIND:
         from app.utils.collection_explanation_cache import (
+            discover_collection_explanations_enabled,
             explanation_repeats_card_numbers,
         )
 
+        gated_on = discover_collection_explanations_enabled()
         commentary_raw = str(raw_caption.get("commentary") or "").strip()
-        if explanation_repeats_card_numbers(commentary_raw):
+        if gated_on and explanation_repeats_card_numbers(commentary_raw):
             return None
         if why_hidden(raw_caption, members, now=now or datetime.now(timezone.utc)):
             return None
         # No figures: the rows under these words already show every number.
-        words = {"commentary": commentary_raw, "figures": []}
+        words = {"commentary": raw_caption.get("commentary"), "figures": []}
         caption = sanitize_grouping_caption(words, members=members)["caption"]
         if caption is not None:
             caption["order"] = {key: raw_caption.get(key) for key in ORDER_FIELDS}
-            if raw_caption.get("facts_as_of") is not None:
+            if gated_on and raw_caption.get("facts_as_of") is not None:
                 caption["facts_as_of"] = raw_caption.get("facts_as_of")
         return caption
 

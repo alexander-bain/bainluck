@@ -15,7 +15,12 @@
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+
+jest.mock("@/components/Analytics", () => ({ useAnalyticsContext: () => ({ track: () => {} }) }));
+
+import CollectionHub from "@/components/collections/CollectionHub";
 import { RoundupCard } from "@/components/discover/roundup/RoundupCard";
+import { forgetAcceptedCollections, parseCollection } from "@/lib/collections";
 import {
   MachineryDiscoverCard,
   type MachineryCardContract,
@@ -396,5 +401,84 @@ describe("Discover card rendering (#16555)", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  test("CollectionHub leaves existing caption untouched when gate OFF and filters stale/rank-only when gate ON", async () => {
+    forgetAcceptedCollections();
+    const rawHub = {
+      state: "published",
+      slug: "sample-hub",
+      revision: 1,
+      reason: null,
+      edition: null,
+      container: {
+        id: 16555,
+        slug: "sample-hub",
+        name: "Sample films",
+        kind: "roundup",
+        category: "entertainment",
+        status: "open",
+        window_start: null,
+        window_end: null,
+        parent_container_id: null,
+      },
+      caption: {
+        commentary: "Cedar Tide is first. Harbor Song is second.",
+        no_number_verified: true,
+        figures: [],
+        order: FILM_CAPTION.order,
+        facts_as_of: null,
+      },
+      sections: [
+        {
+          class: "title",
+          title: "Contenders",
+          layout: "field",
+          count: 2,
+          members: [
+            {
+              type: "market",
+              id: 10,
+              event_id: null,
+              destination: { kind: "market", id: 10, web: "/futures/10", api: "/api/futures/10" },
+              card: {
+                id: 10,
+                name: "Best film",
+                market_type: "field",
+                status: "open",
+                source: "both",
+                sources: ["kalshi", "polymarket"],
+                source_count: 2,
+                outcome_count: 3,
+                top_outcomes: [
+                  { id: 1, name: "Cedar Tide", probability: 0.25, rendered_percent: 25 },
+                  { id: 2, name: "Harbor Song", probability: 0.6, rendered_percent: 60 },
+                  { id: 3, name: "The Long Field", probability: 0.08, rendered_percent: 8 },
+                ],
+                prices_updated_at: "2020-06-01T12:00:00Z",
+              },
+            },
+          ],
+        },
+      ],
+      member_count: 1,
+      withheld: [],
+      withheld_count: 0,
+      children: [],
+      assembled: true,
+    };
+    const parsed = parseCollection(rawHub, rawHub.slug);
+
+    delete process.env.NEXT_PUBLIC_DISCOVER_COLLECTION_EXPLANATIONS;
+    const off = renderNode(<CollectionHub initialHub={parsed} slug={parsed.slug} />);
+    expect(off.host.querySelector("[data-collection-caption]")?.textContent).toContain(
+      "Cedar Tide is first. Harbor Song is second.",
+    );
+    await off.cleanup();
+
+    process.env.NEXT_PUBLIC_DISCOVER_COLLECTION_EXPLANATIONS = "true";
+    const on = renderNode(<CollectionHub initialHub={parsed} slug={parsed.slug} />);
+    expect(on.host.querySelector("[data-collection-caption]")).toBeNull();
+    await on.cleanup();
   });
 });

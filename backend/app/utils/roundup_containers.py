@@ -1126,7 +1126,13 @@ def compose_roundup_feed_item(
         )
         if verified_caption is not None:
             roundup_contract["caption"] = verified_caption
-            if isinstance(roundup_contract.get("machinery_card"), dict):
+            from app.utils.collection_explanation_cache import (
+                discover_collection_explanations_enabled,
+            )
+
+            if discover_collection_explanations_enabled() and isinstance(
+                roundup_contract.get("machinery_card"), dict
+            ):
                 roundup_contract["machinery_card"]["caption"] = copy.deepcopy(
                     verified_caption
                 )

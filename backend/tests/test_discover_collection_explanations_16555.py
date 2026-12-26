@@ -295,14 +295,34 @@ def test_feed_item_and_container_gate_and_attach_cached_explanation(monkeypatch)
     clear_explanation_memory_cache_for_tests()
 
 
-def test_compose_container_caption_preserves_facts_as_of_and_rejects_regurgitation():
+def test_compose_container_caption_preserves_facts_as_of_and_rejects_regurgitation(monkeypatch):
+    from dataclasses import replace
+
     team = _team_caption()
+    film = _film_caption()
+    producer = _producer("sample-films")
+    members_with_caption = replace(_members(FILMS, machinery=True), caption=film)
+
+    # Gate OFF: parity with origin/master — no facts_as_of added, no machinery_card caption
+    # copied, and no new rank-only filter applied.
+    monkeypatch.delenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, raising=False)
+    off_caption = compose_container_caption({"caption": team}, members=TEAMS, now=NOW)
+    assert off_caption is not None
+    assert "facts_as_of" not in off_caption
+    off_feed = rc.compose_roundup_feed_item(producer, members_with_caption)
+    assert off_feed["data"]["roundup"]["caption"]["commentary"] == film["commentary"]
+    assert "caption" not in off_feed["data"]["roundup"]["machinery_card"]
+    tautology = {**team, "commentary": "Comets are first. Larks are last."}
+    assert compose_container_caption({"caption": tautology}, members=TEAMS, now=NOW) is not None
+
+    # Gate ON: preserves facts_as_of, mirrors onto machinery_card, rejects rank-only tautology.
+    monkeypatch.setenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, "true")
     shown = compose_container_caption({"caption": team}, members=TEAMS, now=NOW)
     assert shown is not None
     assert shown["facts_as_of"] == team["facts_as_of"]
     assert shown["order"]["leaders"] == ["1", "2"]
-
-    tautology = {**team, "commentary": "Comets are first. Larks are last."}
+    on_feed = rc.compose_roundup_feed_item(producer, members_with_caption)
+    assert on_feed["data"]["roundup"]["machinery_card"]["caption"] == on_feed["data"]["roundup"]["caption"]
     assert compose_container_caption({"caption": tautology}, members=TEAMS, now=NOW) is None
 
 

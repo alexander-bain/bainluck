@@ -36,6 +36,7 @@ import { patchMachineryVisualBlock } from "@/lib/machineryVisualBlockPatch";
 import {
   explanationRepeatsCardNumbers,
   isComparisonOrderStillTrue,
+  isDiscoverCollectionExplanationsEnabled,
 } from "@/lib/discover/collectionExplanation";
 import { priceKey } from "@/lib/discover/priceRefresh";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
@@ -550,7 +551,7 @@ export default function CollectionHub({
       {(() => {
         const cap = shown?.caption;
         if (!cap) return null;
-        if (cap.order) {
+        if (isDiscoverCollectionExplanationsEnabled() && cap.order) {
           if (explanationRepeatsCardNumbers(cap.commentary)) return null;
           const liveRows = (shown?.members ?? []).flatMap((member): Record<string, unknown>[] => {
             const live = priced(member);
