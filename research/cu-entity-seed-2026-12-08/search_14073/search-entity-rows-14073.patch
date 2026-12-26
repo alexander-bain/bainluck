@@ -1,0 +1,572 @@
+diff --git a/backend/app/routes/events.py b/backend/app/routes/events.py
+index 7a50448e08..e57c4c1607 100644
+--- a/backend/app/routes/events.py
++++ b/backend/app/routes/events.py
+@@ -183,6 +183,7 @@ from app.utils.event_completion import (
+     served_commence_time,
+     started_without_result,
+ )
++from app.utils.cu_entity_search import fill_page
+ from app.utils.current_odds_probability import current_odds_probability
+ from app.utils.draw_priced_winner import (
+     printable_away,
+@@ -15721,6 +15722,18 @@ async def search_events(
+         and max(len(_deduped_page), _headline_promoted) < _SEARCH_FUTURES_PAGE
+     )
+ 
++    # A page that shows a spelling correction is left alone: one market on it withdraws the
++    # correction and its games (#8750), and "Perth Glory FC" -> Perth Glory is a right one.
++    if not fuzzy_corrected:
++        futures_markets = await _fill_search_page_by_entity(
++            db, q, futures_markets,
++            rows_by_id=lambda ids: _futures_window_query(FuturesMarket.id.in_(ids)),
++            seen=(seen_search_keys, kept_sources_by_question, kept_boards),
++            served_event_ids=_served_event_ids, withheld_by_market=_withheld_by_market,
++            withheld_shed=_withheld_shed, deadline=_deadline,
++        )
++    _mark("futures_entities")
++
+     # Format each deduped market ONCE and reuse in both flat + families (avoids
+     # double outcome_display work — protects the L2-38 latency gains). #993 L2-41
+     # UX-P259/#2579: `futures_markets` may now hold a promoted headline-contender
+@@ -46303,6 +46316,79 @@ async def _search_container_parent_ids(
+     )
+ 
+ 
++async def _fill_search_page_by_entity(
++    db: AsyncSession,
++    q: str,
++    page: list,
++    *,
++    rows_by_id,
++    seen: tuple[set, dict, list],
++    served_event_ids: set,
++    withheld_by_market: dict[int, set[int]],
++    withheld_shed: list,
++    deadline: float,
++) -> list:
++    """The finished page, then markets about the thing that was named, in its free slots (#14073).
++
++    CALLED LAST, after every step that ranks, folds, withdraws or hoists, so nothing on the page
++    moves because of a row added here. Added sooner, a ladder would fold away a date already shown
++    (#14658), a tier-1 row would be hoisted over the page (#9587), and any row that is no name
++    match would switch the absent-headline lane off. What those steps refuse is asked of each new
++    row here instead, before it takes a slot. A market the words found is never added again:
++    ``seen`` holds its key, on the page or withdrawn from it.
++
++    A read that is cut off leaves today's page, so it is logged and not reported as ``degraded``.
++    """
++    from app.utils.registered_futures_pairs import get_registered_futures_pair
++
++    if time.monotonic() > deadline:
++        return page
++    shown = list(page)
++    folded = _search_ladder_member_folded_ids(page)
++
++    def admit(m) -> bool:
++        pair = get_registered_futures_pair(m.id)
++        peer = pair.peer_for(m.id).market_id if pair else None
++        if (
++            _answers_a_served_game_card(m, served_event_ids)  # #8734
++            or _futures_card_has_no_answer(m)  # #6327
++            # #14658: a ladder and one of its dates are never both listed.
++            or _search_ladder_member_folded_ids([*shown, m]) != folded
++            # 514: A. The page swaps a reviewed pair for its first market, in place.
++            or any(row.id == peer for row in shown)
++            or not _admit_search_future(m, *seen)
++        ):
++            return False
++        shown.append(m)
++        return True
++
++    filled, found = await fill_page(
++        db, q, page, page=_SEARCH_FUTURES_PAGE, rows_by_id=rows_by_id, admit=admit
++    )
++    new = filled[len(page) :]
++    if new:
++        withheld_by_market.update(await _batch_search_withheld_prices(db, new, withheld_shed))
++        for m in new:
++            if m.id not in withheld_by_market:
++                withheld_by_market[m.id] = await _search_withheld_price_ids(db, m, withheld_shed)
++        refused = await _search_container_parent_ids(db, new, deadline)  # #8375
++        refused |= _search_same_question_folded_ids(filled, withheld_by_market)  # #8851
++        new = [
++            m
++            for m in new
++            if m.id not in refused
++            and not _futures_card_has_no_answer(m, withheld_by_market[m.id])  # #8661
++        ]
++    # Never the search text.
++    logger.info(
++        "search entity rows state=%s elapsed_ms=%s added=%d",
++        found.state,
++        found.elapsed_ms,
++        len(new),
++    )
++    return [*page, *new]
++
++
+ def _search_today_ymd() -> float:
+     """Today (UTC) on the ``YYYYMMDD`` scale date rungs sort on (#8930). One
+     function so tests pin the clock instead of branching on it (gotcha #44)."""
+diff --git a/backend/tests/integration/test_search_recall_contract.py b/backend/tests/integration/test_search_recall_contract.py
+index b35ae4e7a7..91426cc4d0 100644
+--- a/backend/tests/integration/test_search_recall_contract.py
++++ b/backend/tests/integration/test_search_recall_contract.py
+@@ -3688,6 +3688,8 @@ _ENTITIES = [
+         ],
+     ),
+     (7, "place", "Quiet Hill", "wikidata:Q7", {}, []),
++    # Typed like this, Search corrects it to a club that has a game.
++    (8, "team", "Boston Celtcs", "wikidata:Q8", {}, [("boston celtcs", "canonical", "seed")]),
+ ]
+ _TIED_MARKETS = {
+     # key: (title, title ties, option ties, status, days until it resolves)
+@@ -3867,3 +3869,291 @@ async def test_the_statement_is_able_to_use_its_index(entity_board):
+             await plain.execute(text("EXPLAIN " + entity_search.ENTITY_MARKETS_SQL), params)
+         ).scalars()
+         assert entity_search.ENTITY_LINKS_INDEX_NAME in "\n".join(plan)
++# ---- the route itself: what the ties add to a page, and what they may not touch ----
++
++
++def _tied(key, title, **more) -> dict:
++    """An open, priced market about Avery Stone (1). Only the tie says so, not its words."""
++    return {
++        "key": key,
++        "title": title,
++        "ties": ([1], []),
++        "options": ("A. Stone", "Someone Else"),
++        **more,
++    }
++
++
++@pytest.fixture
++async def tied_page(entity_board, search, monkeypatch):
++    """``await tied_page(query, *markets)`` -> (the answer without the ties, the answer with)."""
++    from app.models.models import Event, FuturesMarket, FuturesOutcome, Sport
++    from app.routes import events as route
++    from app.utils import cu_entity_search
++
++    _engine, maker, _ids = entity_board
++    # The index is not built here, so give the read time to go without it.
++    real = route.fill_page
++    bound = cu_entity_search.find_entity_markets.__kwdefaults__
++    monkeypatch.setitem(bound, "budget_ms", 5000)
++
++    async def _seed_market(session, spec) -> None:
++        event_id = None
++        if "game" in spec:
++            home, away = spec["game"]
++            event = Event(
++                sport_id=await session.scalar(select(Sport.id).limit(1)),
++                home_team_name=home,
++                away_team_name=away,
++                commence_time=datetime.now(timezone.utc) + timedelta(days=2),
++                status="scheduled",
++            )
++            session.add(event)
++            await session.flush()
++            event_id = event.id
++        title_ties, option_ties = spec["ties"]
++        market = FuturesMarket(
++            source=spec.get("source", "kalshi"),
++            external_id=f"ROUTE-{spec['key']}",
++            name=spec["title"],
++            status="open",
++            event_id=event_id,
++            market_tier=spec.get("tier", 3),
++            volume=spec.get("volume", 100),
++            market_type=spec.get("market_type"),
++            group_id=spec.get("group_id"),
++            mutually_exclusive=spec.get("mutually_exclusive"),
++            resolution_date=datetime.now(timezone.utc) + timedelta(days=30),
++            market_metadata={
++                "cu_entity_links": {"batch": "t", "title": title_ties, "options": option_ties}
++            },
++        )
++        session.add(market)
++        await session.flush()
++        price = {"current_probability": 0.4, "current_yes_bid": 0.39, "current_yes_ask": 0.41}
++        for rank, name in enumerate(spec["options"], 1):
++            session.add(
++                FuturesOutcome(
++                    market_id=market.id,
++                    external_id=dict(enumerate(spec.get("legs", ()), 1)).get(
++                        rank, f"ROUTE-{spec['key']}-{rank}"
++                    ),
++                    name=name,
++                    rank=rank,
++                    last_updated=datetime.now(timezone.utc),
++                    **({} if spec.get("unpriced") else price),
++                )
++            )
++
++    from sqlalchemy import select
++
++    async def _pages(query, *markets):
++        async with maker() as session:
++            for spec in markets:
++                await _seed_market(session, spec)
++            await session.commit()
++
++        async def nothing(_db, _q, existing, **_kw):
++            return list(existing), cu_entity_search.EntitySearch("off")
++
++        monkeypatch.setattr(route, "fill_page", nothing)
++        before = await search(query)
++        monkeypatch.setattr(route, "fill_page", real)
++        return before, await search(query)
++
++    return _pages
++
++
++def _titles(payload: dict) -> list[str]:
++    return [row["name"] for row in payload["futures"]]
++
++
++def _same_apart_from_added_rows(before: dict, after: dict) -> bool:
++    """Every part of the answer, and every card that was on the page, byte for byte."""
++    clock = {"timing", "query_time_ms", "futures"}
++    rest = [{k: v for k, v in page.items() if k not in clock} for page in (before, after)]
++    return rest[0] == rest[1] and after["futures"][: len(before["futures"])] == before["futures"]
++
++
++async def test_free_slots_go_to_markets_about_what_was_typed(tied_page, caplog):
++    """Title ties first. The log says how the read went and never what was typed."""
++    caplog.set_level("INFO", logger="app.routes.events")
++    before, after = await tied_page(
++        "avery stone",
++        _tied("said", "Avery Stone to retire this year?", options=("Yes", "No")),
++        _tied("board", "Harbor Open champion", ties=([], [1])),
++        _tied("about", "Next captain of the Hawks"),
++    )
++    assert _titles(before) == ["Avery Stone to retire this year?"]
++    assert _titles(after) == [*_titles(before), "Next captain of the Hawks", "Harbor Open champion"]
++    assert _same_apart_from_added_rows(before, after)
++    lines = [r.getMessage() for r in caplog.records if "entity rows" in r.getMessage()]
++    assert "state=found" in lines[-1] and lines[-1].endswith("added=2")
++    assert "avery" not in " ".join(lines).lower()
++
++
++async def test_a_contender_the_ties_add_is_not_lifted_over_the_page(tied_page, monkeypatch):
++    """#9587 hoists a tier-1 board that is on the page. The words' own option read was cut off,
++    so this one was not on it."""
++    from app.routes import events as route
++
++    monkeypatch.setattr(route, "_search_outcome_arm_bound_ms", lambda *_a, **_kw: None)
++    before, after = await tied_page(
++        "avery stone",
++        _tied("said", "Avery Stone to retire this year?", options=("Yes", "No")),
++        _tied(
++            "major",
++            "Harbor Major champion",
++            ties=([], [1]),
++            options=("Avery Stone", "Someone Else"),
++            tier=1,
++            volume=9_000_000,
++        ),
++    )
++    assert _titles(after) == ["Avery Stone to retire this year?", "Harbor Major champion"]
++    assert _same_apart_from_added_rows(before, after)
++
++
++_LADDER = {"group_id": "polymarket:77", "source": "polymarket"}
++
++
++async def test_a_ladder_never_replaces_the_date_already_shown(tied_page):
++    """The page folds a date away once its ladder is listed (#14658), so the ladder waits."""
++    date = {"market_type": "container_member", "options": ("Yes", "No"), **_LADDER}
++    before, after = await tied_page(
++        "avery stone",
++        _tied("date", "Avery Stone back by June 30?", **date),
++        _tied("ladder", "When is the Hawk back?", market_type="field", **_LADDER),
++        _tied("other", "Next captain of the Hawks"),
++    )
++    assert _titles(before) == ["Avery Stone back by June 30?"]
++    assert _titles(after) == ["Avery Stone back by June 30?", "Next captain of the Hawks"]
++
++
++async def test_a_ladder_and_its_date_are_not_both_added(tied_page):
++    date = {"market_type": "container_member", "options": ("Yes", "No"), **_LADDER}
++    _before, after = await tied_page(
++        "avery stone",
++        _tied("ladder", "When is the Hawk back?", market_type="field", volume=200, **_LADDER),
++        _tied("date", "Hawk back by June 30?", **date),
++    )
++    assert _titles(after) == ["When is the Hawk back?"]
++
++
++_BOARD = ("Bo Reed", "Cy Lake", "Di Marsh", "Ed Moor")
++_REFUSED = {
++    # found by its own words, then withdrawn because it has no price to show
++    "judged": [
++        _tied("w", "Avery Stone wins the Harbor Open?", options=("Yes", "No"), unpriced=True)
++    ],
++    # never found by words, and nothing to show either
++    "unpriced": [_tied("d", "Next captain of the Hawks", unpriced=True)],
++    "no options": [_tied("e", "Next captain of the Hawks", options=())],
++    # a venue's whole-game row: each of its options is a market of its own (#8375)
++    "container": [
++        _tied(
++            "box",
++            "Lake night",
++            source="polymarket",
++            group_id="polymarket:9",
++            mutually_exclusive=False,
++            legs=("ROUTE-l1", "ROUTE-l2"),
++            game=("Lakeside", "Hillside"),
++        ),
++        *[
++            _tied(key, f"Lake {key}", ties=([], []), source="polymarket", group_id="polymarket:9")
++            for key in ("l1", "l2")
++        ],
++    ],
++}
++
++
++@pytest.mark.parametrize("markets", _REFUSED.values(), ids=_REFUSED)
++async def test_what_the_page_refuses_does_not_come_back_by_its_tie(tied_page, markets):
++    before, after = await tied_page("avery stone", *markets)
++    assert _titles(before) == _titles(after) == []
++    assert _same_apart_from_added_rows(before, after)
++
++
++async def test_a_card_whose_every_price_is_refused_is_not_added(tied_page, monkeypatch):
++    from app.routes import events as route
++
++    async def refuse_all(_db, markets, _shed=None):
++        return {m.id: {o.id for o in m.outcomes} for m in markets}
++
++    monkeypatch.setattr(route, "_batch_search_withheld_prices", refuse_all)
++    _before, after = await tied_page("avery stone", _tied("about", "Next captain of the Hawks"))
++    assert _titles(after) == []
++
++
++@pytest.mark.parametrize(
++    "shown,copy",
++    [
++        ("Next team of the Hawk", "Next team of the Hawk"),
++        # two titles only #8851's fold can pair
++        ("Best Boat of the Harbor Prize winner? (The Hawk)", "Best Boat of the Harbor Prize"),
++    ],
++)
++async def test_a_second_venues_copy_of_a_shown_board_is_not_added(tied_page, shown, copy):
++    before, after = await tied_page(
++        "the hawk",
++        _tied("k", shown, options=_BOARD, volume=900),
++        _tied("p", copy, options=_BOARD, source="polymarket"),
++    )
++    assert _titles(before) == _titles(after) == [shown]
++
++
++async def test_the_winner_of_a_game_on_the_page_is_not_added(tied_page):
++    """The game's own card answers it (#8734). Another market of that game may come."""
++    game = ("Riverton Rovers", "Lakeside")
++    before, after = await tied_page(
++        "riverton rovers", _tied("win", "RIV vs. LAK", ties=([6], []), game=game)
++    )
++    assert [r["home_team"] for r in before["results"]] == ["Riverton Rovers"]
++    assert "RIV vs. LAK" not in _titles(after)
++    assert "Next Rovers coach" not in _titles(after), "that one has no options"
++
++
++async def test_a_page_with_a_spelling_correction_keeps_it_and_its_games(tied_page):
++    """#8750 withdraws a correction, games and all, once one market is on the page."""
++    before, after = await tied_page(
++        "boston celtcs", _tied("green", "Next captain in green", ties=([8], []))
++    )
++    assert before["did_you_mean"] == "Boston Celtics" and before["results"]
++    assert _titles(after) == [] and _same_apart_from_added_rows(before, after)
++
++
++async def test_a_full_page_or_a_late_one_is_never_read_for(tied_page, monkeypatch):
++    from app.routes import events as route
++    from app.utils import cu_entity_search
++
++    real = route._fill_search_page_by_entity
++
++    async def late(*args, **kw):
++        return await real(*args, **{**kw, "deadline": 0.0})
++
++    async def must_not_run(*_a, **_kw):
++        raise AssertionError("the read ran")
++
++    monkeypatch.setattr(cu_entity_search, "_aside", must_not_run)
++    with monkeypatch.context() as patch:
++        patch.setattr(route, "_fill_search_page_by_entity", late)
++        assert (
++            _titles((await tied_page("avery stone", _tied("b", "Harbor Open champion")))[1]) == []
++        )
++    names = [f"Avery Stone race {i} winner" for i in range(12)]
++    before, after = await tied_page(
++        "avery stone", *[_tied(f"n{i}", n, options=("Yes", "No")) for i, n in enumerate(names)]
++    )
++    assert len(_titles(before)) == 10 and _same_apart_from_added_rows(before, after)
++
++
++def test_the_ties_are_read_after_every_step_that_could_move_a_row():
++    import inspect
++
++    from app.routes import events as route
++
++    source = inspect.getsource(route.search_events)
++    call = source.index("await _fill_search_page_by_entity(")
++    earlier = ("_select_search_futures_page_with_ladder_fold(", '_mark("headline_contenders")')
++    later = ("await grammy_nominee_fields(", "_formatted_by_id = {", "_compose_futures_families(")
++    assert max(map(source.index, earlier)) < call < min(map(source.index, later))
+diff --git a/backend/tests/test_search_entity_rows_14073.py b/backend/tests/test_search_entity_rows_14073.py
+new file mode 100644
+index 0000000000..ed9c28e2ff
+--- /dev/null
++++ b/backend/tests/test_search_entity_rows_14073.py
+@@ -0,0 +1,150 @@
++"""What Search asks of a market before it fills a free slot with it (#14073).
++
++``_fill_search_page_by_entity`` adds markets about the thing a search names, after the page
++is finished. A market that one of the page's own rules refuses must not use up the slot: the
++next one gets it. The route tests in ``integration/test_search_recall_contract.py`` run the
++whole search on a database; these ask the helper alone, so each rule answers for itself.
++Every name here is invented.
++"""
++
++from __future__ import annotations
++
++import time
++from datetime import datetime, timezone
++from unittest.mock import AsyncMock
++
++import pytest
++
++from app.routes import events as route
++from app.utils.cu_entity_search import EntityHit, EntitySearch, append_entity_rows
++from app.utils.registered_futures_pairs import PRESIDENTIAL_RACE_2028 as PAIR
++from tests.test_search_folds_the_same_question_8851 import _market
++
++CLOSE = datetime(2031, 7, 1, tzinfo=timezone.utc)
++FIELD = (("Bo Reed", 0.4), ("Cy Lake", 0.3), ("Di Marsh", 0.2), ("Ed Moor", 0.1))
++
++
++def market(mid, name, *, source="kalshi", legs=FIELD, **more):
++    row = _market(mid, name, source, CLOSE, legs)
++    row.market_type = None
++    for key, value in more.items():
++        setattr(row, key, value)
++    return row
++
++
++async def fill(monkeypatch, page, candidates, *, served=(), refused_prices=()):
++    """The page after the helper has been offered ``candidates``, best first."""
++    hits = tuple(
++        EntityHit(row.id, row.name, entity_id=1, provenance="title_entity_match")
++        for row in candidates
++    )
++
++    async def offered(_db, _q, existing, *, page, rows_by_id, admit):
++        rows = append_entity_rows(existing, candidates, hits, page=page, admit=admit)
++        return rows, EntitySearch("found", hits, 1.0)
++
++    withheld = {
++        row.id: {o.id for o in row.outcomes} if row.id in refused_prices else set()
++        for row in candidates
++    }
++    monkeypatch.setattr(route, "fill_page", offered)
++    monkeypatch.setattr(route, "_batch_search_withheld_prices", AsyncMock(return_value=withheld))
++    monkeypatch.setattr(route, "_search_container_parent_ids", AsyncMock(return_value=set()))
++    seen: tuple[set, dict, list] = (set(), {}, [])
++    for row in page:
++        assert route._admit_search_future(row, *seen)
++    known: dict[int, set[int]] = {}
++    filled = await route._fill_search_page_by_entity(
++        None,
++        "anything",
++        page,
++        rows_by_id=None,
++        seen=seen,
++        served_event_ids=set(served),
++        withheld_by_market=known,
++        withheld_shed=[],
++        deadline=time.monotonic() + 5,
++    )
++    assert filled[: len(page)] == page, "what the page held comes back whole and first"
++    assert {row.id for row in filled[len(page) :]} <= set(known), "the formatter needs these"
++    return [row.name for row in filled[len(page) :]]
++
++
++def nine():
++    return [market(100 + i, f"Harbor race {i} winner") for i in range(9)]
++
++
++LADDER = {"group_id": "polymarket:77", "source": "polymarket"}
++REFUSED = {
++    "the winner of a game the page already shows": (
++        [],
++        market(1, "RIV vs. LAK", event_id=5, legs=(("Riverton", 0.6), ("Lakeside", 0.4))),
++    ),
++    "a card with no price to show": ([], market(1, "Next captain", legs=(("Bo Reed", None),))),
++    "the ladder of a date the page shows": (
++        [market(50, "Back by June 30?", market_type="container_member", **LADDER)],
++        market(1, "When is the Hawk back?", market_type="field", **LADDER),
++    ),
++    "a date of a ladder the page shows": (
++        [market(50, "When is the Hawk back?", market_type="field", **LADDER)],
++        market(1, "Back by June 30?", market_type="container_member", **LADDER),
++    ),
++    "the other market of a reviewed pair": (
++        [market(PAIR.alias.market_id, "Harbor mayor", external_id=PAIR.alias.external_id)],
++        market(PAIR.canonical.market_id, "Next mayor of Harbor", source="polymarket"),
++    ),
++    "another rung of a ladder the page shows": (
++        [market(50, "Harbor Open: Points O/U 20.5")],
++        market(1, "Harbor Open: Points O/U 22.5"),
++    ),
++}
++
++
++@pytest.mark.parametrize("shown,refused", REFUSED.values(), ids=REFUSED)
++async def test_a_refused_market_does_not_use_up_the_slot(monkeypatch, shown, refused):
++    page = [*shown, *nine()][:9]
++    wanted = market(2, "Next harbor master")
++    assert await fill(monkeypatch, page, [refused, wanted], served={5}) == ["Next harbor master"]
++
++
++async def test_a_market_whose_every_price_is_refused_is_left_out(monkeypatch):
++    refused, kept = market(1, "Next captain"), market(2, "Next harbor master")
++    added = await fill(monkeypatch, nine()[:5], [refused, kept], refused_prices={1})
++    assert added == ["Next harbor master"]
++
++
++async def test_a_pair_the_page_already_holds_does_not_stop_the_rest(monkeypatch):
++    """A headline step can leave a ladder beside its date. That is not this row's doing."""
++    page = [
++        market(50, "When is the Hawk back?", market_type="field", **LADDER),
++        market(51, "Back by June 30?", market_type="container_member", **LADDER),
++    ]
++    assert await fill(monkeypatch, page, [market(2, "Next harbor master")]) == [
++        "Next harbor master"
++    ]
++
++
++async def test_two_added_markets_are_judged_against_each_other(monkeypatch):
++    ladder = market(1, "When is the Hawk back?", market_type="field", **LADDER)
++    date = market(2, "Back by June 30?", market_type="container_member", **LADDER)
++    copy = market(3, "When is the Hawk back?")
++    assert await fill(monkeypatch, [], [ladder, date, copy]) == ["When is the Hawk back?"]
++
++
++async def test_a_full_page_and_a_late_search_are_left_alone(monkeypatch):
++    full = [market(100 + i, f"Harbor race {i} winner") for i in range(10)]
++    assert await fill(monkeypatch, full, [market(2, "Next harbor master")]) == []
++    monkeypatch.setattr(route, "fill_page", AsyncMock(side_effect=AssertionError("it read")))
++    page = nine()
++    late = await route._fill_search_page_by_entity(
++        None,
++        "anything",
++        page,
++        rows_by_id=None,
++        seen=(set(), {}, []),
++        served_event_ids=set(),
++        withheld_by_market={},
++        withheld_shed=[],
++        deadline=time.monotonic() - 1,
++    )
++    assert late is page
