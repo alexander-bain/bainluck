@@ -147,7 +147,7 @@ test("preserves both snapshots, all four choices, and the shared anchor even wit
   await tap("Neither");
   expect(write).toHaveBeenCalledTimes(4);
   write.mock.calls.forEach(([path, , request], i) => {
-    expect(path).toBe("/api/admin/ranking/label/answers");
+    expect(path).toBe("/api/admin/ranking/label/comparison-answers");
     expect(request.method).toBe("POST");
     expect(JSON.parse(request.body)).toEqual({
       batch_id, position: i + 1, item_key: batch.items[i].item_key, answer: values[i],
@@ -433,4 +433,16 @@ test("renames the both choice consistently and rejects the retired server label"
   expect(host.textContent).toContain("Could not verify this set");
   expect(host.textContent).not.toContain("Both are great");
   expect(write).not.toHaveBeenCalled();
+});
+
+test("rollback 404 on comparison-answers prompts refresh and stays on current card", async () => {
+  write.mockResolvedValue({ ok: false, status: 404, headers: new Headers(), text: async () => "" });
+  await render();
+  await tap("Start cards");
+  expect(host.textContent).toContain("Both are good");
+  await tap("Both are good");
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0][0]).toBe("/api/admin/ranking/label/comparison-answers");
+  expect(host.textContent).toContain("This pair changed. Return to your inbox and reopen the set.");
+  expect(host.textContent).toContain("Both are good");
 });

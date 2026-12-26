@@ -26,6 +26,7 @@ from tests.test_daily_real_card_label_set_14562 import (
 )
 
 ROOT = "/api/admin/ranking/label"
+COMPARE_ANSWERS = f"{ROOT}/comparison-answers"
 URL = f"{ROOT}/batch/{fc.BATCH}"
 EXPORT = f"{ROOT}/comparisons-export"
 SUMMARY = f"{ROOT}/summary?batch_id={fc.BATCH}"
@@ -1441,3 +1442,50 @@ def test_format_trial_presentation_receipt_survives_label_transition(monkeypatch
         format_trial._verify_offers(captured_offers, mutated_catalog, now_dt)
 
 
+@pytest.mark.asyncio
+async def test_comparison_answers_endpoint_and_guards(owner_db):
+    """Dedicated /comparison-answers endpoint enforces labels, owner auth, and batch scope."""
+    db, _ = owner_db
+    async with client() as c:
+        items = (await c.get(URL)).json()["items"]
+        first_item = items[0]
+        body = answer(first_item, "both")
+
+        # Stale or missing labels are rejected with 409 and write nothing.
+        for bad_labels in (False, [x["label"] for x in fc._KEY_CHOICES]):
+            res = await c.post(
+                COMPARE_ANSWERS, json=answer(first_item, "both", labels=bad_labels)
+            )
+            assert res.status_code == 409
+            assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 0
+
+        # Non-comparison batch and revise=True are rejected with 422.
+        assert (
+            await c.post(
+                COMPARE_ANSWERS, json={**body, "batch_id": "label-triage-daily-dated"}
+            )
+        ).status_code == 422
+        assert (
+            await c.post(COMPARE_ANSWERS, json={**body, "revise": True})
+        ).status_code == 422
+
+        # Owner save with matching labels succeeds and stores current wording.
+        ok = await c.post(COMPARE_ANSWERS, json=body)
+        assert ok.status_code == 200
+        assert ok.json()["answer"] == "both"
+        saved = (
+            db.query(RankingGrade)
+            .filter_by(surface=fc.SURFACE, item_key=first_item["item_key"])
+            .one()
+        )
+        assert saved.served_card_json["choices"] == fc.CHOICES
+
+        # Idempotent retry succeeds; conflicting retry returns 409.
+        assert (await c.post(COMPARE_ANSWERS, json=body)).status_code == 200
+        assert (
+            await c.post(COMPARE_ANSWERS, json=answer(first_item, "left"))
+        ).status_code == 409
+
+    for role in ("reader", "other"):
+        async with client(role) as c:
+            assert (await c.post(COMPARE_ANSWERS, json=body)).status_code == 403

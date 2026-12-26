@@ -4869,6 +4869,23 @@ async def get_unified_label_batch(
     return payload
 
 
+@router.post("/label/comparison-answers")
+async def post_fun_comparison_answer(
+    body: UnifiedLabelAnswerIn,
+    request: Request,
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, Any]:
+    """Save one fun-choice comparison answer with explicit choice-label binding."""
+    if body.batch_id != fun_choices.BATCH:
+        raise HTTPException(422, "Only a group comparison uses this endpoint.")
+    if body.revise:
+        raise HTTPException(
+            422, "Revising a previous answer is not supported for this set."
+        )
+    _label_owner(request)
+    return await choice_service.submit(db, request, body)
+
+
 @router.post("/label/answers")
 async def post_unified_label_answer(
     body: UnifiedLabelAnswerIn,
