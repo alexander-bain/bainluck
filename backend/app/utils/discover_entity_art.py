@@ -7,6 +7,12 @@ from urllib.parse import urlsplit
 
 from app.utils.discover_image_policy import _load_verified_register
 from app.utils.film_poster_art import _is_tmdb_poster_url
+from app.utils.sport_keys import (
+    SPORT_LEAGUE_MAP,
+    get_llm_category_for_prefix,
+    league_identity,
+    sport_family_key,
+)
 
 _SUBJECTS = Path(__file__).resolve().parents[2] / "data/groupings/machinery_subject_art.json"
 _HOSTS = {
@@ -49,7 +55,56 @@ def _safe(url):
         return False
 
 
-def resolve_entity_art(entity_id: int, entities: dict, teams: dict) -> dict | None:
+def _keys(entity):
+    for key in (entity.get("slug"), entity.get("external_ref")):
+        if isinstance(key, str) and key and key == key.strip():
+            yield key
+
+
+def ambiguous_art_keys(entities: dict) -> set[tuple[str, str]]:
+    """Both identifier columns are indexed, but neither is unique across the batch."""
+    owners = {}
+    ambiguous = set()
+    for eid, entity in entities.items():
+        if not isinstance(entity, dict) or not isinstance(kind := entity.get("kind"), str):
+            continue
+        for key in _keys(entity):
+            if owners.setdefault((kind, key), eid) != eid:
+                ambiguous.add((kind, key))
+    return ambiguous
+
+
+def _matches_sport(entity, asset, url):
+    key = entity.get("sport_key")
+    if not key:
+        return True
+    if not isinstance(key, str):
+        return False
+    sport = get_llm_category_for_prefix(sport_family_key(key) or "")
+    if asset.get("player_sport") and asset["player_sport"] != sport:
+        return False
+
+    # Some older portraits have no player_sport. ESPN uses a league or sport
+    # directory. Its name can veto an exact key, never supply one.
+    parsed = urlsplit(url)
+    parts = parsed.path.split("/")
+    if parsed.hostname != "a.espncdn.com" or parts[1:3] not in (
+        ["i", "headshots"],
+        ["i", "teamlogos"],
+    ):
+        return True
+    if len(parts) < 5 or not parts[3]:
+        return False
+    directory = parts[3]
+    league = league_identity(key)
+    if league and "/" in league:
+        return directory in league.split("/")
+    return directory == sport or (sport, directory) in SPORT_LEAGUE_MAP.values()
+
+
+def resolve_entity_art(
+    entity_id: int, entities: dict, teams: dict, *, ambiguous=None
+) -> dict | None:
     entity = entities.get(entity_id)
     if not entity or entity.get("id") != entity_id:
         return None
@@ -67,19 +122,21 @@ def resolve_entity_art(entity_id: int, entities: dict, teams: dict) -> dict | No
 
     register = _load_verified_register()
     subjects = _subject_index()
+    if ambiguous is None:
+        ambiguous = ambiguous_art_keys(entities)
     choices = {}
-    for key in (entity.get("slug"), entity.get("external_ref")):
-        if not isinstance(key, str) or not key or key != key.strip():
-            continue
+    for key in _keys(entity):
         for index, lookup in ((register, "key:" + key), (subjects, key)):
             if lookup not in index:
                 continue
             asset = index[lookup]
-            if not asset or asset.get("kind") != expected:
+            if (kind, key) in ambiguous or not asset or asset.get("kind") != expected:
                 return None
             url = asset.get("url")
             if not _safe(url) or (style == "poster" and not _is_tmdb_poster_url(url)):
                 continue
+            if not _matches_sport(entity, asset, url):
+                return None
             choice = {"kind": style, "url": url}
             if isinstance(asset.get("credit"), str) and asset["credit"]:
                 choice["credit"] = asset["credit"]

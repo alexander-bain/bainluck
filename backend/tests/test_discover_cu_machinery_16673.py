@@ -491,6 +491,80 @@ def test_no_unordered_bid_or_ask_even_with_strict_chances():
         assert not build(items).cards
 
 
+def test_a_shared_art_key_never_identifies_two_people(monkeypatch):
+    portraits = {
+        "key:shared": dict(kind="person", url="https://thumb.wikimedia.org/shared.png"),
+        "key:solo": dict(kind="person", url="https://thumb.wikimedia.org/solo.png"),
+    }
+    monkeypatch.setattr(art, "_load_verified_register", lambda: portraits)
+    people = {i: dict(id=i, kind="person") for i in range(1, 4)}
+    people[1]["slug"] = people[2]["external_ref"] = "shared"
+    people[3]["slug"] = people[3]["external_ref"] = "solo"
+    for ordered in (people, dict(reversed(people.items()))):
+        assert art.resolve_entity_art(1, ordered, {}) is None
+        assert art.resolve_entity_art(2, ordered, {}) is None
+        assert art.resolve_entity_art(3, ordered, {})["url"].endswith("/solo.png")
+
+
+@pytest.mark.parametrize(
+    "sport,tag,directory,keep",
+    [
+        ("golf", "football", "nfl", False),
+        ("golf", None, "nba", False),
+        ("basketball_nba", "football", "nba", False),
+        ("basketball_nba", None, "wnba", False),
+        ("basketball_nba_preseason", None, "nba", True),
+        ("americanfootball_ncaaf", "football", "nfl", False),
+        ("americanfootball_ncaaf", "football", "college-football", True),
+        ("icehockey_nhl", "hockey", "nhl", True),
+        ("basketball", None, "nba", True),
+        (None, "football", "nfl", True),
+    ],
+)
+def test_sport_and_league_must_agree(monkeypatch, sport, tag, directory, keep):
+    url = f"https://a.espncdn.com/i/headshots/{directory}/players/full/invented.png"
+    asset = dict(kind="person", url=url, player_sport=tag)
+    monkeypatch.setattr(art, "_load_verified_register", lambda: {"key:one": asset})
+    monkeypatch.setattr(art, "_subject_index", lambda: {"one": dict(kind="person", url=url)})
+    entity = dict(id=1, external_ref="one", kind="person", sport_key=sport)
+    assert bool(art.resolve_entity_art(1, {1: entity}, {})) is keep
+
+
+def test_ambiguous_or_wrong_portrait_keeps_the_shelf_and_all_destinations(monkeypatch):
+    rows = sample()[:15]
+    people = {
+        i: dict(e, kind="person", source_team_id=None, sport_key="golf")
+        for i, e in ENTITIES.items()
+    }
+    expected = _shelf(monkeypatch, rows, people, [])
+    assert len(expected) == 1
+    people[1]["slug"] = people[2]["external_ref"] = "shared"
+    people[3]["slug"] = "wrong"
+    people[4]["slug"] = "right"
+    portraits = {
+        "key:" + key: dict(
+            kind="person", player_sport=sport, url=f"https://thumb.wikimedia.org/{key}.png"
+        )
+        for key, sport in (("shared", "golf"), ("wrong", "football"), ("right", "golf"))
+    }
+    monkeypatch.setattr(art, "_load_verified_register", lambda: portraits)
+    (table,) = _shelf(monkeypatch, rows[::-1], people, [])
+    assert [r["entity_id"] for r in table["rows"] if "entity_art" in r] == [4]
+    for row in table["rows"]:
+        row.pop("entity_art", None)
+    assert [table] == expected
+
+
+def test_team_id_takes_priority_over_a_shared_crest_key(monkeypatch):
+    crest = dict(kind="team_logo", url="https://a.espncdn.com/i/teamlogos/nba/500/invented.png")
+    monkeypatch.setattr(art, "_subject_index", lambda: {"shared": crest})
+    teams = {i: dict(e, slug="shared", sport_key="basketball_nba") for i, e in ENTITIES.items()}
+    assert art.resolve_entity_art(1, teams, TEAMS)["url"] == TEAMS[101]["logo_url_large"]
+    assert art.resolve_entity_art(1, teams, {}) is None
+    teams[1]["sport_key"] = "basketball_wnba"
+    assert art.resolve_entity_art(1, {1: teams[1]}, {}) is None
+
+
 def test_missing_art_and_fallback_to_smaller_crest():
     teams = {
         101: dict(
