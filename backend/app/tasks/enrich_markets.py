@@ -39,7 +39,13 @@ from sqlalchemy.dialects.postgresql import JSONB
 from app.services.llm_models import resolve_model
 from app.services.llm_request import JobBudget, LLMCallRefused, complete_chat, complete_chat_detailed
 from app.tasks.base import get_task_session
-from app.utils.discover_image_policy import BLOCKED_PEXELS_PHOTO_IDS, is_blocked_pexels_photo
+from app.utils.discover_image_policy import (
+    BLOCKED_PEXELS_PHOTO_IDS,
+    is_blocked_pexels_photo,
+    linked_person_market_ids,
+    person_stock_veto,
+)
+from app.utils.futures_liveness import ENTITY_LINKS_METADATA_KEY
 from app.utils.futures_market_snapshot import reader_change_24h  # #10248
 from app.utils.image_dimensions import delivered_dimensions
 from app.utils.cu_event_facts import (
@@ -655,12 +661,13 @@ async def enrich_market_images(limit: int = 50):
     request_budget = limit
 
     async with get_task_session() as session:
-        result = await session.execute(
+        statement = (
             select(
                 FuturesMarket.id,
                 FuturesMarket.name,
                 FuturesMarket.llm_sport_category,
                 FuturesMarket.event_id,
+                FuturesMarket.market_metadata[ENTITY_LINKS_METADATA_KEY].label("cu_entity_links"),
             )
             .where(
                 _needs_image_enrichment_clause(FuturesMarket.image_url),
@@ -669,10 +676,28 @@ async def enrich_market_images(limit: int = 50):
             .order_by(
                 case((_is_refused_image_clause(FuturesMarket.image_url), 0), else_=1),
                 FuturesMarket.volume_24h.desc().nullslast(),
+                FuturesMarket.id,
             )
-            .limit(limit)
         )
-        markets = result.all()
+        # Skipped people stay NULL. Page past them so a popular group cannot
+        # permanently crowd out every eligible row in the next pass.
+        markets = []
+        offset = 0
+        page_size = max(100, limit)
+        while len(markets) < limit:
+            rows = (await session.execute(statement.offset(offset).limit(page_size))).all()
+            protected = await linked_person_market_ids(
+                session, {row[0]: getattr(row, "cu_entity_links", None) for row in rows}
+            )
+            for row in rows:
+                market_id, name, category, event_id = row[:4]
+                if market_id not in protected and not person_stock_veto(name, category):
+                    markets.append((market_id, name, category, event_id))
+                    if len(markets) == limit:
+                        break
+            if len(rows) < page_size:
+                break
+            offset += len(rows)
         # #10090: no transaction stays open across a Pexels request. The read
         # ends here (plain tuples), and each market's write commits on its
         # own below. This loop used to commit once at the end, so every
@@ -682,6 +707,8 @@ async def enrich_market_images(limit: int = 50):
         await session.commit()
 
         for market_id, name, category, event_id in markets:
+            if request_budget <= 0:
+                break
             candidates = _image_query_candidates(
                 name,
                 category,

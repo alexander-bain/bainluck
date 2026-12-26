@@ -1,0 +1,295 @@
+"""#14080. Exercise a previously unseen stock URL without relying on any portrait."""
+
+from contextlib import asynccontextmanager
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+
+from app.tasks import enrich_markets
+from app.utils import discover_image_policy as policy
+
+STOCK = "https://images.pexels.com/photos/901234567/pexels-photo-901234567.jpeg?w=900"
+JENSEN = "How many Jensen Huang affairs will be reported by December 31?"
+TITLES = (
+    JENSEN,
+    "How many Jensen Huang interviews will air this week?",
+    "When will Jensen Huang speak next?",
+    "Will Jensen Huang's next keynote be in June?",
+    "Will the board replace Jensen Huang?",
+    "Will Sam Altman return to the board?",
+    "Who will interview Satya Nadella next?",
+    "Tim Cook’s successor announced this year?",
+    "Mark Zuckerberg vs. Elon Musk",
+    "What will Lisa Su unveil next?",
+    "Will Sundar Pichai still be CEO in May?",
+    "Will Dario Amodei appear on the podcast?",
+    "What did Demis Hassabis say about AI?",
+    "Will the CEO be Mira Murati?",
+    "Will Linus Torvalds speak at the event?",
+    "Taylor Swift and Travis Kelce dating?",
+    "How many times will Selena Gomez be mentioned?",
+    "Will the next host be Pedro Pascal?",
+    "Rumors about Ariana Grande by Friday?",
+    "Which show will feature Zendaya Coleman?",
+    "Florence Pugh's next appearance",
+    "What will Beyoncé Knowles release next?",
+    "Will Saoirse Ronan be on the cover?",
+    "Where will Ana de Armas appear?",
+    "Did the magazine interview Lupita Nyong’o?",
+    "When will Keanu Reeves appear in public?",
+    "Will Jean-Pierre Martin start a new tour?",
+    "Xi Jinping out before 2027?",
+    "Who will replace Emmanuel Macron?",
+    "Will Keir Starmer call an election?",
+    "When will Ursula von der Leyen speak?",
+    "Will Kamala Harris run again?",
+    "Will Alexandria Ocasio-Cortez run for president?",
+    "Zhang Youxia sentenced to prison before 2027?",
+    "What will J.D. Vance say in the debate?",
+    "How many votes will Gavin Newsom receive?",
+    "Will the next candidate be Nikki Haley?",
+    "Will Donald Trump buy land?",
+    "Will Trump buy land?",
+    "Who will be Trump's next Press Secretary?",
+    "Will José María Cruz run again?",
+    "Will Pat Doe Jr. file an appeal?",
+)
+
+
+def card(title, mid=1, url=STOCK):
+    return {
+        "type": "futures",
+        "data": {
+            "id": mid,
+            "name": title,
+            "image_url": url,
+            "image_credit": "Pexels",
+            "image_width": 900,
+            "image_height": 600,
+        },
+    }
+
+
+@pytest.mark.parametrize("title", TITLES)
+def test_person_title_even_if_register_unavailable(monkeypatch, title):
+    # Check the normal registry path as well as the missing-art fallback.
+    normal = policy.sanitize_discover_feed_item(card(title))["data"]
+    assert not policy.is_stock_photo_url(normal["image_url"])
+    assert policy.person_stock_veto(title)
+    monkeypatch.setattr(policy, "_REGISTER_CACHE", [{}])
+    assert not policy.is_blocked_pexels_photo(STOCK)
+    assert policy.should_skip_pexels_enrichment(title)
+    assert policy.person_stock_veto(title)
+    cached = card(title)
+    data = policy.sanitize_discover_feed_item(cached)["data"]
+    assert data["image_url"] is data["image_width"] is data["image_height"] is None
+    assert data["image_monogram"] and not data.get("image_credit")
+    assert cached["data"]["image_url"] == STOCK
+    row = {"q": title, "market_id": 1, "image_url": STOCK}
+    assert policy.sanitize_entertainment_response_images(row)["image_url"] is None
+
+
+def test_how_many_keeps_exact_portrait_or_initials(monkeypatch):
+    resolved = policy.resolve_discover_market_image(name=JENSEN, image_url=STOCK)
+    assert "Jensen_Huang" in resolved["image_url"]
+    assert resolved["image_presentation"] == "portrait"
+    monkeypatch.setattr(policy, "_REGISTER_CACHE", [{}])
+    mono = policy.resolve_discover_market_image(name=JENSEN, image_url=STOCK)["image_monogram"]
+    assert (mono["kind"], mono["label"], mono["initials"]) == ("person", "Jensen Huang", "JH")
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "IMAGES.PEXELS.COM.:443",
+        "www.pexels.com",
+        "images.unsplash.com",
+        "cdn.pixabay.com",
+        "media.istockphoto.com",
+        "image.shutterstock.com",
+    ],
+)
+def test_stock_hosts_are_not_real_art(host):
+    title = "When will Mina Harlow arrive?"
+    data = policy.sanitize_discover_feed_item(card(title, url=f"https://{host}/new.jpg"))["data"]
+    assert data["image_url"] is None
+    url = "https://images.pexels.com.example.org/photo.jpg"
+    assert policy.resolve_discover_market_image(name=title, image_url=url)["image_url"] == url
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Will the incumbent win the election?",
+        "Federal Election Winner",
+        "2027 Women's Australian Open Winner",
+        "Will it snow in New York City?",
+        "How much will inflation rise?",
+        "Central Bank of Colombia decision in October",
+        "Houthi x Saudi Arabia effective ceasefire begins by Friday?",
+        "Price of Dozen Eggs in September?",
+        "Peak Severe Drought in Minas Gerais during the Coffee Growing Season?",
+        "Will a future storm make landfall?",
+    ],
+)
+def test_general_topics_keep_their_photos(title):
+    assert not policy.person_stock_veto(title)
+    assert policy.sanitize_discover_feed_item(card(title))["data"]["image_url"] == STOCK
+
+
+def test_how_many_question_about_a_registered_institution_keeps_its_art():
+    title = "How many Federal Reserve meetings this year?"
+    assert not policy.person_stock_veto(title)
+    assert "Eccles_Building" in policy.sanitize_discover_feed_item(card(title))["data"]["image_url"]
+
+
+def test_bundle_cannot_borrow_stock_and_rewritten_titles_keep_veto():
+    child = card("How much will inflation rise?")
+    group = {"type": "bundle", "data": {"title": JENSEN, "items": [child]}}
+    assert not policy.is_stock_photo_url(policy.sanitize_discover_feed_item(group)["data"]["image_url"])
+    child["_raw_market_name"] = JENSEN
+    policy.apply_discover_image_policy_in_place(child)
+    assert child["data"]["image_url"] is None
+    group["data"]["roundup"] = {
+        "machinery_card": {
+            "suppress_card_photo": True,
+            "image_url": STOCK,
+            "image_credit": "Pexels",
+        }
+    }
+    assert STOCK not in str(policy.sanitize_discover_feed_item(group))
+
+
+class OfflineDB:
+    """Run the actual SQLAlchemy projections against a minimal in-memory schema."""
+
+    def __init__(self, session):
+        self.session = session
+        self.reads = 0
+
+    async def execute(self, stmt):
+        self.reads += 1
+        return self.session.execute(stmt)
+
+    async def commit(self):
+        self.session.commit()
+
+
+@pytest.fixture
+def db():
+    import json
+
+    with Session(create_engine("sqlite://")) as session:
+        session.execute(text("CREATE TABLE entities (id INTEGER, kind TEXT, external_ref TEXT)"))
+        session.execute(
+            text(
+                "INSERT INTO entities VALUES (1,'person','wikidata:Q111'),"
+                "(2,'organization','wikidata:Q222'), (3,'person',NULL)"
+            )
+        )
+        session.execute(
+            text(
+                "CREATE TABLE futures_markets (id INTEGER, name TEXT, market_metadata TEXT, "
+                "event_id INTEGER, image_url TEXT, status TEXT, llm_sport_category TEXT, "
+                "volume_24h INTEGER, image_width INTEGER, image_height INTEGER, updated_at TEXT)"
+            )
+        )
+        for mid, (title, options) in enumerate([([1], []), ([2], [3]), ([2], []), ([], [])], 1):
+            links = {"batch": "test", "title": title, "options": options}
+            session.execute(
+                text(
+                    "INSERT INTO futures_markets VALUES "
+                    "(:id,:name,:meta,NULL,NULL,'open',NULL,:vol,NULL,NULL,NULL)"
+                ),
+                {
+                    "id": mid,
+                    "name": JENSEN if mid == 4 else "Will the deal close?",
+                    "meta": json.dumps({"cu_entity_links": links}),
+                    "vol": 100 - mid,
+                },
+            )
+        session.commit()
+        yield OfflineDB(session)
+
+
+@pytest.mark.asyncio
+async def test_linked_people_and_source_title_checked_in_bulk_on_cache_hit(db):
+    items = [card("Will the deal close?", mid) for mid in range(1, 5)]
+    output = await policy.guard_feed_stock_images(db, items)
+    assert [it["data"]["image_url"] for it in output] == [None, None, STOCK, None]
+    assert db.reads == 2
+    assert all(it["data"]["image_url"] == STOCK for it in items)
+    assert "cu_entity_links" not in str(output)
+    group = {"type": "bundle", "data": {"title": "Deals", "items": items}}
+    checked = (await policy.guard_feed_stock_images(db, [group]))[0]["data"]
+    assert checked["image_url"] is None
+    assert checked["items"][2]["data"]["image_url"] == STOCK
+    ent = {"themes": [{"q": "Will the deal close?", "market_id": 1, "image_url": STOCK}]}
+    assert (await policy.guard_entertainment_stock_images(db, ent))["themes"][0]["image_url"] is None
+
+
+@pytest.mark.asyncio
+async def test_missing_evidence_withholds_stock_and_no_stock_skips_sql(db):
+    row = card("Will the deal close?", mid=55)
+    assert (await policy.guard_feed_stock_images(db, [row]))[0]["data"]["image_url"] is None
+    before = db.reads
+    plain = [card("When?", url=None)]
+    assert await policy.guard_feed_stock_images(db, plain) is plain
+    assert db.reads == before
+
+
+@pytest.mark.asyncio
+async def test_enrichment_skips_people_before_any_provider_request(monkeypatch, db):
+    asked = []
+
+    @asynccontextmanager
+    async def local_session():
+        yield db
+
+    async def fake_fetch(query, *, market_id, exclude_people):
+        assert not db.session.in_transaction()
+        asked.append(market_id)
+        return STOCK, 900, 600
+
+    async def no_sleep(_):
+        pass
+
+    monkeypatch.setattr(enrich_markets, "get_task_session", local_session)
+    monkeypatch.setattr(enrich_markets, "PEXELS_API_KEY", "unused-fixture")
+    monkeypatch.setattr(enrich_markets, "_fetch_pexels_image", fake_fetch)
+    monkeypatch.setattr(enrich_markets.asyncio, "sleep", no_sleep)
+    # A whole first page of ineligible rows must not starve the next topic.
+    db.session.execute(
+        text(
+            "INSERT INTO futures_markets (id, name, status, volume_24h) "
+            "VALUES (:mid, :title, 'open', 500)"
+        ),
+        [{"mid": 100 + i, "title": JENSEN} for i in range(100)],
+    )
+    result = await enrich_markets.enrich_market_images(limit=4)
+    assert asked == [3]
+    assert result["requests"] == 1
+
+
+@pytest.mark.asyncio
+async def test_cached_generic_photo_and_failed_lookup_do_not_leak(db):
+    fallback = policy.resolve_discover_market_image(
+        name="Will the election happen?",
+        category="politics",
+        allow_domain_fallback=True,
+    )
+    assert fallback["image_presentation"] == "backdrop"
+    item = card("Will the election happen?", url=fallback["image_url"])
+    item["data"].pop("image_credit")
+    item["data"]["image_presentation"] = "photo"
+    assert (await policy.guard_feed_stock_images(db, [item]))[0]["data"]["image_url"] is None
+
+    class Unavailable:
+        async def execute(self, _):
+            raise RuntimeError("offline")
+
+    cached = card("Will the deal close?")
+    output = await policy.guard_feed_stock_images(Unavailable(), [cached])
+    assert output[0]["data"]["image_url"] is None
+    assert cached["data"]["image_url"] == STOCK
