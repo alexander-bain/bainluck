@@ -1498,4 +1498,97 @@ describe("#15350 Step 4 website Showdown by link", () => {
       authSpy.mockRestore();
     }
   });
+
+  test.each([
+    { label: "curly apostrophe", displayName: "O\u2019Connor Lee", expected: "O'Connor" },
+    { label: "straight apostrophe control", displayName: "O'Connor Lee", expected: "O'Connor" },
+    { label: "decomposed accent", displayName: "Jose\u0301 Garcia", expected: "Jos\u00e9" },
+    { label: "composed accent control", displayName: "Jos\u00e9 Garcia", expected: "Jos\u00e9" },
+  ])("normalizes signed-in first name before validation ($label)", async ({ displayName, expected }) => {
+    const authSpy = jest.spyOn(AuthProviderModule, "useOptionalAuthContext").mockReturnValue({
+      isAuthenticated: true,
+      isAuthAvailable: true,
+      isLoading: false,
+      authError: null,
+      user: { uid: "u-norm-16749", email: "player@example.test", displayName, photoURL: null },
+      getToken: async () => "fake-token",
+      signInWithApple: async () => {},
+      signInWithGoogle: async () => {},
+      signOut: async () => {},
+    } as unknown as ReturnType<typeof AuthProviderModule.useOptionalAuthContext>);
+
+    let submittedNickname: string | null = null;
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/guess/showdown/rounds/normtest123") && method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            round_code: "normtest123",
+            share_path: "/guess/showdown/r/normtest123",
+            created_at: "2024-11-15T10:00:00Z",
+            expires_at: "2024-11-22T10:00:00Z",
+            seat_count: 1,
+            seats_remaining: 5,
+            cards: PUBLIC_CARDS,
+            seats: [{ seat_number: 1, nickname: "Maya", submitted_at: "2024-11-15T10:02:00Z" }],
+          }),
+        } as Response;
+      }
+      if (url.endsWith("/api/guess/showdown/rounds/normtest123/entries") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        submittedNickname = body.nickname;
+        return {
+          ok: true,
+          status: 200,
+          json: async () =>
+            makeSubmittedView({
+              roundCode: "normtest123",
+              viewerSeat: 2,
+              seats: [
+                { seat_number: 1, nickname: "Maya", guesses: Array(10).fill(50), submitted_at: "2024-11-15T10:02:00Z" },
+                { seat_number: 2, nickname: body.nickname, guesses: body.guesses, submitted_at: "2024-11-15T10:05:00Z" },
+              ],
+            }),
+        } as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ status: "ok", game: { id: 1 } }) } as Response;
+    }) as typeof fetch;
+
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(<ShowdownLinkRound initialRoundCode="normtest123" />);
+      });
+      await flushMicrotasks();
+
+      const inputEl = host.querySelector<HTMLInputElement>("#showdown-link-name")!;
+      expect(inputEl).not.toBeNull();
+      expect(inputEl.value).toBe(expected);
+
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('[data-testid="showdown-link-start"]')?.click();
+      });
+      for (let i = 0; i < 9; i += 1) {
+        await act(async () => {
+          host.querySelector<HTMLButtonElement>('[data-testid="showdown-next-card"]')?.click();
+        });
+      }
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('[data-testid="showdown-submit"]')?.click();
+      });
+      await flushMicrotasks();
+
+      expect(submittedNickname).toBe(expected);
+      expect(host.querySelector('[data-testid="showdown-final"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="showdown-submit-error"]')).toBeNull();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      authSpy.mockRestore();
+    }
+  });
 });

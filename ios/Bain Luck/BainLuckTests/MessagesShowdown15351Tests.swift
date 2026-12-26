@@ -1553,5 +1553,321 @@ final class MessagesShowdown15351Tests: XCTestCase {
             XCTAssertEqual(coord.activeRoundViewModel?.roundCode, "inviteB45")
         }
     }
+
+    func testRematchAfterReopeningCompletedRoundRefreshesAutomaticNameAndKeepsExplicitEdit() async {
+        func makeKillSwitch(defaults: UserDefaults, key: String) -> MessagesShowdownKillSwitch15351 {
+            defaults.set(true, forKey: key)
+            return MessagesShowdownKillSwitch15351(
+                defaults: defaults,
+                key: key,
+                fetcher: { req in
+                    let resp = HTTPURLResponse(url: req.url ?? MessagesShowdownKillSwitch15351.remoteURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    return (Data(#"{"enabled":true}"#.utf8), resp)
+                }
+            )
+        }
+
+        func makeTwoPlayerParentState(code: String, playerName: String, rematchCode: String? = nil) -> ShowdownLinkRoundState15350 {
+            let cards = Self.makePublicCards(withAnswers: true)
+            let seats = [
+                ShowdownLinkSeatView15350(seatNumber: 1, nickname: playerName, guesses: Array(repeating: 45, count: 10), submittedAt: "2026-12-12T14:01:00Z"),
+                ShowdownLinkSeatView15350(seatNumber: 2, nickname: "Rowan", guesses: Array(repeating: 60, count: 10), submittedAt: "2026-12-12T14:02:00Z"),
+            ]
+            return ShowdownLinkRoundState15350(
+                roundCode: code,
+                sharePath: "/guess/showdown/r/\(code)",
+                createdAt: "2026-12-12T14:00:00Z",
+                expiresAt: "2026-12-19T14:00:00Z",
+                seatCount: 2,
+                seatsRemaining: 4,
+                viewerSeat: 1,
+                cards: cards,
+                luckGuesses: Array(repeating: 50, count: 10),
+                seats: seats,
+                result: ShowdownLinkResult15350(
+                    rankings: [
+                        ShowdownLinkRankingRow15350(seatNumber: 1, nickname: playerName, cardsWon: 6, totalMiss: 60),
+                        ShowdownLinkRankingRow15350(seatNumber: 2, nickname: "Rowan", cardsWon: 4, totalMiss: 90),
+                    ],
+                    winnerSeatNumbers: [1],
+                    isTie: false,
+                    pureLuck: ShowdownLinkPureLuckSummary15350(totalMiss: 110)
+                ),
+                rematchRoundCode: rematchCode
+            )
+        }
+
+        // 1. Automatic name on parent round -> sign out -> reopen from Recent -> rematch submits guest fallback.
+        do {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = ShowdownLinkStore15350(defaults: defaults)
+            let service = MockService15351()
+            let ks = makeKillSwitch(defaults: defaults, key: "test.rematch.guest")
+            let coord = MessagesShowdownCoordinator15351(service: service, store: store, killSwitch: ks, defaults: defaults)
+
+            ShowdownLinkStore15350.syncSignedInDisplayName("Maya Lane", defaults: defaults)
+            service.createResult = .success(
+                ShowdownLinkRoundCreateResponse15350(
+                    roundCode: "parentAuto1",
+                    sharePath: "/guess/showdown/r/parentAuto1",
+                    cards: Self.makePublicCards(withAnswers: false),
+                    createdAt: "2026-12-12T14:00:00Z",
+                    expiresAt: "2026-12-19T14:00:00Z"
+                )
+            )
+            await coord.startNewRound(requestExpand: false)
+            let creatorVM = try! XCTUnwrap(coord.activeRoundViewModel)
+            service.submitResults = [.success(makeTwoPlayerParentState(code: "parentAuto1", playerName: "Maya"))]
+            for _ in 0..<ShowdownRules14919.cardsPerRound {
+                await creatorVM.advanceOrSubmit()
+            }
+            XCTAssertEqual(store.round(code: "parentAuto1")?.nickname, "Maya")
+            XCTAssertEqual(store.round(code: "parentAuto1")?.nicknameWasAutomatic, true)
+            coord.backToLauncher()
+
+            ShowdownLinkStore15350.syncSignedInDisplayName(nil, defaults: defaults)
+            service.fetchResults = [
+                .success(makeTwoPlayerParentState(code: "parentAuto1", playerName: "Maya")),
+                .success(Self.makeState(roundCode: "rematchGuest1", seatCount: 0, viewerSeat: nil)),
+            ]
+            service.rematchResult = .success(
+                ShowdownLinkRematchResponse15350(
+                    roundCode: "rematchGuest1",
+                    sharePath: "/guess/showdown/r/rematchGuest1",
+                    parentRoundCode: "parentAuto1",
+                    createdAt: "2026-12-12T15:00:00Z",
+                    expiresAt: "2026-12-19T15:00:00Z"
+                )
+            )
+            service.submitResults = [.success(Self.makeState(roundCode: "rematchGuest1", seatCount: 1, viewerSeat: 1))]
+
+            coord.openRound(roundCode: "parentAuto1", requestExpand: false)
+            for _ in 0..<25 {
+                if case .result = coord.activeRoundViewModel?.phase { break }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let reopenedVM = try! XCTUnwrap(coord.activeRoundViewModel)
+            XCTAssertEqual(reopenedVM.finishedSeatNames.first, "Maya")
+
+            await coord.prepareRematchFromResult(vm: reopenedVM, parentCode: "parentAuto1")
+            XCTAssertEqual(reopenedVM.roundCode, "rematchGuest1")
+            XCTAssertEqual(reopenedVM.typedNickname, "")
+            reopenedVM.beginInvitePlay()
+            for _ in 0..<ShowdownRules14919.cardsPerRound {
+                await reopenedVM.advanceOrSubmit()
+            }
+            XCTAssertEqual(service.submitCalls.last?.0, "rematchGuest1")
+            XCTAssertEqual(service.submitCalls.last?.1.nickname, "Player 2")
+            XCTAssertEqual(store.round(code: "parentAuto1")?.nickname, "Maya")
+        }
+
+        // 2. Automatic name on parent round -> switch to Devon -> reopen -> rematch submits Devon.
+        do {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = ShowdownLinkStore15350(defaults: defaults)
+            let service = MockService15351()
+            let ks = makeKillSwitch(defaults: defaults, key: "test.rematch.switch")
+            let coord = MessagesShowdownCoordinator15351(service: service, store: store, killSwitch: ks, defaults: defaults)
+
+            ShowdownLinkStore15350.syncSignedInDisplayName("Maya Lane", defaults: defaults)
+            service.createResult = .success(
+                ShowdownLinkRoundCreateResponse15350(
+                    roundCode: "parentAuto2",
+                    sharePath: "/guess/showdown/r/parentAuto2",
+                    cards: Self.makePublicCards(withAnswers: false),
+                    createdAt: "2026-12-12T14:00:00Z",
+                    expiresAt: "2026-12-19T14:00:00Z"
+                )
+            )
+            await coord.startNewRound(requestExpand: false)
+            let creatorVM = try! XCTUnwrap(coord.activeRoundViewModel)
+            service.submitResults = [.success(makeTwoPlayerParentState(code: "parentAuto2", playerName: "Maya"))]
+            for _ in 0..<ShowdownRules14919.cardsPerRound {
+                await creatorVM.advanceOrSubmit()
+            }
+            coord.backToLauncher()
+
+            ShowdownLinkStore15350.syncSignedInDisplayName("Devon Park", defaults: defaults)
+            service.fetchResults = [
+                .success(makeTwoPlayerParentState(code: "parentAuto2", playerName: "Maya")),
+                .success(Self.makeState(roundCode: "rematchDevon2", seatCount: 0, viewerSeat: nil)),
+            ]
+            service.rematchResult = .success(
+                ShowdownLinkRematchResponse15350(
+                    roundCode: "rematchDevon2",
+                    sharePath: "/guess/showdown/r/rematchDevon2",
+                    parentRoundCode: "parentAuto2",
+                    createdAt: "2026-12-12T15:00:00Z",
+                    expiresAt: "2026-12-19T15:00:00Z"
+                )
+            )
+            service.submitResults = [.success(Self.makeState(roundCode: "rematchDevon2", seatCount: 1, viewerSeat: 1))]
+
+            coord.openRound(roundCode: "parentAuto2", requestExpand: false)
+            for _ in 0..<25 {
+                if case .result = coord.activeRoundViewModel?.phase { break }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let reopenedVM = try! XCTUnwrap(coord.activeRoundViewModel)
+            await coord.prepareRematchFromResult(vm: reopenedVM, parentCode: "parentAuto2")
+            XCTAssertEqual(reopenedVM.typedNickname, "Devon")
+            reopenedVM.beginInvitePlay()
+            for _ in 0..<ShowdownRules14919.cardsPerRound {
+                await reopenedVM.advanceOrSubmit()
+            }
+            XCTAssertEqual(service.submitCalls.last?.0, "rematchDevon2")
+            XCTAssertEqual(service.submitCalls.last?.1.nickname, "Devon")
+        }
+
+        // 3. Deliberate edit on parent round survives sign-out into rematch.
+        do {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = ShowdownLinkStore15350(defaults: defaults)
+            let service = MockService15351()
+            let ks = makeKillSwitch(defaults: defaults, key: "test.rematch.edit")
+            let coord = MessagesShowdownCoordinator15351(service: service, store: store, killSwitch: ks, defaults: defaults)
+
+            ShowdownLinkStore15350.syncSignedInDisplayName("Maya Lane", defaults: defaults)
+            service.createResult = .success(
+                ShowdownLinkRoundCreateResponse15350(
+                    roundCode: "parentEdit3",
+                    sharePath: "/guess/showdown/r/parentEdit3",
+                    cards: Self.makePublicCards(withAnswers: false),
+                    createdAt: "2026-12-12T14:00:00Z",
+                    expiresAt: "2026-12-19T14:00:00Z"
+                )
+            )
+            await coord.startNewRound(requestExpand: false)
+            let creatorVM = try! XCTUnwrap(coord.activeRoundViewModel)
+            creatorVM.updateNickname("Sam")
+            service.submitResults = [.success(makeTwoPlayerParentState(code: "parentEdit3", playerName: "Sam"))]
+            for _ in 0..<ShowdownRules14919.cardsPerRound {
+                await creatorVM.advanceOrSubmit()
+            }
+            XCTAssertEqual(store.round(code: "parentEdit3")?.nicknameWasAutomatic, false)
+            coord.backToLauncher()
+
+            ShowdownLinkStore15350.syncSignedInDisplayName(nil, defaults: defaults)
+            service.fetchResults = [
+                .success(makeTwoPlayerParentState(code: "parentEdit3", playerName: "Sam")),
+                .success(Self.makeState(roundCode: "rematchSam3", seatCount: 0, viewerSeat: nil)),
+            ]
+            service.rematchResult = .success(
+                ShowdownLinkRematchResponse15350(
+                    roundCode: "rematchSam3",
+                    sharePath: "/guess/showdown/r/rematchSam3",
+                    parentRoundCode: "parentEdit3",
+                    createdAt: "2026-12-12T15:00:00Z",
+                    expiresAt: "2026-12-19T15:00:00Z"
+                )
+            )
+            service.submitResults = [.success(Self.makeState(roundCode: "rematchSam3", seatCount: 1, viewerSeat: 1))]
+
+            coord.openRound(roundCode: "parentEdit3", requestExpand: false)
+            for _ in 0..<25 {
+                if case .result = coord.activeRoundViewModel?.phase { break }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let reopenedVM = try! XCTUnwrap(coord.activeRoundViewModel)
+            await coord.prepareRematchFromResult(vm: reopenedVM, parentCode: "parentEdit3")
+            XCTAssertEqual(reopenedVM.typedNickname, "Sam")
+            reopenedVM.beginInvitePlay()
+            for _ in 0..<ShowdownRules14919.cardsPerRound {
+                await reopenedVM.advanceOrSubmit()
+            }
+            XCTAssertEqual(service.submitCalls.last?.0, "rematchSam3")
+            XCTAssertEqual(service.submitCalls.last?.1.nickname, "Sam")
+        }
+    }
+
+    func testFailedInviteLoadRefreshesAutomaticNameOnReactivationAndRetry() async {
+        func makeKillSwitch(defaults: UserDefaults, key: String) -> MessagesShowdownKillSwitch15351 {
+            defaults.set(true, forKey: key)
+            return MessagesShowdownKillSwitch15351(
+                defaults: defaults,
+                key: key,
+                fetcher: { req in
+                    let resp = HTTPURLResponse(url: req.url ?? MessagesShowdownKillSwitch15351.remoteURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    return (Data(#"{"enabled":true}"#.utf8), resp)
+                }
+            )
+        }
+
+        // 1. Failed invite -> sign out -> reactivate -> Try again -> submits guest fallback Player 2.
+        do {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let service = MockService15351()
+            service.fetchResults = [
+                .failure(ShowdownLinkError15350.network),
+                .success(Self.makeState(roundCode: "failInv1", seatCount: 1, viewerSeat: nil)),
+            ]
+            service.submitResults = [.success(Self.makeState(roundCode: "failInv1", seatCount: 2, viewerSeat: 2))]
+            let coord = MessagesShowdownCoordinator15351(
+                service: service,
+                store: ShowdownLinkStore15350(defaults: defaults),
+                killSwitch: makeKillSwitch(defaults: defaults, key: "test.failretry.guest"),
+                defaults: defaults
+            )
+
+            ShowdownLinkStore15350.syncSignedInDisplayName("Maya Lane", defaults: defaults)
+            coord.openRound(roundCode: "failInv1", requestExpand: false)
+            for _ in 0..<25 {
+                if case .failed = coord.activeRoundViewModel?.phase { break }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let vm = try! XCTUnwrap(coord.activeRoundViewModel)
+            if case .failed = vm.phase {} else { return XCTFail("Expected failed phase") }
+            XCTAssertEqual(vm.typedNickname, "Maya")
+
+            ShowdownLinkStore15350.syncSignedInDisplayName(nil, defaults: defaults)
+            coord.handleBecomeActive(selectedMessage: nil, presentationStyle: .expanded)
+            XCTAssertEqual(vm.typedNickname, "")
+            await vm.loadIfNeeded()
+            vm.beginInvitePlay()
+            for _ in 0..<ShowdownRules14919.cardsPerRound {
+                await vm.advanceOrSubmit()
+            }
+            XCTAssertEqual(service.submitCalls.last?.1.nickname, "Player 2")
+        }
+
+        // 2. Failed invite -> switch to Devon -> reactivate -> Try again -> submits Devon.
+        do {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let service = MockService15351()
+            service.fetchResults = [
+                .failure(ShowdownLinkError15350.network),
+                .success(Self.makeState(roundCode: "failInv2", seatCount: 1, viewerSeat: nil)),
+            ]
+            service.submitResults = [.success(Self.makeState(roundCode: "failInv2", seatCount: 2, viewerSeat: 2))]
+            let coord = MessagesShowdownCoordinator15351(
+                service: service,
+                store: ShowdownLinkStore15350(defaults: defaults),
+                killSwitch: makeKillSwitch(defaults: defaults, key: "test.failretry.switch"),
+                defaults: defaults
+            )
+
+            ShowdownLinkStore15350.syncSignedInDisplayName("Maya Lane", defaults: defaults)
+            coord.openRound(roundCode: "failInv2", requestExpand: false)
+            for _ in 0..<25 {
+                if case .failed = coord.activeRoundViewModel?.phase { break }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let vm = try! XCTUnwrap(coord.activeRoundViewModel)
+            ShowdownLinkStore15350.syncSignedInDisplayName("Devon Park", defaults: defaults)
+            coord.handleBecomeActive(selectedMessage: nil, presentationStyle: .expanded)
+            XCTAssertEqual(vm.typedNickname, "Devon")
+            await vm.loadIfNeeded()
+            vm.beginInvitePlay()
+            for _ in 0..<ShowdownRules14919.cardsPerRound {
+                await vm.advanceOrSubmit()
+            }
+            XCTAssertEqual(service.submitCalls.last?.1.nickname, "Devon")
+        }
+    }
 }
 #endif

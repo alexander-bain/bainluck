@@ -204,19 +204,25 @@ export default function ShowdownLinkRound({
   const hasEditedNameRef = useRef(false);
   const signedInFirstName = useMemo(() => {
     if (!auth?.isAuthenticated || !auth.user?.displayName) return "";
-    const trimmed = auth.user.displayName.trim();
-    if (!trimmed || trimmed.includes("@")) return "";
-    const reserved = new Set(["you", PURE_LUCK.toLowerCase(), "together", "coin"]);
-    if (reserved.has(trimmed.toLowerCase())) return "";
-    const firstToken = trimmed.split(/\s+/)[0] ?? "";
+    const raw = auth.user.displayName.trim();
+    if (!raw || raw.includes("@")) return "";
+    const reserved = new Set(["you", PURE_LUCK.toLowerCase(), "together"]);
+    const normalizedFull = raw
+      .replace(/[\x00-\x1f\x7f]+/g, " ")
+      .normalize("NFC")
+      .replace(/[’‘ʼ]/g, "'")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!normalizedFull || reserved.has(normalizedFull.toLowerCase())) return "";
+    const firstToken = normalizedFull.split(/\s+/)[0] ?? "";
     if (!firstToken) return "";
-    // Validate every character of the unclipped first token before clipping to MAX_NAME_LENGTH
-    // so an email or handle with disallowed punctuation beyond character 12 is rejected cleanly.
+    // Validate every character of the unclipped normalized first token before clipping to MAX_NAME_LENGTH
+    // so curly apostrophes/decomposed accents pass while disallowed punctuation beyond char 12 fails cleanly.
     const allCharsAllowed = Array.from(firstToken).every(
       (ch) => ch === " " || ch === "." || ch === "'" || ch === "-" || isAllowedNicknameChars(ch),
     );
     if (!allCharsAllowed) return "";
-    const capped = cleanDailyNickname(firstToken).slice(0, MAX_NAME_LENGTH).trim();
+    const capped = Array.from(cleanDailyNickname(firstToken)).slice(0, MAX_NAME_LENGTH).join("").trim();
     if (!capped || !isAllowedNicknameChars(capped)) return "";
     if (reserved.has(capped.toLowerCase())) return "";
     return capped;

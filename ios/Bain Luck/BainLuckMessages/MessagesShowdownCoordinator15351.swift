@@ -153,7 +153,10 @@ final class MessagesShowdownCoordinator15351: ObservableObject {
                 initialNickname: ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults) ?? "",
                 initialCreateKey: activeCreateKey,
                 service: service,
-                store: store
+                store: store,
+                automaticNicknameProvider: { [defaults] in
+                    ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults) ?? ""
+                }
             )
             createdVM.onLocalSubmissionSucceeded = { [weak self] state in
                 self?.recordSubmissionIfNeeded(for: state)
@@ -197,7 +200,10 @@ final class MessagesShowdownCoordinator15351: ObservableObject {
             roundCode: roundCode,
             initialNickname: ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults) ?? "",
             service: service,
-            store: store
+            store: store,
+            automaticNicknameProvider: { [defaults] in
+                ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults) ?? ""
+            }
         )
         vm.onLocalSubmissionSucceeded = { [weak self] state in
             self?.recordSubmissionIfNeeded(for: state)
