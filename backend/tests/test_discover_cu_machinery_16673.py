@@ -452,6 +452,147 @@ def test_a_leader_outside_the_six_displayed_rows_keeps_its_column_neutral():
 
 
 @pytest.mark.parametrize(
+    "period",
+    [
+        "2032-33",
+        "2032–33",
+        "2032 / 33",
+        "2032 — 33",
+        "2031/2032",
+        "2031 through 2032",
+        "March 2032",
+        "2032-03-14",
+    ],
+)
+def test_year_only_window_cannot_shorten_a_period_even_when_every_title_agrees(period):
+    items = sample()
+    for m in items:
+        m["name"] = m["name"].replace("2032", period)
+    for sequence in (items, reversed(items)):
+        result = build(sequence)
+        assert not result.cards and not result.candidates
+        assert sum(result.market_rejections.values()) == len(items)
+
+
+def test_shortened_season_cannot_displace_a_disjoint_calendar_year(monkeypatch):
+    items = sample()
+    for m in items[:15]:
+        m["name"] = m["name"].replace("2032", "2032-33")
+    expected = _shelf(monkeypatch, items[15:], ENTITIES, [])
+    assert {card["cu"] for card in expected} == {"field"}
+    for sequence in (items, items[::-1]):
+        assert _shelf(monkeypatch, sequence, ENTITIES, []) == expected
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize(
+    "wording,keep",
+    [
+        ("in 2032 — 15+ points?", True),
+        ("in 2032: 15+ points?", True),
+        ("in 2032 – 15 points?", True),
+        ("in 2032 — at least 15 points?", True),
+        ("in 2032 — 15 or more points?", True),
+        ("in 2032: 15 or more points?", True),
+        ("in 2032 — 15 or fewer points?", False),
+        ("in 2032 — 15 or more rebounds and 10 points?", False),
+        ("15+ points in the first quarter of 2032?", False),
+        ("15+ points in the first half of 2032?", False),
+        ("15+ points in the 2nd HALF of 2032?", False),
+        ("15+ points in the last two quarters of 2032?", False),
+        ("15+ points in the first six months of 2032?", False),
+        ("15+ points in the first three months of 2032?", False),
+        ("15+ points in March of 2032?", False),
+        ("15+ points in the last 4 weeks of 2032?", False),
+        ("15+ points in 2032 (Sept. only)?", False),
+        ("15+ points on the final day of 2032?", False),
+        ("15+ points in 2032 through ’33?", False),
+        ("15+ points in 2032 through 33?", False),
+        ("15+ points in ’31 through 2032?", False),
+        ("15+ points in 31 through 2032?", False),
+        ("in 2032: points 15?", True),
+        ("in 2032 — 15 or more points by a quarterback?", True),
+        ("15+ points in 2032 through 15?", False),
+        ("15+ points in the full calendar year 2032?", True),
+        ("score 15+ points in 2032?", True),
+        ("score 15+ points during the entire calendar year 2032?", True),
+        ("score 15+ points in the 2032 season opener?", False),
+        ("score 15+ points in the first game of 2032?", False),
+        ("score 15+ points in the first 3 games of 2032?", False),
+        ("score 15+ points in the 2032 playoffs?", False),
+        ("score 15+ points in the first 6 mos. of 2032?", False),
+        ("in the 2032 exhibition score 15+ points?", False),
+        ("in 2032 score 15+ points in a single contest?", False),
+        ("in the final round score 15+ points in 2032?", False),
+        ("15+ points in Q1 2032?", False),
+        ("15+ points in 2032 (q4)?", False),
+        ("15+ points in 1Q 2032?", False),
+        ("15+ points in Q 1 2032?", False),
+        ("15+ points in H2 2032?", False),
+        ("15+ points in 2032‑33?", False),
+        ("15+ points in 2032–’33?", False),
+        ("15+ points in 2032 / '33?", False),
+        ("15+ points in 2032 — 15?", False),
+        ("15+ points in 2032 — 15 rebounds?", False),
+        ("15+ points in 2032 — ’\u00a033?", False),
+        ("15+ points in 2032 — 33 points?", False),
+    ],
+)
+def test_annual_shelf_distinguishes_threshold_from_period(monkeypatch, source, wording, keep):
+    entries, entities = [], {}
+    for i, name in enumerate(NAMES[:4], 1):
+        entities[i] = dict(ENTITIES[i], kind="person", source_team_id=None)
+        m = market(i * 10, 15, measure="points")
+        m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"]["unit"] = "points"
+        m.update(source=source, name=f"Will {name} {wording}")
+        leg(m, i, 0.8 - i * 0.1)
+        entries.append(m)
+
+    for order in (entries, entries[::-1]):
+        cards = _shelf(monkeypatch, order, entities, [])
+        if not keep:
+            assert cards == []
+            continue
+        (card,) = cards
+        expected = "Points by a quarterback" if "quarterback" in wording else "Points"
+        assert card["title"] == f"{expected} · 2032"
+        assert card["market_ids"] == [str(m["id"]) for m in entries]
+        assert [(r["entity_id"], r["cell_markets"], r["outcome_ids"]) for r in card["rows"]] == [
+            (i, [str(m["id"])], [str(m["outcomes"][0]["id"])])
+            for i, m in enumerate(entries, 1)
+        ]
+
+
+def test_compact_annual_stat_keeps_its_scope_on_every_rung(monkeypatch):
+    entries = sample()[:15]
+    for m in entries:
+        m["name"] = "Opening match " + m["name"]
+    for order in (entries, entries[::-1]):
+        (card,) = _shelf(monkeypatch, order, ENTITIES, [])
+        assert card["title"] == "Opening match wins · 2032"
+        assert set(card["market_ids"]) == {str(m["id"]) for m in entries}
+    entries[-1]["name"] = entries[-1]["name"].replace("Opening", "Closing")
+    assert _shelf(monkeypatch, entries, ENTITIES, []) == []
+
+
+@pytest.mark.parametrize(
+    "linked_name", ["Half Moon", "March Vale", "Summer Hill", "Class ’33", "March 2031"]
+)
+def test_annual_shelf_ignores_period_words_in_a_linked_name(monkeypatch, linked_name):
+    entities = deepcopy(ENTITIES)
+    entries = sample()[:15]
+    entities[1]["canonical_name"] = linked_name
+    for m in entries:
+        name = entities[m["id"] // 10]["canonical_name"]
+        m["name"] = f"{name} {m['name']}"
+        m["outcomes"][0]["name"] = name
+
+    (card,) = _shelf(monkeypatch, entries, entities, [])
+    assert set(card["market_ids"]) == {str(m["id"]) for m in entries}
+    assert {r["name"] for r in card["rows"]} == {e["canonical_name"] for e in entities.values()}
+
+
+@pytest.mark.parametrize(
     "horizon,first,second,date",
     [
         ("quarterly", "Q1 2032", "Q2 2032", "2032"),

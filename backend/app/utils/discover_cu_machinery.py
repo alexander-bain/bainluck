@@ -1,16 +1,19 @@
 """Entity-grounded CU comparisons for both the reader and a frozen catalog replay."""
 
+from calendar import day_abbr, day_name, month_abbr, month_name
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
 from itertools import pairwise
 from types import SimpleNamespace
+from unicodedata import category
 
 from app.utils.cu_frame import (
     _NUMBER,
     _normalize_window_date,
     _title_without_dates,
+    normalize_comparator,
     sanitize_cu_frame,
 )
 from app.utils.discover_comparison_inputs import instant
@@ -191,6 +194,110 @@ def _printed_window_matches(window, title):
     return False
 
 
+# Calendar evidence can only veto a bare year. It never supplies a new
+# window, and the number of days, weeks, months, etc. need not be numeric.
+_CALENDAR_PARTS = {
+    name.upper()
+    for names in (month_name, month_abbr, day_name, day_abbr)
+    for name in names
+    if name
+} | set(
+    "SEPT HOUR HOURS HOURLY DAY DAYS DAILY WEEK WEEKS WEEKLY WEEKEND WEEKENDS "
+    "FORTNIGHT FORTNIGHTS MONTH MONTHS MONTHLY QUARTER QUARTERS QUARTERLY "
+    "HALF HALVES SEMESTER SEMESTERS SPRING SUMMER FALL AUTUMN WINTER".split()
+)
+
+
+def _partial_window(title):
+    """Inspect the whole claim outside its exact linked subject."""
+    tokens = "".join(c if c.isalnum() else " " for c in title).upper().split()
+    if _CALENDAR_PARTS.intersection(tokens):
+        return True
+    codes = {"Q1", "Q2", "Q3", "Q4", "H1", "H2"}
+    tokens += [a + b for a, b in pairwise(tokens) if len(a) == len(b) == 1]
+    return any(t in codes or t[::-1] in codes for t in tokens)
+
+
+def _starts_with_quantity(text, frame):
+    """Only the validated number with its own unit can explain a numeric suffix."""
+    number = _NUMBER.match(text)
+    value, unit = frame["value"], frame["unit"]
+    if not number or not value or not unit:
+        return False
+    if number.group().replace(",", "") != value.replace(",", ""):
+        return False
+    tail = text[number.end() :].lstrip().casefold()
+    unit = unit.casefold()
+    # The words between number and unit must agree with the stored direction.
+    # Let CU decide which comparator spellings are equivalent.
+    for i in range(len(tail)):
+        if not tail.startswith(unit, i):
+            continue
+        end = i + len(unit)
+        if tail[end : end + 1].isalnum() or tail[end : end + 1] == "_":
+            continue
+        if not i:
+            return True
+        if tail[:i].strip() == "+":
+            return frame["comparator"] == "gte"
+        if tail[i - 1].isspace():
+            comparison = normalize_comparator(tail[:i])
+            return comparison is not None and comparison == frame["comparator"]
+    return False
+
+
+def _period_text(title, subjects, entities):
+    if len(subjects) != 1:
+        return title
+    # Ambiguous names must still reach the group identity check. Dropping
+    # just that subject here could leave a misleading partial ladder.
+    try:
+        before, after = _without_subject(title, entities[subjects[0]]["canonical_name"])
+    except Rejected:
+        return title
+    return title if after is None else before + " " + after
+
+
+def _standalone_year(title, frame):
+    """A year-only key must describe the entire printed period."""
+    year = frame["window_date"]
+    left, found, right = title.partition(year)
+    # Removing just the proposed year must remove the same date as CU.
+    if not found or _title_without_dates(title) != left + " " + right:
+        return False
+    if _partial_window(title):
+        return False
+    # The nearest number on either side may be a second year, even
+    # across intervening words. Only the saved threshold can explain it.
+    # A quote marks an abbreviated year even if its digits match the value.
+    short = []
+    for after_year, side in ((False, left), (True, right)):
+        numbers = list(_NUMBER.finditer(side))
+        for number in numbers:
+            digits = number.group().lstrip("+-−")
+            if len(digits) != 2 or not digits.isdecimal():
+                continue
+            if side[: number.start()].rstrip().endswith(("'", "’", "‘", "ʼ")):
+                return False
+            # Earlier numbers can belong to other qualifiers, e.g. a division.
+            if after_year or number is numbers[-1]:
+                short.append(number.group())
+    if short and short != [frame["value"]]:
+        return False
+    # A dash can introduce either a second year (2032–’33) or the actual
+    # threshold (2032 — 15+ points). Never infer a quantity from the digits.
+    for after_year, side in ((False, left[::-1]), (True, right)):
+        side = side.lstrip()
+        if not side or (category(side[0]) != "Pd" and side[0] not in "−/⁄"):
+            continue
+        rest = side[1:].lstrip()
+        if after_year and _starts_with_quantity(rest, frame):
+            continue
+        if rest.lstrip("'’‘ʼ").lstrip()[:1].isdigit():
+            return False
+    return True
+
+
 def _validated_frame(raw, title):
     drops = {}
     frame, _ = sanitize_cu_frame(raw, title=title, slot_drops=drops)
@@ -259,6 +366,9 @@ def _bind(m, entities):
     kinds = {(entities[i]["kind"], entities[i].get("sport_key") or "") for i in subjects}
     _require(len(kinds) == 1, "mixed_entities")
     kind, sport = kinds.pop()
+    if len(window) == 4:
+        claim = _period_text(m["name"], subjects, entities)
+        _require(_standalone_year(claim, frame), "ambiguous_window")
     cmp = frame["comparator"]
     measure = frame["measure"]
     level = _level(frame)
@@ -361,13 +471,76 @@ def _column(level, cmp, unit):
     return _SIGNS[cmp] + " " + value + suffix
 
 
+# Only ordinary question wording and whole-year terms can disappear behind
+# a year-only heading. Unknown qualifiers need more than a bare year.
+_ANNUAL_WORDS = frozenset(
+    "a the in for of over during throughout across all full whole entire calendar "
+    "annual year total end by will would have get make record reach earn score "
+    "hit finish with accumulate post tally".split()
+)
+
+
+def _words(text):
+    return "".join(c if c.isalnum() else " " for c in text.casefold()).split()
+
+
+def _annual_label(claim, level, measure, unit, cmp, year):
+    """Account for the entire claim before shortening it to a measure and year."""
+    # A compact label like 'Home wins 10 2032' has no sentence to interpret.
+    # Preserve its complete label, including any scope, across every rung.
+    parts = claim.rsplit(None, 2)
+    if len(parts) == 3 and parts[2] == year and _NUMBER.fullmatch(parts[1]):
+        label = parts[0].strip()
+        if _level({"value": parts[1]}) == level and _words(label)[-1:] == [unit.casefold()]:
+            if _words(label) != _words(measure):
+                _require(len(label) <= 60, "ambiguous_window")
+                return label
+            return None
+
+    # A trailing attribution belongs to the displayed statistic. Retain
+    # the literal phrase and still validate everything before it.
+    label = None
+    tokens = claim.rstrip(" ?").split()
+    for i, token in enumerate(tokens[1:-1], 1):
+        if token.casefold() == "by" and tokens[i - 1].casefold() == unit.casefold():
+            if year in tokens[:i] and unit == measure and all(t.isalpha() for t in tokens[i + 1 :]):
+                label = " ".join(tokens[i - 1 :]).capitalize()
+                _require(len(label) <= 60, "ambiguous_window")
+                claim = " ".join(tokens[:i])
+                break
+
+    # Mask only a quantity validated by CU. No event names or lists of
+    # sports phases are needed, even when the qualifier precedes the year.
+    def mask(match):
+        token = match.group()
+        return " " if _level({"value": token}) == level else token
+
+    words = _words(_NUMBER.sub(mask, claim.replace(year, " ")))
+    allowed = _ANNUAL_WORDS.union(_words(measure), _words(unit))
+    i = 0
+    while i < len(words):
+        for length in range(min(3, len(words) - i), 0, -1):
+            if normalize_comparator(" ".join(words[i : i + length])) == cmp:
+                i += length
+                break
+        else:
+            _require(words[i] in allowed, "ambiguous_window")
+            i += 1
+    return label
+
+
 def _table(key, entries, entities, now, duplicate_legs):
     source, _, kind, _, measure, unit, cmp, horizon, window, group, _ = key
     podium = cmp == "eq"
     matrix = defaultdict(dict)
     deadlines = []
     stamps = []
+    labels = set()
     for market, level, subjects in entries:
+        if len(window) == 4 and cmp:
+            claim = _period_text(market["name"], subjects, entities)
+            labels.add(_annual_label(claim, level, measure, unit, cmp, window))
+            _require(len(labels) == 1, "ambiguous_window")
         deadlines.append(_book(market, now))
         for o in market["outcomes"]:
             _require(o["id"] not in duplicate_legs, "duplicate_leg")
@@ -427,6 +600,8 @@ def _table(key, entries, entities, now, duplicate_legs):
     if group and not cmp:
         title = entries[0][0]["name"]
     else:
+        if labels:
+            title = labels.pop() or title
         title = f"{title} · {window}"
     return dict(
         kind="milestones",
