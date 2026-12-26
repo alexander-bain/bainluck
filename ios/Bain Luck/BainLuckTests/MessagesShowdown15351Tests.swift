@@ -1130,6 +1130,10 @@ final class MessagesShowdown15351Tests: XCTestCase {
         XCTAssertNil(ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults))
         ShowdownLinkStore15350.syncSignedInDisplayName("verylonguser@example.com", defaults: defaults)
         XCTAssertNil(ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults))
+        ShowdownLinkStore15350.syncSignedInDisplayName("abcdefghijkl@example.com", defaults: defaults)
+        XCTAssertNil(ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults))
+        ShowdownLinkStore15350.syncSignedInDisplayName("abcdefghijkl!#", defaults: defaults)
+        XCTAssertNil(ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults))
     }
 
     func testUnfinishedDraftDoesNotRestoreAutoNameAfterSignOutOrSwitchButKeepsExplicitEdit() async {
@@ -1218,6 +1222,177 @@ final class MessagesShowdown15351Tests: XCTestCase {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertEqual(coord.activeRoundViewModel?.typedNickname, "Custom")
+    }
+
+    func testOpenMessagesRoundRefreshesAutomaticNameOnReactivationAndReselectionButKeepsExplicitEdit() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(true, forKey: "test.openrefresh.switch")
+        let killSwitch = MessagesShowdownKillSwitch15351(
+            defaults: defaults,
+            key: "test.openrefresh.switch",
+            fetcher: { req in
+                let resp = HTTPURLResponse(url: req.url ?? MessagesShowdownKillSwitch15351.remoteURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"enabled":true}"#.utf8), resp)
+            }
+        )
+        let store = ShowdownLinkStore15350(defaults: defaults)
+        let service = MockService15351()
+        service.submitResults = [
+            .success(Self.makeState(roundCode: "openRef1", seatCount: 1, viewerSeat: 1)),
+            .success(Self.makeState(roundCode: "openRef2", seatCount: 1, viewerSeat: 1)),
+            .success(Self.makeState(roundCode: "openRef3", seatCount: 1, viewerSeat: 1)),
+        ]
+        let coord = MessagesShowdownCoordinator15351(service: service, store: store, killSwitch: killSwitch, defaults: defaults)
+
+        // 1. Open untouched round while signed in as Maya, sign out, reactivate SAME VM (no backToLauncher).
+        ShowdownLinkStore15350.syncSignedInDisplayName("Maya Lane", defaults: defaults)
+        service.createResult = .success(
+            ShowdownLinkRoundCreateResponse15350(
+                roundCode: "openRef1",
+                sharePath: "/guess/showdown/r/openRef1",
+                cards: Self.makePublicCards(withAnswers: false),
+                createdAt: "2026-12-12T14:00:00Z",
+                expiresAt: "2026-12-19T14:00:00Z"
+            )
+        )
+        await coord.startNewRound(requestExpand: false)
+        let vm1 = try! XCTUnwrap(coord.activeRoundViewModel)
+        XCTAssertEqual(vm1.typedNickname, "Maya")
+
+        ShowdownLinkStore15350.syncSignedInDisplayName(nil, defaults: defaults)
+        coord.handleBecomeActive(selectedMessage: nil, presentationStyle: .expanded)
+        XCTAssertTrue(coord.activeRoundViewModel === vm1)
+        XCTAssertEqual(vm1.typedNickname, "")
+        for _ in 0..<(ShowdownRules14919.cardsPerRound) {
+            await vm1.advanceOrSubmit()
+        }
+        XCTAssertEqual(service.submitCalls.last?.1.nickname, "Player 1")
+
+        // 2. Second untouched open round: switch to Devon, reselect same bubble (early-return openRound path).
+        ShowdownLinkStore15350.syncSignedInDisplayName("Maya Lane", defaults: defaults)
+        service.createResult = .success(
+            ShowdownLinkRoundCreateResponse15350(
+                roundCode: "openRef2",
+                sharePath: "/guess/showdown/r/openRef2",
+                cards: Self.makePublicCards(withAnswers: false),
+                createdAt: "2026-12-12T14:00:00Z",
+                expiresAt: "2026-12-19T14:00:00Z"
+            )
+        )
+        await coord.startNewRound(requestExpand: false)
+        let vm2 = try! XCTUnwrap(coord.activeRoundViewModel)
+        XCTAssertEqual(vm2.typedNickname, "Maya")
+
+        ShowdownLinkStore15350.syncSignedInDisplayName("Devon Park", defaults: defaults)
+        coord.openRound(roundCode: "openRef2", requestExpand: false)
+        XCTAssertTrue(coord.activeRoundViewModel === vm2)
+        XCTAssertEqual(vm2.typedNickname, "Devon")
+        for _ in 0..<(ShowdownRules14919.cardsPerRound) {
+            await vm2.advanceOrSubmit()
+        }
+        XCTAssertEqual(service.submitCalls.last?.1.nickname, "Devon")
+
+        // 3. Explicit edit survives sign-out and reactivation on the same open VM.
+        ShowdownLinkStore15350.syncSignedInDisplayName("Maya Lane", defaults: defaults)
+        service.createResult = .success(
+            ShowdownLinkRoundCreateResponse15350(
+                roundCode: "openRef3",
+                sharePath: "/guess/showdown/r/openRef3",
+                cards: Self.makePublicCards(withAnswers: false),
+                createdAt: "2026-12-12T14:00:00Z",
+                expiresAt: "2026-12-19T14:00:00Z"
+            )
+        )
+        await coord.startNewRound(requestExpand: false)
+        let vm3 = try! XCTUnwrap(coord.activeRoundViewModel)
+        vm3.updateNickname("Sam")
+        ShowdownLinkStore15350.syncSignedInDisplayName(nil, defaults: defaults)
+        coord.handleBecomeActive(selectedMessage: nil, presentationStyle: .expanded)
+        XCTAssertEqual(vm3.typedNickname, "Sam")
+        for _ in 0..<(ShowdownRules14919.cardsPerRound) {
+            await vm3.advanceOrSubmit()
+        }
+        XCTAssertEqual(service.submitCalls.last?.1.nickname, "Sam")
+    }
+
+    func testPhoneSetupTypedNameSurvivesDraftReopenAfterSetupEditWhileAutoNameStaysTransient() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = ShowdownLinkStore15350(defaults: defaults)
+        let service = MockService15351()
+        service.fetchResults = [
+            .success(Self.makeState(roundCode: "setupTyped1", seatCount: 0, viewerSeat: nil)),
+            .success(Self.makeState(roundCode: "setupAuto2", seatCount: 0, viewerSeat: nil)),
+        ]
+        let vm = ShowdownViewModel14973(
+            linkService: service,
+            linkStore: store,
+            initialBank: Self.makePublicCards(withAnswers: true).map {
+                RodeoCard14919(
+                    id: $0.id,
+                    topic: RodeoTopic14919(rawValue: $0.topic) ?? .sports,
+                    prompt: $0.prompt,
+                    sub: $0.sub,
+                    answer: $0.answer ?? 50
+                )
+            }
+        )
+
+        // 1. Explicitly typed setup name survives closing draft, changing setup field, and reopening.
+        service.createResult = .success(
+            ShowdownLinkRoundCreateResponse15350(
+                roundCode: "setupTyped1",
+                sharePath: "/guess/showdown/r/setupTyped1",
+                cards: Self.makePublicCards(withAnswers: false),
+                createdAt: "2026-12-12T14:00:00Z",
+                expiresAt: "2026-12-19T14:00:00Z"
+            )
+        )
+        vm.typedNames = ["Sam", ""]
+        await vm.startLinkRound()
+        XCTAssertEqual(vm.activeLinkRoundVM?.typedNickname, "Sam")
+        XCTAssertEqual(store.round(code: "setupTyped1")?.nickname, "Sam")
+        vm.closeLinkRound()
+
+        vm.typedNames = ["Jordan", ""]
+        vm.openSavedLinkRound(roundCode: "setupTyped1")
+        XCTAssertEqual(vm.activeLinkRoundVM?.typedNickname, "Sam")
+        await vm.activeLinkRoundVM?.loadIfNeeded()
+        XCTAssertEqual(vm.activeLinkRoundVM?.typedNickname, "Sam")
+
+        // 2. Blank setup with signed-in automatic name stays transient across sign-out and reopen.
+        vm.typedNames = ["", ""]
+        let shared = ShowdownLinkStore15350.messagesSharedDefaults()
+        let prevShared = shared.string(forKey: ShowdownLinkStore15350.signedInNicknameKey)
+        defer {
+            if let prevShared {
+                shared.set(prevShared, forKey: ShowdownLinkStore15350.signedInNicknameKey)
+            } else {
+                shared.removeObject(forKey: ShowdownLinkStore15350.signedInNicknameKey)
+            }
+        }
+        ShowdownLinkStore15350.syncSignedInDisplayName("Maya Lane", defaults: shared)
+        service.createResult = .success(
+            ShowdownLinkRoundCreateResponse15350(
+                roundCode: "setupAuto2",
+                sharePath: "/guess/showdown/r/setupAuto2",
+                cards: Self.makePublicCards(withAnswers: false),
+                createdAt: "2026-12-12T14:00:00Z",
+                expiresAt: "2026-12-19T14:00:00Z"
+            )
+        )
+        await vm.startLinkRound()
+        XCTAssertEqual(vm.activeLinkRoundVM?.typedNickname, "Maya")
+        XCTAssertEqual(store.round(code: "setupAuto2")?.nickname, "")
+        vm.closeLinkRound()
+
+        ShowdownLinkStore15350.syncSignedInDisplayName(nil, defaults: shared)
+        vm.openSavedLinkRound(roundCode: "setupAuto2")
+        await vm.activeLinkRoundVM?.loadIfNeeded()
+        XCTAssertEqual(vm.activeLinkRoundVM?.typedNickname, "")
     }
 
     func testUnansweredExpiryRefusalPurgeAndNoReplayOnLaterGrant() {

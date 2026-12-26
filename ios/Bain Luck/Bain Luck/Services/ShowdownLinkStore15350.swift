@@ -29,13 +29,50 @@ nonisolated struct ShowdownLinkStore15350: Sendable {
         UserDefaults(suiteName: messagesAppGroupIdentifier) ?? .standard
     }
 
+    /// Checks all characters of an unclipped token (after control/apostrophe normalization)
+    /// so disallowed characters past the 12-character display cap still fail validation.
+    private static func isAllowedUnclippedToken(_ raw: String) -> Bool {
+        var normalized = ""
+        normalized.reserveCapacity(raw.count)
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if v <= 0x1F || v == 0x7F {
+                normalized.append(" ")
+            } else {
+                normalized.unicodeScalars.append(scalar)
+            }
+        }
+        let folded = normalized
+            .precomposedStringWithCanonicalMapping
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .replacingOccurrences(of: "\u{02BC}", with: "'")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !folded.isEmpty else { return false }
+        var hasLetterOrDigit = false
+        for scalar in folded.unicodeScalars {
+            if scalar == " " || scalar == "." || scalar == "'" || scalar == "-" {
+                continue
+            }
+            if (48...57).contains(scalar.value) || scalar.properties.isAlphabetic {
+                hasLetterOrDigit = true
+                continue
+            }
+            return false
+        }
+        return hasLetterOrDigit
+    }
+
     /// Extracts a clean first-name nickname safe for Showdown seats (excluding `"you"` / `"pure luck"`).
     static func cleanSignedInFirstName(_ displayName: String?) -> String? {
         let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty,
               !trimmed.contains("@"),
               let firstToken = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init),
-              DailyGameChallengeLink639A.isAllowedNicknameChars(firstToken) else {
+              isAllowedUnclippedToken(firstToken) else {
             return nil
         }
         let reserved: Set<String> = [

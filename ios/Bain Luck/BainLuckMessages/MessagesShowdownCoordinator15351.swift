@@ -80,6 +80,11 @@ final class MessagesShowdownCoordinator15351: ObservableObject {
         }
     }
 
+    private func refreshActiveRoundAutomaticNickname() {
+        let fresh = ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults) ?? ""
+        activeRoundViewModel?.refreshAutomaticNickname(fresh)
+    }
+
     func handleBecomeActive(
         selectedMessage: MSMessage?,
         presentationStyle: MSMessagesAppPresentationStyle
@@ -89,6 +94,7 @@ final class MessagesShowdownCoordinator15351: ObservableObject {
         self.recentRounds = store.allRounds()
         self.composerFeedback = nil
         self.needsInsertRetry = false
+        refreshActiveRoundAutomaticNickname()
 
         if let url = selectedMessage?.url,
            let code = ShowdownLinkURL15350.roundCode(from: url) {
@@ -121,6 +127,7 @@ final class MessagesShowdownCoordinator15351: ObservableObject {
     func handlePresentationTransition(to style: MSMessagesAppPresentationStyle) {
         presentationStyle = style
         recentRounds = store.allRounds()
+        refreshActiveRoundAutomaticNickname()
     }
 
     func startNewRound(requestExpand: Bool = true) async {
@@ -179,6 +186,7 @@ final class MessagesShowdownCoordinator15351: ObservableObject {
         needsInsertRetry = false
 
         if let existing = activeRoundViewModel, existing.roundCode == roundCode {
+            refreshActiveRoundAutomaticNickname()
             if requestExpand {
                 onRequestPresentationStyle?(.expanded)
             }

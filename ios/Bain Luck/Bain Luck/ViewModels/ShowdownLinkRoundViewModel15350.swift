@@ -75,15 +75,23 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         service: (any ShowdownLinkRoundServiceProtocol15350)? = nil,
         store: ShowdownLinkStore15350? = nil
     ) {
+        let resolvedStore: ShowdownLinkStore15350
         #if BAINLUCK_MESSAGES_EXTENSION
         self.service = service ?? ShowdownMessagesAPIClient15351.shared
-        self.store = store ?? ShowdownLinkStore15350.messagesShared()
+        resolvedStore = store ?? ShowdownLinkStore15350.messagesShared()
         #else
         self.service = service ?? APIClient.shared
-        self.store = store ?? ShowdownLinkStore15350()
+        resolvedStore = store ?? ShowdownLinkStore15350()
         #endif
+        self.store = resolvedStore
         let trimmedInitial = initialNickname.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedInitial.isEmpty {
+        if preloadedCreation == nil,
+           !roundCode.isEmpty,
+           let savedName = resolvedStore.round(code: roundCode)?.nickname.trimmingCharacters(in: .whitespacesAndNewlines),
+           !savedName.isEmpty {
+            self.typedNickname = String(savedName.prefix(ShowdownRules14919.maxNameLength))
+            self.hasExplicitNicknameEdit = true
+        } else if !trimmedInitial.isEmpty {
             self.typedNickname = String(trimmedInitial.prefix(ShowdownRules14919.maxNameLength))
             self.hasExplicitNicknameEdit = isExplicitInitialNickname
         } else {
@@ -289,6 +297,19 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         }
     }
 
+    /// Updates an untouched automatic signed-in nickname when the extension reactivates
+    /// or reselects an already-open round, leaving explicit player edits untouched.
+    func refreshAutomaticNickname(_ freshAutomaticNickname: String) {
+        guard !hasExplicitNicknameEdit else { return }
+        switch phase {
+        case .inviteLanding, .playing, .loading:
+            let trimmed = freshAutomaticNickname.trimmingCharacters(in: .whitespacesAndNewlines)
+            typedNickname = String(trimmed.prefix(ShowdownRules14919.maxNameLength))
+        case .result, .failed:
+            break
+        }
+    }
+
     // MARK: - Loading & Refreshing
 
     func loadIfNeeded() async {
@@ -356,7 +377,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             if !saved.nickname.isEmpty {
                 typedNickname = saved.nickname
                 hasExplicitNicknameEdit = true
-            } else {
+            } else if !hasExplicitNicknameEdit {
                 hasExplicitNicknameEdit = false
             }
         }
