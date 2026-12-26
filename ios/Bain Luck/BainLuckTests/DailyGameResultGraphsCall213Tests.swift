@@ -100,8 +100,10 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
 
         XCTAssertEqual(model.playerPoints[0], 0)
         XCTAssertEqual(model.pureLuckPoints[0], 0)
-        XCTAssertEqual(model.playerWinChancePct[0], 50.0, accuracy: 0.0001)
-        XCTAssertEqual(model.pureLuckWinChancePct[0], 50.0, accuracy: 0.0001)
+        // Before the first card a person is already well ahead of Pure Luck, which picks at random.
+        XCTAssertGreaterThan(model.playerWinChancePct[0], 75.0)
+        XCTAssertLessThan(model.playerWinChancePct[0], 90.0)
+        XCTAssertEqual(model.playerWinChancePct[0] + model.pureLuckWinChancePct[0], 100.0, accuracy: 0.0001)
 
         for done in 1...15 {
             let liveBar = try XCTUnwrap(

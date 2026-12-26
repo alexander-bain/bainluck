@@ -475,8 +475,12 @@ describe("/guess — chance of winning", () => {
   const ann = player("Ann", perfect);
   const cy = player("Cy", hopeless);
 
-  it("starts exactly level, sums to one, and is the same every time it is asked", () => {
-    expect(winChances(pack, [ann, cy, coinEntry(pack)], 0)).toEqual([1 / 3, 1 / 3, 1 / 3]);
+  it("starts people exactly level, sums to one, and is the same every time it is asked", () => {
+    expect(winChances(pack, [ann, cy], 0)).toEqual([0.5, 0.5]);
+    const [first, second, luck] = winChances(pack, [ann, cy, coinEntry(pack)], 0);
+    expect(first).toBe(second);
+    expect(luck).toBeLessThan(first);
+    expect(first + second + luck).toBeCloseTo(1, 6);
     for (const upTo of [1, 5, 9, pack.cards.length]) {
       const now = winChances(pack, [ann, cy, coinEntry(pack)], upTo);
       expect(now.reduce((s, v) => s + v, 0)).toBeCloseTo(1, 6);
@@ -561,6 +565,38 @@ describe("/guess — chance of winning", () => {
     const one = winChances(pack, [live(sharp, 1), { ...live(fair, 1), guesses: fair.guesses.map((g, i) => (i === 0 ? hopeless(pack.cards[0]) : null)) }], 1);
     expect(one[0]).toBeGreaterThan(0.5);
     expect(one[0]).toBeLessThan(0.7);
+  });
+
+  it("gives somebody new about the chance people really have against Pure Luck", () => {
+    // On the public day boards people finish above it about 85 times in 100. This said 50.
+    const [mine, luck] = winChances(pack, [emptyEntry(pack, "You", "here"), coinEntry(pack)], 0);
+    expect(mine).toBeGreaterThan(0.75);
+    expect(mine).toBeLessThan(0.9);
+    expect(mine + luck).toBeCloseTo(1, 6);
+  });
+
+  it("plays Pure Luck's cards to come at random: one right in two, one right in four, a slider anywhere", () => {
+    // One card to go, and Dee has stopped, so all that is left is Pure Luck's one pick.
+    const last = (cards: PackCard[], dee: (card: PackCard, i: number) => number, luck: (card: PackCard, i: number) => number) => {
+      const five = { ...pack, cards };
+      const stopped: PlayerEntry = { ...emptyEntry(five, "Dee", "link"), guesses: cards.map((c, i) => (i < 4 ? dee(c, i) : null)) };
+      const house: PlayerEntry = { ...coinEntry(five), guesses: cards.map((c, i) => (i < 4 ? luck(c, i) : 0)) };
+      return winChances(five, [stopped, house], 4)[1];
+    };
+    const oneRight = (card: PackCard, i: number) => (i === 0 ? perfect(card) : hopeless(card));
+    // A right tap ties it and a wrong one loses it, so half a win for each right pick.
+    expect(last(pack.cards.slice(0, 5), oneRight, hopeless)).toBeCloseTo(1 / 4, 1);
+    expect(last(pack.cards.slice(5, 10), oneRight, hopeless)).toBeCloseTo(1 / 8, 1);
+    // Level, so any points win it: 39 of the 101 places are within 19. None is a tie.
+    expect(last(sliders.cards.slice(0, 5), hopeless, hopeless)).toBeCloseTo(39 / 101 + 62 / 202, 1);
+  });
+
+  it("which cards Pure Luck got right says nothing about anybody's next one", () => {
+    // The same points for Pure Luck, from different cards. It is not a record to go by, for it or for a person.
+    const you = live(player("You", perfect), 6);
+    const luck = (right: number[]) => ({ ...coinEntry(sliders), guesses: sliders.cards.map((c, i) => (right.includes(i) ? perfect(c) : hopeless(c))) });
+    const mine = { ...you, guesses: sliders.cards.map((c, i) => (i < 6 ? you.guesses[i] : null)) };
+    expect(winChances(sliders, [mine, luck([0, 1])], 6)).toEqual(winChances(sliders, [mine, luck([4, 5])], 6));
   });
 
   it("still favors a player who has been far better over half the game", () => {
