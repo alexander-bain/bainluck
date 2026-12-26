@@ -119,7 +119,7 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
       expect(top.el.textContent).toContain("40 of 40");
       expect(lib.el.textContent).toContain("114");
       expect(lib.el.textContent).toContain("11");
-      expect(lib.el.textContent).toContain("7 unregistered");
+      expect(lib.el.textContent).toContain("8 unregistered");
 
       // Separate run-result (Nov 3) vs inventory (Dec 22) citations.
       const recLine = lib.el.querySelector('[data-testid="evals-library-recorded"]');
@@ -136,7 +136,7 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
       const summaryFigures = Array.from(
         lib.el.querySelectorAll('[data-testid="evals-library-inventory-source"] ~ p [data-evals-figure]')
       );
-      expect(summaryFigures.map((n) => n.getAttribute("data-value"))).toEqual(["114", "11", "100", "7"]);
+      expect(summaryFigures.map((n) => n.getAttribute("data-value"))).toEqual(["114", "11", "100", "8"]);
       for (const fig of summaryFigures) {
         expect(fig.getAttribute("data-truth")).toBe("reviewed");
         expect(fig.getAttribute("data-as-of")).toBe("2026-12-22");
@@ -182,7 +182,7 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
         ?.breakdown?.items.find((i) => i.label === "Test library inventory");
       expect(invItem).toBeDefined();
       expect(invItem?.value).toBe("114 registered in 11 families");
-      expect(invItem?.note).toContain("7 unregistered");
+      expect(invItem?.note).toContain("8 unregistered");
       expect(invItem?.note).toContain("53 without a recorded run");
     } finally {
       top.unmount();

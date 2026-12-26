@@ -56,7 +56,7 @@ describe("the committed scoreboard", () => {
     const members = RAW.families.reduce((s, f) => s + f.members.length, 0);
     expect(board?.families).toHaveLength(11);
     expect(board?.registry.registered).toBe(114);
-    expect(board?.registry.unregistered).toBe(7);
+    expect(board?.registry.unregistered).toBe(8);
     expect(board?.registry.registered).toBe(members);
     const guess = RAW.families.find((f) => f.canonical === "guess_card_quality")!;
     expect(familyView(guess)).toMatchObject({

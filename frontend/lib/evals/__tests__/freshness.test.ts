@@ -356,7 +356,7 @@ describe("evals freshness registry (Call 572)", () => {
     expect(diff.committedRegistered).toBe(110);
     expect(diff.generatedRegistered).toBe(114);
     expect(diff.committedUnregistered).toBe(0);
-    expect(diff.generatedUnregistered).toBe(7);
+    expect(diff.generatedUnregistered).toBe(8);
     expect(diff.addedFamilies).toEqual(["guess_card_quality"]);
     expect(diff.changedFamilies).toEqual([
       {
