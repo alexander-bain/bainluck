@@ -8,10 +8,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Event, Sport, Team
-from app.utils.player_names import orient_sides
+from app.utils.player_names import names_agree, orient_sides
 
 _TOUR_BY_DRAW = {"mens-singles": "atp", "womens-singles": "wta"}
 _PLAYER_SLUG = re.compile(r"(?:atp|wta)-player-[1-9][0-9]*")
+_TOUR_OF_SPORT = re.compile(r"tennis_(atp|wta)(?:_|$)")
 
 Athlete = tuple[int, str]
 AnchoredPlayers = tuple[str, tuple[Athlete, Athlete]]
@@ -49,6 +50,19 @@ async def tour_player_rows(session: AsyncSession, events) -> set[int]:
     return set(rows.scalars().all())
 
 
+async def event_sport_keys(session: AsyncSession, events) -> dict[int, str]:
+    """Our own sport key for each of these matches: it says which tour a match is on."""
+    ids = sorted({e.id for e in events if getattr(e, "id", None) is not None})
+    if not ids:
+        return {}
+    rows = await session.execute(
+        select(Event.id, Sport.key)
+        .join(Sport, Sport.id == Event.sport_id)
+        .where(Event.id.in_(ids))
+    )
+    return {event_id: key for event_id, key in rows.all()}
+
+
 def _is_a_player_row():
     slug = func.coalesce(Team.slug, "")
     return or_(slug.like("atp-player-%"), slug.like("wta-player-%"))
@@ -62,18 +76,51 @@ def _open_to(side, player_row_id: int):
     return or_(side.is_(None), side == player_row_id, made_from_the_name)
 
 
+def tour_of_sport(sport_key: str | None) -> str | None:
+    """``atp`` or ``wta`` when our sport says which tour a match is on, else ``None``.
+
+    ``tennis_atp`` and ``tennis_wta_us_open`` say. ``tennis_other`` does not.
+    """
+    said = _TOUR_OF_SPORT.match(sport_key or "")
+    return said.group(1) if said else None
+
+
+def _on_tour(tour: str):
+    """SQL: the event's sport is this tour's, or one of its tournaments."""
+    return or_(
+        Sport.key == f"tennis_{tour}",
+        Sport.key.startswith(f"tennis_{tour}_", autoescape=True),
+    )
+
+
 def anchored_tennis_players(
-    ours: list[str], competition: dict[str, Any]
+    ours: list[str], competition: dict[str, Any], sport_key: str | None
 ) -> AnchoredPlayers | None:
+    """The two athletes of this match, in our side order, or ``None`` to tie nobody.
+
+    WHO SOMEONE IS ASKS MORE THAN WHAT THE SCORE IS. The anchor may take a match on one
+    agreeing name and a shared word in the other ("Alex Michelsen" for "Alex Smith",
+    after a withdrawal), and may read the women's draw for a men's row whose two
+    surnames it holds. A score read that way is still that tournament's score. A
+    player page tied that way is a different person's. So both names must agree with
+    the athletes they would be tied to, and the match must be on the tour our own
+    sport names. A sport that names no tour ties nobody.
+    """
     tour = _TOUR_BY_DRAW.get(competition.get("draw"))
+    if tour is None or tour_of_sport(sport_key) != tour:
+        return None
     sides = orient_sides(ours, competition.get("sides") or [])
-    if tour is None or sides is None:
+    if sides is None:
         return None
     home, away = sides
+    if not (home.get("name") and away.get("name")):
+        return None
+    if not (names_agree(ours[0], home["name"]) and names_agree(ours[1], away["name"])):
+        return None
     home_id, away_id = home.get("espn_athlete_id"), away.get("espn_athlete_id")
     if any(type(value) is not int or value <= 0 for value in (home_id, away_id)):
         return None
-    if home_id == away_id or not home.get("name") or not away.get("name"):
+    if home_id == away_id:
         return None
     return tour, ((home_id, home["name"]), (away_id, away["name"]))
 
@@ -84,16 +131,21 @@ async def bind_tennis_match_players(
     competition_id: str,
     players: AnchoredPlayers,
 ) -> bool:
-    """Keep one tour row per ESPN athlete. Bind only an event with that match anchor."""
+    """Keep one tour row per ESPN athlete. Bind only an event with that match anchor.
+
+    The event's own sport must be on the players' tour: asked of the database again
+    here, so no caller can tie a men's match to two women by handing them in.
+    """
+    tour, sides = players
     anchor = await session.scalar(
         select(Event.id)
-        .where(Event.id == event_id, Event.espn_id == competition_id)
-        .with_for_update()
+        .join(Sport, Sport.id == Event.sport_id)
+        .where(Event.id == event_id, Event.espn_id == competition_id, _on_tour(tour))
+        .with_for_update(of=Event)
     )
     if anchor is None:
         return False
 
-    tour, sides = players
     sport_id = await session.scalar(
         select(Sport.id).where(Sport.key == f"tennis_{tour}")
     )

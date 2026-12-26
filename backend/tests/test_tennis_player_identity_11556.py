@@ -15,6 +15,7 @@ from app.routes.events import _team_for_event
 from app.services.database import Base
 from app.services.espn_tennis import scoreboard_competitions
 from app.utils import tennis_player_identity
+from app.utils.espn_tennis_anchor import anchor_receipt, same_kind_competitions
 from app.utils.event_team_linking import (
     build_sport_team_index,
     link_event_sides_from_index,
@@ -22,6 +23,8 @@ from app.utils.event_team_linking import (
 from app.utils.tennis_player_identity import (
     anchored_tennis_players,
     bind_tennis_match_players,
+    event_sport_keys,
+    tour_of_sport,
     tour_player_rows,
 )
 from tests import test_espn_tennis_anchor as anchor_harness
@@ -54,7 +57,9 @@ def test_the_anchored_singles_match_keeps_espn_athlete_ids_in_our_side_order():
         [_athlete(102, "Alex Michelsen"), _athlete(101, "Arthur Fils")],
     )
 
-    assert anchored_tennis_players(["Fils", "Michelsen"], match) == (
+    assert anchored_tennis_players(
+        ["Fils", "Michelsen"], match, "tennis_atp_brussels"
+    ) == (
         "atp",
         ((101, "Arthur Fils"), (102, "Alex Michelsen")),
     )
@@ -76,7 +81,10 @@ def test_a_pair_or_an_ambiguous_identity_does_not_become_a_player_link(
         draw, [_athlete(101, "Arthur Fils"), _athlete(competing_id, other_name)]
     )
 
-    assert anchored_tennis_players(["Fils", "Michelsen"], match) is None
+    assert (
+        anchored_tennis_players(["Fils", "Michelsen"], match, "tennis_atp_brussels")
+        is None
+    )
 
 
 def test_a_bound_player_beats_the_namesake_tournament_row():
@@ -385,6 +393,11 @@ async def test_the_pass_skips_a_match_only_when_both_sides_are_players(
     monkeypatch.setattr(
         tennis_player_identity, "tour_player_rows", AsyncMock(return_value=players)
     )
+    monkeypatch.setattr(
+        tennis_player_identity,
+        "event_sport_keys",
+        AsyncMock(return_value={21: "tennis_atp_us_open"}),
+    )
     bind = AsyncMock(return_value=True)
     monkeypatch.setattr(tennis_player_identity, "bind_tennis_match_players", bind)
 
@@ -573,3 +586,259 @@ async def test_an_old_page_of_the_same_name_leaves_tour_players_out(
     assert ids == {59, 60}
     asked = str(db.execute.await_args.args[0].compile(dialect=postgresql.dialect()))
     assert ("!~" in asked) is leaves_players_out
+
+
+# --- who someone is asks more than what the score is (from the review of this change) -------------------
+#
+# Every name below is invented. Two ways a match could be tied to the wrong athlete, each in
+# both side orders: the score read is kept, the player link is withheld.
+
+VALE, MARSH, REED = "Tobin Vale", "Alex Marsh", "Alex Reed"
+
+
+def _board(*draws):
+    """One tournament's matches: (draw, match id, (athlete id, name), (athlete id, name))."""
+    groupings = {}
+    for draw, match_id, one, two in draws:
+        groupings.setdefault(draw, []).append(
+            {
+                "id": match_id,
+                "date": "2026-09-06T15:00Z",
+                "status": {"type": {"state": "pre"}},
+                "competitors": [_athlete(*one), _athlete(*two)],
+            }
+        )
+    return {
+        "events": [
+            {
+                "name": "Saltmarsh Open",
+                "groupings": [
+                    {"grouping": {"slug": draw}, "competitions": matches}
+                    for draw, matches in groupings.items()
+                ],
+            }
+        ]
+    }
+
+
+def _matches(board):
+    return scoreboard_competitions([board], slugs=["mens-singles", "womens-singles"])
+
+
+def _read(ours, board, sport_key):
+    """What the pass does for one row: the match it anchors to, and the players it would tie."""
+    receipt = anchor_receipt(ours, same_kind_competitions(ours, _matches(board)))
+    by_id = {match["espn_competition_id"]: match for match in _matches(board)}
+    match = by_id.get(receipt["espn_competition_id"])
+    players = match and anchored_tennis_players(ours, match, sport_key)
+    return receipt["method"], players
+
+
+@pytest.mark.parametrize("ours", [[VALE, MARSH], [MARSH, VALE]], ids=["home", "away"])
+def test_a_changed_opponent_keeps_the_score_and_gets_no_player(ours):
+    """Marsh withdrew and Reed took his place. Only the first name is the same."""
+    board = _board(("mens-singles", "9021", (101, VALE), (199, REED)))
+
+    method, players = _read(ours, board, "tennis_atp_saltmarsh_open")
+
+    assert method == "pairing-anchored", "the score is still read from this match"
+    assert players is None, "Marsh's name must not open Reed's page"
+
+
+@pytest.mark.parametrize("ours", [[VALE, MARSH], [MARSH, VALE]], ids=["home", "away"])
+def test_the_same_opponent_is_still_tied(ours):
+    board = _board(("mens-singles", "9021", (101, VALE), (102, MARSH)))
+
+    method, players = _read(ours, board, "tennis_atp_saltmarsh_open")
+
+    assert method == "exact-pair-key"
+    assert players == (
+        "atp",
+        tuple((101, VALE) if n == VALE else (102, MARSH) for n in ours),
+    )
+
+
+@pytest.mark.parametrize(
+    "ours", [["Vale", "Marsh"], ["Marsh", "Vale"]], ids=["home", "away"]
+)
+def test_a_mens_row_is_never_tied_to_the_womens_draw(ours):
+    """Two surnames, and at the same tournament two women who have them."""
+    women = ("womens-singles", "9500", (301, "Ines Vale"), (302, "Cora Marsh"))
+    other_men = ("mens-singles", "9022", (111, "Otto Brandt"), (112, "Piet Lund"))
+    board = _board(other_men, women)
+
+    method, players = _read(ours, board, "tennis_atp_saltmarsh_open")
+    assert method == "names-agree", "the anchor is not changed here"
+    assert players is None, "a men's match does not open two women's pages"
+
+    # The same board for a women's row ties them, and so does the men's own match.
+    _method, players = _read(ours, board, "tennis_wta_saltmarsh_open")
+    assert players == (
+        "wta",
+        tuple((301, "Ines Vale") if n == "Vale" else (302, "Cora Marsh") for n in ours),
+    )
+    men = _board(other_men, ("mens-singles", "9021", (101, VALE), (102, MARSH)))
+    _method, players = _read(ours, men, "tennis_atp_saltmarsh_open")
+    assert players == (
+        "atp",
+        tuple((101, VALE) if n == "Vale" else (102, MARSH) for n in ours),
+    )
+
+
+@pytest.mark.parametrize(
+    "sport_key, tour",
+    [
+        ("tennis_atp", "atp"),
+        ("tennis_wta", "wta"),
+        ("tennis_atp_saltmarsh_open", "atp"),
+        ("tennis_wta_saltmarsh_open", "wta"),
+        ("tennis_other", None),
+        ("tennis_atpx", None),
+        ("tennis", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_only_a_sport_that_names_its_tour_can_tie_a_player(sport_key, tour):
+    assert tour_of_sport(sport_key) == tour
+    match = _matches(_board(("mens-singles", "9021", (101, VALE), (102, MARSH))))[0]
+    tied = anchored_tennis_players([VALE, MARSH], match, sport_key)
+    assert (tied is not None) is (tour == "atp")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ours, board, tied",
+    [
+        ([VALE, MARSH], _board(("mens-singles", "9021", (101, VALE), (102, MARSH))), 1),
+        ([VALE, MARSH], _board(("mens-singles", "9021", (101, VALE), (199, REED))), 0),
+        ([MARSH, VALE], _board(("mens-singles", "9021", (101, VALE), (199, REED))), 0),
+        (
+            ["Vale", "Marsh"],
+            _board(("womens-singles", "9021", (301, "Ines Vale"), (302, "Cora Marsh"))),
+            0,
+        ),
+        (
+            ["Marsh", "Vale"],
+            _board(("womens-singles", "9021", (301, "Ines Vale"), (302, "Cora Marsh"))),
+            0,
+        ),
+    ],
+    ids=[
+        "same two",
+        "new opponent",
+        "new opponent, sides swapped",
+        "other tour",
+        "other tour, swapped",
+    ],
+)
+async def test_the_whole_pass_anchors_the_match_and_ties_only_the_right_players(
+    monkeypatch, ours, board, tied
+):
+    """The real pass on a made-up board. The match keeps its ESPN id either way."""
+    from app.tasks.espn_sync import _sync_tennis_from_espn
+
+    match = anchor_harness._Event(
+        21, ours[0], ours[1], "scheduled", anchor_harness._at("2026-09-06T15:00Z")
+    )
+    match.home_team_id = match.away_team_id = None
+    anchor_harness._install(
+        monkeypatch,
+        payloads=[board],
+        errors=[],
+        sport_keys=["tennis_atp_saltmarsh_open"],
+        events=[match],
+    )
+    monkeypatch.setattr(
+        tennis_player_identity,
+        "event_sport_keys",
+        AsyncMock(return_value={21: "tennis_atp_saltmarsh_open"}),
+    )
+    bind = AsyncMock(return_value=True)
+    monkeypatch.setattr(tennis_player_identity, "bind_tennis_match_players", bind)
+
+    stats = await _sync_tennis_from_espn()
+
+    assert stats["anchored"] == 1 and match.espn_id == "9021", stats
+    assert bind.await_count == tied
+    assert stats.get("player_links_written", 0) == tied
+
+
+def _tennis_db(db, *, event_sport):
+    db.add_all(
+        [
+            Sport(id=1, key="tennis_atp", name="ATP"),
+            Sport(id=2, key="tennis_wta", name="WTA"),
+            Sport(id=3, key="tennis_atp_saltmarsh_open", name="Saltmarsh Open"),
+            Sport(id=4, key="tennis_wta_saltmarsh_open", name="Saltmarsh Open (W)"),
+            Sport(id=5, key="tennis_other", name="Tennis"),
+            Event(
+                id=21,
+                sport_id=event_sport,
+                espn_id="9500",
+                home_team_name="Vale",
+                away_team_name="Marsh",
+                commence_time=datetime(2020, 1, 1, tzinfo=timezone.utc),
+            ),
+        ]
+    )
+    db.commit()
+    return SimpleNamespace(
+        scalar=AsyncMock(side_effect=db.scalar),
+        execute=AsyncMock(side_effect=db.execute),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event_sport, tied", [(1, False), (3, False), (5, False), (2, True), (4, True)]
+)
+async def test_the_database_step_refuses_players_of_another_tour(event_sport, tied):
+    """Asked again where the rows are written, so no caller can hand in the wrong two.
+
+    Refused, nothing is left behind: no player row, no side tied, so neither woman's
+    page lists this match and the match's names open nobody's page.
+    """
+    women = ("wta", ((301, "Ines Vale"), (302, "Cora Marsh")))
+    engine = create_engine("sqlite:///:memory:")
+    try:
+        Base.metadata.create_all(
+            engine, tables=[Sport.__table__, Team.__table__, Event.__table__]
+        )
+        with Session(engine) as db:
+            session = _tennis_db(db, event_sport=event_sport)
+            assert await event_sport_keys(session, [SimpleNamespace(id=21)]) == {
+                21: db.get(Sport, event_sport).key
+            }
+
+            assert await bind_tennis_match_players(session, 21, "9500", women) is tied
+            db.commit()
+
+            match = db.get(Event, 21)
+            players = db.scalars(select(Team)).all()
+            listed = db.scalars(
+                select(Event.id).where(
+                    (Event.home_team_id.in_([p.id for p in players]))
+                    | (Event.away_team_id.in_([p.id for p in players]))
+                )
+            ).all()
+            if tied:
+                assert {p.slug for p in players} == {"wta-player-301", "wta-player-302"}
+                assert listed == [21]
+                return
+            assert players == [] and listed == []
+            assert (match.home_team_id, match.away_team_id) == (None, None)
+            card = events.TeamSnapshot(
+                id=51, sport_key="tennis_wta", name="Ines Vale", slug="wta-player-301"
+            )
+            drawn = events._event_side_team_data(match, "home", card)
+            assert (drawn or {}).get("slug") is None
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_asking_for_no_matches_sport_sends_no_statement():
+    session = AsyncMock()
+    assert await event_sport_keys(session, []) == {}
+    session.execute.assert_not_awaited()
