@@ -518,8 +518,8 @@ export default function ShowdownLinkRound({
 
   const card = openRound?.cards[cardIndex];
   const myChances = usePlayChances(openRound && phase !== "final" ? askAboutRound(openRound.round_code) : null);
-  // There is a number only when one person has played it, so the first name is theirs.
-  const winChance = openRound ? chanceOfBeating(myChances, playSeatLabels[0] ?? friendDisplayName) : null;
+  // The number is against one person, so it is only for a round that shows one. The first name is theirs.
+  const winChance = openRound?.seats.length === 1 ? chanceOfBeating(myChances, playSeatLabels[0]) : null;
   const playerSliderSeats: Seat[] = [{ name: friendBoardName, misses: [], isLuck: false }, { name: PURE_LUCK, misses: [], isLuck: true }];
 
   return (

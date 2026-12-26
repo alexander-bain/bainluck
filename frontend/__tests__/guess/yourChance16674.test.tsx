@@ -425,6 +425,76 @@ describe("a Showdown somebody sent", () => {
     expect(asks).toHaveLength(1);
   });
 
+  const visit = async () => {
+    await act(async () => root!.render(<p>Somewhere else on the site</p>));
+    await draw(<ShowdownLinkRound initialRoundCode={ROUND} />);
+  };
+  const joined = (...names: string[]) => ({
+    ...open,
+    seat_count: names.length,
+    seats_remaining: 6 - names.length,
+    seats: names.map((nickname, i) => ({ seat_number: i + 1, nickname, submitted_at: "2025-11-15T10:05:00Z" })),
+  });
+
+  test("somebody else joins before a second visit: the chance against the first player is gone", async () => {
+    round = open;
+    says = () => ok(answer(ten, 54));
+    await draw(<ShowdownLinkRound initialRoundCode={ROUND} />);
+    expect(words("showdown-win-chance")).toBe(BEAT);
+    round = joined("Sam", "Kit");
+    says = () => ok(answer(ten));
+    await visit();
+    expect(words("showdown-link-inviter")).toContain("Sam and Kit already played");
+    expect(el("showdown-win-chance")).toBeNull();
+    await tap("showdown-link-start");
+    expect(el("showdown-win-chance")).toBeNull();
+    expect(el("showdown-board")).not.toBeNull();
+    // Their own chance on the card does not depend on who else plays.
+    expect(words("showdown-personal-hit-chance")).toContain("40%");
+    expect(asks).toHaveLength(2);
+  });
+
+  test("the first player joins before a second visit: the chance against them is there", async () => {
+    round = joined();
+    says = () => ok(answer(ten));
+    await draw(<ShowdownLinkRound initialRoundCode={ROUND} />);
+    expect(el("showdown-win-chance")).toBeNull();
+    round = open;
+    says = () => ok(answer(ten, 54));
+    await visit();
+    expect(words("showdown-win-chance")).toBe(BEAT);
+    await tap("showdown-link-start");
+    expect(words("showdown-before-card-1")).toBe(`Before card 1${BEAT}`);
+    expect(asks).toHaveLength(2);
+  });
+
+  test("a chance against one person is never shown beside two, whichever answer came first", async () => {
+    round = joined("Sam", "Kit");
+    says = () => ok(answer(ten, 54));
+    await draw(<ShowdownLinkRound initialRoundCode={ROUND} />);
+    expect(el("showdown-win-chance")).toBeNull();
+    await tap("showdown-link-start");
+    expect(el("showdown-win-chance")).toBeNull();
+    expect(el("showdown-board")).not.toBeNull();
+  });
+
+  test("during one visit it is asked once and does not move, and a read left behind changes nothing", async () => {
+    round = open;
+    let fail: (e: Error) => void = () => {};
+    says = () => new Promise((_, reject) => (fail = reject));
+    await draw(<ShowdownLinkRound initialRoundCode={ROUND} />);
+    says = () => ok(answer(ten, 54));
+    await visit();
+    await act(async () => fail(new Error("offline")));
+    await settle();
+    says = () => ok(answer(ten, 11));
+    await tap("showdown-link-start");
+    expect(words("showdown-before-card-1")).toBe(`Before card 1${BEAT}`);
+    await tap("showdown-next-card");
+    expect(words("showdown-personal-hit-chance")).toContain("41%");
+    expect(asks).toHaveLength(2);
+  });
+
   test("without a number for both, the page is the one everybody else gets", async () => {
     round = open;
     mockAuth.current = null;

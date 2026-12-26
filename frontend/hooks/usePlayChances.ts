@@ -15,6 +15,9 @@ type GetToken = () => Promise<string | null>;
  */
 const asked = new Map<string, { answer: PlayChances | null; settled: Promise<void> }>();
 
+/** Other people join a Showdown between two visits to its link, so its answer is good for one visit. */
+const forOneVisit = (ask: string) => ask.startsWith("showdown=");
+
 function askServer(wanted: string, ask: string, getToken: GetToken) {
   const read = async () => {
     try {
@@ -32,8 +35,8 @@ function askServer(wanted: string, ask: string, getToken: GetToken) {
   const entry: { answer: PlayChances | null; settled: Promise<void> } = { answer: null, settled: Promise.resolve() };
   asked.set(wanted, entry);
   entry.settled = read().then(() => {
-    // The next screen may ask again.
-    if (!entry.answer) asked.delete(wanted);
+    // The next screen may ask again. A later visit may have asked already, and that answer stays.
+    if (!entry.answer && asked.get(wanted) === entry) asked.delete(wanted);
   });
   return entry;
 }
@@ -64,6 +67,7 @@ export function usePlayChances(ask: string | null): PlayChances | null {
     }
     return () => {
       here = false;
+      if (forOneVisit(ask)) asked.delete(wanted);
     };
   }, [ask, wanted]);
 
