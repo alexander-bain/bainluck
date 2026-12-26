@@ -461,6 +461,10 @@ def test_one_definition_renders_the_same_set_and_card(active_licence):
         "collection_count": len(card["rows"]),
     }
     assert card["destination_href"].endswith(f"/{slug}")
+    playoffs = compose_week_leader_card(  # #12609: a playoff round is named, not numbered
+        "nfl-2026-postseason-week-1", 4, leaders, destination_href=href, now=NOW.timestamp()
+    )
+    assert playoffs["data"]["collection_ref"]["name"] == "NFL Wild Card"
     assert (
         compose_week_leader_card(
             slug, None, leaders, destination_href=href, now=NOW.timestamp()

@@ -317,7 +317,7 @@ def compose_week_leader_card(
             "collection_ref": {
                 "slug": slug,
                 "href": destination_href,
-                "name": f"NFL Week {week.week}",
+                "name": f"NFL {week.week_name}",
                 "revision": revision,
                 "collection_count": len(rows),
             },

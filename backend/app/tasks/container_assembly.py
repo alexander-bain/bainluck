@@ -1807,6 +1807,7 @@ async def run_nfl_collection(
         read_admission_barrier,
         run_nfl_week_assembly,
     )
+    from app.utils.container_nfl import playoff_games_once
 
     root = declaration.root_slug
     now = now or datetime.now(timezone.utc)
@@ -1814,7 +1815,7 @@ async def run_nfl_collection(
     barrier = await read_admission_barrier(session)
     try:
         read = await service.get_nfl_schedule_read()
-        fixtures = list(read.fixtures)
+        fixtures = playoff_games_once(read.fixtures)
     except StatPalUpstreamError as exc:
         logger.warning("NFL collection %s: schedule unreadable: %s", root, exc)
         return [
