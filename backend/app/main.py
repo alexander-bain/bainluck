@@ -33,7 +33,7 @@ from app.routes import activitykit
 from app.routes import devices
 from app.routes import paired_metrics
 from app.routes import metrickit
-from app.routes import containers, events, event_stream, event_publications, market_stream, sports, health, futures, admin, admin_analytics, admin_backfill_linkage, admin_backfill_odds, admin_cu_labeling, admin_judgments, admin_llm_diagnosis, admin_source_health, admin_rate_limit, admin_speed_switch, admin_feed_config, admin_label_pass, admin_team_clusters, admin_cockpit, admin_file_issue, admin_cohort, admin_ranking_eval, taste_arena, auth, user, feed, feed_prices, market_moves, oscars, oscars_pool, golf, event, hub, march_madness, playoffs, tournaments, weather, economics, politics, entertainment, league_futures, predictions, og_image, teams, prop_families, feedback, calibration, evals, evals_ladder, source_intelligence, notifications, challenges, unsubscribe, telemetry, guess, guess_quality, guess_showdown, guess_sync, funnel
+from app.routes import containers, events, search, event_stream, event_publications, market_stream, sports, health, futures, admin, admin_analytics, admin_backfill_linkage, admin_backfill_odds, admin_cu_labeling, admin_judgments, admin_llm_diagnosis, admin_source_health, admin_rate_limit, admin_speed_switch, admin_feed_config, admin_label_pass, admin_team_clusters, admin_cockpit, admin_file_issue, admin_cohort, admin_ranking_eval, taste_arena, auth, user, feed, feed_prices, market_moves, oscars, oscars_pool, golf, event, hub, march_madness, playoffs, tournaments, weather, economics, politics, entertainment, league_futures, predictions, og_image, teams, prop_families, feedback, calibration, evals, evals_ladder, source_intelligence, notifications, challenges, unsubscribe, telemetry, guess, guess_quality, guess_showdown, guess_sync, funnel
 from app.routes import probability_radar
 from app.services.database import init_db
 
@@ -370,6 +370,9 @@ ADMIN_ROUTER_DEPENDENCIES = [Depends(admin_account_identity)]
 # Include routers
 app.include_router(health.router, tags=["Health"])
 app.include_router(sports.router, prefix="/api/sports", tags=["Sports"])
+# The Search routes (routes/search.py) keep their /api/events addresses. Mounted before
+# the events router so /search can never be read as its /{event_id}.
+app.include_router(search.router, prefix="/api/events", tags=["Events"])
 app.include_router(events.router, prefix="/api/events", tags=["Events"])
 # live/034 — SSE live push. Same `/api/events` prefix as the REST reader so a
 # client builds one base URL, not two.
