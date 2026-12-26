@@ -163,6 +163,56 @@ def test_a_topic_is_used_and_named_only_from_five_guesses_on_it():
     }
 
 
+def test_the_order_a_card_lists_its_names_in_changes_nothing():
+    """Four names, every order, and guesses that are about one, two or none of them."""
+    rng = random.Random(16745)
+    names = [chances.entity_subject(i, f"Made-up name {i}") for i in (31, 7, 112, 40)]
+    subjects = (chances.topic_subject("Sports"), *names)
+    named = 0
+    for _ in range(40):
+        guesses = [
+            make(
+                rng.choice(("Sports", "Stars")),
+                rng.sample((31, 7, 112, 40), rng.choice((0, 1, 1, 2))),
+            )
+            for _ in range(rng.randint(5, 50))
+            for make in (
+                lambda topic, ids: tap(rng.random() < 0.6, topic, ids=ids),
+                lambda topic, ids: slide(rng.randint(0, 40), topic, ids),
+            )
+        ]
+        for sort in (chances.TWO, chances.SLIDER):
+            said = {
+                json.dumps(
+                    [
+                        chances.card_chance(a_card, guesses),
+                        chances.duel([a_card] * 10, guesses, SHARP),
+                    ]
+                )
+                for order in itertools.permutations(subjects)
+                for a_card in [chances.Card("c1", sort, order)]
+            }
+            assert len(said) == 1, said
+            named += '"entity"' in said.pop()
+    assert named > 40
+
+
+def test_of_two_names_the_one_with_fewer_guesses_is_the_narrower():
+    """Like a team and its league. The league's other guesses count one step wider."""
+    team, league = (chances.entity_subject(i, n) for i, n in ((9, "Team"), (4, "Cup")))
+    a_card = card(chances.TWO, "Sports", team, league)
+    guesses = [*taps(5, 6, ids=(9, 4)), *taps(3, 14, ids=(4,)), *taps(6, 10)]
+    steps = [
+        (subject and subject.label, len(mine))
+        for subject, mine in chances.ladder(a_card, guesses)
+    ]
+    assert steps == [(None, 0), ("Sports", 10), ("Cup", 14), ("Team", 6)]
+    assert basis(guesses, a_card)["text"] == "Based on your past Team calls"
+    # A name is narrower than the topic however many guesses it has.
+    elsewhere = [*taps(8, 10, "Stars", ids=(9,)), *taps(2, 5)]
+    assert basis(elsewhere, card(chances.TWO, "Sports", team))["topic"] == "Team"
+
+
 def test_a_strong_topic_lifts_only_its_own_cards():
     guesses = [*taps(18, 20, "Sports"), *taps(6, 20, "Stars")]
     assert chance(guesses, card(topic="Sports")) == 68
@@ -463,10 +513,24 @@ class World:
                 frozen_at=NOON,
                 pack_json={"id": day.isoformat(), "cards": cards},
                 source_snapshot=[
-                    {"card_id": c, "market_id": m} for c, m in (markets or {}).items()
+                    {"card_id": c, "market_id": m}
+                    for c, found in (markets or {}).items()
+                    for m in (found if isinstance(found, list) else [found])
                 ],
             )
         )
+
+    def turn_round(self, card_id, day=TODAY):
+        """The same card with its options the other way round, and their markets too."""
+        with self.sessions() as s:
+            edition = s.query(GuessDailyEdition).filter_by(day_pt=day).one()
+            pack = json.loads(json.dumps(edition.pack_json))
+            for a_card in pack["cards"]:
+                if a_card["id"] == card_id:
+                    a_card["options"].reverse()
+            edition.pack_json = pack
+            edition.source_snapshot = edition.source_snapshot[::-1]
+            s.commit()
 
     def round(self, *, seats=1, answer=40, code=CODE, days_left=5, hidden=False):
         self.add(
@@ -876,6 +940,31 @@ async def test_a_linked_market_sharpens_the_same_answer(world):
         now["confidence_basis"]
     )
     assert linked["cards"][1:] == unlinked["cards"][1:]
+
+
+@pytest.mark.parametrize("calls", [(6, 6), (12, 12), (6, 12), (12, 6), (3, 12)])
+async def test_two_names_the_other_way_round_get_the_same_answer(world, calls):
+    """Two options, each about somebody, with their markets. Then the options swapped."""
+    world.round()
+    world.daily(markets={"e2": [71, 72]})
+    for market, bank_market, who in (
+        (71, 9000, (7, "Made-up Team")),
+        (72, 9001, (8, "Other Team")),
+    ):
+        world.link(market, who)
+        world.link(bank_market, who)
+    world.game(
+        "player",
+        [
+            *rows("side", calls[0] - 1, calls[0], "Stars", card_id="srv-500"),
+            *rows("side", 1, calls[1], "Stars", card_id="srv-501"),
+            *rows("side", 4, 9, "Stars"),
+        ],
+    )
+    one_way = (await ask(day=TODAY.isoformat())).json()
+    assert one_way["cards"][1]["confidence_basis"]["level"] == "entity"
+    world.turn_round("e2")
+    assert (await ask(day=TODAY.isoformat())).json() == one_way
 
 
 async def test_nobody_is_looked_up_when_the_cards_name_nobody(world):

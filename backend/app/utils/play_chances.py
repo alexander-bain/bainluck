@@ -90,7 +90,7 @@ class Card:
 
     card_id: str
     sort: str | None
-    #: Widest first.
+    #: In any order: ``ladder`` says which is narrower.
     subjects: tuple[Subject, ...] = ()
 
 
@@ -152,10 +152,17 @@ def ladder(card: Card, guesses: Iterable[Guess]) -> list[Step]:
     """Every past guess of the card's sort, once each, widest step first.
 
     A subject with too few guesses gets no step. Its guesses count one step wider.
+
+    A name is narrower than the topic. Of two names, the one with fewer past guesses is
+    the narrower, as a team is next to its league. It never matters which of them the
+    card lists first.
     """
     left = [guess for guess in guesses if guess.sort == card.sort]
+    seen = {s.key: sum(s.key in guess.about for guess in left) for s in card.subjects}
     steps: list[Step] = []
-    for subject in reversed(card.subjects):
+    for subject in sorted(
+        card.subjects, key=lambda s: (s.level != ENTITY, seen[s.key], s.key)
+    ):
         mine = [guess for guess in left if subject.key in guess.about]
         if len(mine) >= MIN_GUESSES:
             steps.append((subject, mine))
