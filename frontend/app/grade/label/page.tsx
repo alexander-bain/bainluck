@@ -846,6 +846,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           note: inInbox || comparing || answer === "skip" ? null : outgoingNote || null,
           ...(isRevision ? { revise: true } : {}),
           ...(comparing && comparisonOmit !== null ? { comparison_omit: comparisonOmit } : {}),
+          ...(comparing && Array.isArray(batchDetail.choices)
+            ? { comparison_labels: batchDetail.choices.map((choice) => choice.label) }
+            : {}),
           ...(played && playedReason ? { played_reason: playedReason } : {}),
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
           ...(inInbox || showEarnings ? { elapsed_ms: elapsed() } : {}),

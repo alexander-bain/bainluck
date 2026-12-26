@@ -182,13 +182,18 @@ def client(role="owner"):
     )
 
 
-def answer(item, value):
-    return {
+def answer(item, value, *, labels=True):
+    body = {
         "batch_id": fc.BATCH,
         "position": item["position"],
         "item_key": item["item_key"],
         "answer": value,
     }
+    if labels is True:
+        body["comparison_labels"] = [c["label"] for c in fc.CHOICES]
+    elif labels is not False and labels is not None:
+        body["comparison_labels"] = labels
+    return body
 
 
 @pytest.mark.asyncio
@@ -927,8 +932,15 @@ async def test_new_picks_flow_to_later_comparisons_and_restore_the_deal(new_pick
         assert {item["item_key"] for item in items} == set(keys)
         for i, item in enumerate(items):
             body = dict(
-                answer(item, "great" if i % 2 else "keep"), batch_id=FUN_BASELINE
+                answer(item, "great" if i % 2 else "keep", labels=False),
+                batch_id=FUN_BASELINE,
             )
+            if i == 0:
+                bad_body = {
+                    **body,
+                    "comparison_labels": [c["label"] for c in fc.CHOICES],
+                }
+                assert (await c.post(ROOT + "/answers", json=bad_body)).status_code == 422
             r = await c.post(ROOT + "/answers", json=body)
             assert r.status_code == 200, r.text
         # Ordinary grades use the database clock. Align the fixture with
@@ -1316,9 +1328,35 @@ async def test_in_progress_same_day_deal_survives_label_transition(
         assert summary.status_code == 200
         assert summary.json()["done_count"] == 1
 
-        # Idempotent retry of the already-saved first answer succeeds (mixed client version).
-        retry = await c.post(f"{ROOT}/answers", json=answer(first_item, first_answer))
-        assert retry.status_code == 200
+        # Idempotent retry of the already-saved first answer from a stale tab
+        # (omitting comparison_labels, matching 58bb2a1046) succeeds without
+        # mutating the saved prior-label snapshot.
+        retry_stale = await c.post(
+            f"{ROOT}/answers", json=answer(first_item, first_answer, labels=False)
+        )
+        assert retry_stale.status_code == 200
+        assert (
+            db.query(RankingGrade)
+            .filter_by(surface=fc.SURFACE, item_key=first_item["item_key"])
+            .one()
+            .served_card_json["choices"]
+            == fc._KEY_CHOICES
+        )
+
+        # Submitting card 2 from a stale tab (omitting comparison_labels or sending
+        # the retired label list) requires refresh instead of storing mismatched wording.
+        for stale_labels in (False, [x["label"] for x in fc._KEY_CHOICES]):
+            stale_next = await c.post(
+                f"{ROOT}/answers",
+                json=answer(second_item, "both", labels=stale_labels),
+            )
+            assert stale_next.status_code == 409
+            assert (
+                db.query(RankingGrade)
+                .filter_by(surface=fc.SURFACE, item_key=second_item["item_key"])
+                .one_or_none()
+                is None
+            )
 
         # Conflicting answer for the same item_key is still rejected.
         conflict_ans = "right" if first_answer != "right" else "left"
@@ -1326,7 +1364,7 @@ async def test_in_progress_same_day_deal_survives_label_transition(
             await c.post(f"{ROOT}/answers", json=answer(first_item, conflict_ans))
         ).status_code == 409
 
-        # Saving the next comparison succeeds and records the new CHOICES snapshot.
+        # Saving the next comparison after refresh succeeds and records the new CHOICES snapshot.
         next_save = await c.post(f"{ROOT}/answers", json=answer(second_item, "both"))
         assert next_save.status_code == 200
         saved_second = (
@@ -1343,14 +1381,37 @@ async def test_in_progress_same_day_deal_survives_label_transition(
         ).status_code == 409
 
 
-def test_format_trial_presentation_receipt_survives_label_transition():
+@pytest.mark.asyncio
+async def test_stale_tab_card_one_without_labels_requires_refresh(owner_db):
+    """A stale tab on card 1 (zero prior saves) cannot silently store new wording."""
+    db, _ = owner_db
+    async with client() as c:
+        first_item = (await c.get(URL)).json()["items"][0]
+        for stale_labels in (False, [x["label"] for x in fc._KEY_CHOICES]):
+            res = await c.post(
+                f"{ROOT}/answers",
+                json=answer(first_item, "both", labels=stale_labels),
+            )
+            assert res.status_code == 409
+            assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 0
+
+        ok = await c.post(f"{ROOT}/answers", json=answer(first_item, "both"))
+        assert ok.status_code == 200
+        saved = (
+            db.query(RankingGrade)
+            .filter_by(surface=fc.SURFACE, item_key=first_item["item_key"])
+            .one()
+        )
+        assert saved.served_card_json["choices"] == fc.CHOICES
+
+
+def test_format_trial_presentation_receipt_survives_label_transition(monkeypatch):
     """An offline presentation receipt captured with the prior label replays cleanly."""
-    import sys
+    import importlib
 
     tools_dir = str(Path(__file__).resolve().parents[2] / "tools" / "exceptional")
-    if tools_dir not in sys.path:
-        sys.path.insert(0, tools_dir)
-    import format_trial
+    monkeypatch.syspath_prepend(tools_dir)
+    format_trial = importlib.import_module("format_trial")
 
     keys = fixture_keys(4)
     markets = [

@@ -150,7 +150,8 @@ test("preserves both snapshots, all four choices, and the shared anchor even wit
     expect(path).toBe("/api/admin/ranking/label/answers");
     expect(request.method).toBe("POST");
     expect(JSON.parse(request.body)).toEqual({
-      batch_id, position: i + 1, item_key: batch.items[i].item_key, answer: values[i], note: null, expert: true,
+      batch_id, position: i + 1, item_key: batch.items[i].item_key, answer: values[i],
+      comparison_labels: labels, note: null, expert: true,
     });
   });
   expect(read).toHaveBeenCalledWith(batchSummaryPath(batch_id), "", { cache: "no-store" });
@@ -265,7 +266,7 @@ test("marking one member is optional, reversible, and sends only its displayed p
   await press("4");
   expect(sent(1)).toEqual({
     batch_id, item_key: batch.items[1].item_key, position: 2, answer: "neither",
-    comparison_omit: 3, note: null, expert: true,
+    comparison_omit: 3, comparison_labels: labels, note: null, expert: true,
   });
   expect(host.querySelector("#compare-side-1 button")).toBeNull();
   expect(host.querySelector("[aria-pressed=true]")).toBeNull();
