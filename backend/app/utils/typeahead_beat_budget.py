@@ -2306,7 +2306,14 @@ def free_background_slots(
 #: #16719 / 900 A: `warm-related-futures-hour-10` added on `background`
 #: (hour 10 UTC outside 10:30–10:44 UTC, restoring the 22 sends dropped by hour-10 exclusion).
 #: Census over assembled `beat_schedule`: `explicit 131 implicit 37 total 168`.
-BACKGROUND_BEAT_COUNT = 168
+#: RE-DERIVED for `freshness_warmers` priority queue isolation (2026-12-25):
+#: six short-cadence Search & Related-Markets warmer beats (`warm-typeahead`,
+#: `warm-typeahead-gold-set`, `warm-search-head`, `flush-search-gin-pending-lists`,
+#: `warm-related-futures`, `warm-related-futures-hour-10`) moved off `background`
+#: to the `freshness_warmers` lane served ahead of `background` on
+#: `worker-background`: explicit 131 -> 125, fall-through UNMOVED at 37,
+#: total 168 -> 162.
+BACKGROUND_BEAT_COUNT = 162
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT
