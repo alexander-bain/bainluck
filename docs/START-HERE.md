@@ -1,6 +1,6 @@
 # Start here
 
-*For a person or an agent meeting Bain Luck for the first time. Ten minutes on this page and you can work. Brought up to date Sat Dec 12, 2026, after version 1.1 was released.*
+*For a person or an agent meeting Bain Luck for the first time. Ten minutes on this page and you can work. Brought up to date Fri Dec 25, 2026, with version 1.2 submitted.*
 
 `CLAUDE.md` at the repository root holds the rules. This page is the map: what the product is, what matters now, who does what, where everything lives, and how a change reaches a reader. When a document disagrees with the owner's current words, his words win; after that, `CLAUDE.md`.
 
@@ -10,7 +10,7 @@
 
 In ten seconds: Bain Luck shows what is likely to happen next, in one clear percentage. Follow how it changes live, discover what is worth watching, or try guessing it yourself.
 
-It runs at [bainluck.com](https://bainluck.com) and as an iPhone app on the App Store (version 1.1), with iPad, Mac and Apple Watch built from the same code. One person owns it. AI agents, working in parallel lanes, build it.
+It runs at [bainluck.com](https://bainluck.com) and as an iPhone app on the App Store (version 1.1 live; version 1.2 submitted Dec 25), with iPad, Mac and Apple Watch built from the same code. One person owns it. AI agents, working in parallel lanes, build it.
 
 ## 2. What exists today
 
@@ -20,9 +20,9 @@ It runs at [bainluck.com](https://bainluck.com) and as an iPhone app on the App 
 | **Event pages** | One game or event: the blended chance, its chart, the props, related futures markets | `backend/app/routes/events.py`, `frontend/app/events` |
 | **Futures pages** | One futures market: every outcome and how it has moved | `backend/app/routes/futures.py`, `frontend/app/futures` |
 | **Sports** | Tonight's games, league by league | `backend/app/routes/sports.py`, `frontend/app/sports` |
-| **Search** | Finds any team, person, event or market | `GET /api/events/typeahead`, `frontend/app/search` |
-| **My Stuff** | What you follow and what you pinned | `frontend/app/my-stuff` |
-| **Oddly Fun, the games** | **The Daily:** fifteen cards in three steps; guess the chance, beat Pure Luck, compare with friends. **The Rodeo:** sliders, one after another, until a guess misses by more than 20. **Showdown:** ten cards against someone, on one phone or by a link | `frontend/app/guess`, `backend/app/routes/guess.py`, `backend/app/utils/guess_daily.py`, the app's Play tab |
+| **Search** | Finds any team, person, event or market | `GET /api/events/search`, `GET /api/events/typeahead`, `backend/app/utils/cu_entity_search.py`, `frontend/app/search` |
+| **My Stuff & Radar** | What you follow, what you pinned, and Your Probability Radar | `frontend/app/my-stuff`, `frontend/components/radar`, `backend/app/services/probability_radar_service.py` |
+| **Oddly Fun, the games** | **The Daily:** fifteen cards in three steps; guess the chance, beat Pure Luck, compare with friends. **The Rodeo:** sliders, one after another, until a guess misses by more than 20. **Showdown:** 5, 10 or 15 cards (with Quit) on one phone, or by a link, on a call (SharePlay), or in Messages (`BainLuckMessages`) | `frontend/app/guess`, `backend/app/routes/guess.py`, `backend/app/utils/guess_daily.py`, the app's Play tab |
 | **Collections** | A landing page for one occasion: an awards night, an NFL week, an election. In code and among ourselves the word is **container** | `backend/app/routes/containers.py`, `frontend/app/containers`, `docs/design/grouping-primitives.md` |
 | **Category pages** | Politics, economics, entertainment, weather | `frontend/app/politics` and its siblings |
 | **Calibration** | How often our numbers turned out right | `/calibration`, `backend/app/routes/calibration.py` |
