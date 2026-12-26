@@ -12,6 +12,7 @@ from app.utils.cu_frame import (
     _NUMBER,
     _normalize_window_date,
     _title_without_dates,
+    normalize_comparator,
     sanitize_cu_frame,
 )
 from app.utils.discover_comparison_inputs import instant
@@ -200,13 +201,24 @@ def _starts_with_quantity(text, frame):
         return False
     if number.group().replace(",", "") != value.replace(",", ""):
         return False
-    tail = text[number.end() :]
-    if frame["comparator"] == "gte":
-        tail = tail.removeprefix("+")
-    tail = tail.lstrip().casefold()
+    tail = text[number.end() :].lstrip().casefold()
     unit = unit.casefold()
-    boundary = tail[len(unit) : len(unit) + 1]
-    return tail.startswith(unit) and not (boundary.isalnum() or boundary == "_")
+    # The words between number and unit must agree with the stored direction.
+    # Let CU decide which comparator spellings are equivalent.
+    for i in range(len(tail)):
+        if not tail.startswith(unit, i):
+            continue
+        end = i + len(unit)
+        if tail[end : end + 1].isalnum() or tail[end : end + 1] == "_":
+            continue
+        if not i:
+            return True
+        if tail[:i].strip() == "+":
+            return frame["comparator"] == "gte"
+        if tail[i - 1].isspace():
+            comparison = normalize_comparator(tail[:i])
+            return comparison is not None and comparison == frame["comparator"]
+    return False
 
 
 def _standalone_year(title, frame):
@@ -215,12 +227,6 @@ def _standalone_year(title, frame):
     left, _, right = title.partition(year)
     # Removing just the proposed year must remove the same date as CU.
     if _title_without_dates(title) != left + " " + right:
-        return False
-    # Quarter and half-year codes survive CU date removal.
-    tokens = "".join(c if c.isalnum() else " " for c in title).upper().split()
-    codes = {"Q1", "Q2", "Q3", "Q4", "H1", "H2"}
-    tokens += [a + b for a, b in pairwise(tokens) if len(a) == len(b) == 1]
-    if any(t in codes or t[::-1] in codes for t in tokens):
         return False
     # A dash can introduce either a second year (2032–’33) or the actual
     # threshold (2032 — 15+ points). Never infer a quantity from the digits.
@@ -408,6 +414,22 @@ def _column(level, cmp, unit):
     return _SIGNS[cmp] + " " + value + suffix
 
 
+def _short_period(market, subjects, entities):
+    """Look for conflicts with an annual key outside the linked subject."""
+    title = market["name"]
+    if len(subjects) == 1:
+        before, after = _without_subject(title, entities[subjects[0]]["canonical_name"])
+        if after is not None:
+            title = before + " " + after
+    # These are vetoes only. Neither a word nor a code can supply a window.
+    tokens = "".join(c if c.isalnum() else " " for c in title).upper().split()
+    if {"QUARTER", "QUARTERS", "QUARTERLY", "HALF", "HALVES"}.intersection(tokens):
+        return True
+    codes = {"Q1", "Q2", "Q3", "Q4", "H1", "H2"}
+    tokens += [a + b for a, b in pairwise(tokens) if len(a) == len(b) == 1]
+    return any(t in codes or t[::-1] in codes for t in tokens)
+
+
 def _table(key, entries, entities, now, duplicate_legs):
     source, _, kind, _, measure, unit, cmp, horizon, window, group, _ = key
     podium = cmp == "eq"
@@ -415,6 +437,8 @@ def _table(key, entries, entities, now, duplicate_legs):
     deadlines = []
     stamps = []
     for market, level, subjects in entries:
+        if len(window) == 4:
+            _require(not _short_period(market, subjects, entities), "ambiguous_window")
         deadlines.append(_book(market, now))
         for o in market["outcomes"]:
             _require(o["id"] not in duplicate_legs, "duplicate_leg")

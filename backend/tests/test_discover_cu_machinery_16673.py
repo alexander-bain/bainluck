@@ -492,6 +492,14 @@ def test_shortened_season_cannot_displace_a_disjoint_calendar_year(monkeypatch):
         ("in 2032: 15+ points?", True),
         ("in 2032 – 15 points?", True),
         ("in 2032 — at least 15 points?", True),
+        ("in 2032 — 15 or more points?", True),
+        ("in 2032: 15 or more points?", True),
+        ("in 2032 — 15 or fewer points?", False),
+        ("in 2032 — 15 or more rebounds and 10 points?", False),
+        ("15+ points in the first quarter of 2032?", False),
+        ("15+ points in the first half of 2032?", False),
+        ("15+ points in the 2nd HALF of 2032?", False),
+        ("15+ points in the last two quarters of 2032?", False),
         ("15+ points in Q1 2032?", False),
         ("15+ points in 2032 (q4)?", False),
         ("15+ points in 1Q 2032?", False),
@@ -528,6 +536,20 @@ def test_annual_shelf_distinguishes_threshold_from_period(monkeypatch, source, w
             (i, [str(m["id"])], [str(m["outcomes"][0]["id"])])
             for i, m in enumerate(entries, 1)
         ]
+
+
+def test_annual_shelf_ignores_period_words_in_a_linked_name(monkeypatch):
+    entities = deepcopy(ENTITIES)
+    entries = sample()[:15]
+    entities[1]["canonical_name"] = "Half Moon"
+    for m in entries:
+        name = entities[m["id"] // 10]["canonical_name"]
+        m["name"] = f"{name} {m['name']}"
+        m["outcomes"][0]["name"] = name
+
+    (card,) = _shelf(monkeypatch, entries, entities, [])
+    assert set(card["market_ids"]) == {str(m["id"]) for m in entries}
+    assert {r["name"] for r in card["rows"]} == {e["canonical_name"] for e in entities.values()}
 
 
 @pytest.mark.parametrize(
