@@ -192,7 +192,10 @@ export function RoundupCard({
     );
   }
 
-  const { model } = buildRoundupCardModel(title, contract, now);
+  // Recheck explanation fact expiry against the current clock on every render,
+  // not the mount-frozen clock used by PriceAgeMark (#16555).
+  const explanationNowMs = nowMs ?? Date.now();
+  const { model } = buildRoundupCardModel(title, contract, now, { explanationNowMs });
   if (!model) return null;
 
   const label = `${model.title}.${model.explanation ? ` ${model.explanation}` : ""} ${model.rows

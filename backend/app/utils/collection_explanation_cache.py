@@ -9,10 +9,12 @@ Opt-in gate: ``DISCOVER_COLLECTION_EXPLANATIONS_ENABLED`` (default ``false``).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import re
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -23,6 +25,10 @@ logger = logging.getLogger(__name__)
 DISCOVER_COLLECTION_EXPLANATIONS_ENV = "DISCOVER_COLLECTION_EXPLANATIONS_ENABLED"
 EXPLANATION_CACHE_PREFIX = "discover_collection_explanation:v1:"
 EXPLANATION_CACHE_TTL_SECONDS = int(MAX_FACT_AGE.total_seconds())
+_MEM_CACHE_MAX_ENTRIES = 256
+_MEM_CACHE_HIT_TTL_S = 300.0
+_MEM_CACHE_MISS_TTL_S = 60.0
+_MEM_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
@@ -102,6 +108,46 @@ def _validate_cache_payload(payload: Any) -> dict[str, Any] | None:
     return dict(payload)
 
 
+def clear_explanation_memory_cache_for_tests() -> None:
+    """Reset the bounded in-process explanation cache."""
+    _MEM_CACHE.clear()
+
+
+def _mem_cache_get(slug: str) -> tuple[bool, dict[str, Any] | None]:
+    """Return ``(hit, value)`` from the in-process cache without blocking."""
+    key = str(slug or "").strip().lower()
+    if not key:
+        return True, None
+    entry = _MEM_CACHE.get(key)
+    if entry is None:
+        return False, None
+    expires_at, value = entry
+    if time.monotonic() >= expires_at:
+        _MEM_CACHE.pop(key, None)
+        return False, None
+    return True, (dict(value) if value is not None else None)
+
+
+def _mem_cache_set(slug: str, value: dict[str, Any] | None) -> None:
+    key = str(slug or "").strip().lower()
+    if not key:
+        return
+    if key not in _MEM_CACHE and len(_MEM_CACHE) >= _MEM_CACHE_MAX_ENTRIES:
+        oldest = next(iter(_MEM_CACHE))
+        _MEM_CACHE.pop(oldest, None)
+    ttl = _MEM_CACHE_HIT_TTL_S if value is not None else _MEM_CACHE_MISS_TTL_S
+    _MEM_CACHE[key] = (time.monotonic() + ttl, dict(value) if value is not None else None)
+
+
+def read_collection_explanation_cached_nowait(slug: str) -> dict[str, Any] | None:
+    """Non-blocking in-process lookup for hot feed/card composition.
+
+    Never touches Redis, any DB, or any LLM. Returns ``None`` on cold miss.
+    """
+    hit, value = _mem_cache_get(slug)
+    return value if hit else None
+
+
 def store_collection_explanation_sync(
     slug: str,
     caption: Mapping[str, Any],
@@ -130,6 +176,7 @@ def store_collection_explanation_sync(
             raw,
             ex=max(60, int(ttl_seconds)),
         )
+        _mem_cache_set(clean_slug, valid)
         return True
     except Exception:
         logger.debug(
@@ -147,6 +194,7 @@ def read_collection_explanation_sync(
 ) -> dict[str, Any] | None:
     """Read a cached comparison explanation without touching any DB or LLM.
 
+    Populates the bounded in-process cache for both hits and misses.
     Fail-silent: returns ``None`` on cache miss, Redis outage, or invalid payload.
     """
     clean_slug = str(slug or "").strip()
@@ -159,18 +207,44 @@ def read_collection_explanation_sync(
 
             client = get_redis_client(fast_fail=True)
         if client is None:
+            _mem_cache_set(clean_slug, None)
             return None
         raw = client.get(explanation_cache_key(clean_slug))
         if not raw:
+            _mem_cache_set(clean_slug, None)
             return None
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8")
         decoded = json.loads(raw)
-        return _validate_cache_payload(decoded)
+        valid = _validate_cache_payload(decoded)
+        _mem_cache_set(clean_slug, valid)
+        return valid
     except Exception:
         logger.debug(
             "collection_explanation_cache: read failed for %s",
             clean_slug,
             exc_info=True,
         )
+        _mem_cache_set(clean_slug, None)
         return None
+
+
+async def prefetch_collection_explanation(
+    slug: str,
+    *,
+    redis_client: Any = None,
+) -> dict[str, Any] | None:
+    """Fetch once off the event loop when not already fresh in memory.
+
+    Caches both hits and misses in ``_MEM_CACHE`` so paired composers
+    (container + feed card) never double-read the same Redis key and never
+    block the asyncio event loop.
+    """
+    hit, value = _mem_cache_get(slug)
+    if hit:
+        return value
+    return await asyncio.to_thread(
+        read_collection_explanation_sync,
+        slug,
+        redis_client=redis_client,
+    )

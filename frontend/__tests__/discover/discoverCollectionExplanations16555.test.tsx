@@ -334,4 +334,67 @@ describe("Discover card rendering (#16555)", () => {
       ),
     ).toBe(false);
   });
+
+  test("mounted RoundupCard without nowMs hides explanation after 7-day cutoff on same-order rerender", async () => {
+    jest.useFakeTimers();
+    try {
+      process.env.NEXT_PUBLIC_DISCOVER_COLLECTION_EXPLANATIONS = "true";
+      const factsAsOfMs = Date.parse("2020-05-31T12:00:00Z");
+      const oneMinuteBeforeCutoff = factsAsOfMs + 7 * 24 * 60 * 60 * 1000 - 60_000;
+      jest.setSystemTime(oneMinuteBeforeCutoff);
+
+      const teamContract: FeedRoundupContract = {
+        kicker: "SEASON LEADERS",
+        tag: "LEAGUE",
+        footer: "Blended chance",
+        rows: TEAM_ROWS,
+        caption: TEAM_CAPTION,
+      };
+
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const root: Root = createRoot(host);
+      try {
+        await act(async () => {
+          root.render(
+            <RoundupCard
+              title="League leaders"
+              contract={teamContract}
+              collectionRef={DEST_REF}
+              items={[]}
+              bundleId="roundup:league-leaders"
+            />,
+          );
+        });
+        expect(host.querySelector('[data-testid="roundup-collection-explanation"]')?.textContent).toBe(
+          TEAM_EXPLANATION,
+        );
+
+        // Advance clock past the 7-day cutoff and rerender same card with same order (96% -> 95%).
+        jest.setSystemTime(oneMinuteBeforeCutoff + 120_000);
+        const updatedRows = TEAM_ROWS.map((r, i) =>
+          i === 0 ? { ...r, probability: 0.95, rendered_percent: 95 } : r,
+        );
+        await act(async () => {
+          root.render(
+            <RoundupCard
+              title="League leaders"
+              contract={{ ...teamContract, rows: updatedRows }}
+              collectionRef={DEST_REF}
+              items={[]}
+              bundleId="roundup:league-leaders"
+            />,
+          );
+        });
+        expect(host.querySelector('[data-testid="roundup-collection-explanation"]')).toBeNull();
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        host.remove();
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

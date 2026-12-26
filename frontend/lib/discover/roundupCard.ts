@@ -97,7 +97,7 @@ export function buildRoundupCardModel(
   title: string | null | undefined,
   contract: FeedRoundupContract | null | undefined,
   nowMs: number = Date.now(),
-  opts?: { explanationEnabled?: boolean },
+  opts?: { explanationEnabled?: boolean; explanationNowMs?: number },
 ): { model: RoundupCardModel | null; refusal: RoundupRefusal | null } {
   if (!contract || typeof contract !== "object") return { model: null, refusal: "no_contract" };
   const headline = text(title);
@@ -233,7 +233,7 @@ export function buildRoundupCardModel(
       title: headline,
       subtitle: text(contract.subtitle) || null,
       explanation: admitDiscoverCollectionExplanation(contract.caption, served, {
-        nowMs,
+        nowMs: opts?.explanationNowMs ?? nowMs,
         enabled: opts?.explanationEnabled,
       }),
       tag: text(contract.tag) || null,

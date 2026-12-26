@@ -11,9 +11,12 @@ from app.utils import roundup_containers as rc
 from app.utils.collection_explanation_cache import (
     DISCOVER_COLLECTION_EXPLANATIONS_ENV,
     EXPLANATION_CACHE_TTL_SECONDS,
+    clear_explanation_memory_cache_for_tests,
     discover_collection_explanations_enabled,
     explanation_cache_key,
     explanation_repeats_card_numbers,
+    prefetch_collection_explanation,
+    read_collection_explanation_cached_nowait,
     read_collection_explanation_sync,
     store_collection_explanation_sync,
 )
@@ -178,6 +181,10 @@ def test_cache_roundtrip_and_fail_silent_reads():
 
 
 def test_feed_item_and_container_gate_and_attach_cached_explanation(monkeypatch):
+    import asyncio
+    import time
+
+    clear_explanation_memory_cache_for_tests()
     caption = _film_caption()
     producer = _producer("sample-films")
     members = _members(FILMS, machinery=True)
@@ -187,27 +194,68 @@ def test_feed_item_and_container_gate_and_attach_cached_explanation(monkeypatch)
     def fake_read(slug: str):
         nonlocal calls
         calls += 1
+        time.sleep(0.02)
         return caption if slug == "sample-films" else None
 
-    monkeypatch.setattr(
-        "app.utils.collection_explanation_cache.read_collection_explanation_sync",
-        fake_read,
-    )
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            "app.utils.collection_explanation_cache.read_collection_explanation_sync",
+            fake_read,
+        )
 
-    # Gate OFF: never touches cache, never attaches caption.
-    monkeypatch.delenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, raising=False)
-    feed_off = rc.compose_roundup_feed_item(producer, members)
-    page_off = rc.compose_roundup_container(producer, members)
-    assert calls == 0
-    assert "caption" not in feed_off["data"]["roundup"]
-    assert "caption" not in feed_off["data"]["roundup"]["machinery_card"]
-    assert page_off["caption"] is None
+        # Gate OFF: never touches cache, never attaches caption.
+        monkeypatch.delenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, raising=False)
+        feed_off = rc.compose_roundup_feed_item(producer, members)
+        page_off = rc.compose_roundup_container(producer, members)
+        assert calls == 0
+        assert "caption" not in feed_off["data"]["roundup"]
+        assert "caption" not in feed_off["data"]["roundup"]["machinery_card"]
+        assert page_off["caption"] is None
 
-    # Gate ON: attaches server-verified caption to both roundup and machinery_card.
-    monkeypatch.setenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, "true")
+        # Gate ON, cold miss through paired sync composers: ZERO blocking Redis reads.
+        monkeypatch.setenv(DISCOVER_COLLECTION_EXPLANATIONS_ENV, "true")
+        t0 = time.monotonic()
+        page_cold = rc.compose_roundup_container(producer, members)
+        feed_cold = rc.compose_roundup_feed_item(producer, members)
+        assert calls == 0
+        assert (time.monotonic() - t0) < 0.01
+        assert page_cold["caption"] is None
+        assert "caption" not in feed_cold["data"]["roundup"]
+
+    # Prefetch once off the event loop (single Redis read shared by both composers).
+    redis = FakeRedis()
+    assert store_collection_explanation_sync("sample-films", caption, redis_client=redis)
+    clear_explanation_memory_cache_for_tests()
+
+    redis_reads = 0
+
+    class SlowRedis:
+        def get(self, key: str):
+            nonlocal redis_reads
+            redis_reads += 1
+            time.sleep(0.02)
+            return redis.get(key)
+
+    slow_redis = SlowRedis()
+
+    async def _run_prefetch():
+        loop = asyncio.get_running_loop()
+        fired_at: list[float] = []
+        started = time.monotonic()
+        loop.call_soon(lambda: fired_at.append(time.monotonic() - started))
+        await prefetch_collection_explanation("sample-films", redis_client=slow_redis)
+        # Second call hits memory cache without another Redis read.
+        await prefetch_collection_explanation("sample-films", redis_client=slow_redis)
+        return fired_at[0]
+
+    callback_delay = asyncio.run(_run_prefetch())
+    assert redis_reads == 1
+    assert callback_delay < 0.015
+
+    # Paired composers now read non-blockingly from memory and attach verified caption.
     feed_on = rc.compose_roundup_feed_item(producer, members)
     page_on = rc.compose_roundup_container(producer, members)
-    assert calls == 2
+    assert redis_reads == 1
     roundup_cap = feed_on["data"]["roundup"]["caption"]
     assert roundup_cap["commentary"] == caption["commentary"]
     assert roundup_cap["no_number_verified"] is True
@@ -224,6 +272,27 @@ def test_feed_item_and_container_gate_and_attach_cached_explanation(monkeypatch)
     flipped_feed = rc.compose_roundup_feed_item(producer, _members(flipped_rows, machinery=True))
     assert "caption" not in flipped_feed["data"]["roundup"]
     assert "caption" not in flipped_feed["data"]["roundup"]["machinery_card"]
+
+    # Cache miss via prefetch caches negative hit so repeated calls don't re-hit Redis.
+    clear_explanation_memory_cache_for_tests()
+    miss_reads = 0
+
+    class MissRedis:
+        def get(self, _key: str):
+            nonlocal miss_reads
+            miss_reads += 1
+            return None
+
+    miss_redis = MissRedis()
+
+    async def _run_miss():
+        await prefetch_collection_explanation("missing-slug", redis_client=miss_redis)
+        await prefetch_collection_explanation("missing-slug", redis_client=miss_redis)
+
+    asyncio.run(_run_miss())
+    assert miss_reads == 1
+    assert read_collection_explanation_cached_nowait("missing-slug") is None
+    clear_explanation_memory_cache_for_tests()
 
 
 def test_compose_container_caption_preserves_facts_as_of_and_rejects_regurgitation():

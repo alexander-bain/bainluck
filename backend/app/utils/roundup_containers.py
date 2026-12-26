@@ -846,11 +846,11 @@ def compose_roundup_container(
     if raw_caption is None:
         from app.utils.collection_explanation_cache import (
             discover_collection_explanations_enabled,
-            read_collection_explanation_sync,
+            read_collection_explanation_cached_nowait,
         )
 
         if discover_collection_explanations_enabled():
-            raw_caption = read_collection_explanation_sync(producer.slug)
+            raw_caption = read_collection_explanation_cached_nowait(producer.slug)
     verified_caption: Optional[dict[str, Any]] = None
     if raw_caption is not None:
         from app.utils.grouping_captions import compose_container_caption
@@ -1109,11 +1109,11 @@ def compose_roundup_feed_item(
     if raw_caption is None:
         from app.utils.collection_explanation_cache import (
             discover_collection_explanations_enabled,
-            read_collection_explanation_sync,
+            read_collection_explanation_cached_nowait,
         )
 
         if discover_collection_explanations_enabled():
-            raw_caption = read_collection_explanation_sync(producer.slug)
+            raw_caption = read_collection_explanation_cached_nowait(producer.slug)
     if raw_caption is not None:
         from app.utils.grouping_captions import compose_container_caption
 
@@ -3113,6 +3113,15 @@ async def evaluate_roundup_producer(
 
         if not isinstance(outcome, RoundupMembers):
             outcome = RoundupMembers(outcome)
+
+        if outcome.caption is None and producer.caption is None:
+            from app.utils.collection_explanation_cache import (
+                discover_collection_explanations_enabled,
+                prefetch_collection_explanation,
+            )
+
+            if discover_collection_explanations_enabled():
+                await prefetch_collection_explanation(producer.slug)
 
         container_payload = compose_roundup_container(producer, outcome)
         feed_item = compose_roundup_feed_item(producer, outcome)
