@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
 
 from app.dependencies.auth import get_current_user
 from app.routes.probability_radar import router as radar_router
@@ -21,6 +23,12 @@ from app.utils.guess_skill_profile import (
     subtopic_key,
 )
 from app.utils.probability_radar import TOPIC_LABELS, TOPICS
+
+
+@compiles(JSONB, "sqlite")
+def _jsonb_on_sqlite(_type, _compiler, **_kw) -> str:
+    """`users` has a JSONB column. Said here so this file also passes when it runs alone."""
+    return "JSON"
 
 
 def _make_app(user_id: int | None = 42) -> TestClient:

@@ -915,4 +915,4 @@ def test_the_feed_cannot_reach_the_radar():
         source = (APP / "routes" / name).read_text()
         assert "probability_radar" not in source, name
     reached = [route.path for route in app.routes if "radar" in getattr(route, "path", "")]
-    assert sorted(reached) == [READ, REFRESH, "/api/radar/skill"]
+    assert sorted(reached) == ["/api/radar/chances", READ, REFRESH, "/api/radar/skill"]
