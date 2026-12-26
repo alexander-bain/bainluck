@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import math
 import re
 import statistics
 import sys
@@ -186,8 +187,42 @@ def _who_and_what(row: dict) -> tuple[str, str | None]:
     return _name(who), BOX_STATS.get(stat or "")
 
 
+def _side(row: dict) -> str:
+    """The half of a line a row stands for: `over`, `under` or `no`.
+
+    Whole words only: Noah and Underwood are players. "5+", "Yes" and "Over" all
+    ask whether the number was reached.
+    """
+    said = (row.get("outcome_name") or "").strip().lower()
+    if re.match(r"under\b", said):
+        return "under"
+    return "no" if said == "no" else "over"
+
+
+def _reaches(row: dict) -> int | None:
+    """The smallest count that wins the high half: 5 for "5+" and for "O/U 4.5"."""
+    limit = row.get("threshold")
+    if limit is None:
+        return None
+    at_least = (row.get("line") or {}).get("kind") == "count_at_least"
+    return math.ceil(limit) if at_least else math.floor(limit) + 1
+
+
+def _contributors(row: dict) -> list[int]:
+    """Every market behind a row, by the page's own rule (`events._row_market_ids`).
+
+    A row that joins two sources lists them all in `_market_ids`. Any other row has
+    only its own market.
+    """
+    ids = row.get("_market_ids")
+    if ids:
+        return sorted(set(ids))
+    market = row.get("_market_id")
+    return [] if market is None else [market]
+
+
 def judge_prop(row: dict, box: dict) -> str:
-    """One player line of a finished game against the box score: `right`, `wrong` or `left open`.
+    """One side of a player line against the box score: `right`, `wrong` or `left open`.
 
     `left open`: the page gives no result though the box score has the count.
     `not checked`: the box score has no such count, as for a player who sat out.
@@ -202,13 +237,59 @@ def judge_prop(row: dict, box: dict) -> str:
         return "not checked"
     if said is None:
         return "left open"
-    if (row.get("outcome_name") or "").strip().lower().startswith("under"):
-        happened = value < limit
-    elif (row.get("line") or {}).get("kind") == "count_at_least":
-        happened = value >= limit
-    else:
-        happened = value > limit
+    at_least = (row.get("line") or {}).get("kind") == "count_at_least"
+    reached = value >= limit if at_least else value > limit
+    # No is exactly "not Yes". An Under is not: on the number itself neither half wins.
+    happened = {"over": reached, "under": value < limit, "no": not reached}[_side(row)]
     return "right" if happened == said else "wrong"
+
+
+#: A primary market or a line with several sides is counted once, under its worst one.
+WORST_FIRST = ("wrong", "left open", "right", "not checked")
+
+
+def count_each_once(judged: list[tuple[object, str]]) -> dict[str, int]:
+    worst: dict[object, str] = {}
+    for thing, verdict in judged:
+        worst[thing] = min(worst.get(thing, verdict), verdict, key=WORST_FIRST.index)
+    return {
+        verdict.replace(" ", "_"): sum(said == verdict for said in worst.values())
+        for verdict in WORST_FIRST
+    }
+
+
+def count_props(judged: list[tuple[dict, str]]) -> dict:
+    """The same verdicts in three units, because they are three different numbers.
+
+    A `side` is one row the page was given: an Over, an Under, a No or a player's
+    "5+". A `line` is what a reader sees as one: a player, a count and the number to
+    reach, whichever source it came from ("5+" and "O/U 4.5" are one).
+
+    A `primary market` is the one a row's result was read from; it holds two sides,
+    or a whole board of players. The page can join two sources' markets into one row,
+    and that row still has one result. So `contributing_markets` counts every market
+    behind the rows and gives it no verdict: one result cannot vouch for two
+    settlements.
+    """
+    sides, primary, contributing, lines = [], [], set(), []
+    for row, verdict in judged:
+        market = (row["game"], row["market"])
+        # Without a player and a count there is nothing to join on but the market.
+        named = row["player"] and row["count"]
+        line = (row["game"], row["player"], row["count"], row["reaches"])
+        sides.append((len(sides), verdict))
+        lines.append((line if named else market, verdict))
+        if row["market"] is not None:
+            primary.append((market, verdict))
+        contributing.update((row["game"], each) for each in row["contributing_markets"])
+    return {
+        "sides": count_each_once(sides),
+        "primary_markets": count_each_once(primary),
+        "contributing_markets": len(contributing),
+        "lines": count_each_once(lines),
+        "wrong_sides": [row for row, verdict in judged if verdict == "wrong"],
+        "left_open_sides": [row for row, verdict in judged if verdict == "left open"],
+    }
 
 
 def _stamp(at: float | None) -> str | None:
@@ -267,12 +348,7 @@ def judge(folder: Path) -> dict:
 
     games, minutes, wrong_games, prop_games = 0, [], [], 0
     not_judged: list[int] = []
-    props: dict[str, list[dict]] = {
-        "right": [],
-        "wrong": [],
-        "left open": [],
-        "not checked": [],
-    }
+    props: list[tuple[dict, str]] = []
     for saved in _load(folder, "game_"):
         read_at.append(saved["at"])
         page = saved["page"]
@@ -288,14 +364,17 @@ def judge(folder: Path) -> dict:
             prop_games += 1
             box = (page.get("box_score_data") or {}).get("players") or {}
             for row in saved["props"]:
-                props[judge_prop(row, box)].append(
-                    {
-                        "game": page["id"],
-                        "market": row.get("_market_id"),
-                        "count": _who_and_what(row)[1],
-                        "line": row.get("outcome_name"),
-                    }
-                )
+                who, count = _who_and_what(row)
+                side = {
+                    "game": page["id"],
+                    "market": row.get("_market_id"),
+                    "contributing_markets": _contributors(row),
+                    "player": who,
+                    "count": count,
+                    "reaches": _reaches(row),
+                    "side": row.get("outcome_name"),
+                }
+                props.append((side, judge_prop(row, box)))
 
     rounds = _load(folder, "live_")
     live = [check for saved in rounds for check in saved["checks"]]
@@ -335,12 +414,7 @@ def judge(folder: Path) -> dict:
             "not_judged": not_judged,
             "minutes_after_the_venue": middle_and_worst(minutes),
         },
-        "player_lines": {
-            "games": prop_games,
-            **{verdict.replace(" ", "_"): len(rows) for verdict, rows in props.items()},
-            "wrong_lines": props["wrong"],
-            "left_open_lines": props["left open"],
-        },
+        "player_lines": {"games": prop_games, **count_props(props)},
         "live": {
             "checks": len(live),
             "games": len({check["game"] for check in live}),

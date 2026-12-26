@@ -9,7 +9,10 @@ import json
 
 import pytest
 
+from app.routes import events
 from scripts import audit_served_surfaces as sr
+from tests.test_nba_prop_line_blend_14088 import frozen_clock  # noqa: F401
+from tests.test_nba_prop_line_blend_14088 import page as nba_page  # noqa: F401
 
 SEEN = "2097-03-01T10:00:00+00:00"
 EARLIER, AFTER = "2097-03-01T09:00:00+00:00", "2097-03-01T10:05:00+00:00"
@@ -296,6 +299,217 @@ def test_a_player_line_against_the_box_score(line_row, verdict):
     assert sr.judge_prop(line_row, BOX) == verdict
 
 
+@pytest.mark.parametrize(
+    "limit, kind, yes_wins",
+    [
+        (24, "count_at_least", True),
+        (25, "count_at_least", True),  # exactly the number: "25+" is reached
+        (26, "count_at_least", False),
+        (24, None, True),
+        (25, None, False),  # exactly the number: "more than 25" is not
+        (26, None, False),
+    ],
+)
+def test_no_is_judged_as_the_opposite_of_yes(limit, kind, yes_wins):
+    """#14078: a right No was called wrong at, above and below the number."""
+    for said, answer in (
+        ("Yes", yes_wins),
+        ("No", not yes_wins),
+        (" no ", not yes_wins),
+    ):
+        assert sr.judge_prop(prop(said, limit, answer, kind=kind), BOX) == "right"
+        assert sr.judge_prop(prop(said, limit, not answer, kind=kind), BOX) == "wrong"
+    assert sr.judge_prop(prop("No", limit, None, kind=kind), BOX) == "left open"
+
+
+def test_an_under_does_not_win_on_the_number_itself():
+    assert sr.judge_prop(prop("Under", 25, False, kind=None), BOX) == "right"
+    assert sr.judge_prop(prop("Over", 25, False, kind=None), BOX) == "right"
+
+
+@pytest.mark.parametrize("name", ["Noah Vale: 25+", "Underwood: 25+", "Nolan Reyes"])
+def test_a_player_whose_name_begins_like_a_side_is_not_one(name):
+    assert sr.judge_prop(prop(name, 25, True), BOX) == "right"
+
+
+def judged(
+    verdict, *, game=1, market=1, behind=(), player="a", count="points", reaches=5
+):
+    row = {
+        "game": game,
+        "market": market,
+        "contributing_markets": [market, *behind],
+        "player": player,
+        "count": count,
+        "reaches": reaches,
+    }
+    return row, verdict
+
+
+@pytest.mark.parametrize("verdict", ["left open", "right", "wrong"])
+@pytest.mark.parametrize("with_both_sides, sides", [(0, 35), (16, 51), (35, 70)])
+def test_the_second_side_of_a_market_is_not_a_second_line(
+    verdict, with_both_sides, sides
+):
+    """Five games of seven three-pointer lines: Over alone, then Under for some, then for all."""
+    overs = [judged(verdict, game=n // 7, market=n, player=f"p{n}") for n in range(35)]
+    counted = sr.count_props(overs + overs[:with_both_sides])
+    key = verdict.replace(" ", "_")
+    assert counted["sides"][key] == sides
+    assert counted["primary_markets"][key] == counted["lines"][key] == 35
+    assert counted["contributing_markets"] == 35
+    assert len(counted["wrong_sides"]) == (sides if verdict == "wrong" else 0)
+    assert len(counted["left_open_sides"]) == (sides if verdict == "left open" else 0)
+
+
+def test_a_board_is_one_market_and_two_sources_can_share_a_line():
+    board = [
+        judged("right", market=1, player=who, reaches=n)
+        for who in "ab"
+        for n in (5, 10)
+    ]
+    other_source = [judged("right", market=2, player="a", reaches=5)]
+    another_game = [judged("right", game=2, market=3, player="a", reaches=5)]
+    counted = sr.count_props(board + other_source + another_game)
+    assert (counted["sides"]["right"], counted["lines"]["right"]) == (6, 5)
+    assert counted["primary_markets"]["right"] == counted["contributing_markets"] == 3
+
+
+@pytest.mark.parametrize(
+    "limit, kind, reaches",
+    [
+        (5, "count_at_least", 5),
+        (4.5, "count_at_least", 5),
+        (4.5, None, 5),
+        (5, None, 6),
+        (None, None, None),
+    ],
+)
+def test_five_or_more_and_over_four_and_a_half_reach_the_same_number(
+    limit, kind, reaches
+):
+    assert sr._reaches(prop("Over", limit, True, kind=kind)) == reaches
+
+
+def test_a_line_that_names_nobody_is_told_apart_by_its_market():
+    unnamed = [
+        judged("not checked", market=n, player="", count=None) for n in (1, 1, 2)
+    ]
+    assert sr.count_props(unnamed)["lines"]["not_checked"] == 2
+
+
+def test_a_line_is_counted_once_under_its_worst_side():
+    order = ["wrong", "left open", "right", "not checked"]
+    for worst in range(4):
+        for rows in (order[worst:], order[worst:][::-1]):
+            counted = sr.count_props([judged(verdict) for verdict in rows])
+            for unit in ("primary_markets", "lines"):
+                assert counted[unit] == {
+                    verdict.replace(" ", "_"): int(verdict == order[worst])
+                    for verdict in order
+                }
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"_market_id": 1, "_market_ids": [2, 1]},
+        {"_market_id": 1, "_market_ids": [2, 2, 1]},
+        {"_market_id": 3, "_market_ids": [1, 2]},
+        {"_market_id": 7},
+        {"_market_id": 7, "_market_ids": []},
+        {"_market_id": 7, "_market_ids": None},
+        {"_market_id": None},
+        {"market_name": "no provenance"},
+    ],
+)
+def test_the_markets_behind_a_row_are_the_ones_the_page_counts(row):
+    contributors = sr._contributors(row)
+    assert set(contributors) == events._row_market_ids(row)
+    assert contributors == sorted(set(contributors))
+
+
+def judge_as_served(rows, box, folder):
+    """The page's own rows, saved and read back the way a reading is."""
+    answer = {
+        "at": sr.when(SEEN),
+        "page": finished(box_score_data={"players": box}),
+        "venue_home": None,
+        "props": rows,
+    }
+    saved = gzip.compress(json.dumps(answer, default=str).encode())
+    (folder / "game_7.json.gz").write_bytes(saved)
+    return sr.judge(folder)["player_lines"]
+
+
+@pytest.mark.parametrize("over_hit, assists", [(True, 7.0), (False, 4.0)])
+async def test_two_sources_joined_in_one_row_are_two_markets_and_one_verdict(
+    nba_page, tmp_path, over_hit, assists  # noqa: F811
+):
+    """Kalshi's 6+ and Polymarket's O/U 5.5 on one finished game, through the real page.
+
+    Only Polymarket has settled, so its market carries the verdict. Kalshi's stands
+    behind the row and gets none.
+    """
+    payload, _ = await nba_page(finished=True, over_hit=over_hit)
+    (row,) = payload["player_props"]
+    assert (row["_market_id"], row["_market_ids"]) == (52, [51, 52])
+    assert row["hit"] is over_hit
+    box = {"Jordan Taylor": {"assists": assists}}
+    for said, verdict in ((over_hit, "right"), (not over_hit, "wrong")):
+        counted = judge_as_served([{**row, "hit": said}], box, tmp_path)
+        one = {"wrong": 0, "left_open": 0, "right": 0, "not_checked": 0, verdict: 1}
+        assert counted["sides"] == counted["lines"] == counted["primary_markets"] == one
+        assert counted["contributing_markets"] == 2
+        for side in counted["wrong_sides"]:
+            assert (side["market"], side["contributing_markets"]) == (52, [51, 52])
+
+
+@pytest.mark.parametrize("verdict", ["right", "wrong", "left open"])
+@pytest.mark.parametrize("board_is_primary, primary", [(True, 1), (False, 2)])
+def test_a_shared_board_and_two_markets_joined_to_it_are_three(
+    verdict, board_is_primary, primary
+):
+    """Two players on one board, each joined with an Over/Under market of his own."""
+    board, key = 51, verdict.replace(" ", "_")
+    rows = [
+        (
+            judged(verdict, market=board, behind=[own], player=who)
+            if board_is_primary
+            else judged(verdict, market=own, behind=[board], player=who)
+        )
+        for who, own in (("a", 52), ("b", 53))
+    ]
+    counted = sr.count_props(rows)
+    assert counted["contributing_markets"] == 3
+    assert counted["primary_markets"][key] == primary
+    assert counted["sides"][key] == counted["lines"][key] == 2
+
+
+def test_a_joined_result_says_nothing_about_the_other_market():
+    joined = judged("right", market=52, behind=[51])
+    its_own = judged("left open", market=51, player="b")
+    counted = sr.count_props([joined, its_own])
+    assert (
+        counted["primary_markets"]["right"],
+        counted["primary_markets"]["left_open"],
+    ) == (1, 1)
+    assert counted["contributing_markets"] == 2
+
+
+def test_the_same_market_number_in_two_games_is_two_markets():
+    counted = sr.count_props([judged("right", game=game) for game in (1, 2)])
+    assert counted["primary_markets"]["right"] == counted["contributing_markets"] == 2
+
+
+def test_a_row_without_a_market_adds_none():
+    row, verdict = judged("right")
+    unstamped = {**row, "market": None, "contributing_markets": []}
+    counted = sr.count_props([(unstamped, verdict)])
+    assert sum(counted["primary_markets"].values()) == 0
+    assert (counted["contributing_markets"], counted["lines"]["right"]) == (0, 1)
+
+
 def test_the_whole_reading_counts_what_was_saved(tmp_path):
     def save(name, record, at=SEEN):
         record = {"at": sr.when(at), **record}
@@ -385,16 +599,24 @@ def test_the_whole_reading_counts_what_was_saved(tmp_path):
         "not_judged": [9],
         "minutes_after_the_venue": {"middle": -1.0, "worst": -1.0},
     }
+    over = {
+        "game": 7,
+        "market": 5,
+        "contributing_markets": [5],
+        "player": "renee apple smith",
+        "count": "points",
+        "reaches": 25,
+        "side": "Over",
+    }
+    one_line = {"wrong": 1, "left_open": 0, "right": 0, "not_checked": 0}
     assert reading["player_lines"] == {
         "games": 1,
-        "right": 0,
-        "wrong": 1,
-        "left_open": 1,
-        "not_checked": 0,
-        "wrong_lines": [{"game": 7, "market": 5, "count": "points", "line": "Over"}],
-        "left_open_lines": [
-            {"game": 7, "market": 5, "count": "points", "line": "Over"}
-        ],
+        "sides": {**one_line, "left_open": 1},
+        "primary_markets": one_line,
+        "contributing_markets": 1,
+        "lines": one_line,
+        "wrong_sides": [over],
+        "left_open_sides": [over],
     }
     assert reading["live"] == {
         "checks": 2,
@@ -470,7 +692,8 @@ def test_what_is_collected_can_be_judged(tmp_path):
     assert reading["cards"]["read"] == reading["cards"]["same"] == 1
     assert reading["whole_lines"]["from_the_start"] == 1
     assert reading["finished_games"]["read"] == reading["finished_games"]["right"] == 1
-    assert reading["player_lines"]["games"] == reading["player_lines"]["right"] == 1
+    player_lines = reading["player_lines"]
+    assert player_lines["games"] == player_lines["lines"]["right"] == 1
     assert (reading["live"]["checks"], reading["live"]["games"]) == (2, 1)
     assert not any("/futures/23" in path for path in asked), "only the first two cards"
 
