@@ -11,6 +11,7 @@ What these hold down:
   the same way to earn an edition.
 * The first sentence is true of the numbers beside it. Nobody is told they are good at
   a topic a coin flip beats them on, and none of the words need explaining.
+* "Tied", "still", "best" and "most" are kept for numbers that are. Close is called close.
 * A model's report is thrown away when it says a number that is not on the card.
 """
 
@@ -440,6 +441,36 @@ def test_a_change_in_taste_is_its_own_sentence():
     )
 
 
+@pytest.mark.parametrize("kind", ["accuracy", "taste"])
+def test_still_is_only_said_of_a_number_that_did_not_change(kind):
+    """80% to 82% was called "still 82%". A small change is shown, and called about the same."""
+    for was, now in itertools.product(range(101), repeat=2):
+        moved = abs(now - was) >= radar.MOVE_POINTS
+        line = radar.delta_line(
+            2,
+            [{"kind": kind, "key": "sports", "from": was, "to": now, "change": now - was, "moved": moved}],
+        )
+        shown = [int(n) for n in re.findall(r"(\d+)%", line)]
+        assert shown == ([now] if was == now else [was, now]), line
+        assert ("still" in line) is (was == now), line
+        assert ("went from" in line) is moved, line
+
+
+def test_a_small_change_since_the_last_edition_says_both_numbers():
+    before = summary_of(
+        taps(4, 5, "Sports") + taps(4, 5, "Stars"), [pick("a_better", "tech", None)] * 3
+        + [pick("b_better", "tech", None)] * 2
+    )
+    now = summary_of(
+        taps(9, 11, "Sports") + taps(7, 9, "Stars"), [pick("a_better", "tech", None)] * 8
+        + [pick("b_better", "tech", None)] * 5
+    )
+    assert radar.delta_line(2, radar.edition_delta(before, now)) == (
+        "Since Edition 1, you are about the same on sports: 80% right then, 82% now. "
+        "You like space and tech cards about as much as before: 60% then, 62% now."
+    )
+
+
 # ── The first sentence, and the bars that show it ───────────────────────────
 
 
@@ -463,6 +494,13 @@ def taps(right: int, picks: int, topic: str) -> list[dict]:
             80,
             "From 5 guesses on world news and money.",
         ),
+        # Two topics level at the top: neither is the best.
+        (
+            taps(4, 5, "Stars") + taps(8, 10, "Sports"),
+            "You're good at sports.",
+            80,
+            "From 10 guesses on sports.",
+        ),
         # Behind overall, ahead on one topic: the good news leads.
         (
             taps(4, 6, "Odd stuff") + taps(2, 20, "Sports"),
@@ -474,9 +512,11 @@ def taps(right: int, picks: int, topic: str) -> list[dict]:
             taps(4, 4, "Sports") + taps(3, 4, "Stars") + taps(1, 2, "AI"),
             "You're beating a coin flip.",
             80,
-            "From 10 guesses. It takes 5 on one topic to see what you're best at.",
+            "From 10 guesses. It takes 5 on one topic to see what you're good at.",
         ),
         (taps(5, 10, "Sports"), "You and a coin flip are tied.", 50, "From 10 guesses."),
+        (taps(13, 25, "Sports"), "You're about even with a coin flip.", 52, "From 25 guesses."),
+        (taps(12, 25, "Sports"), "You're about even with a coin flip.", 48, "From 25 guesses."),
         (
             taps(2, 6, "Stars") + taps(4, 14, "Sports"),
             "A coin flip is ahead, for now.",
@@ -486,7 +526,10 @@ def taps(right: int, picks: int, topic: str) -> list[dict]:
         (taps(1, 1, "Sports"), "You're just getting started.", 100, "From 1 guess so far."),
         ([], "You're just getting started.", None, ""),
     ],
-    ids=["best", "good", "good news first", "ahead", "tied", "behind", "one guess", "nothing"],
+    ids=[
+        "best", "good", "level topics", "good news first", "ahead", "tied", "just ahead",
+        "just behind", "behind", "one guess", "nothing",
+    ],
 )
 def test_the_first_sentence_is_the_one_thing_worth_knowing(answers, title, percent, basis):
     got = radar.takeaway(summary_of(answers))
@@ -495,6 +538,43 @@ def test_the_first_sentence_is_the_one_thing_worth_knowing(answers, title, perce
         {"label": "You", "percent": percent, "word": "right"},
         {"label": "A coin flip", "percent": 50, "word": "right"},
     ]
+
+
+def test_the_first_sentence_agrees_with_the_two_bars_under_it():
+    """13 of 25 is 52%. It was called tied, over a bar for 52% and a bar for 50%."""
+    said = set()
+    for picks in range(5, 41):
+        for right in range(picks + 1):
+            # One topic, and the same guesses spread so thin that no topic can lead.
+            thin = [t | {"topic": topic} for t, topic in zip(taps(right, picks, ""), itertools.cycle(
+                ("Sports", "Stars", "AI", "Politics", "Odd stuff")), strict=False)]
+            for answers in (taps(right, picks, "Stars"), *([thin] if picks <= 20 else [])):
+                got = radar.takeaway(summary_of(answers))
+                you, coin = (bar["percent"] for bar in got["bars"])
+                gap, title = you - coin, got["title"]
+                said.add(title)
+                assert (title == "You and a coin flip are tied.") is (gap == 0), (gap, title)
+                assert ("about even" in title) is (0 < abs(gap) < radar.AHEAD_POINTS), (gap, title)
+                assert ("beating" in title or "good at" in title) is (gap >= radar.AHEAD_POINTS), (gap, title)
+                assert ("is ahead" in title) is (gap <= -radar.AHEAD_POINTS), (gap, title)
+    assert len(said) == 5
+
+
+def test_best_and_most_are_only_said_with_nothing_level():
+    for sports, stars in itertools.product(range(11), repeat=2):
+        title = radar.takeaway(summary_of(taps(sports, 10, "Sports") + taps(stars, 10, "Stars")))["title"]
+        ahead = max(sports, stars) > 5
+        assert ("best at" in title) is (ahead and sports != stars), (sports, stars, title)
+        assert ("good at" in title) is (ahead and sports == stars), (sports, stars, title)
+    for world, sports in itertools.product(range(5), repeat=2):
+        graded = [pick("both_dull", "tech", "tech")] * 4
+        for topic, fun in (("world", world), ("sports", sports)):
+            graded += [pick("a_better", topic, None)] * fun + [pick("b_better", topic, None)] * (4 - fun)
+        got = radar.taste_radar(graded)
+        top = [row["percent"] for row in got["topics"]]
+        title = radar.takeaway(summary_of([], graded))["title"]
+        alone = top[0] > top[1] and top[0] - got["percent"] >= radar.AHEAD_POINTS
+        assert title.endswith(" most.") is alone, (world, sports, title)
 
 
 def test_nobody_is_told_they_are_good_at_a_topic_a_coin_flip_beats_them_on():

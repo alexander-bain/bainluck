@@ -21,7 +21,8 @@ A number from few picks is still shown, with its count, but it is never called a
 strength, a lean or a favorite until it has enough picks behind it.
 
 The words are for somebody who has never seen the card. It leads with one sentence,
-``takeaway``, and measures it against a coin flip.
+``takeaway``, and measures it against a coin flip. "Tied", "still", "best" and "most" are
+said only when the numbers on the card bear them out; a small gap is called close.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ MIN_TASTE_CARDS = 4
 LEAN_POINTS = 3
 #: A topic has to move at least this far between editions to be called a move.
 MOVE_POINTS = 3
-#: A gap from a coin flip smaller than this is a tie, not a lead.
+#: A gap from a coin flip smaller than this is about even, not a lead.
 AHEAD_POINTS = 3
 #: At this share of cards called fun, or its mirror, somebody is easy or hard to please.
 EASY_TO_PLEASE_PERCENT = 60
@@ -509,12 +510,14 @@ def delta_line(number: int, moves: Sequence[Mapping[str, Any]]) -> str | None:
             continue
         topic, was, now = _SPOKEN_TOPICS[top["key"]], top["from"], top["to"]
         if kind == "accuracy":
-            moved, held = f"went from {was}% to {now}% right on", f"are still {now}% right on"
-            said.append(f"you {moved if top['moved'] else held} {topic}")
-        elif top["moved"]:
-            said.append(f"you went from liking {was}% of {topic} cards to {now}%")
+            moved = f"you went from {was}% to {now}% right on {topic}"
+            close = f"you are about the same on {topic}: {was}% right then, {now}% now"
+            same = f"you are still {now}% right on {topic}"
         else:
-            said.append(f"you still like {now}% of {topic} cards")
+            moved = f"you went from liking {was}% of {topic} cards to {now}%"
+            close = f"you like {topic} cards about as much as before: {was}% then, {now}% now"
+            same = f"you still like {now}% of {topic} cards"
+        said.append(moved if top["moved"] else same if was == now else close)
     if not said:
         return None
     return " ".join(
@@ -540,7 +543,7 @@ def takeaway(summary: Mapping[str, Any]) -> dict[str, Any]:
     proven = [row for row in accuracy["topics"] if row["enough"]]
     if proven and proven[0]["vs_luck"] >= AHEAD_POINTS:
         best = proven[0]
-        how = "best" if len(proven) > 1 else "good"
+        how = "best" if len(proven) > 1 and best["percent"] > proven[1]["percent"] else "good"
         return {
             "title": f"You're {how} at {_SPOKEN_TOPICS[best['key']]}.",
             "bars": [_bar("You", best["percent"], "right"), coin],
@@ -551,19 +554,25 @@ def takeaway(summary: Mapping[str, Any]) -> dict[str, Any]:
             title = "You're beating a coin flip."
         elif overall["vs_luck"] <= -AHEAD_POINTS:
             title = "A coin flip is ahead, for now."
+        elif overall["vs_luck"]:
+            title = "You're about even with a coin flip."
         else:
             title = "You and a coin flip are tied."
         # No topic is named: say why, when it is only for want of guesses.
         basis = f"From {overall['picks']} guesses."
         if not proven:
-            basis += f" It takes {MIN_TOPIC_PICKS} on one topic to see what you're best at."
+            basis += f" It takes {MIN_TOPIC_PICKS} on one topic to see what you're good at."
         return {
             "title": title,
             "bars": [_bar("You", overall["percent"], "right"), coin],
             "basis": basis,
         }
     liked = [row for row in taste["topics"] if row["enough"]]
-    if len(liked) > 1 and liked[0]["percent"] - taste["percent"] >= AHEAD_POINTS:
+    if (
+        len(liked) > 1
+        and liked[0]["percent"] > liked[1]["percent"]
+        and liked[0]["percent"] - taste["percent"] >= AHEAD_POINTS
+    ):
         top = liked[0]
         return {
             "title": f"You like {_SPOKEN_TOPICS[top['key']]} most.",
@@ -688,7 +697,8 @@ def scout_prompt(summary: Mapping[str, Any], *, number: int) -> list[dict[str, s
         f"which is right {LUCK_PERCENT}% of the time. "
         "Use ONLY the numbers in the JSON, exactly as written; never work out, round "
         "or invent a number. Only call a topic a strength, a lean or a favorite when "
-        "its row says \"enough\": true. Say 'chance' or 'probability'. Never use "
+        "its row says \"enough\": true. Only say 'still', 'tied' or 'the same' of two "
+        "numbers that are equal. Say 'chance' or 'probability'. Never use "
         "betting words, never give advice, no lists, no emoji, no exclamation marks."
     )
     return [
