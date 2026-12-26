@@ -1034,6 +1034,21 @@ export interface RelatedGameListing {
   question_count: number;
 }
 
+/** #14073 — see `FuturesMarket.matched_outcome`. The server's contract is the
+ *  docstring of `backend/app/utils/search_matched_outcome.py`. */
+export interface SearchMatchedOutcome {
+  /** The option's id: the id of its row in `top_outcomes`. */
+  id: number;
+  name: string;
+  /** 0 to 1, the number that row printed when the answer was built. A
+   *  probability and nothing else: the field carries no betting price. */
+  probability: number | null;
+  /** Its place on the board by price; 1 is the leader. */
+  rank: number | null;
+  /** The registry's thing it was matched through, or null for a match by words. */
+  entity_id: number | null;
+}
+
 export interface FuturesMarket {
   id: number;
   name: string;
@@ -1057,6 +1072,16 @@ export interface FuturesMarket {
   commence_time: string | null;
   resolution_date: string | null;
   top_outcomes?: FuturesOutcome[];
+  /**
+   * #14073 — `/api/events/search` only: the option the search names on this
+   * market, when it is not the board's own leader. `stanford march madness`
+   * reaches a champion board of seventy schools; this is Stanford. Null or
+   * absent when the search names no option here, when that option already
+   * leads, on a threshold ladder, and when it has no price to print. When
+   * present, the same option is `top_outcomes[0]` (`query_match: true`) and the
+   * board's leader follows it. Read it through `lib/searchMatchedOutcome`.
+   */
+  matched_outcome?: SearchMatchedOutcome | null;
   outcomes?: FuturesOutcome[];
   outcome_count: number;
   bookmakers?: string[];
