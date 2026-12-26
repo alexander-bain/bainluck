@@ -14,7 +14,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import RadarProgressStrip from "@/components/radar/RadarProgressStrip";
 import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
-import { estimatePreAnswerReadout, type GuessSkillProfile } from "@/lib/guess/skillProfile";
+import { usePlayChances } from "@/hooks/usePlayChances";
+import { askAboutCards, chanceOnCard } from "@/lib/guess/playChances";
+import type { GuessSkillProfile } from "@/lib/guess/skillProfile";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { isServedRodeoCardId, readerSafeRoundActionError } from "@/lib/guess/api";
 import {
@@ -90,6 +92,7 @@ import {
   ShowdownSharedResult,
   ShowdownSliderList,
 } from "./showdown/ShowdownSharedResult";
+import YourChance from "./YourChance";
 
 type Phase = "setup" | "guess" | "reveal" | "final";
 
@@ -277,6 +280,8 @@ function ShowdownGame({
 
   const players = seats.filter((s) => !s.isLuck).length;
   const card = cards[index];
+  // Whoever is signed in here is the one playing only when nobody else is on this phone.
+  const myChances = usePlayChances(players === 1 && phase === "guess" ? askAboutCards(cards.map((c) => c.id)) : null);
   const luckGuess = luckGuesses[index] ?? PURE_LUCK_GUESS;
 
   const rememberShownCard = useCallback(
@@ -770,16 +775,6 @@ function ShowdownGame({
             </span>
             <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
             <p className="text-sm leading-snug text-text-secondary" data-testid="showdown-context">{card.sub}</p>
-            {phase === "guess" &&
-              seats.filter((seat) => !seat.isLuck).length === 1 &&
-              (() => {
-                const readout = estimatePreAnswerReadout({ kind: "chance", topic: card.topic }, activeSkill);
-                return readout ? (
-                  <p className="text-xs font-semibold text-text-secondary" data-testid="showdown-personal-hit-chance">
-                    {readout.line}
-                  </p>
-                ) : null;
-              })()}
 
             {phase === "guess" ? (
               <>
@@ -817,6 +812,8 @@ function ShowdownGame({
                     Show the world&apos;s number
                   </button>
                 )}
+                {/* Under the button, so it can arrive after the card without moving anything to tap. */}
+                <YourChance chance={chanceOnCard(myChances, card.id)} testId="showdown-personal-hit-chance" />
               </>
             ) : (
               <>

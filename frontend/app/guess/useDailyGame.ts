@@ -7,6 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
+import { usePlayChances } from "@/hooks/usePlayChances";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
@@ -65,6 +66,7 @@ import {
 } from "@/lib/guess/api";
 import { decodeGroup, encodeGroup, mergeFromLink, uniqueName } from "@/lib/guess/link";
 import { clearFailedCardRating, enqueueFailedCardRating, flushPendingCardRatings } from "@/lib/guess/ratingRetry";
+import { askAboutDay, chanceOnCard, type ShownChance } from "@/lib/guess/playChances";
 import { roastHistory } from "@/lib/guess/roast";
 import type { GuessFirstScreenExample } from "@/lib/guess/examples";
 import { APP_STORE_CAMPAIGNS } from "@/lib/brandCopy";
@@ -530,6 +532,10 @@ export function useDailyGame({
   const skillProfile = useGuessSkillProfile({
     excludeDay: isLegacyPack ? null : pack.id,
   });
+  // Theirs alone, so not when the phone is passed around, and only while there are cards to play.
+  const myChances = usePlayChances(
+    isLegacyPack || game.here.length > 1 || game.phase === "results" ? null : askAboutDay(pack.id),
+  );
   const refreshAccountStreak = useCallback(async () => {
     if (!auth?.isAuthenticated || !authUserKey) return;
     try {
@@ -1954,6 +1960,14 @@ export function useDailyGame({
   const draft = draftState.at === draftAt ? draftState.value : startGuess(card);
   const setDraft = useCallback((value: number) => setDraftState({ at: draftAt, value }), [draftAt]);
   const ready = isValidGuess(card, draft);
+  // There while a card is up to be answered. One that arrives after the card did waits for the
+  // next card, so no answer moves under a finger. Signing in or out is a new start.
+  const chanceUp = useRef<{ at: string; chance: ShownChance | null }>({ at: "", chance: null });
+  const cardUp = game.phase === "play" && betCheckStage === "hidden" ? `${authUserKey ?? ""}:${draftAt}` : "";
+  if (chanceUp.current.at !== cardUp) {
+    chanceUp.current = { at: cardUp, chance: cardUp ? chanceOnCard(myChances, card.id) : null };
+  }
+  const myChance = chanceUp.current.chance;
 
   // The clock for a decision starts when the card is in front of the player.
   useEffect(() => {
@@ -5134,14 +5148,14 @@ export function useDailyGame({
     checklistLinkCopied, setChecklistLinkCopied, reminderStatus, reminderError, settledOnHomeThisVisit,
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
-    setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, skillProfile, refreshMyStats,
+    setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
     dailyAccountSyncPending, returnForecastSyncPending, betCheckStage, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,
     answerNotifyChannel, answerDailyCheckIn, skipDailyCheckIn, handleGetAppTap, loadBoard, leaveFailedGroup,
     card, step, isUnnamedSolo, accountMatchedOwnNames, ownEntryIdSet, visiblePeople, hiddenGroupBlockedNames,
-    coinOn, board, done, dotOf, boardSkills, rows, stepRows, line, draft, setDraft, ready, addName,
+    coinOn, board, done, dotOf, boardSkills, rows, stepRows, line, draft, setDraft, ready, myChance, addName,
     firstNameSuggestion, acceptFirstNameSuggestion, start, carryOn, startOver, restartAfterPackChange,
     playAgain, lockIn, submitRating, submitDownReason, next, leaveRound, isResultOwnerMismatchForCurrentAuth,
     submitFinishedPlayers, primaryEntryId, myEntryIds, foreignOrPendingJoinedOwner, handleUnhideEntry,

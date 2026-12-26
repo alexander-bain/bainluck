@@ -1,6 +1,5 @@
 "use client";
 
-import { estimatePreAnswerReadout } from "@/lib/guess/skillProfile";
 import {
   fullPoints,
   guessLabel,
@@ -28,6 +27,7 @@ import PureLuckFace from "./PureLuckFace";
 import { ReturnForecastCard } from "./ReturnForecastCard";
 import { SendTodaysGame } from "./SharePanel";
 import type { Daily } from "./useDailyGame";
+import YourChance from "./YourChance";
 
 const FACES: { emoji: string; label: string; vote: RoastFaceVote }[] = [
   { emoji: "😐", label: "No", vote: "no" },
@@ -61,11 +61,11 @@ export function formatBetCheckReply(
 export function dailyCard(daily: Daily) {
   const {
     pack, isLegacyPack, isToday, betCheckYesPct, isDesktop, game, canShare, groupCode, boardError,
-    returnSelfForecast, dayPossessive, total, skillProfile, returnForecastSyncPending, betCheckStage,
-    betCheckAnswer, boardGraphsOpen, setBoardGraphsOpen, handleBetCheck, browserSaved, liveReturnForecast,
+    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckStage, betCheckAnswer,
+    boardGraphsOpen, setBoardGraphsOpen, handleBetCheck, browserSaved, liveReturnForecast,
     effectiveReturnStage, chooseReturnSelfForecast, retryReturnForecastSync, loadBoard, leaveFailedGroup,
     card, step, ownEntryIdSet, visiblePeople, coinOn, board, done, dotOf, boardSkills, rows, line, draft,
-    setDraft, ready, lockIn, submitRating, next, shareCarriesOwnAnswers, url,
+    setDraft, ready, myChance, lockIn, submitRating, next, shareCarriesOwnAnswers, url,
   } = daily;
 
   const tint = tintFor(card.topic);
@@ -98,16 +98,7 @@ export function dailyCard(daily: Daily) {
           {card.context}
         </p>
       )}
-      {!answered &&
-        game.here.length <= 1 &&
-        (() => {
-          const readout = estimatePreAnswerReadout({ kind: card.kind, topic: card.topic }, skillProfile);
-          return readout ? (
-            <p className="mt-1.5 text-xs font-semibold text-text-secondary" data-testid="personal-hit-chance">
-              {readout.line}
-            </p>
-          ) : null;
-        })()}
+      <YourChance chance={myChance} testId="personal-hit-chance" aboveAnswers />
     </div>
   );
 
