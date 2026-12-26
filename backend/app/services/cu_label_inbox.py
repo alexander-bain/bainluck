@@ -9,7 +9,7 @@ from __future__ import annotations
 import hmac
 from collections.abc import AsyncIterator
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -453,7 +453,7 @@ def _stamp_legacy_hydrated_start_day(book: dict, start_day: str) -> bool:
             continue
         if (
             payment.get("closed_day")
-            and not payment.get("settled_grade_fps")
+            and "settled_grade_fps" not in payment
             and not payment.get("legacy_plan_start_day")
         ):
             try:
@@ -558,83 +558,132 @@ def _apply_arena_settlement_to_summary(
         earned["earnings"]["all_time"] = {
             "cents": int(earned["earnings"]["all_time"]["cents"]) + settled_label_cents
         }
-    if partial_label_cents > 0:
-        ready_partial_cents = partial_label_cents
+    if partial_label_cents > 0 and work_book is not None and today is not None:
+        from app.services.helper_payouts import _label_cid_to_grade_key
+
+        effective_today = ledger._posting_day(work_book, today)
+        effective_today_iso = effective_today.isoformat()
+        week_start_iso = (
+            effective_today - timedelta(days=effective_today.weekday())
+        ).isoformat()
+        payments = (
+            work_book.get("payments")
+            if isinstance(work_book.get("payments"), list)
+            else []
+        )
+        last = payments[-1] if payments and isinstance(payments[-1], dict) else {}
+        closed_day = str(last.get("closed_day") or "")
+        try:
+            through_cents = max(0, int(last.get("through_cents", 0) or 0)) if last else 0
+        except (TypeError, ValueError):
+            through_cents = 0
+
+        ready_wids: set[str] = set()
+        open_wids: set[str] = set()
+        week_wids: set[str] = set()
+        for r in work_book.get("work") or ():
+            if not isinstance(r, dict):
+                continue
+            rid = str(r.get("id") or "")
+            rday = str(r.get("day") or "")
+            if not rid or not rday or (closed_day and rday <= closed_day):
+                continue
+            if rday < effective_today_iso:
+                ready_wids.add(rid)
+            else:
+                open_wids.add(rid)
+            if week_start_iso <= rday <= effective_today_iso:
+                week_wids.add(rid)
+
+        credit_wids: set[str] = set()
+        credit_week_wids: set[str] = set()
+        running_cents = 0
+        for c in work_book.get("credits") or ():
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("id") or "")
+            cday = str(c.get("day") or "")
+            try:
+                ccents = max(0, int(c.get("cents", 0) or 0))
+            except (TypeError, ValueError):
+                ccents = 0
+            running_cents += ccents
+            if through_cents > 0 and running_cents <= through_cents:
+                continue
+            if cid:
+                credit_wids.add(cid)
+                if week_start_iso <= cday <= effective_today_iso:
+                    credit_week_wids.add(cid)
+
+        cid_to_gkey = _label_cid_to_grade_key(work_book)
+        gkey_to_cids: dict[str, list[str]] = {}
+        for cid, gkey in cid_to_gkey.items():
+            gkey_to_cids.setdefault(gkey, []).append(cid)
+        raw_by_key = arena_profile.get("arena_partial_label_by_key") or {}
+        raw_items = arena_profile.get("arena_partial_label_items") or {}
+        ready_partial_cents = 0
         open_partial_cents = 0
-        if work_book is not None and today is not None and work_book.get("work"):
-            from app.services.helper_payouts import _label_cid_to_grade_key
+        week_partial_cents = 0
+        for gkey, raw_val in raw_by_key.items():
+            try:
+                cval = max(0, int(raw_val or 0))
+            except (TypeError, ValueError):
+                continue
+            if cval <= 0:
+                continue
+            info = raw_items.get(gkey) if isinstance(raw_items, dict) else None
+            wids = set(
+                str(w) for w in ((info or {}).get("work_ids") or []) if w
+            ) | set(gkey_to_cids.get(str(gkey), ()))
+            # Only deduct partials for items actually in this book's unsettled
+            # set — pre-plan items belong to Access/Arena and are neither shown
+            # nor settled by Grading.
+            if ready_wids.intersection(wids) or credit_wids.intersection(wids):
+                ready_partial_cents += cval
+                if week_wids.intersection(wids) or credit_week_wids.intersection(wids):
+                    week_partial_cents += cval
+            elif open_wids.intersection(wids):
+                open_partial_cents += cval
+                if week_wids.intersection(wids):
+                    week_partial_cents += cval
+        unpaid_partial_cents = ready_partial_cents + open_partial_cents
 
-            effective_today_iso = ledger._posting_day(work_book, today).isoformat()
-            closed_day = str(
-                (work_book.get("payments") or [{}])[-1].get("closed_day") or ""
-            )
-            ready_wids = {
-                str(r.get("id") or "")
-                for r in work_book["work"]
-                if isinstance(r, dict)
-                and str(r.get("day") or "") > closed_day
-                and str(r.get("day") or "") < effective_today_iso
-            }
-            open_wids = {
-                str(r.get("id") or "")
-                for r in work_book["work"]
-                if isinstance(r, dict)
-                and str(r.get("day") or "") >= effective_today_iso
-            }
-            cid_to_gkey = _label_cid_to_grade_key(work_book)
-            gkey_to_cids: dict[str, list[str]] = {}
-            for cid, gkey in cid_to_gkey.items():
-                gkey_to_cids.setdefault(gkey, []).append(cid)
-            raw_by_key = arena_profile.get("arena_partial_label_by_key") or {}
-            raw_items = arena_profile.get("arena_partial_label_items") or {}
-            ready_partial_cents = 0
-            open_partial_cents = 0
-            for gkey, raw_val in raw_by_key.items():
-                try:
-                    cval = max(0, int(raw_val or 0))
-                except (TypeError, ValueError):
-                    continue
-                if cval <= 0:
-                    continue
-                info = raw_items.get(gkey) if isinstance(raw_items, dict) else None
-                wids = set(
-                    str(w) for w in ((info or {}).get("work_ids") or []) if w
-                ) | set(gkey_to_cids.get(str(gkey), ()))
-                if open_wids.intersection(wids) and not ready_wids.intersection(wids):
-                    open_partial_cents += cval
-                else:
-                    ready_partial_cents += cval
-
-        if isinstance(earned["earnings"].get("unpaid"), dict):
-            earned["earnings"]["unpaid"] = {
-                "cents": max(0, int(earned["earnings"]["unpaid"]["cents"]) - partial_label_cents)
-            }
-        if isinstance(earned["earnings"].get("since_payment"), dict):
-            earned["earnings"]["since_payment"] = {
+        if unpaid_partial_cents > 0:
+            if isinstance(earned["earnings"].get("unpaid"), dict):
+                earned["earnings"]["unpaid"] = {
+                    "cents": max(
+                        0, int(earned["earnings"]["unpaid"]["cents"]) - unpaid_partial_cents
+                    )
+                }
+            if isinstance(earned["earnings"].get("since_payment"), dict):
+                earned["earnings"]["since_payment"] = {
+                    "cents": max(
+                        0,
+                        int(earned["earnings"]["since_payment"]["cents"])
+                        - unpaid_partial_cents,
+                    )
+                }
+        if open_partial_cents > 0 and isinstance(earned["earnings"].get("today"), dict):
+            earned["earnings"]["today"] = {
                 "cents": max(
-                    0, int(earned["earnings"]["since_payment"]["cents"]) - partial_label_cents
+                    0, int(earned["earnings"]["today"]["cents"]) - open_partial_cents
                 )
             }
-        if open_partial_cents > 0:
-            if isinstance(earned["earnings"].get("today"), dict):
-                earned["earnings"]["today"] = {
-                    "cents": max(
-                        0, int(earned["earnings"]["today"]["cents"]) - open_partial_cents
-                    )
-                }
-            if isinstance(earned["earnings"].get("week"), dict):
-                earned["earnings"]["week"] = {
-                    "cents": max(
-                        0, int(earned["earnings"]["week"]["cents"]) - open_partial_cents
-                    )
-                }
+        if week_partial_cents > 0 and isinstance(earned["earnings"].get("week"), dict):
+            earned["earnings"]["week"] = {
+                "cents": max(
+                    0, int(earned["earnings"]["week"]["cents"]) - week_partial_cents
+                )
+            }
         if isinstance(earned.get("earning_detail"), dict):
             detail = earned["earning_detail"]
-            if isinstance(detail.get("since_payment"), dict):
+            if unpaid_partial_cents > 0 and isinstance(detail.get("since_payment"), dict):
                 detail["since_payment"] = {
-                    "cents": max(0, int(detail["since_payment"]["cents"]) - partial_label_cents)
+                    "cents": max(
+                        0, int(detail["since_payment"]["cents"]) - unpaid_partial_cents
+                    )
                 }
-            if isinstance(detail.get("ready"), dict):
+            if ready_partial_cents > 0 and isinstance(detail.get("ready"), dict):
                 new_ready = max(0, int(detail["ready"]["cents"]) - ready_partial_cents)
                 detail["ready"] = {"cents": new_ready}
                 if new_ready == 0 and "settlement_id" in earned:
@@ -1138,8 +1187,7 @@ async def record_paid(db: AsyncSession, owner: int, receipt: str) -> dict[str, s
                     and r.get("id")
                     and str(r.get("day") or "") <= closed_day
                 )
-                if settled_fps:
-                    payment_rec["settled_grade_fps"] = settled_fps
+            payment_rec["settled_grade_fps"] = settled_fps
             if settled_fps:
                 settled_fp_set = set(settled_fps)
                 cid_to_gkey = _label_cid_to_grade_key(work_book)

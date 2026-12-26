@@ -2232,3 +2232,284 @@ def test_save_plan_start_day_succeeds_for_former_admin_now_reader_or_friend(new_
         assert res == {"status": "ok"}
         saved_book = store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"].payload
         assert saved_book["payments"][0]["legacy_plan_start_day"] == "2025-06-01"
+
+
+@pytest.mark.parametrize("role_order", ["labeler_then_admin", "admin_then_labeler"])
+def test_legacy_mixed_role_receipt_covers_both_items_after_upgrade(role_order):
+    """Checker #1 (cba73b8a2a): a single pre-upgrade receipt covering both a labeler
+    work-book item and an admin hydrated item must keep both settled after upgrade."""
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="jordan@example.test",
+        display_name="Jordan Example",
+        access_level="admin" if role_order == "labeler_then_admin" else "labeler",
+        deletion_retry_at=None,
+    )
+    day_1 = datetime(2025, 6, 12, 18, 0, tzinfo=timezone.utc)
+    day_2 = datetime(2025, 6, 13, 18, 0, tzinfo=timezone.utc)
+    if role_order == "labeler_then_admin":
+        labeler_day, admin_day = "2025-06-12", "2025-06-13"
+        labeler_dt, admin_dt = day_1, day_2
+    else:
+        admin_day, labeler_day = "2025-06-12", "2025-06-13"
+        admin_dt, labeler_dt = day_1, day_2
+
+    grade_rows = [
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "s1", "lbl-1", "great", {}, labeler_dt, 1),
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "s1", "adm-1", "great", {}, admin_dt, 2),
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    plan = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-01",
+    }
+    sched_id = cu_label_inbox.checksum_payload(plan) if hasattr(cu_label_inbox, "checksum_payload") else "sched-1"
+    from app.utils.durable_state import checksum_payload
+
+    sched_id = checksum_payload(plan)
+    lbl_fp = cu_label_inbox.inbox.fingerprint(["label_triage", "s1", "lbl-1"])
+
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=plan,
+        source="labeling",
+    )
+    # Pre-upgrade receipt created on master: NO "settled_grade_fps" key, recorded_cents = 50
+    # covering both the labeler work-book row (25c) and the admin hydrated row (25c).
+    store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"] = DurableEnvelope.build(
+        identity=f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}",
+        schema_version=cu_label_inbox.SCHEMA,
+        payload={
+            **cu_label_inbox.inbox.new_book(),
+            "schedules": {sched_id: plan},
+            "work": [
+                {
+                    "id": lbl_fp,
+                    "kind": "triage",
+                    "day": labeler_day,
+                    "plan": sched_id,
+                    "check": None,
+                    "over": False,
+                    "elapsed_ms": None,
+                    "catch": None,
+                }
+            ],
+            "payments": [
+                {
+                    "at": "2025-06-14T15:00:00+00:00",
+                    "receipt": "legacy-mixed-role",
+                    "amount": {"cents": 50},
+                    "recorded_by": "owner",
+                    "closed_day": "2025-06-13",
+                    "recorded_cents": 50,
+                    "through_cents": 0,
+                }
+            ],
+        },
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    def _req(uid: int, level: str):
+        from fastapi import Request
+
+        req = Request({"type": "http", "headers": [], "query_string": b"", "app": app})
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, uid)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, level)
+        if level == "owner":
+            setattr(req.state, admin_utils.ACCOUNT_USER_EMAIL_STATE_ATTR, "owner@example.test")
+        return req
+
+    def _fake_helper_accounts(_db):
+        async def _gen():
+            yield SYNTH_HELPER_ID, "Jordan Example", helper.access_level == "labeler"
+        return _gen()
+
+    with _patch_stores(fake_read, fake_publish, fake_cas), patch(
+        "app.services.cu_label_inbox.helper_accounts", _fake_helper_accounts
+    ):
+        client = TestClient(app)
+        acc = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        ov = client.get("/api/admin/taste-arena/owner/overview").json()["helpers"][0]
+        assert acc["owed_cents"] == 0, f"expected 0 owed for {role_order}, got {acc}"
+        assert acc["lifetime_paid_cents"] == 50
+        assert ov["unpaid_balance_cents"] == 0
+        assert ov["lifetime_paid_cents"] == 50
+
+        with patch(
+            "app.services.cu_label_inbox.utc_now",
+            return_value=datetime(2025, 6, 15, 20, 0, tzinfo=timezone.utc),
+        ):
+            rep_helper = asyncio.run(
+                cu_label_inbox.report(db, _req(SYNTH_HELPER_ID, helper.access_level), personal_only=True)
+            )["personal"]
+            rep_owner = asyncio.run(
+                cu_label_inbox.report(db, _req(SYNTH_OWNER_ID, "owner"))
+            )["helpers"][0]
+        assert rep_helper["earnings"]["unpaid"]["cents"] == 0
+        assert rep_owner["earnings"]["unpaid"]["cents"] == 0
+        assert rep_owner["earning_detail"]["ready"]["cents"] == 0
+
+        # Confirming in Access must not double-pay either item.
+        pay_res = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={
+                "user_id": SYNTH_HELPER_ID,
+                "amount_cents": 25,
+                "note": "Should be refused",
+                "idempotency_key": f"idem-mixed-{role_order}",
+            },
+        )
+        assert pay_res.status_code in (400, 409, 422), pay_res.text
+        acc_after = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        assert acc_after["owed_cents"] == 0
+        assert acc_after["lifetime_paid_cents"] == 50
+
+
+@pytest.mark.parametrize("role", ["labeler", "admin"])
+@pytest.mark.parametrize("partial_a", [1, 5, 10, 15, 24])
+def test_grading_display_and_record_ignore_partial_on_pre_plan_item(role, partial_a):
+    """Checker #2 (cba73b8a2a): partial Access payment on pre-plan item A must never
+    be deducted from Grading's displayed balance for in-plan item B."""
+    from app.utils.durable_state import checksum_payload
+
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="avery@example.test",
+        display_name="Avery Example",
+        access_level=role,
+        deletion_retry_at=None,
+    )
+    pre_plan_dt = datetime(2025, 5, 25, 18, 0, tzinfo=timezone.utc)
+    in_plan_dt = datetime(2025, 6, 12, 18, 0, tzinfo=timezone.utc)
+    grade_rows = [
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "s1", "item-a-pre", "great", {}, pre_plan_dt, 1),
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "s1", "item-b-in", "great", {}, in_plan_dt, 2),
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+    plan = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-01",
+    }
+    sched_id = checksum_payload(plan)
+    b_fp = cu_label_inbox.inbox.fingerprint(["label_triage", "s1", "item-b-in"])
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=plan,
+        source="labeling",
+    )
+    store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"] = DurableEnvelope.build(
+        identity=f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}",
+        schema_version=cu_label_inbox.SCHEMA,
+        payload={
+            **cu_label_inbox.inbox.new_book(),
+            "schedules": {sched_id: plan},
+            "work": [
+                {
+                    "id": b_fp,
+                    "kind": "triage",
+                    "day": "2025-06-12",
+                    "plan": sched_id,
+                    "check": None,
+                    "over": False,
+                    "elapsed_ms": None,
+                    "catch": None,
+                }
+            ],
+        },
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    def _req(uid: int, level: str):
+        from fastapi import Request
+
+        req = Request({"type": "http", "headers": [], "query_string": b"", "app": app})
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, uid)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, level)
+        if level == "owner":
+            setattr(req.state, admin_utils.ACCOUNT_USER_EMAIL_STATE_ATTR, "owner@example.test")
+        return req
+
+    async def _fake_cas_txn(db_arg, env, *, expected_generation=None):
+        return await fake_cas(db_arg, env, expected_generation=expected_generation)
+
+    def _fake_helper_accounts(_db):
+        async def _gen():
+            yield SYNTH_HELPER_ID, "Avery Example", role == "labeler"
+        return _gen()
+
+    async def _fake_save(db_arg, uid, book, ver, now, **_kw):
+        store[f"{cu_label_inbox.ROOT}{uid}"] = DurableEnvelope.build(
+            identity=f"{cu_label_inbox.ROOT}{uid}",
+            schema_version=cu_label_inbox.SCHEMA,
+            payload=book,
+            generated_at=now,
+            generation=(ver or 0) + 1,
+            source="labeling",
+        )
+
+    with _patch_stores(fake_read, fake_publish, fake_cas), patch(
+        "app.services.cu_label_inbox.publish_cas_snapshot_in_txn", _fake_cas_txn
+    ), patch(
+        "app.services.cu_label_inbox.helper_accounts", _fake_helper_accounts
+    ), patch(
+        "app.services.cu_label_inbox.save", _fake_save
+    ):
+        client = TestClient(app)
+        # Partially confirm pre-plan item A via Access API.
+        p_resp = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={
+                "user_id": SYNTH_HELPER_ID,
+                "amount_cents": partial_a,
+                "note": "Partial on pre-plan A",
+                "idempotency_key": f"idem-partial-{role}-{partial_a}",
+            },
+        )
+        assert p_resp.status_code == 200, p_resp.text
+
+        with patch(
+            "app.services.cu_label_inbox.utc_now",
+            return_value=datetime(2025, 6, 13, 20, 0, tzinfo=timezone.utc),
+        ):
+            rep_owner = asyncio.run(
+                cu_label_inbox.report(db, _req(SYNTH_OWNER_ID, "owner"))
+            )["helpers"][0]
+            displayed_unpaid = rep_owner["earnings"]["unpaid"]["cents"]
+            displayed_ready = rep_owner["earning_detail"]["ready"]["cents"]
+            sid = rep_owner["settlement_id"]
+            assert displayed_unpaid == 25
+            assert displayed_ready == 25
+            assert sid
+            asyncio.run(cu_label_inbox.record_paid(db, SYNTH_OWNER_ID, sid))
+
+        saved_book = store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"].payload
+        recorded = saved_book["payments"][-1]["recorded_cents"]
+        assert recorded == displayed_ready == 25, (
+            f"Grading recorded {recorded} vs displayed {displayed_ready} (role={role}, partial_a={partial_a})"
+        )
+        # New payment explicitly stamps settled_grade_fps (even if empty in other flows).
+        assert "settled_grade_fps" in saved_book["payments"][-1]
+        assert b_fp in saved_book["payments"][-1]["settled_grade_fps"]
+
+        # Reload Access: remaining owed equals exactly the unpaid portion of pre-plan item A.
+        acc_after = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+        assert acc_after["owed_cents"] == 25 - partial_a
+        assert acc_after["lifetime_paid_cents"] == 25 + partial_a

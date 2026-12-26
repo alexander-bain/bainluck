@@ -512,24 +512,34 @@ def extract_label_settlement_state(payload: Any) -> dict[str, Any]:
             if mapped:
                 settled_grade_keys.add(mapped)
 
+    schedules = payload.get("schedules") if isinstance(payload.get("schedules"), Mapping) else {}
     work_rows = [r for r in (payload.get("work") or ()) if isinstance(r, Mapping)]
-    legacy_hydrated_windows: list[dict[str, str]] = []
+    legacy_hydrated_windows: list[dict[str, Any]] = []
     for payment in payments:
         if not isinstance(payment, Mapping):
             continue
         p_closed = str(payment.get("closed_day") or "")
-        if not p_closed or payment.get("settled_grade_fps"):
+        # New receipts from record_paid always carry the "settled_grade_fps" key
+        # (even when empty). Older receipts created before this key existed may
+        # cover both work-book items and hydrated items across a role change.
+        if not p_closed or "settled_grade_fps" in payment:
             continue
         p_start = str(payment.get("legacy_plan_start_day") or "")
-        # A payment without settled_grade_fps represents a legacy hydrated window
-        # when no work row fell on/before p_closed (e.g. pure legacy admin or
-        # admin->labeler switch after upgrade), or when its start_day was explicitly
-        # frozen. That keeps ordinary post-ledger receipts from swallowing pre-plan items.
-        if work_rows and not p_start and any(
-            str(r.get("day") or "") and str(r.get("day") or "") <= p_closed
-            for r in work_rows
-        ):
-            continue
+        if not p_start:
+            sched_id = str(payment.get("schedule") or "")
+            sched = schedules.get(sched_id) if sched_id else None
+            if isinstance(sched, Mapping):
+                p_start = str(sched.get("start_day") or "")
+        if not p_start and schedules:
+            candidate_starts = sorted(
+                str(s.get("start_day") or "")
+                for s in schedules.values()
+                if isinstance(s, Mapping)
+                and s.get("start_day")
+                and str(s.get("start_day") or "") <= p_closed
+            )
+            if candidate_starts:
+                p_start = candidate_starts[0]
         try:
             p_rec = int(payment.get("recorded_cents", 0) or 0)
         except (TypeError, ValueError):
@@ -540,10 +550,18 @@ def extract_label_settlement_state(payload: Any) -> dict[str, Any]:
         except (TypeError, ValueError):
             p_amt = 0
         if p_rec > 0 or p_amt > 0:
+            has_work_on_or_before = bool(
+                work_rows
+                and any(
+                    str(r.get("day") or "") and str(r.get("day") or "") <= p_closed
+                    for r in work_rows
+                )
+            )
             legacy_hydrated_windows.append(
                 {
                     "closed_day": p_closed,
                     "start_day": p_start,
+                    "has_work_on_or_before": has_work_on_or_before,
                 }
             )
     return {
@@ -683,7 +701,13 @@ def compute_unified_balance(
                         continue
                     win_closed = str(w.get("closed_day") or "")
                     win_start = str(w.get("start_day") or "") or legacy_default_start_day
-                    if win_closed and (not win_start or pt_day >= win_start) and pt_day <= win_closed:
+                    if not win_closed or pt_day > win_closed:
+                        continue
+                    if win_start:
+                        if pt_day >= win_start:
+                            covered = True
+                            break
+                    elif not w.get("has_work_on_or_before"):
                         covered = True
                         break
                 if covered:
