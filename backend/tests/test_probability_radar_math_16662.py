@@ -7,14 +7,17 @@ What these hold down:
 * "Against 50% luck" is true: over every guess a random player can make, the calls
   counted here are right exactly half the time, whatever the card's own number is.
 * A number from few picks is shown with its count and never called a strength.
-* The words under the progress bar are worked out in one place, for both ways to
-  earn an edition.
+* The bar, what is left on it, the rule under it and the first button are all about
+  the same way to earn an edition.
+* The first sentence is true of the numbers beside it. Nobody is told they are good at
+  a topic a coin flip beats them on, and none of the words need explaining.
 * A model's report is thrown away when it says a number that is not on the card.
 """
 
 from __future__ import annotations
 
 import itertools
+import re
 
 import pytest
 
@@ -300,51 +303,79 @@ def test_each_later_edition_takes_six_pairs_ten_picks_or_one_daily(more, earned)
     assert step(now, last, editions=1)["earned"] is earned
 
 
-def test_the_issues_own_example_reads_as_written():
+def test_the_issues_own_example_leads_with_the_two_pairs_that_are_left():
     last = counts(game_rounds=1, daily_rounds=1, game_picks=10, graded_pairs=6)
     got = step(last | {"graded_pairs": 10}, last, editions=1)
     assert (got["edition"], got["percent"], got["pairs_done"]) == (2, 67, 4)
-    assert got["line"] == (
-        "Edition 2 is 67% unlocked. Grade 2 more pairs or finish today's Daily "
-        "to refresh your scout report."
-    )
-    assert [(s["kind"], s["left"], s["href"]) for s in got["steps"]] == [
-        ("grade", 2, "/grade"),
-        ("daily", 1, "/guess"),
+    assert (got["count"], got["line"]) == ("2 pairs to go", "You get fresh numbers every 6 pairs.")
+    assert [(s["kind"], s["left"], s["button"], s["href"]) for s in got["steps"]] == [
+        ("grade", 2, "Grade 2 more pairs", "/grade"),
+        ("daily", 1, "Play today's Daily", "/guess"),
     ]
 
 
-def test_the_line_never_sends_somebody_to_a_page_that_is_closed_to_them():
+def test_nobody_is_sent_to_a_page_that_is_closed_to_them():
     last = counts(game_rounds=1, daily_rounds=1, game_picks=10)
     reader = step(last | {"game_picks": 13}, last, editions=1, can_grade=False)
-    assert reader["line"] == (
-        "Edition 2 is 30% unlocked. Finish today's Daily to refresh your scout report."
+    assert (reader["count"], reader["line"]) == (
+        "7 guesses to go",
+        "You get fresh numbers every 10 guesses. Today's Daily is enough.",
     )
     assert [s["kind"] for s in reader["steps"]] == ["daily"]
     # A reader's pairs, if any were ever saved, do not fill a bar they cannot move.
     assert step(counts(graded_pairs=5), None, editions=0, can_grade=False)["percent"] == 0
 
 
-def test_when_todays_daily_is_done_the_line_names_what_can_still_be_played():
+def test_when_todays_daily_is_done_the_button_is_something_that_can_still_be_played():
     last = counts(game_rounds=1, daily_rounds=1, game_picks=10)
     got = step(last | {"game_picks": 16}, last, editions=1, daily_played_today=True)
-    assert got["line"] == (
-        "Edition 2 is 60% unlocked. Grade 6 more pairs or make 4 more game picks in "
-        "the Rodeo or a Showdown to refresh your scout report."
-    )
+    assert (got["count"], got["line"]) == ("4 guesses to go", "You get fresh numbers every 10 guesses.")
+    assert [(s["button"], s["left"]) for s in got["steps"]] == [("Play the Rodeo", 4), ("Grade 6 pairs", 6)]
     one = step(last | {"game_picks": 19, "graded_pairs": 5}, last, editions=1, daily_played_today=True)
-    assert "Grade 1 more pair or make 1 more game pick in" in one["line"]
-    first = step(counts(graded_pairs=2), None, editions=0, daily_played_today=True)
-    assert first["line"] == (
-        "Edition 1 is 33% unlocked. Grade 4 more pairs or finish a Showdown or a "
-        "Rodeo run to unlock your scout report."
+    assert one["count"] == "1 guess to go"
+    assert one["steps"][1]["button"] == "Grade 1 more pair"
+
+
+def test_the_first_edition_says_one_game_or_the_pairs_somebody_has_started():
+    new = step(counts(), None, editions=0)
+    assert (new["percent"], new["count"], new["line"]) == (0, "1 game to go", "Finish one game to get it.")
+    assert [s["button"] for s in new["steps"]] == ["Play today's Daily", "Grade 6 pairs"]
+    started = step(counts(graded_pairs=2), None, editions=0)
+    assert (started["percent"], started["count"], started["line"]) == (
+        33,
+        "4 pairs to go",
+        "Grade 6 pairs to get it.",
     )
+    assert [s["button"] for s in started["steps"]] == ["Grade 4 more pairs", "Play today's Daily"]
+
+
+def test_with_the_daily_done_and_nothing_started_a_grader_is_offered_pairs_first():
+    last = counts(game_rounds=1, daily_rounds=1, game_picks=15)
+    done = step(last, last, editions=1, daily_played_today=True)
+    assert [s["button"] for s in done["steps"]] == ["Grade 6 pairs", "Play the Rodeo"]
+    # Before it is played, the Daily comes first.
+    assert step(last, last, editions=1)["steps"][0]["button"] == "Play today's Daily"
+
+
+@pytest.mark.parametrize("grades, played", itertools.product((True, False), repeat=2))
+def test_the_bar_what_is_left_and_the_first_button_are_about_the_same_thing(grades, played):
+    last = counts(game_picks=10)
+    for pairs, picks in itertools.product(range(6), range(10)):
+        now = last | {"graded_pairs": pairs, "game_picks": 10 + picks}
+        got = step(now, last, editions=1, can_grade=grades, daily_played_today=played)
+        by_pairs = got["steps"][0]["kind"] == "grade"
+        done, needed, word = (pairs, 6, "pair") if by_pairs else (picks, 10, "guess")
+        assert re.fullmatch(rf"{needed - done} {word}(e?s)? to go", got["count"]), got
+        assert got["percent"] == radar._percent(2 * done, needed), got
+        assert f"every {needed} {word}" in got["line"], got
+        assert by_pairs is False or grades
 
 
 def test_an_earned_edition_says_so_and_a_bar_is_never_full_before_that():
     last = counts(game_picks=10)
-    assert step(last | {"game_picks": 20}, last, editions=3)["line"] == "Edition 4 is ready."
-    assert step(last | {"game_picks": 20}, last, editions=3)["percent"] == 100
+    ready = step(last | {"game_picks": 20}, last, editions=3)
+    assert (ready["percent"], ready["count"], ready["steps"]) == (100, "Ready", [])
+    assert ready["line"] == "Edition 4 is ready. Open this page again to see it."
     for pairs, picks in itertools.product(range(6), range(10)):
         got = step(last | {"graded_pairs": pairs, "game_picks": 10 + picks}, last, editions=1)
         assert got["earned"] is False and 0 <= got["percent"] <= 99
@@ -384,9 +415,7 @@ def test_what_moved_needs_enough_picks_in_both_editions():
     assert [(m["key"], m["from"], m["to"], m["change"], m["moved"]) for m in moves] == [
         ("sports", 48, 57, 9, True)
     ]
-    assert radar.delta_line(2, moves) == (
-        "Since Edition 1: your Sports accuracy moved +9 points (48% to 57%)."
-    )
+    assert radar.delta_line(2, moves) == "Since Edition 1, you went from 48% to 57% right on sports."
     assert radar.edition_delta(None, now) == []
     assert radar.delta_line(2, []) is None
 
@@ -395,18 +424,159 @@ def test_a_topic_that_held_is_said_to_have_held():
     same = summary_of([slider(70, 80, "Stars")] * 9 + [slider(70, 20, "Stars")] * 3)
     moves = radar.edition_delta(same, same)
     assert radar.delta_line(3, moves) == (
-        "Since Edition 2: your Movies, TV and music accuracy held at 75%."
+        "Since Edition 2, you are still 75% right on movies, TV and music."
     )
+
+
+def test_a_change_in_taste_is_its_own_sentence():
+    before = summary_of([slider(70, 80)] * 6, [pick("a_better", "tech", "tech")] * 2)
+    now = summary_of([slider(70, 80)] * 6, [pick("both_great", "tech", "tech")] * 3)
+    assert radar.delta_line(2, radar.edition_delta(before, now)) == (
+        "Since Edition 1, you are still 100% right on sports. "
+        "You went from liking 50% of space and tech cards to 100%."
+    )
+    assert radar.delta_line(2, radar.edition_delta(before, before)) == (
+        "Since Edition 1, you are still 100% right on sports. You still like 50% of space and tech cards."
+    )
+
+
+# ── The first sentence, and the bars that show it ───────────────────────────
+
+
+def taps(right: int, picks: int, topic: str) -> list[dict]:
+    return [tap(True, topic)] * right + [tap(False, topic)] * (picks - right)
+
+
+@pytest.mark.parametrize(
+    "answers, title, percent, basis",
+    [
+        (
+            taps(9, 12, "Stars") + taps(3, 5, "Sports"),
+            "You're best at movies, TV and music.",
+            75,
+            "From 12 guesses on movies, TV and music.",
+        ),
+        # The only topic with enough guesses cannot be called the best of several.
+        (
+            taps(4, 5, "Politics") + taps(2, 2, "Sports"),
+            "You're good at world news and money.",
+            80,
+            "From 5 guesses on world news and money.",
+        ),
+        # Behind overall, ahead on one topic: the good news leads.
+        (
+            taps(4, 6, "Odd stuff") + taps(2, 20, "Sports"),
+            "You're best at odd stuff.",
+            67,
+            "From 6 guesses on odd stuff.",
+        ),
+        (
+            taps(4, 4, "Sports") + taps(3, 4, "Stars") + taps(1, 2, "AI"),
+            "You're beating a coin flip.",
+            80,
+            "From 10 guesses. It takes 5 on one topic to see what you're best at.",
+        ),
+        (taps(5, 10, "Sports"), "You and a coin flip are tied.", 50, "From 10 guesses."),
+        (
+            taps(2, 6, "Stars") + taps(4, 14, "Sports"),
+            "A coin flip is ahead, for now.",
+            30,
+            "From 20 guesses.",
+        ),
+        (taps(1, 1, "Sports"), "You're just getting started.", 100, "From 1 guess so far."),
+        ([], "You're just getting started.", None, ""),
+    ],
+    ids=["best", "good", "good news first", "ahead", "tied", "behind", "one guess", "nothing"],
+)
+def test_the_first_sentence_is_the_one_thing_worth_knowing(answers, title, percent, basis):
+    got = radar.takeaway(summary_of(answers))
+    assert (got["title"], got["basis"]) == (title, basis)
+    assert got["bars"] == [
+        {"label": "You", "percent": percent, "word": "right"},
+        {"label": "A coin flip", "percent": 50, "word": "right"},
+    ]
+
+
+def test_nobody_is_told_they_are_good_at_a_topic_a_coin_flip_beats_them_on():
+    """The old card led with "Your sharpest topic is Movies: 33% of 6 calls right"."""
+    for picks in range(1, 13):
+        for right in range(picks + 1):
+            title = radar.takeaway(summary_of(taps(right, picks, "Stars")))["title"]
+            ahead = picks >= 5 and radar._percent(2 * right, picks) >= 53
+            assert ("good at" in title) is ahead, (right, picks, title)
+
+
+@pytest.mark.parametrize(
+    "picks, title, bars, basis",
+    [
+        (
+            [pick("a_better", "world", "sports")] * 5 + [pick("both_great", "world", "tech")],
+            "You like world news and money most.",
+            [("World and money", 100, "fun"), ("All your cards", 58, "fun")],
+            "From 12 cards you judged.",
+        ),
+        (
+            [pick("both_great", "sports", "sports")] * 4 + [pick("a_better", "sports", "sports")],
+            "You're easy to please.",
+            [("Your cards", 90, "fun")],
+            "From 10 cards you judged.",
+        ),
+        (
+            [pick("both_dull", "sports", "sports")] * 4,
+            "You're hard to please.",
+            [("Your cards", 0, "fun")],
+            "From 8 cards you judged.",
+        ),
+        (
+            [pick("a_better", "sports", "sports")] * 4,
+            "You like about half of what you see.",
+            [("Your cards", 50, "fun")],
+            "From 8 cards you judged.",
+        ),
+    ],
+    ids=["a favorite", "easy", "hard", "half"],
+)
+def test_somebody_who_has_only_graded_pairs_hears_about_their_taste(picks, title, bars, basis):
+    got = radar.takeaway(summary_of([], picks))
+    assert (got["title"], got["basis"]) == (title, basis)
+    assert [(b["label"], b["percent"], b["word"]) for b in got["bars"]] == bars
+
+
+#: What the first card said that a reader could not make sense of.
+NEEDS_EXPLAINING = re.compile(
+    r"scout|unlock|sharpest|\blean|pure luck|against|world's number|refresh|profile|\bpicks?\b|\bcalls?\b",
+    re.IGNORECASE,
+)
+
+
+def test_none_of_the_words_need_explaining():
+    said = []
+    for answers, picks in itertools.product(
+        ([], [slider(70, 80)] * 2, ANSWERS, taps(2, 9, "Sports"), taps(5, 10, "Sports")),
+        ([], PICKS, [pick("a_better", "sports", "sports")] * 4),
+    ):
+        summary = summary_of(answers, picks)
+        lead = radar.takeaway(summary)
+        said += [lead["title"], lead["basis"], *(f"{b['label']} {b['word']}" for b in lead["bars"])]
+        said.append(radar.fallback_scout_report(summary, number=2))
+        said.append(radar.delta_line(2, radar.edition_delta(summary, summary)) or "")
+    last = counts(game_picks=10)
+    for pairs, picks, played, editions in itertools.product((0, 4, 6), (0, 7), (True, False), (0, 1)):
+        now = last | {"graded_pairs": pairs, "game_picks": 10 + picks}
+        got = step(now, last if editions else None, editions=editions, daily_played_today=played)
+        said += [got["count"], got["line"], *(s["button"] for s in got["steps"])]
+    assert len(said) > 100
+    assert [words for words in said if NEEDS_EXPLAINING.search(words)] == []
+    # The check is awake: the sentence that opened the old card is caught.
+    assert NEEDS_EXPLAINING.search("Your sharpest topic is Sports: 75% of 12 calls right")
 
 
 def test_the_plain_report_is_two_or_three_sentences_from_the_numbers_alone():
     summary = summary_of(ANSWERS, PICKS)
     report = radar.fallback_scout_report(summary, number=1)
     assert report == (
-        "Your sharpest topic is Movies, TV and music: 75% of 12 calls right, +25 points "
-        "against pure luck. On long shots (under 25%) you guess 14 points above the "
-        "world's number. You are 82% likely to call a World and money card fun, from "
-        "11 cards."
+        "You're good at movies, TV and music. You get 75% right, and a coin flip gets 50%. "
+        "On long shots (under 25%) you guess 14 points too high."
     )
     # It passes the check a model's words have to pass.
     assert radar.clean_scout_text(report, summary, number=1) == report
@@ -415,9 +585,23 @@ def test_the_plain_report_is_two_or_three_sentences_from_the_numbers_alone():
 @pytest.mark.parametrize(
     "answers, picks, opening",
     [
-        ([], [], "Edition 1 is open."),
-        ([slider(70, 80)] * 2, [], "So far you have called 100% of 2 picks right"),
-        ([], [pick("a_better", "sports", "sports")], "You called 50% of 2 cards fun."),
+        ([], [], "You're just getting started. Edition 1 fills in as you play."),
+        (
+            [slider(70, 80)] * 2,
+            [],
+            "You're just getting started. You got 100% right so far, and a coin flip gets 50%.",
+        ),
+        ([], [pick("a_better", "sports", "sports")], "You're just getting started."),
+        ([], PICKS, "You like world news and money most. You called 82% of world news and money cards fun."),
+        ([], [pick("both_dull", "sports", "sports")] * 2, "You're hard to please. You called 0% of your cards fun."),
+        (
+            [slider(80, 80)] * 6,
+            PICKS,
+            (
+                "You're good at sports. You get 100% right, and a coin flip gets 50%. "
+                "You called 82% of world news and money cards fun."
+            ),
+        ),
     ],
 )
 def test_the_plain_report_is_never_empty_and_never_claims_a_strength_from_few_picks(
@@ -425,7 +609,7 @@ def test_the_plain_report_is_never_empty_and_never_claims_a_strength_from_few_pi
 ):
     report = radar.fallback_scout_report(summary_of(answers, picks), number=1)
     assert report.startswith(opening)
-    assert "sharpest" not in report and "likely to call" not in report
+    assert ("good at" in report) is (len(answers) >= 5)
     assert 2 <= report.count(". ") + 1 <= 3
 
 

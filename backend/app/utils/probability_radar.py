@@ -19,6 +19,9 @@ Four things are worked out:
 
 A number from few picks is still shown, with its count, but it is never called a
 strength, a lean or a favorite until it has enough picks behind it.
+
+The words are for somebody who has never seen the card. It leads with one sentence,
+``takeaway``, and measures it against a coin flip.
 """
 
 from __future__ import annotations
@@ -45,6 +48,10 @@ MIN_TASTE_CARDS = 4
 LEAN_POINTS = 3
 #: A topic has to move at least this far between editions to be called a move.
 MOVE_POINTS = 3
+#: A gap from a coin flip smaller than this is a tie, not a lead.
+AHEAD_POINTS = 3
+#: At this share of cards called fun, or its mirror, somebody is easy or hard to please.
+EASY_TO_PLEASE_PERCENT = 60
 
 #: The radar's topics, in the order they are listed when nothing else orders them.
 TOPICS: tuple[tuple[str, str], ...] = (
@@ -55,6 +62,14 @@ TOPICS: tuple[tuple[str, str], ...] = (
     ("odd", "Odd stuff"),
 )
 TOPIC_LABELS: dict[str, str] = dict(TOPICS)
+#: The same topics inside a sentence: "You're best at movies, TV and music."
+_SPOKEN_TOPICS: dict[str, str] = {
+    "sports": "sports",
+    "screen": "movies, TV and music",
+    "tech": "space and tech",
+    "world": "world news and money",
+    "odd": "odd stuff",
+}
 
 #: Every name a game stores for a topic, and every topic a market is filed under.
 #: The four Rodeo topics keep the meaning ``guess_rodeo_rules`` gives them; a test
@@ -342,40 +357,38 @@ def progress(
 
     steps: list[dict[str, Any]] = []
     if not earned:
-        if can_grade:
-            steps.append(
-                {
-                    "kind": "grade",
-                    "left": pairs_left,
-                    "words": f"grade {pairs_left} more {_plural(pairs_left, 'pair')}",
-                    "href": "/grade",
-                }
-            )
         if not daily_played_today:
-            steps.append(
-                {"kind": "daily", "left": 1, "words": "finish today's Daily", "href": "/guess"}
-            )
-        elif first:
-            steps.append(
-                {
-                    "kind": "game",
-                    "left": 1,
-                    "words": "finish a Showdown or a Rodeo run",
-                    "href": "/guess/rodeo",
-                }
-            )
+            play = {
+                "kind": "daily",
+                "left": 1,
+                "button": "Play today's Daily",
+                "href": "/guess",
+            }
         else:
-            steps.append(
-                {
-                    "kind": "game",
-                    "left": picks_left,
-                    "words": (
-                        f"make {picks_left} more game {_plural(picks_left, 'pick')} "
-                        "in the Rodeo or a Showdown"
-                    ),
-                    "href": "/guess/rodeo",
-                }
-            )
+            play = {
+                "kind": "game",
+                "left": 1 if first else picks_left,
+                "button": "Play the Rodeo",
+                "href": "/guess/rodeo",
+            }
+        steps.append(play)
+        if can_grade:
+            grade = {
+                "kind": "grade",
+                "left": pairs_left,
+                "button": (
+                    f"Grade {pairs_left} {'more ' if pairs_done else ''}"
+                    f"{_plural(pairs_left, 'pair')}"
+                ),
+                "href": "/grade",
+            }
+            # The one to do next is the way that is furthest along, so the bar, what is
+            # left and the button are about the same thing. With neither ahead it is the
+            # Daily, and the pairs once the Daily is played.
+            pairs_share = _percent(2 * pairs_done, PAIRS_PER_ROUND)
+            picks_share = 0 if first else _percent(2 * picks_done, PICKS_PER_EDITION)
+            level = pairs_share == picks_share and daily_played_today
+            steps.insert(0 if pairs_share > picks_share or level else 1, grade)
     return {
         "edition": number,
         "earned": earned,
@@ -385,25 +398,40 @@ def progress(
         "picks_done": min(picks_done, PICKS_PER_EDITION),
         "picks_needed": PICKS_PER_EDITION,
         "steps": steps,
-        "line": progress_line(number, percent, earned, steps, first=first),
+        "count": _to_go(steps, first=first, picks_left=picks_left),
+        "line": progress_line(number, steps, first=first),
     }
 
 
 def _plural(count: int, word: str) -> str:
-    return word if count == 1 else f"{word}s"
+    if count == 1:
+        return word
+    return f"{word}es" if word.endswith("s") else f"{word}s"
 
 
-def progress_line(
-    number: int, percent: int, earned: bool, steps: Sequence[Mapping[str, Any]], *, first: bool
-) -> str:
-    """The one sentence under the bar. The same words on every page that shows it."""
-    if earned:
-        return f"Edition {number} is ready."
-    ways = [str(step["words"]) for step in steps]
-    todo = " or ".join(ways)
-    todo = todo[:1].upper() + todo[1:]
-    goal = "to unlock your scout report" if first else "to refresh your scout report"
-    return f"Edition {number} is {percent}% unlocked. {todo} {goal}."
+def _to_go(steps: Sequence[Mapping[str, Any]], *, first: bool, picks_left: int) -> str:
+    """What is left on the bar, by the way that leads: "2 pairs to go"."""
+    if not steps:
+        return "Ready"
+    if steps[0]["kind"] == "grade":
+        left, word = int(steps[0]["left"]), "pair"
+    else:
+        left, word = (1, "game") if first else (picks_left, "guess")
+    return f"{left} {_plural(left, word)} to go"
+
+
+def progress_line(number: int, steps: Sequence[Mapping[str, Any]], *, first: bool) -> str:
+    """The rule behind the bar, in plain words. The same on every page that shows it."""
+    if not steps:
+        return f"Edition {number} is ready. Open this page again to see it."
+    pairs = steps[0]["kind"] == "grade"
+    if first:
+        todo = f"Grade {PAIRS_PER_ROUND} pairs" if pairs else "Finish one game"
+        return f"{todo} to get it."
+    if pairs:
+        return f"You get fresh numbers every {PAIRS_PER_ROUND} pairs."
+    enough = " Today's Daily is enough." if steps[0]["kind"] == "daily" else ""
+    return f"You get fresh numbers every {PICKS_PER_EDITION} guesses.{enough}"
 
 
 # ── One edition's summary, what moved since the last one, and its words ─────
@@ -457,10 +485,6 @@ def edition_delta(
     return moves
 
 
-def _signed(points: int) -> str:
-    return f"+{points}" if points > 0 else f"{points}"
-
-
 def headline_facts(summary: Mapping[str, Any]) -> dict[str, Any]:
     """The one row of each section worth saying out loud, or None for that section."""
     accuracy = [r for r in summary["accuracy"]["topics"] if r["enough"]]
@@ -476,69 +500,136 @@ def headline_facts(summary: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def delta_line(number: int, moves: Sequence[Mapping[str, Any]]) -> str | None:
-    """"Since Edition 1: Sports moved +9 points." None when there is nothing to say."""
-    accuracy = [m for m in moves if m["kind"] == "accuracy"]
-    taste = [m for m in moves if m["kind"] == "taste"]
+    """"Since Edition 1, you went from 39% to 48% right on sports." None with nothing to say."""
     said: list[str] = []
-    for group, noun in ((accuracy, "accuracy"), (taste, "taste")):
-        moved = [m for m in group if m["moved"]]
-        if moved:
-            top = moved[0]
-            said.append(
-                f"your {top['label']} {noun} moved {_signed(top['change'])} points "
-                f"({top['from']}% to {top['to']}%)"
-            )
-        elif group:
-            said.append(f"your {group[0]['label']} {noun} held at {group[0]['to']}%")
+    for kind in ("accuracy", "taste"):
+        # ``moves`` is sorted: what moved comes first, the biggest move on top.
+        top = next((m for m in moves if m["kind"] == kind), None)
+        if top is None:
+            continue
+        topic, was, now = _SPOKEN_TOPICS[top["key"]], top["from"], top["to"]
+        if kind == "accuracy":
+            moved, held = f"went from {was}% to {now}% right on", f"are still {now}% right on"
+            said.append(f"you {moved if top['moved'] else held} {topic}")
+        elif top["moved"]:
+            said.append(f"you went from liking {was}% of {topic} cards to {now}%")
+        else:
+            said.append(f"you still like {now}% of {topic} cards")
     if not said:
         return None
-    return f"Since Edition {number - 1}: " + "; ".join(said) + "."
+    return " ".join(
+        [f"Since Edition {number - 1}, {said[0]}."]
+        + [f"{more[:1].upper()}{more[1:]}." for more in said[1:]]
+    )
+
+
+def _bar(label: str, percent: int | None, word: str) -> dict[str, Any]:
+    return {"label": label, "percent": percent, "word": word}
+
+
+def takeaway(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """The first thing an edition says: one short sentence, and the bars that show it.
+
+    Good news leads. A topic this person beats a coin flip on comes first, even when
+    they trail it overall. Nothing is called good that is not ahead of a coin flip, or
+    that has too few guesses behind it.
+    """
+    accuracy, taste = summary["accuracy"], summary["taste"]
+    overall = accuracy["overall"]
+    coin = _bar("A coin flip", LUCK_PERCENT, "right")
+    proven = [row for row in accuracy["topics"] if row["enough"]]
+    if proven and proven[0]["vs_luck"] >= AHEAD_POINTS:
+        best = proven[0]
+        how = "best" if len(proven) > 1 else "good"
+        return {
+            "title": f"You're {how} at {_SPOKEN_TOPICS[best['key']]}.",
+            "bars": [_bar("You", best["percent"], "right"), coin],
+            "basis": f"From {best['picks']} guesses on {_SPOKEN_TOPICS[best['key']]}.",
+        }
+    if overall is not None and overall["enough"]:
+        if overall["vs_luck"] >= AHEAD_POINTS:
+            title = "You're beating a coin flip."
+        elif overall["vs_luck"] <= -AHEAD_POINTS:
+            title = "A coin flip is ahead, for now."
+        else:
+            title = "You and a coin flip are tied."
+        # No topic is named: say why, when it is only for want of guesses.
+        basis = f"From {overall['picks']} guesses."
+        if not proven:
+            basis += f" It takes {MIN_TOPIC_PICKS} on one topic to see what you're best at."
+        return {
+            "title": title,
+            "bars": [_bar("You", overall["percent"], "right"), coin],
+            "basis": basis,
+        }
+    liked = [row for row in taste["topics"] if row["enough"]]
+    if len(liked) > 1 and liked[0]["percent"] - taste["percent"] >= AHEAD_POINTS:
+        top = liked[0]
+        return {
+            "title": f"You like {_SPOKEN_TOPICS[top['key']]} most.",
+            "bars": [
+                _bar(top["label"], top["percent"], "fun"),
+                _bar("All your cards", taste["percent"], "fun"),
+            ],
+            "basis": f"From {taste['cards']} cards you judged.",
+        }
+    if taste["cards"] >= MIN_TASTE_CARDS:
+        title = "You like about half of what you see."
+        if taste["percent"] >= EASY_TO_PLEASE_PERCENT:
+            title = "You're easy to please."
+        elif taste["percent"] <= 100 - EASY_TO_PLEASE_PERCENT:
+            title = "You're hard to please."
+        return {
+            "title": title,
+            "bars": [_bar("Your cards", taste["percent"], "fun")],
+            "basis": f"From {taste['cards']} cards you judged.",
+        }
+    picks = overall["picks"] if overall is not None else 0
+    return {
+        "title": "You're just getting started.",
+        "bars": [_bar("You", overall["percent"] if overall else None, "right"), coin],
+        "basis": f"From {picks} {_plural(picks, 'guess')} so far." if picks else "",
+    }
 
 
 def fallback_scout_report(summary: Mapping[str, Any], *, number: int) -> str:
     """Two or three plain sentences from the numbers alone. Never empty.
 
-    This is what a person reads when no model wrote the report, so it has to stand
-    by itself.
+    It stands in when no model wrote a report, and a page opened before the takeaway led
+    the card shows it alone, so it opens with the takeaway.
     """
-    facts = headline_facts(summary)
-    said: list[str] = []
-    sharpest, overall = facts["sharpest"], summary["accuracy"]["overall"]
-    if sharpest is not None:
+    facts, lead = headline_facts(summary), takeaway(summary)
+    said = [lead["title"]]
+    you, overall = lead["bars"][0], summary["accuracy"]["overall"]
+    if you["percent"] is None:
+        said.append(f"Edition {number} fills in as you play.")
+    elif you["word"] == "fun":
+        said.append(f"You called {you['percent']}% of {_cards_named(you, facts)} fun.")
+    elif overall is not None and not overall["enough"]:
         said.append(
-            f"Your sharpest topic is {sharpest['label']}: {sharpest['percent']}% of "
-            f"{sharpest['picks']} calls right, {_signed(sharpest['vs_luck'])} points "
-            "against pure luck."
+            f"You got {you['percent']}% right so far, and a coin flip gets {LUCK_PERCENT}%."
         )
-    elif overall is not None:
-        said.append(
-            f"So far you have called {overall['percent']}% of {overall['picks']} "
-            f"{_plural(overall['picks'], 'pick')} right, where pure luck gets "
-            f"{LUCK_PERCENT}%."
-        )
-    lean = facts["lean"]
+    else:
+        said.append(f"You get {you['percent']}% right, and a coin flip gets {LUCK_PERCENT}%.")
+    lean, favorite = facts["lean"], facts["favorite"]
     if lean is not None:
-        side = "above" if lean["lean"] == "high" else "below"
+        side = "high" if lean["lean"] == "high" else "low"
         said.append(
             f"On {lean['label'].lower()} ({lean['range']}) you guess "
-            f"{abs(lean['points'])} points {side} the world's number."
+            f"{abs(lean['points'])} points too {side}."
         )
+    elif favorite is not None and you["word"] != "fun":
+        said.append(
+            f"You called {favorite['percent']}% of {_SPOKEN_TOPICS[favorite['key']]} cards fun."
+        )
+    return " ".join(said)
+
+
+def _cards_named(bar: Mapping[str, Any], facts: Mapping[str, Any]) -> str:
     favorite = facts["favorite"]
-    if favorite is not None:
-        said.append(
-            f"You are {favorite['percent']}% likely to call a {favorite['label']} "
-            f"card fun, from {favorite['cards']} cards."
-        )
-    elif summary["taste"]["cards"]:
-        said.append(
-            f"You called {summary['taste']['percent']}% of "
-            f"{summary['taste']['cards']} cards fun."
-        )
-    if not said:
-        said.append(f"Edition {number} is open. It fills in as you play and grade.")
-    if len(said) == 1:
-        said.append("More picks will sharpen every number here.")
-    return " ".join(said[:3])
+    if favorite is not None and favorite["label"] == bar["label"]:
+        return f"{_SPOKEN_TOPICS[favorite['key']]} cards"
+    return "your cards"
 
 
 # ── The words a model may add, and the check they must pass ─────────────────
@@ -588,10 +679,13 @@ def scout_prompt(summary: Mapping[str, Any], *, number: int) -> list[dict[str, s
         "moved_since_last_edition": summary.get("delta") or [],
     }
     rules = (
-        "You write the scout report on a person's Probability Radar inside Bain Luck, "
+        "You write a short note for a person's Probability Radar inside Bain Luck, "
         "an app that shows what the world thinks will happen as one clear percentage. "
+        "The note says what they are good at guessing. "
         "Write 2 or 3 short sentences to the person as 'you', under "
-        f"{SCOUT_ASK_CHARS} characters in all. Warm, dry, plain words. "
+        f"{SCOUT_ASK_CHARS} characters in all. Warm, dry, plain words a "
+        "twelve-year-old knows. Say how often they are right next to a coin flip, "
+        f"which is right {LUCK_PERCENT}% of the time. "
         "Use ONLY the numbers in the JSON, exactly as written; never work out, round "
         "or invent a number. Only call a topic a strength, a lean or a favorite when "
         "its row says \"enough\": true. Say 'chance' or 'probability'. Never use "
