@@ -1017,6 +1017,43 @@ def test_broken_partition_cannot_hide_a_sibling_or_block_an_unrelated_stat():
         assert build(order).group_rejections == {"split_curve": 2}
 
 
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("stale", [False, True])
+def test_a_rank_without_a_level_cannot_become_a_standalone_field(monkeypatch, source, stale):
+    ranks = sample()[15:18]
+    for m in ranks:
+        m["source"] = source
+    ranks[-1]["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"].update(
+        value=None, comparator=None
+    )
+    if stale:
+        ranks[-1]["outcomes"][0]["last_updated"] -= timedelta(hours=12)
+    for order in (ranks, ranks[::-1]):
+        assert _shelf(monkeypatch, order, ENTITIES, [], reserved="999") == []
+    # The field remains valid on its own.
+    assert bool(build(ranks[-1:]).cards) is not stale
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("plus", [True, False])
+@pytest.mark.parametrize("change", ["wording", "sport"])
+def test_rejected_plural_group_still_vetoes_a_linked_one(monkeypatch, source, plus, change):
+    entities, rows, ones = _count_books(source, separate=False, plus=plus)
+    rows[1]["outcomes"][0]["last_updated"] -= timedelta(hours=12)
+    if change == "wording":
+        rows[0]["name"] = rows[0]["name"].replace("wins", "home wins")
+    else:
+        rows[0]["llm_sport_category"] = "basketball"
+    for order in (rows + ones, ones[::-1] + rows[::-1]):
+        assert _shelf(monkeypatch, order, entities, []) == []
+    # Different statistics must not be mistaken for split rungs.
+    for m in rows:
+        if "home wins" not in m["name"]:
+            m["name"] = m["name"].replace("wins", "home wins")
+    (card,) = _shelf(monkeypatch, rows + ones, entities, [])
+    assert set(card["market_ids"]) == {str(m["id"]) for m in ones}
+
+
 def test_incomplete_third_rank_cannot_shrink_to_two():
     ranks = sample()[15:18]
     assert build(ranks[:2]).cards
