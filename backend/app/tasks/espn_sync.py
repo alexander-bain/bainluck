@@ -8348,7 +8348,7 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
                     getattr(event, "away_team_id", None),
                 } <= player_rows:
                     players = anchored_tennis_players(
-                        ours, competition, sport_key_of.get(event.id)
+                        ours, competition, sport_key_of.get(event.id), by_id.values()
                     )
                     if players is not None:
                         event_id = event.id

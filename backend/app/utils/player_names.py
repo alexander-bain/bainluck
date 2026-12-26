@@ -121,6 +121,51 @@ def names_agree(a: Any, b: Any) -> bool:
     )
 
 
+def names_identify(a: Any, b: Any) -> bool:
+    """Do these two names identify ONE person? Stricter than :func:`names_agree`.
+
+    ``names_agree`` answers "does the authority contradict this fixture", and a false
+    disagreement there deletes a real match, so it lets any name-part stand for a
+    longer one that starts the same way. That is the wrong tolerance for saying who
+    someone is: ``Marsh`` is not ``Marshall``, and after a withdrawal the two can be
+    on the same line of the same draw (#11556 review).
+
+    Here a name-part must be the same WHOLE word on both sides. The one abbreviation
+    allowed is a single letter, an initial: ``J.J. Wolf`` is ``JJ Wolf`` and ``T. Vale``
+    is ``Tobin Vale``. As in ``names_agree``, one side may leave parts out (a middle
+    name, or everything but the surname), the order of the parts is free, and the two
+    must share one whole part of real length, or a two-letter surname given alone.
+
+    A given name shortened on one side (``Alex`` for ``Alexander``) does not identify.
+    Neither does an absent name: silence agrees with anything and identifies nobody.
+    """
+    tokens_a, tokens_b = name_tokens(a), name_tokens(b)
+    if not tokens_a or not tokens_b:
+        return False
+
+    def same_part(token: str, other: str) -> bool:
+        if token == other:
+            return True
+        short, long = sorted((token, other), key=len)
+        return len(short) == 1 and long.startswith(short)
+
+    def all_found(parts: frozenset[str], among: frozenset[str]) -> bool:
+        return all(any(same_part(part, other) for other in among) for part in parts)
+
+    if not (all_found(tokens_a, tokens_b) or all_found(tokens_b, tokens_a)):
+        return False
+    shared = tokens_a & tokens_b
+    if any(len(token) >= SUBSTANTIAL_TOKEN_CHARS for token in shared):
+        return True
+    return any(
+        len(lone) == 1
+        and len(next(iter(lone))) >= LONE_SURNAME_CHARS
+        and next(iter(lone)).isalpha()
+        and lone <= other
+        for lone, other in ((tokens_a, tokens_b), (tokens_b, tokens_a))
+    )
+
+
 def shares_substantial_token(a: Any, b: Any) -> bool:
     """Do these two names share one whole name-part of real length?
 

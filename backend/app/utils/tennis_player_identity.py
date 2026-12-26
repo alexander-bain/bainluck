@@ -1,6 +1,7 @@
 """Bind an anchored singles match to the athletes on ESPN's scorecard."""
 
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import func, not_, or_, select, update
@@ -8,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Event, Sport, Team
-from app.utils.player_names import names_agree, orient_sides
+from app.utils.player_names import names_identify, orient_sides
 
 _TOUR_BY_DRAW = {"mens-singles": "atp", "womens-singles": "wta"}
 _PLAYER_SLUG = re.compile(r"(?:atp|wta)-player-[1-9][0-9]*")
@@ -94,34 +95,53 @@ def _on_tour(tour: str):
 
 
 def anchored_tennis_players(
-    ours: list[str], competition: dict[str, Any], sport_key: str | None
+    ours: list[str],
+    competition: dict[str, Any],
+    sport_key: str | None,
+    board: Iterable[dict[str, Any]] = (),
 ) -> AnchoredPlayers | None:
     """The two athletes of this match, in our side order, or ``None`` to tie nobody.
 
     WHO SOMEONE IS ASKS MORE THAN WHAT THE SCORE IS. The anchor may take a match on one
-    agreeing name and a shared word in the other ("Alex Michelsen" for "Alex Smith",
-    after a withdrawal), and may read the women's draw for a men's row whose two
-    surnames it holds. A score read that way is still that tournament's score. A
-    player page tied that way is a different person's. So both names must agree with
-    the athletes they would be tied to, and the match must be on the tour our own
-    sport names. A sport that names no tour ties nobody.
+    agreeing name and a shared word in the other ("Alex Marsh" for "Alex Reed", after a
+    withdrawal), may read the women's draw for a men's row whose two surnames it holds,
+    and lets "Marsh" stand for "Marshall". A score read that way is still that
+    tournament's score. A player page tied that way is a different person's. So:
+
+    * the match must be on the tour our own sport names; a sport that names no tour
+      ties nobody;
+    * each of our two names must identify the athlete it would be tied to, whole word
+      for whole word (:func:`player_names.names_identify`);
+    * and identify nobody else in that draw of that tournament on ``board``, the day's
+      matches. A surname given alone is two people when two of that name both play.
     """
-    tour = _TOUR_BY_DRAW.get(competition.get("draw"))
+    draw = competition.get("draw")
+    tour = _TOUR_BY_DRAW.get(draw)
     if tour is None or tour_of_sport(sport_key) != tour:
         return None
     sides = orient_sides(ours, competition.get("sides") or [])
     if sides is None:
         return None
     home, away = sides
-    if not (home.get("name") and away.get("name")):
-        return None
-    if not (names_agree(ours[0], home["name"]) and names_agree(ours[1], away["name"])):
-        return None
     home_id, away_id = home.get("espn_athlete_id"), away.get("espn_athlete_id")
     if any(type(value) is not int or value <= 0 for value in (home_id, away_id)):
         return None
-    if home_id == away_id:
+    if home_id == away_id or not home.get("name") or not away.get("name"):
         return None
+    in_the_draw = {
+        side.get("espn_athlete_id"): side.get("name")
+        for match in (competition, *board)
+        if match.get("draw") == draw
+        and match.get("event_name") == competition.get("event_name")
+        for side in match.get("sides") or []
+        if side.get("name")
+    }
+    for name, athlete_id in ((ours[0], home_id), (ours[1], away_id)):
+        named = {
+            who for who, theirs in in_the_draw.items() if names_identify(name, theirs)
+        }
+        if named != {athlete_id}:
+            return None
     return tour, ((home_id, home["name"]), (away_id, away["name"]))
 
 

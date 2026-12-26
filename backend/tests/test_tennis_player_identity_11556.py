@@ -20,6 +20,7 @@ from app.utils.event_team_linking import (
     build_sport_team_index,
     link_event_sides_from_index,
 )
+from app.utils.player_names import names_agree, names_identify
 from app.utils.tennis_player_identity import (
     anchored_tennis_players,
     bind_tennis_match_players,
@@ -630,7 +631,7 @@ def _read(ours, board, sport_key):
     receipt = anchor_receipt(ours, same_kind_competitions(ours, _matches(board)))
     by_id = {match["espn_competition_id"]: match for match in _matches(board)}
     match = by_id.get(receipt["espn_competition_id"])
-    players = match and anchored_tennis_players(ours, match, sport_key)
+    players = match and anchored_tennis_players(ours, match, sport_key, _matches(board))
     return receipt["method"], players
 
 
@@ -842,3 +843,178 @@ async def test_asking_for_no_matches_sport_sends_no_statement():
     session = AsyncMock()
     assert await event_sport_keys(session, []) == {}
     session.execute.assert_not_awaited()
+
+
+# --- a changed surname is not an abbreviation (second review) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "ours, theirs",
+    [
+        ("Marsh", "Tess Marshall"),
+        ("Alex Marsh", "Alex Marshall"),
+        ("Marshall", "Alex Marsh"),
+        (
+            "Alex Marsh",
+            "Alexander Marsh",
+        ),  # a shortened given name: the cost of the rule
+        ("Li", "Xin Lin"),
+        ("Xin Li", "Xin Lin"),
+        ("A. Marsh", "Bo Marsh"),
+        ("Tobin Vale", "Emil Vale"),
+        ("T. V.", "Tobin Vale"),  # initials alone name nobody
+        ("", "Tobin Vale"),
+        (None, "Tobin Vale"),
+    ],
+)
+def test_these_two_names_do_not_identify_one_person(ours, theirs):
+    assert not names_identify(ours, theirs) and not names_identify(theirs, ours)
+
+
+@pytest.mark.parametrize(
+    "ours, theirs",
+    [
+        ("Marsh", "Alex Marsh"),
+        ("Alex Marsh", "Alex Marsh"),
+        ("T. Vale", "Tobin Vale"),
+        ("J.J. Marsh", "JJ Marsh"),
+        ("Tobin Vale", "Tobin Emil Vale"),
+        ("Vale Tobin", "Tobin Vale"),
+        ("Wu", "Ru Xi Wu"),
+        ("Tobin Valé", "Tobin Vale"),
+        ("De Ruyter", "Sam de Ruyter"),
+    ],
+)
+def test_these_two_names_identify_one_person(ours, theirs):
+    assert names_identify(ours, theirs) and names_identify(theirs, ours)
+    assert names_agree(ours, theirs), "and the looser rule the score uses agrees too"
+
+
+def test_the_score_rule_is_as_loose_as_it_was():
+    """Nothing about the anchor changes: there, a part may still stand for a longer one."""
+    assert names_agree("Marsh", "Tess Marshall") and names_agree(
+        "Alex", "Alexander Marsh"
+    )
+
+
+@pytest.mark.parametrize(
+    "ours, sport, draw",
+    [
+        (["Vale", "Marsh"], "tennis_atp_saltmarsh_open", "mens-singles"),
+        (["Marsh", "Vale"], "tennis_atp_saltmarsh_open", "mens-singles"),
+        (["Vale", "Marsh"], "tennis_wta_saltmarsh_open", "womens-singles"),
+        (["Tobin Vale", "Alex Marsh"], "tennis_atp_saltmarsh_open", "mens-singles"),
+        (["Alex Marsh", "Tobin Vale"], "tennis_atp", "mens-singles"),
+    ],
+    ids=[
+        "surnames",
+        "sides swapped",
+        "other tour",
+        "same given name",
+        "swapped, tour bucket",
+    ],
+)
+def test_marsh_does_not_open_marshalls_page(ours, sport, draw):
+    """The only singles match that day: Vale against Marshall, who is not Marsh."""
+    board = _board((draw, "9021", (101, VALE), (198, "Alex Marshall")))
+
+    method, players = _read(ours, board, sport)
+
+    assert method == "names-agree", "the score is still read from this match"
+    assert players is None
+
+    # Both scorecard orders, and the real Marsh on the same line is still tied.
+    flipped = _board((draw, "9021", (198, "Alex Marshall"), (101, VALE)))
+    assert _read(ours, flipped, sport)[1] is None
+    real = _board((draw, "9021", (101, VALE), (102, MARSH)))
+    assert _read(ours, real, sport)[1] is not None
+
+
+@pytest.mark.parametrize(
+    "ours, tied",
+    [
+        (["Vale", "Marsh"], False),  # which Vale?
+        (["Marsh", "Vale"], False),
+        (["Tobin Vale", "Marsh"], True),
+        (["T. Vale", "Marsh"], True),
+    ],
+)
+def test_a_surname_two_players_in_the_draw_share_names_neither(ours, tied):
+    """Brothers, both still playing. A full name or an initial says which."""
+    board = _board(
+        ("mens-singles", "9021", (101, VALE), (102, MARSH)),
+        ("mens-singles", "9022", (150, "Emil Vale"), (111, "Otto Brandt")),
+    )
+
+    method, players = _read(ours, board, "tennis_atp_saltmarsh_open")
+
+    assert method is not None, "the match is still anchored"
+    assert (players is not None) is tied
+
+
+def test_a_namesake_in_the_other_draw_or_another_tournament_does_not_count():
+    here = _board(
+        ("mens-singles", "9021", (101, VALE), (102, MARSH)),
+        ("womens-singles", "9500", (301, "Ines Vale"), (302, "Cora Brandt")),
+    )
+    assert _read(["Vale", "Marsh"], here, "tennis_atp_saltmarsh_open")[1] is not None
+
+    match = _matches(_board(("mens-singles", "9021", (101, VALE), (102, MARSH))))[0]
+    elsewhere = dict(
+        _matches(
+            _board(("mens-singles", "9022", (150, "Emil Vale"), (111, "Otto Brandt")))
+        )[0],
+        event_name="Another Open",
+    )
+    tied = anchored_tennis_players(
+        ["Vale", "Marsh"], match, "tennis_atp_saltmarsh_open", [match, elsewhere]
+    )
+    assert tied == ("atp", ((101, VALE), (102, MARSH)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "board, tied",
+    [
+        (_board(("mens-singles", "9021", (101, VALE), (198, "Alex Marshall"))), 0),
+        (
+            _board(
+                ("mens-singles", "9021", (101, VALE), (102, MARSH)),
+                ("mens-singles", "9022", (150, "Emil Vale"), (111, "Otto Brandt")),
+            ),
+            0,
+        ),
+        (_board(("mens-singles", "9021", (101, VALE), (102, MARSH))), 1),
+    ],
+    ids=["a different surname", "two of the surname", "the same two"],
+)
+async def test_the_whole_pass_hands_the_days_board_to_the_identity_check(
+    monkeypatch, board, tied
+):
+    from app.tasks.espn_sync import _sync_tennis_from_espn
+
+    match = anchor_harness._Event(
+        21, "Vale", "Marsh", "scheduled", anchor_harness._at("2026-09-06T15:00Z")
+    )
+    match.home_team_id = match.away_team_id = None
+    anchor_harness._install(
+        monkeypatch,
+        payloads=[board],
+        errors=[],
+        sport_keys=["tennis_atp_saltmarsh_open"],
+        events=[match],
+    )
+    monkeypatch.setattr(
+        tennis_player_identity,
+        "event_sport_keys",
+        AsyncMock(return_value={21: "tennis_atp_saltmarsh_open"}),
+    )
+    bind = AsyncMock(return_value=True)
+    monkeypatch.setattr(tennis_player_identity, "bind_tennis_match_players", bind)
+
+    stats = await _sync_tennis_from_espn()
+
+    assert stats["anchored"] == 1 and match.espn_id == "9021", stats
+    assert (
+        bind.await_count == tied
+    ), "no player row, so no player's page lists this match"
