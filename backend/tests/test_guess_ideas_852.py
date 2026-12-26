@@ -20,7 +20,7 @@ SET = fun.IDEAS_PREFIX + "01"
 
 def test_disjoint_identifiers_and_practice_boundary():
     groups = ideas.groups()
-    assert len(groups) == 15 and all(len(rows) == 40 for rows in groups.values())
+    assert len(groups) == 16 and all(len(rows) == 40 for rows in groups.values())
     old, pairs = fun.fun_manifest()
     previous = set(old).union(*pairs)
     previous.update(
@@ -330,6 +330,73 @@ async def test_summary_excludes_all_other_votes_even_on_shared_items(store):
                 == data["helper_labeler_count"]
                 == int(token == "f")
             )
+
+
+def test_extra_sample_preserves_the_numbered_sets_and_their_order():
+    original = json.loads(ideas.PATH.read_text())
+    groups = ideas.groups()
+    number = [f"{fun.IDEAS_PREFIX}{i:02d}" for i in range(1, 16)]
+    assert list(groups) == number[:5] + [ideas.EXTRA] + number[5:]
+    assert [list(map(list, groups[k])) for k in number] == original
+    assert all(
+        not fun.fun_reserved(ideas.EXTRA, fun.fun_item_key(i[:2]))
+        for i in groups[ideas.EXTRA]
+    )
+    options = [
+        dict(batch_id=k, completed_count=(40 if k in number[:5] else 0), total_items=40)
+        for k in groups
+    ]
+    assert [
+        o["batch_id"] for o in ideas.window(options) if not o["completed_count"]
+    ] == [ideas.EXTRA, number[5]]
+
+
+@pytest.mark.asyncio
+async def test_extra_uses_same_access_and_requires_every_identity(store, monkeypatch):
+    db, first, books = store
+    rows = list(ideas.groups()[SET][:6])
+    monkeypatch.setattr(ideas, "groups", lambda: {ideas.EXTRA: tuple(rows)})
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+        url = ROOT + "/batch/" + ideas.EXTRA
+        assert (await c.get(url, headers=auth("f"))).status_code == 404
+        assigned = (await c.get(url, headers=auth("o"))).json()
+        assert (
+            len(assigned["items"]) == 6
+            and assigned["title"] == "Would you play? · Extra set"
+        )
+        assert all(not r["card"]["probability_text"] for r in assigned["items"])
+        books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
+        assert (await c.get(url, headers=auth("f"))).status_code == 200
+        item = assigned["items"][0]
+        vote = dict(
+            batch_id=ideas.EXTRA, position=1, item_key=item["item_key"], answer="keep"
+        )
+        assert (
+            await c.post(ROOT + "/answers", headers=auth("o"), json=vote)
+        ).status_code == 200
+        assert len((await c.get(url, headers=auth("o"))).json()["items"]) == 5
+        assert len((await c.get(url, headers=auth("f"))).json()["items"]) == 6
+        # The entire draw must be visible. A category restriction can
+        # never turn the experiment into a shorter, different sample.
+        with monkeypatch.context() as restrictions:
+            restrictions.setattr(
+                routes, "_caller_allowed_categories", AsyncMock(return_value=["sports"])
+            )
+            assert (await c.get(url, headers=auth("f"))).status_code == 404
+            visible = (
+                await c.get(ROOT + "/batches?cu_inbox=1", headers=auth("f"))
+            ).json()
+            assert all(r["batch_id"] != ideas.EXTRA for r in visible["batches"])
+            assert all(r["id"] != ideas.EXTRA for r in visible["inbox_order"])
+            denied = await c.post(ROOT + "/answers", headers=auth("f"), json=vote)
+            assert denied.status_code == 404
+        assert len((await c.get(url, headers=auth("f"))).json()["items"]) == 6
+        db.get(FuturesMarket, 15).external_id = "changed-source"
+        db.commit()
+        assert (await c.get(url, headers=auth("o"))).status_code == 404
+        assert db.query(RankingGrade).filter_by(slate_id=ideas.EXTRA).count() == 1
 
 
 def test_comparison_then_ideas_precede_earlier_sets():
