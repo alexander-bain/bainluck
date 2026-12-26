@@ -191,6 +191,21 @@ def _printed_window_matches(window, title):
     return False
 
 
+def _standalone_year(title, year):
+    """A year-only key must describe the entire printed period."""
+    left, _, right = title.partition(year)
+    # CU removes a whole date or range together. Removing just the proposed
+    # year must have the same effect, even if every contender says the same thing.
+    if _title_without_dates(title) != left + " " + right:
+        return False
+    # A short second endpoint can survive CU date removal, e.g. 2032 / 33.
+    for side in (left[::-1], right):
+        adjacent = side.lstrip()
+        if adjacent.startswith(("-", "–", "—", "−", "/")) and adjacent[1:].lstrip()[:1].isdigit():
+            return False
+    return True
+
+
 def _validated_frame(raw, title):
     drops = {}
     frame, _ = sanitize_cu_frame(raw, title=title, slot_drops=drops)
@@ -204,6 +219,8 @@ def _validated_frame(raw, title):
     _require(not drops, "invalid_slots")
     minimum = _MIN_WINDOW_LENGTH.get(frame["horizon_kind"])
     _require(minimum and len(frame["window_date"]) >= minimum, "ambiguous_window")
+    if len(frame["window_date"]) == 4:
+        _require(_standalone_year(title, frame["window_date"]), "ambiguous_window")
     return frame
 
 

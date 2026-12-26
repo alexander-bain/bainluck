@@ -452,6 +452,39 @@ def test_a_leader_outside_the_six_displayed_rows_keeps_its_column_neutral():
 
 
 @pytest.mark.parametrize(
+    "period",
+    [
+        "2032-33",
+        "2032–33",
+        "2032 / 33",
+        "2032 — 33",
+        "2031/2032",
+        "2031 through 2032",
+        "March 2032",
+        "2032-03-14",
+    ],
+)
+def test_year_only_window_cannot_shorten_a_period_even_when_every_title_agrees(period):
+    items = sample()
+    for m in items:
+        m["name"] = m["name"].replace("2032", period)
+    for sequence in (items, reversed(items)):
+        result = build(sequence)
+        assert not result.cards and not result.candidates
+        assert sum(result.market_rejections.values()) == len(items)
+
+
+def test_shortened_season_cannot_displace_a_disjoint_calendar_year(monkeypatch):
+    items = sample()
+    for m in items[:15]:
+        m["name"] = m["name"].replace("2032", "2032-33")
+    expected = _shelf(monkeypatch, items[15:], ENTITIES, [])
+    assert {card["cu"] for card in expected} == {"field"}
+    for sequence in (items, items[::-1]):
+        assert _shelf(monkeypatch, sequence, ENTITIES, []) == expected
+
+
+@pytest.mark.parametrize(
     "horizon,first,second,date",
     [
         ("quarterly", "Q1 2032", "Q2 2032", "2032"),
