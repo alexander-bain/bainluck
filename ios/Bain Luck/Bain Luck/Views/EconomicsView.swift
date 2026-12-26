@@ -75,7 +75,7 @@ struct EconomicsView: View {
         #endif
         .onAppear { AnalyticsService.trackScreen(name: "economics", type: "economics") }
         .task { await viewModel.load() }
-        .refreshable { await viewModel.load() }
+        .pullToRefresh { await viewModel.load() }
     }
 
     // MARK: - Main Content
