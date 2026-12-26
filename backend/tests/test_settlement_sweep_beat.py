@@ -524,11 +524,25 @@ class TestG7Routing:
 #: (`PASS_BUDGET_S` 15 s, ~4.5 s per build, about every 2.5-3 min per idle hub)
 #: rather than by a queue that cannot deliver the period the warmer is sized for.
 #: Argued at the beat entry in `app/tasks/__init__.py`.
+#:
+#: 🔴 RE-DERIVED (#16744): 5 -> **2** on `background`, with **3** moved to
+#: `freshness_warmers` on the same worker (`-Q freshness_warmers,background`).
+#: `flush-search-gin-pending-lists`, `warm-search-head`, and `warm-typeahead`
+#: left `background` so short-TTL Search/GIN freshness warmers are dispatched
+#: ahead of multi-minute background passes without changing their dispatch
+#: limits, `expires` bounds, or hour-10 UTC pause. Both queues still share the
+#: same worker slot, so `FRESHNESS_WARMERS_INTERVAL_FLOOR` pins those three
+#: right beside `BACKGROUND_INTERVAL_FLOOR` (2 + 3 = 5 total).
 BACKGROUND_INTERVAL_FLOOR = frozenset(
     {
-        "flush-search-gin-pending-lists",
         "refresh-open-commentary",
         "sync-tournament-results",
+    }
+)
+
+FRESHNESS_WARMERS_INTERVAL_FLOOR = frozenset(
+    {
+        "flush-search-gin-pending-lists",
         "warm-search-head",
         "warm-typeahead",
     }
@@ -708,6 +722,16 @@ def _background_interval_beats():
     ]
 
 
+def _freshness_warmers_interval_beats():
+    """``(name, period_s)`` for every non-crontab beat on `freshness_warmers`."""
+    return [
+        (name, _interval_seconds(entry.get("schedule")))
+        for name, entry in celery_app.conf.beat_schedule.items()
+        if _effective_queue(entry) == "freshness_warmers"
+        and not _is_crontab(entry.get("schedule"))
+    ]
+
+
 def _background_cofires_at(hour, minute):
     """Background crontab beats — other than the sweep — that CAN fire at
     ``hour:minute``.
@@ -795,6 +819,15 @@ class TestG8TheFireMinuteIsClearOnItsOwnQueue:
         assert all(period <= 180.0 for period in floor.values()), (
             f"an interval beat slower than 180 s is no longer a continuous "
             f"floor and should be reasoned about as a co-fire: {floor}"
+        )
+        warmers_floor = dict(_freshness_warmers_interval_beats())
+        assert set(warmers_floor) == FRESHNESS_WARMERS_INTERVAL_FLOOR, (
+            f"the freshness_warmers interval floor moved: {sorted(warmers_floor)} vs "
+            f"{sorted(FRESHNESS_WARMERS_INTERVAL_FLOOR)}"
+        )
+        assert all(period <= 180.0 for period in warmers_floor.values()), (
+            f"a freshness_warmers interval beat slower than 180 s is no longer a "
+            f"continuous floor and should be reasoned about as a co-fire: {warmers_floor}"
         )
 
     def test_the_run_window_does_not_sit_under_a_growing_pile(self):
