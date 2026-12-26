@@ -41,6 +41,15 @@ CHOICES = [
         ENCODE, ("Left", "Right", "Both are good", "Neither"), strict=True
     )
 ]
+# Historical display labels retained solely so item_key digests stay stable
+# across the wording update (preserving in-progress same-day deals and offline
+# presentation replay receipts without changing saved grades).
+_KEY_CHOICES = [
+    {"value": key, "label": label, "hint": ""}
+    for key, label in zip(
+        ENCODE, ("Left", "Right", "Both are great", "Neither"), strict=True
+    )
+]
 COUNT = 50
 REPEATS = 5
 PRESENTATIONS = 10
@@ -131,7 +140,7 @@ class Choice:
             position=position,
         )
         row["card"].update(layout="fun_choice", comparison_kind=self.kind)
-        row["item_key"] = "choice-" + _hash(day, self.evidence(), row, CHOICES)
+        row["item_key"] = "choice-" + _hash(day, self.evidence(), row, _KEY_CHOICES)
         return row
 
     def evidence(self) -> dict[str, Any]:

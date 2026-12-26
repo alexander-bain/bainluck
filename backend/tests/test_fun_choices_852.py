@@ -1261,3 +1261,122 @@ async def test_saved_both_answer_from_prior_label_stays_valid_on_export_and_cons
         assert saved.grade == fc.ENCODE["both"]
         assert saved.served_card_json["choices"] == fc.CHOICES
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_answer", ["both", "left"])
+async def test_in_progress_same_day_deal_survives_label_transition(
+    owner_db, monkeypatch, first_answer
+):
+    """A same-day deal created before the label rename resumes, retries, and saves cleanly."""
+    db, _ = owner_db
+    # Simulate base revision serving the prior display label when the deal started.
+    with monkeypatch.context() as mp:
+        mp.setattr(fc, "CHOICES", fc._KEY_CHOICES)
+        async with client() as c:
+            before = (await c.get(URL)).json()
+            assert len(before["items"]) == 50
+            first_item = before["items"][0]
+            second_item = before["items"][1]
+            save_first = await c.post(
+                f"{ROOT}/answers", json=answer(first_item, first_answer)
+            )
+            assert save_first.status_code == 200
+            assert (
+                db.query(RankingGrade)
+                .filter_by(surface=fc.SURFACE, item_key=first_item["item_key"])
+                .one()
+                .served_card_json["choices"]
+                == fc._KEY_CHOICES
+            )
+
+    new_choices = fc.CHOICES
+    assert [x["label"] for x in new_choices] == [
+        "Left",
+        "Right",
+        "Both are good",
+        "Neither",
+    ]
+
+    async with client() as c:
+        reopened = await c.get(URL)
+        assert reopened.status_code == 200
+        data = reopened.json()
+        assert data["already_completed"] == 1
+        assert len(data["items"]) == 49
+        assert [x["label"] for x in data["choices"]] == [
+            "Left",
+            "Right",
+            "Both are good",
+            "Neither",
+        ]
+        assert data["items"][0]["item_key"] == second_item["item_key"]
+
+        # Summary remains available.
+        summary = await c.get(SUMMARY)
+        assert summary.status_code == 200
+        assert summary.json()["done_count"] == 1
+
+        # Idempotent retry of the already-saved first answer succeeds (mixed client version).
+        retry = await c.post(f"{ROOT}/answers", json=answer(first_item, first_answer))
+        assert retry.status_code == 200
+
+        # Conflicting answer for the same item_key is still rejected.
+        conflict_ans = "right" if first_answer != "right" else "left"
+        assert (
+            await c.post(f"{ROOT}/answers", json=answer(first_item, conflict_ans))
+        ).status_code == 409
+
+        # Saving the next comparison succeeds and records the new CHOICES snapshot.
+        next_save = await c.post(f"{ROOT}/answers", json=answer(second_item, "both"))
+        assert next_save.status_code == 200
+        saved_second = (
+            db.query(RankingGrade)
+            .filter_by(surface=fc.SURFACE, item_key=second_item["item_key"])
+            .one()
+        )
+        assert saved_second.served_card_json["choices"] == new_choices
+
+        # Genuinely changed card / stale item_key is still rejected with 409.
+        tampered = {**data["items"][1], "item_key": "choice-" + "f" * 64}
+        assert (
+            await c.post(f"{ROOT}/answers", json=answer(tampered, "left"))
+        ).status_code == 409
+
+
+def test_format_trial_presentation_receipt_survives_label_transition():
+    """An offline presentation receipt captured with the prior label replays cleanly."""
+    import sys
+
+    tools_dir = str(Path(__file__).resolve().parents[2] / "tools" / "exceptional")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import format_trial
+
+    keys = fixture_keys(4)
+    markets = [
+        fc.Market(keys[i], f"Will vessel {i} cross the strait?", f"topic-{i % 3}", "keep")
+        for i in range(4)
+    ]
+    catalog = {m.key: m for m in markets}
+    pair = fc.Choice(
+        "presentation",
+        fc.Side("How likely is this?", (markets[0],)),
+        fc.Side("Which is more likely?", (markets[0], markets[1])),
+    )
+    now_dt = datetime(2025, 3, 9, 9, tzinfo=timezone.utc)
+    # Build receipt using prior label hash (identical to 58bb2a1046).
+    captured_offers = format_trial.offers("2025-03-09", [pair], captured=now_dt)
+    replayed = format_trial._verify_offers(captured_offers, catalog, now_dt)
+    assert replayed[0]["item_key"] == captured_offers[0]["item_key"]
+
+    # Mutating a card title must still be rejected by _verify_offers.
+    mutated_catalog = {
+        **catalog,
+        markets[1].key: fc.Market(
+            markets[1].key, "Will vessel 1 dock somewhere else?", "topic-1", "keep"
+        ),
+    }
+    with pytest.raises(ValueError, match="Presentation titles or dealer receipt changed"):
+        format_trial._verify_offers(captured_offers, mutated_catalog, now_dt)
+
+
