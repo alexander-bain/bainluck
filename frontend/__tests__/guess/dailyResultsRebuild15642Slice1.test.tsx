@@ -878,4 +878,93 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
       mockAuthState.user = null;
     }
   });
+
+  it.each([
+    { label: "curly apostrophe", displayName: "O\u2019Connor Lee", expected: "O'Connor" },
+    { label: "straight apostrophe control", displayName: "O'Connor Lee", expected: "O'Connor" },
+    { label: "decomposed accent", displayName: "Jose\u0301 Garcia", expected: "Jos\u00e9" },
+    { label: "composed accent control", displayName: "Jos\u00e9 Garcia", expected: "Jos\u00e9" },
+  ])("normalizes signed-in first name before validation ($label)", async ({ displayName, expected }) => {
+    const pack = makeInventedPack();
+    const me = makePlayer(pack, "You", [4, 4, 4]);
+    mockAuthState.isAuthenticated = true;
+    mockAuthState.user = { uid: "u-norm-16750", displayName };
+
+    const code = "grpNorm1";
+    localStorage.clear();
+    saveBetCheckAnswer("no");
+    saveGame({
+      packId: pack.id,
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [],
+      groupCode: code,
+      joinedGroups: [],
+    });
+
+    const postedNicknames: string[] = [];
+    let groupGetResolved = false;
+    globalThis.fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const s = String(url);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (s.includes("/entries") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        postedNicknames.push(body.nickname);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            day: pack.id,
+            edition_code: pack.code,
+            group_code: code,
+            entry_id: 711,
+            entry_key: "k-711",
+            entries: [
+              { entry_id: 711, nickname: body.nickname, answers: body.answers, step_times: body.step_times, points: totalPoints(pack, me), step_points: [40, 60, 80], step_labels: ["4 of 5", "4 of 5", "80"], total_time_seconds: 40 },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      if (s.includes("/api/guess/groups/")) {
+        groupGetResolved = true;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ day: pack.id, edition_code: pack.code, group_code: code, entries: [] }),
+        } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ day: pack.id, total_count: 0, entries: [] }) } as unknown as Response;
+    }) as typeof fetch;
+
+    const iterHost = document.createElement("div");
+    document.body.appendChild(iterHost);
+    const iterRoot = createRoot(iterHost);
+    try {
+      await act(async () => {
+        iterRoot.render(<ChanceGame pack={pack} initialGroupCode={code} isLegacyPack={false} isToday={true} />);
+      });
+      await waitForCondition(
+        () => groupGetResolved && (postedNicknames.length > 0 || iterHost.querySelector('[data-testid="add-my-game-btn"]') !== null),
+      );
+      if (postedNicknames.length === 0) {
+        const addBtn = iterHost.querySelector<HTMLButtonElement>('[data-testid="add-my-game-btn"]');
+        if (addBtn) {
+          await act(async () => {
+            addBtn.click();
+          });
+        }
+      }
+      await waitForCondition(() => postedNicknames.length >= 1);
+      expect(postedNicknames).toEqual([expected]);
+    } finally {
+      await act(async () => {
+        iterRoot.unmount();
+      });
+      iterHost.remove();
+      mockAuthState.isAuthenticated = false;
+      mockAuthState.user = null;
+    }
+  });
 });

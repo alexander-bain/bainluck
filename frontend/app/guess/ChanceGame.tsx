@@ -4756,17 +4756,23 @@ export default function ChanceGame({
               liveAuth?.isAuthenticated && liveAuth.user?.displayName
                 ? liveAuth.user.displayName.trim()
                 : "";
-            const reservedNames = new Set(["you", COIN_NAME.toLowerCase(), TOGETHER_NAME.toLowerCase(), "coin"]);
+            const reservedNames = new Set(["you", COIN_NAME.toLowerCase(), TOGETHER_NAME.toLowerCase()]);
             const signedInDefaultName = (() => {
               if (!rawSignedInName || rawSignedInName.includes("@")) return null;
-              if (reservedNames.has(rawSignedInName.toLowerCase())) return null;
-              const firstToken = rawSignedInName.split(/\s+/)[0] ?? "";
+              const normalizedFull = rawSignedInName
+                .replace(/[\x00-\x1f\x7f]+/g, " ")
+                .normalize("NFC")
+                .replace(/[’‘ʼ]/g, "'")
+                .replace(/\s+/g, " ")
+                .trim();
+              if (!normalizedFull || reservedNames.has(normalizedFull.toLowerCase())) return null;
+              const firstToken = normalizedFull.split(/\s+/)[0] ?? "";
               if (!firstToken) return null;
               const allCharsAllowed = Array.from(firstToken).every(
                 (ch) => ch === " " || ch === "." || ch === "'" || ch === "-" || isAllowedNicknameChars(ch),
               );
               if (!allCharsAllowed) return null;
-              const cleaned = cleanDailyNickname(firstToken).slice(0, 12).trim();
+              const cleaned = cleanDailyNickname(firstToken);
               if (!cleaned || !isAllowedNicknameChars(cleaned)) return null;
               if (reservedNames.has(cleaned.toLowerCase())) return null;
               return cleaned;
