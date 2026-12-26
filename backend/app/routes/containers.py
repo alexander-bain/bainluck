@@ -1429,6 +1429,14 @@ async def _get_container(
     if slug in ROUNDUP_PRODUCERS:
         return await serve_roundup(slug, db, include_children=include_children)
 
+    from app.utils import event_hubs
+
+    if event_hubs.SLUG.fullmatch(slug):
+        pages = await event_hubs.published_hubs(slug=slug, budget=0.65)
+        if not pages:
+            raise HTTPException(status_code=404, detail="Not found")
+        return pages[0]
+
     edition = edition_for_slug(slug)
     compact = compact and (edition or {}).get("kind") == EDITION_NFL_WEEK
     with _time_stage("published_read"):

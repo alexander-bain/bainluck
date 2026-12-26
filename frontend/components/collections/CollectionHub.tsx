@@ -37,6 +37,7 @@ import { priceKey } from "@/lib/discover/priceRefresh";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import {
   acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, containerPath, fetchCollection, MACHINERY_SLUG_PREFIX, openCollectionRead, publicContainerSlug, reconcileCollectionContext,
+  isEventHubSlug,
   isNflWeekCollectionSlug, pricedCollectionMember, relatedMarketLinks, servedSettledMember, settleCollectionPage, settleCollectionRead,
   type CollectionHub as Hub, type CollectionMember, type CollectionPageRequest, type CollectionReadingContext,
   type CollectionWeekNavigation as WeekNavigation,
@@ -86,6 +87,9 @@ export default function CollectionHub({
 }) {
   const atlasEnabled = useAtlasPageOptIn();
   const seededHub = initialHub?.slug === slug ? initialHub : acceptedCollection(slug);
+  // An unavailable generated page is authoritative too. Do not repeat its
+  // server read during hydration or attempt to resolve a legacy collection.
+  const hasInitialPage = initialHub?.slug === slug && (initialHub.state === "published" || isEventHubSlug(slug));
   const seededLive =
     initialLiveCollection && liveCollectionMatchesSlug(initialLiveCollection, slug)
       ? initialLiveCollection
@@ -93,9 +97,7 @@ export default function CollectionHub({
   const [hub, setHub] = useState<Hub | null>(() => seededHub);
   const [liveCollection, setLiveCollection] = useState<LiveKeptCollectionSpec | null>(() => seededLive);
   const [error, setError] = useState<string | null>(null);
-  const [fetching, setFetching] = useState(
-    () => !(initialHub?.slug === slug && initialHub.state === "published") && !seededLive,
-  );
+  const [fetching, setFetching] = useState(() => !hasInitialPage && !seededLive);
   const [isAndroid, setIsAndroid] = useState(false);
   const [navigationRead, setNavigationRead] = useState(0);
   const [paging, setPaging] = useState(false);
@@ -128,7 +130,7 @@ export default function CollectionHub({
     try {
       const fresh = await fetchCollection(slug, controller.signal);
       if (request.current !== controller || !collectionReadAdmitted(slug, ticket)) return;
-      if (fresh.state === "unavailable") {
+      if (fresh.state === "unavailable" && !isEventHubSlug(slug)) {
         const liveMatch = await fetchLiveKeptCollection(slug, controller.signal);
         if (request.current !== controller || !collectionReadAdmitted(slug, ticket)) return;
         if (liveMatch) {
@@ -174,11 +176,7 @@ export default function CollectionHub({
   useEffect(() => {
     restoredRevision.current = null; restoredMember.current = null; userMoved.current = false; pendingRestore.current = null;
     setError(null); setPageError(null); setPaging(false);
-    const hasFreshServerHub =
-      initialHub !== null &&
-      initialHub.slug === slug &&
-      initialHub.state === "published" &&
-      consumedInitialHub.current !== initialHub;
+    const hasFreshServerHub = hasInitialPage && consumedInitialHub.current !== initialHub;
     const hasFreshServerLive =
       !hasFreshServerHub &&
       initialLiveCollection !== null &&
@@ -213,18 +211,19 @@ export default function CollectionHub({
       request.current?.abort(); request.current = null; pageRequest.current?.abort(); pageRequest.current = null;
       window.removeEventListener("focus", freshRead); window.removeEventListener("pageshow", freshRead);
     };
-  }, [initialHub, initialLiveCollection, load, slug]);
+  }, [hasInitialPage, initialHub, initialLiveCollection, load, slug]);
 
   // Never draw another slug's hub, even for the frame before the reset effect.
   const shown = hub?.slug === slug ? hub : null;
   latest.current = shown;
-  const shownLive =
+  const liveFallback =
     (!shown || shown.state === "unavailable") &&
     liveCollection !== null &&
     liveCollectionMatchesSlug(liveCollection, slug)
       ? liveCollection
       : null;
-  latestLive.current = shownLive;
+  latestLive.current = liveFallback;
+  const shownLive = shown?.eventKit ?? liveFallback;
 
   // Keep the browser tab title aligned with the loaded collection when SSR timed out
   // and rendered the generic "Collection" fallback title.
@@ -232,8 +231,10 @@ export default function CollectionHub({
     const pageTitle = shown?.title ?? shownLive?.title;
     if (pageTitle) {
       document.title = `${pageTitle} | Bain Luck`;
+    } else if (isEventHubSlug(slug)) {
+      document.title = "Collection | Bain Luck";
     }
-  }, [shown?.title, shownLive?.title]);
+  }, [shown?.title, shownLive?.title, slug]);
 
   // #12577: Oscars collection surfaces paired Nominated % + Wins % category cards with posters
   const isOscarsHub = slug === "oscars-2027" || slug === "oscars" || slug === "the-oscars";
@@ -493,7 +494,7 @@ export default function CollectionHub({
       {/* #11040 / #13103: the set's one-line reason sits directly under the title. */}
       {shown?.dek && <p data-collection-dek className="text-sm text-text-secondary">{shown.dek}</p>}
       {headerSubline && <p data-collection-subline className="text-xs text-text-muted">{headerSubline}</p>}
-      {shown?.state === "published" && (() => {
+      {shown?.state === "published" && !shown.eventKit && (() => {
         const ordered = [...shown.sections.flatMap((s) => s.members), ...shown.members];
         const seenKeys = new Set<string>();
         const marketMembers: BundleShareMember[] = [];
@@ -583,6 +584,7 @@ export default function CollectionHub({
             page={{ ...shownLive, state: "published" }}
             surfaceScheme="light"
             showDebugMeta={false}
+            showHeader={!shown?.eventKit}
           />
         )}
         {shownLive.members && shownLive.members.length > 0 && (
@@ -597,6 +599,8 @@ export default function CollectionHub({
                 <Link
                   key={item.id}
                   href={item.href}
+                  id={shown?.eventKit ? collectionMemberDomId(`market:${item.id}`) : undefined}
+                  onClick={shown?.eventKit ? () => remember(`market:${item.id}`) : undefined}
                   data-testid={`live-collection-member-${item.id}`}
                   className="flex items-center justify-between gap-3 rounded-card border border-surface-border bg-surface-card px-4 py-3 text-sm hover:bg-surface-elevated transition-colors"
                 >
@@ -662,7 +666,7 @@ export default function CollectionHub({
     )}
     {/* #10985: a hub served as one unclassified list (every provider event) has no
         section to name, so "More" would follow nothing; the page title names it. */}
-    {!machineryReadIncomplete && (() => {
+    {!shown?.eventKit && !machineryReadIncomplete && (() => {
       const firstLeaderBarsKey =
         shown?.sections.find((s) => s.visualBlock?.form_id === "leader_bars")?.key ?? null;
       return <div data-collection-sections className={shown?.slug === "midterms-2026" ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 items-start" : "space-y-6"}>

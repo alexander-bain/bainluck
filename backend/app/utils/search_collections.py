@@ -200,8 +200,25 @@ async def attach_search_collections(
 
     async def read_cards():
         nonlocal degraded
+        from app.utils import event_hubs
         from app.utils.roundup_containers import ROUNDUP_PRODUCERS
 
+        if tokens and event_hubs.enabled():
+            matches = set() if titles_only else set(_page_market_ids(payload))
+            pages = await event_hubs.published_hubs(budget=min(0.25, timeout_s / 2))
+            for page in pages:
+                terms = [page["title"]]
+                if not titles_only:
+                    terms.extend(link["name"] for link in page["members"])
+                if not (_matches(tokens, terms) or matches.intersection(page["covered_market_ids"])):
+                    continue
+                if sport_key and not await _roundup_matches_sport(db, page, sport_key):
+                    continue
+                cards.append(event_hubs.summary(page))
+                if len(cards) >= SEARCH_COLLECTIONS_CAP:
+                    break
+            if cards:
+                return
         named_roundup = bool(tokens) and any(
             getattr(producer, "stage", "public") != "preview"
             and _matches(tokens, _producer_search_terms(producer))
@@ -439,7 +456,7 @@ async def _roundup_matches_sport(db: Any, page: dict, sport_key: str) -> bool | 
     """Apply the search's sport key to the set's canonical member rows."""
     from sqlalchemy import text
 
-    ids = {"event": set(), "market": set()}
+    ids = {"event": set(), "market": set(page.get("covered_market_ids") or ())}
     for section in page.get("sections") or []:
         for member in section.get("members") or []:
             if member.get("type") in ids:
