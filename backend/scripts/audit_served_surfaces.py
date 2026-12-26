@@ -208,6 +208,19 @@ def _reaches(row: dict) -> int | None:
     return math.ceil(limit) if at_least else math.floor(limit) + 1
 
 
+def _contributors(row: dict) -> list[int]:
+    """Every market behind a row, by the page's own rule (`events._row_market_ids`).
+
+    A row that joins two sources lists them all in `_market_ids`. Any other row has
+    only its own market.
+    """
+    ids = row.get("_market_ids")
+    if ids:
+        return sorted(set(ids))
+    market = row.get("_market_id")
+    return [] if market is None else [market]
+
+
 def judge_prop(row: dict, box: dict) -> str:
     """One side of a player line against the box score: `right`, `wrong` or `left open`.
 
@@ -231,7 +244,7 @@ def judge_prop(row: dict, box: dict) -> str:
     return "right" if happened == said else "wrong"
 
 
-#: A market or a line with several sides is counted once, under its worst one.
+#: A primary market or a line with several sides is counted once, under its worst one.
 WORST_FIRST = ("wrong", "left open", "right", "not checked")
 
 
@@ -249,22 +262,30 @@ def count_props(judged: list[tuple[dict, str]]) -> dict:
     """The same verdicts in three units, because they are three different numbers.
 
     A `side` is one row the page was given: an Over, an Under, a No or a player's
-    "5+". A `market` is one the source sells; it holds two sides, or a whole board
-    of players. A `line` is what a reader sees as one: a player, a count and the
-    number to reach, whichever source it came from ("5+" and "O/U 4.5" are one).
+    "5+". A `line` is what a reader sees as one: a player, a count and the number to
+    reach, whichever source it came from ("5+" and "O/U 4.5" are one).
+
+    A `primary market` is the one a row's result was read from; it holds two sides,
+    or a whole board of players. The page can join two sources' markets into one row,
+    and that row still has one result. So `contributing_markets` counts every market
+    behind the rows and gives it no verdict: one result cannot vouch for two
+    settlements.
     """
-    sides, markets, lines = [], [], []
+    sides, primary, contributing, lines = [], [], set(), []
     for row, verdict in judged:
         market = (row["game"], row["market"])
         # Without a player and a count there is nothing to join on but the market.
         named = row["player"] and row["count"]
         line = (row["game"], row["player"], row["count"], row["reaches"])
         sides.append((len(sides), verdict))
-        markets.append((market, verdict))
         lines.append((line if named else market, verdict))
+        if row["market"] is not None:
+            primary.append((market, verdict))
+        contributing.update((row["game"], each) for each in row["contributing_markets"])
     return {
         "sides": count_each_once(sides),
-        "markets": count_each_once(markets),
+        "primary_markets": count_each_once(primary),
+        "contributing_markets": len(contributing),
         "lines": count_each_once(lines),
         "wrong_sides": [row for row, verdict in judged if verdict == "wrong"],
         "left_open_sides": [row for row, verdict in judged if verdict == "left open"],
@@ -347,6 +368,7 @@ def judge(folder: Path) -> dict:
                 side = {
                     "game": page["id"],
                     "market": row.get("_market_id"),
+                    "contributing_markets": _contributors(row),
                     "player": who,
                     "count": count,
                     "reaches": _reaches(row),
