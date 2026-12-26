@@ -379,7 +379,7 @@ describe("Bayesian shrinkage and topic-aware comeback odds (#16674)", () => {
     const entries = [makeEntry("A", [1, 1, null, null]), makeEntry("B", [0, 0, null, null], "house")];
     expect(winChances(pack, entries, 2, [null, null])).toEqual(winChances(pack, entries, 2));
     expect(winChances(pack, entries, 2, [makeProfile(), null])).toEqual(winChances(pack, entries, 2));
-    expect(winChances(pack, entries, 0, [null, null])).toEqual([0.5, 0.5]);
+    expect(winChances(pack, entries, 0, [null, null])).toEqual(winChances(pack, entries, 0));
   });
 
   it("shrinks small samples smoothly toward the crowd prior and never emits 0% or 100%", () => {
@@ -466,7 +466,7 @@ describe("Bayesian shrinkage and topic-aware comeback odds (#16674)", () => {
     expect(politicsLeft.first[0]).toBeGreaterThan(sportsLeft.first[0]);
   });
 
-  it("keeps exact 50/50 parity when a player has tap history but zero slider history (Checker #16694)", () => {
+  it("a player with tap history but no slider history is told the same as with none (Checker #16694)", () => {
     expect(PRIOR_SLIDER_WITHIN_10).toBe(8 / 14);
     const tapOnly = makeProfile({
       total_picks: 5,
@@ -529,8 +529,37 @@ describe("Bayesian shrinkage and topic-aware comeback odds (#16674)", () => {
       sumWithout += wo[0];
     }
     expect(sumWith / 30).toBeCloseTo(sumWithout / 30, 6);
-    expect(sumWith / 30).toBeGreaterThan(0.47);
-    expect(sumWith / 30).toBeLessThan(0.53);
+    // Level with Pure Luck, and five sliders to go: a person is ahead of a random guesser.
+    expect(sumWith / 30).toBeGreaterThan(0.6);
+    expect(sumWith / 30).toBeLessThan(0.85);
+  });
+
+  it("somebody who guesses like the crowd is not told they will lose to Pure Luck", () => {
+    // What people get right on the public day boards: 62% of two-way taps, 35% of four-way
+    // taps, and sliders this far off. They finish above Pure Luck about 85 times in 100.
+    const likeTheCrowd = (picks: number) => {
+      const misses = Array.from({ length: picks }, (_, i) => [4, 7, 9, 11, 13, 16, 19, 23, 28, 34][i % 10]);
+      return makeProfile({
+        total_picks: picks * 3,
+        overall: {
+          two: { picks, hits: Math.round(picks * 0.62) },
+          four: { picks, hits: Math.round(picks * 0.35) },
+          slider: { picks, within_10: misses.filter((m) => m <= 10).length, misses },
+        },
+      });
+    };
+    const you = makeEntry("You", GUESS_PACK.cards.map(() => null));
+    const luck = makeEntry("Pure Luck", GUESS_PACK.cards.map(() => 0), "house");
+    for (const picks of [10, 20, 60]) {
+      const [mine] = winChances(GUESS_PACK, [you, luck], 0, [likeTheCrowd(picks), null]);
+      expect(mine).toBeGreaterThan(0.7);
+      expect(mine).toBeLessThan(0.9);
+    }
+    // Next to a friend with no record, a good one counts before the first card too.
+    const good = { two: { picks: 20, hits: 18 }, four: { picks: 20, hits: 15 }, slider: { picks: 20, within_10: 20, misses: Array(20).fill(3) } };
+    const friend = { ...you, name: "Sam", from: "server" as const };
+    const [sharp, sam] = winChances(GUESS_PACK, [you, friend, luck], 0, [makeProfile({ total_picks: 60, overall: good }), null, null]);
+    expect(sharp).toBeGreaterThan(sam + 0.2);
   });
 
   it("never claims topic history when a player has zero picks in that sort or category (Coordinator #16694)", () => {
