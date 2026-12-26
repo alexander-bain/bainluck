@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
-from itertools import pairwise
+from itertools import combinations, pairwise
 from types import SimpleNamespace
 from unicodedata import category
 
@@ -577,6 +577,40 @@ def _annual_label(claim, level, measure, unit, cmp, year):
     return label
 
 
+def _check_podium(entries, levels, matrix):
+    _require(levels in ([1, 2], [1, 2, 3]), "incomplete_podium")
+    required = []
+    for market, level, _ in entries:
+        if market_is_proved_exclusive_field(market["market_type"], market["market_metadata"]):
+            # A proved complete field cannot share its rank with more contenders.
+            _require(len(market["outcomes"]) == len(matrix), "incomplete_podium")
+            required.append(level)
+
+    # Reserve every bid first. Each contender can finish in only one slot.
+    bids = Counter()
+    remaining = []
+    for points in matrix.values():
+        room = Decimal(1)
+        widths = {}
+        for rank, (_, leg) in points.items():
+            bid = _number(leg["current_yes_bid"])
+            bids[rank] += bid
+            room -= bid
+            widths[rank] = _number(leg["current_yes_ask"]) - bid
+        _require(room >= 0, "impossible_podium")
+        remaining.append((room, widths))
+    _require(max(bids.values()) <= 1, "impossible_podium")
+
+    # Only proved exhaustive ranks must fill 100%. Check every subset (at
+    # most seven). Its columns share each contender's remaining room, even
+    # when each column on its own could cover the shortfall with its asks.
+    for size in range(1, len(required) + 1):
+        for ranks in combinations(required, size):
+            need = size - sum(bids[r] for r in ranks)
+            available = sum(min(room, sum(w[r] for r in ranks)) for room, w in remaining)
+            _require(available >= need, "impossible_podium")
+
+
 def _table(key, entries, entities, now, duplicate_legs):
     source, _, kind, _, measure, unit, cmp, horizon, window, group, _ = key
     podium = cmp == "eq"
@@ -603,19 +637,7 @@ def _table(key, entries, entities, now, duplicate_legs):
     _require(None not in levels or len(levels) == 1, "mixed_levels")
     levels = sorted(levels)
     if podium:
-        _require(levels in ([1, 2], [1, 2, 3]), "incomplete_podium")
-        # One entity cannot occupy two slots. A field can have one winner per slot.
-        for points in matrix.values():
-            _require(
-                sum(_number(o["current_yes_bid"]) for _, o in points.values()) <= 1,
-                "impossible_podium",
-            )
-        for level in levels:
-            _require(
-                sum(_number(points[level][1]["current_yes_bid"]) for points in matrix.values())
-                <= 1,
-                "impossible_podium",
-            )
+        _check_podium(entries, levels, matrix)
     elif cmp:
         for points in matrix.values():
             _check_curve([points[x][1] for x in levels], cmp)

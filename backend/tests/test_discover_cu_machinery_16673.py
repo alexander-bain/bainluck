@@ -289,6 +289,56 @@ def test_offline_projection_preserves_classifier_boolean():
     assert dict(row) == {"shape_" + k: v for k, v in shape.items()}
 
 
+def _rank_books(source, ranks):
+    rows = sample()[15 : 15 + len(ranks)]
+    for m, quotes in zip(rows, ranks):
+        m["source"] = source
+        m["market_metadata"][MARKET_SHAPE_METADATA_KEY] = dict(
+            exhaustive=True, expected_winners=1, outcome_relation="competitors", outcome_count=5
+        )
+        for o, (bid, ask) in zip(reversed(m["outcomes"]), quotes, strict=True):
+            o.update(
+                current_yes_bid=bid / 100,
+                current_probability=(bid + ask) / 200,
+                current_yes_ask=ask / 100,
+            )
+    return rows
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("third", [False, True])
+def test_podium_checks_shared_room_at_the_cent_boundary(monkeypatch, source, third):
+    # The four other contenders can cover at most 50% of each rank.
+    # With a third rank, reserve another 2% there and allow 51% here.
+    rank = [(45, 55), (16, 19), (14, 17), (6, 9), (3, 6 if third else 5)]
+    quotes = [rank, rank]
+    if third:
+        quotes.append([(2, 4), (23, 28), (23, 28), (18, 23), (18, 23)])
+    rows = _rank_books(source, quotes)
+    (valid,) = _shelf(monkeypatch, rows, ENTITIES, [], reserved="999")
+    assert valid["market_ids"] == [str(m["id"]) for m in rows]
+    # Reduce just one ask. Every column still clears 100% on its own.
+    rows[1]["outcomes"][0]["current_yes_ask"] = 0.05 if third else 0.04
+    for order in (rows, rows[::-1]):
+        assert build(order).group_rejections == {"impossible_podium": 1}
+        assert _shelf(monkeypatch, order, ENTITIES, [], reserved="999") == []
+    # Without evidence of a complete field the missing share need not be filled.
+    rows[1]["market_metadata"].pop(MARKET_SHAPE_METADATA_KEY)
+    assert build(rows).cards
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+def test_three_ranks_cannot_require_two_contenders_to_fill_more_than_two_slots(source):
+    # Each pair of ranks is feasible. Across all three the last three
+    # contenders can cover just 99%, leaving 201% for the first two.
+    rank = [(30, 40), (30, 40), (11, 13), (8, 10), (8, 10)]
+    rows = _rank_books(source, [rank] * 3)
+    assert build(rows[:2]).cards
+    assert build(rows).group_rejections == {"impossible_podium": 1}
+    rows[2]["outcomes"][0]["current_yes_ask"] = 0.11
+    assert build(rows).cards
+
+
 def _eight_way_field(side, shift=0):
     entities = deepcopy(ENTITIES)
     for i in (6, 7, 8):
