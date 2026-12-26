@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
-import { GuessApiError, readerSafeBoardError } from "@/lib/guess/api";
+import { cleanDailyNickname, GuessApiError, isAllowedNicknameChars, readerSafeBoardError } from "@/lib/guess/api";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { cleanRodeoCardSub, RODEO_TOPICS, topicLabel, type RodeoCard, type RodeoTopic } from "@/lib/guess/rodeo";
 import { loadCardsSeenHere, rememberShowdownCard } from "@/lib/guess/rodeoStorage";
@@ -205,14 +205,20 @@ export default function ShowdownLinkRound({
   const signedInFirstName = useMemo(() => {
     if (!auth?.isAuthenticated || !auth.user?.displayName) return "";
     const trimmed = auth.user.displayName.trim();
-    if (!trimmed) return "";
-    const fullLowered = trimmed.toLowerCase();
-    if (fullLowered === "you" || fullLowered === PURE_LUCK.toLowerCase()) return "";
+    if (!trimmed || trimmed.includes("@")) return "";
+    const reserved = new Set(["you", PURE_LUCK.toLowerCase(), "together", "coin"]);
+    if (reserved.has(trimmed.toLowerCase())) return "";
     const firstToken = trimmed.split(/\s+/)[0] ?? "";
-    const capped = firstToken.slice(0, MAX_NAME_LENGTH).trim();
-    if (!capped) return "";
-    const lowered = capped.toLowerCase();
-    if (lowered === "you" || lowered === PURE_LUCK.toLowerCase()) return "";
+    if (!firstToken) return "";
+    // Validate every character of the unclipped first token before clipping to MAX_NAME_LENGTH
+    // so an email or handle with disallowed punctuation beyond character 12 is rejected cleanly.
+    const allCharsAllowed = Array.from(firstToken).every(
+      (ch) => ch === " " || ch === "." || ch === "'" || ch === "-" || isAllowedNicknameChars(ch),
+    );
+    if (!allCharsAllowed) return "";
+    const capped = cleanDailyNickname(firstToken).slice(0, MAX_NAME_LENGTH).trim();
+    if (!capped || !isAllowedNicknameChars(capped)) return "";
+    if (reserved.has(capped.toLowerCase())) return "";
     return capped;
   }, [auth?.isAuthenticated, auth?.user?.displayName]);
   const [cardIndex, setCardIndex] = useState(0);

@@ -58,6 +58,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
     private var createKey: String
     private var loadGeneration: UInt64 = 0
     private var activeLoadingRoundCode: String?
+    private var hasExplicitNicknameEdit: Bool = false
     var onLocalSubmissionSucceeded: ((ShowdownLinkRoundState15350) -> Void)?
 
     var finishedSeatNames: [String] {
@@ -69,6 +70,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         roundCode: String = "",
         preloadedCreation: ShowdownLinkRoundCreateResponse15350? = nil,
         initialNickname: String = "",
+        isExplicitInitialNickname: Bool = false,
         initialCreateKey: String = UUID().uuidString,
         service: (any ShowdownLinkRoundServiceProtocol15350)? = nil,
         store: ShowdownLinkStore15350? = nil
@@ -80,18 +82,18 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         self.service = service ?? APIClient.shared
         self.store = store ?? ShowdownLinkStore15350()
         #endif
-        let resolvedInitialNickname: String = {
-            let trimmed = initialNickname.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                return String(trimmed.prefix(ShowdownRules14919.maxNameLength))
-            }
+        let trimmedInitial = initialNickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedInitial.isEmpty {
+            self.typedNickname = String(trimmedInitial.prefix(ShowdownRules14919.maxNameLength))
+            self.hasExplicitNicknameEdit = isExplicitInitialNickname
+        } else {
             #if os(iOS)
-            return ShowdownLinkStore15350.signedInPlayerNickname() ?? ""
+            self.typedNickname = ShowdownLinkStore15350.signedInPlayerNickname() ?? ""
             #else
-            return ""
+            self.typedNickname = ""
             #endif
-        }()
-        self.typedNickname = resolvedInitialNickname
+            self.hasExplicitNicknameEdit = false
+        }
         self.createKey = initialCreateKey
 
         if let created = preloadedCreation {
@@ -280,6 +282,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
 
     func updateNickname(_ value: String) {
         typedNickname = String(value.prefix(ShowdownRules14919.maxNameLength))
+        hasExplicitNicknameEdit = !typedNickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         submissionError = nil
         if case .playing = phase {
             persistDraft(hasSubmitted: false)
@@ -352,6 +355,9 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             createKey = saved.createKey
             if !saved.nickname.isEmpty {
                 typedNickname = saved.nickname
+                hasExplicitNicknameEdit = true
+            } else {
+                hasExplicitNicknameEdit = false
             }
         }
 
@@ -464,6 +470,9 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             currentIndex = max(0, min(saved.draftIndex, max(0, validCards.count - 1)))
             if !saved.nickname.isEmpty {
                 typedNickname = saved.nickname
+                hasExplicitNicknameEdit = true
+            } else {
+                hasExplicitNicknameEdit = false
             }
             phase = .playing
             return
@@ -640,7 +649,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             createKey: createKey,
             seatToken: resolvedToken,
             hasSubmitted: hasSubmitted,
-            nickname: typedNickname,
+            nickname: (hasSubmitted || hasExplicitNicknameEdit) ? typedNickname : "",
             cards: cards,
             draftGuesses: guesses,
             draftIndex: currentIndex,

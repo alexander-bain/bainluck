@@ -1124,6 +1124,100 @@ final class MessagesShowdown15351Tests: XCTestCase {
         // Sign out clears the shared nickname so the next guest starts blank.
         ShowdownLinkStore15350.syncSignedInDisplayName(nil, defaults: defaults)
         XCTAssertNil(ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults))
+
+        // Unclipped invalid / email-shaped display names are rejected cleanly.
+        ShowdownLinkStore15350.syncSignedInDisplayName("user@ex.com", defaults: defaults)
+        XCTAssertNil(ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults))
+        ShowdownLinkStore15350.syncSignedInDisplayName("verylonguser@example.com", defaults: defaults)
+        XCTAssertNil(ShowdownLinkStore15350.signedInPlayerNickname(defaults: defaults))
+    }
+
+    func testUnfinishedDraftDoesNotRestoreAutoNameAfterSignOutOrSwitchButKeepsExplicitEdit() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(true, forKey: "test.draft.switch")
+        let killSwitch = MessagesShowdownKillSwitch15351(
+            defaults: defaults,
+            key: "test.draft.switch",
+            fetcher: { req in
+                let resp = HTTPURLResponse(url: req.url ?? MessagesShowdownKillSwitch15351.remoteURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"enabled":true}"#.utf8), resp)
+            }
+        )
+        let store = ShowdownLinkStore15350(defaults: defaults)
+        let service = MockService15351()
+        service.createResult = .success(
+            ShowdownLinkRoundCreateResponse15350(
+                roundCode: "draftAuto1",
+                sharePath: "/guess/showdown/r/draftAuto1",
+                cards: Self.makePublicCards(withAnswers: false),
+                createdAt: "2026-12-12T14:00:00Z",
+                expiresAt: "2026-12-19T14:00:00Z"
+            )
+        )
+        service.fetchResults = [
+            .success(Self.makeState(roundCode: "draftAuto1", seatCount: 0, viewerSeat: nil)),
+            .success(Self.makeState(roundCode: "draftAuto1", seatCount: 0, viewerSeat: nil)),
+            .success(Self.makeState(roundCode: "draftAuto1", seatCount: 0, viewerSeat: nil)),
+        ]
+        service.submitResults = [
+            .success(Self.makeState(roundCode: "draftAuto1", seatCount: 1, viewerSeat: 1)),
+        ]
+
+        // 1. Start round while signed in as Jordan, advance card 1 without editing name, leave.
+        ShowdownLinkStore15350.syncSignedInDisplayName("Jordan Example", defaults: defaults)
+        let coord = MessagesShowdownCoordinator15351(service: service, store: store, killSwitch: killSwitch, defaults: defaults)
+        await coord.startNewRound(requestExpand: false)
+        XCTAssertEqual(coord.activeRoundViewModel?.typedNickname, "Jordan")
+        coord.activeRoundViewModel?.setCurrentGuess(62)
+        XCTAssertEqual(store.round(code: "draftAuto1")?.nickname, "", "Untouched draft must not freeze automatic name")
+        coord.backToLauncher()
+
+        // 2. Sign out and reopen draft from Recent -> stays blank and submits as Player 1.
+        ShowdownLinkStore15350.syncSignedInDisplayName(nil, defaults: defaults)
+        coord.openRound(roundCode: "draftAuto1", requestExpand: false)
+        for _ in 0..<25 where coord.activeRoundViewModel?.phase != .playing {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(coord.activeRoundViewModel?.typedNickname, "")
+        coord.backToLauncher()
+
+        // 3. Switch to Avery and reopen untouched draft -> picks up Avery.
+        ShowdownLinkStore15350.syncSignedInDisplayName("Avery Example", defaults: defaults)
+        coord.openRound(roundCode: "draftAuto1", requestExpand: false)
+        for _ in 0..<25 where coord.activeRoundViewModel?.phase != .playing {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(coord.activeRoundViewModel?.typedNickname, "Avery")
+
+        // 4. Submit without editing -> sends Avery; separately verify explicit edit survives sign-out.
+        for _ in 0..<(ShowdownRules14919.cardsPerRound) {
+            await coord.activeRoundViewModel?.advanceOrSubmit()
+        }
+        XCTAssertEqual(service.submitCalls.last?.1.nickname, "Avery")
+
+        // Explicit edit test on a second draft.
+        service.createResult = .success(
+            ShowdownLinkRoundCreateResponse15350(
+                roundCode: "draftEdit2",
+                sharePath: "/guess/showdown/r/draftEdit2",
+                cards: Self.makePublicCards(withAnswers: false),
+                createdAt: "2026-12-12T14:00:00Z",
+                expiresAt: "2026-12-19T14:00:00Z"
+            )
+        )
+        ShowdownLinkStore15350.syncSignedInDisplayName("Jordan Example", defaults: defaults)
+        await coord.startNewRound(requestExpand: false)
+        coord.activeRoundViewModel?.updateNickname("Custom")
+        XCTAssertEqual(store.round(code: "draftEdit2")?.nickname, "Custom")
+        coord.backToLauncher()
+        ShowdownLinkStore15350.syncSignedInDisplayName(nil, defaults: defaults)
+        coord.openRound(roundCode: "draftEdit2", requestExpand: false)
+        for _ in 0..<25 where coord.activeRoundViewModel?.phase != .playing {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(coord.activeRoundViewModel?.typedNickname, "Custom")
     }
 
     func testUnansweredExpiryRefusalPurgeAndNoReplayOnLaterGrant() {

@@ -33,18 +33,24 @@ nonisolated struct ShowdownLinkStore15350: Sendable {
     static func cleanSignedInFirstName(_ displayName: String?) -> String? {
         let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty,
-              trimmed.lowercased() != "you",
-              trimmed.lowercased() != ShowdownRules14919.pureLuck.lowercased(),
-              let firstToken = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) else {
+              !trimmed.contains("@"),
+              let firstToken = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init),
+              DailyGameChallengeLink639A.isAllowedNicknameChars(firstToken) else {
+            return nil
+        }
+        let reserved: Set<String> = [
+            "you",
+            ShowdownRules14919.pureLuck.lowercased(),
+            "together",
+            "coin",
+        ]
+        guard !reserved.contains(trimmed.lowercased()) else {
             return nil
         }
         let capped = String(firstToken.prefix(ShowdownRules14919.maxNameLength))
         guard DailyGameChallengeLink639A.isAllowedNicknameChars(capped),
-              let cleaned = DailyGameChallengeLink639A.cleanNickname(capped) else {
-            return nil
-        }
-        let lowered = cleaned.lowercased()
-        guard lowered != "you", lowered != ShowdownRules14919.pureLuck.lowercased() else {
+              let cleaned = DailyGameChallengeLink639A.cleanNickname(capped),
+              !reserved.contains(cleaned.lowercased()) else {
             return nil
         }
         return cleaned
