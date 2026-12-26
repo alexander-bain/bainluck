@@ -280,6 +280,10 @@ enum DailyGameCopy12619 {
     static let firstToPlayToday = "You are the first to play today."
     static let typedNamesVisibilityCutoffDay = "2026-12-15"
 
+    static func dayRankEveryoneTodayLink(rank: Int, totalCount: Int, noun: String) -> String {
+        "\(DailyGamePublicBoardLogic12619.ordinal(rank)) of \(totalCount) \(noun) · See everyone"
+    }
+
     static func isStandInBoardNickname(_ raw: String?) -> Bool {
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty { return true }
