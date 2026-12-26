@@ -94,7 +94,7 @@ function server({ path, body, token }: Call): Reply {
     return ok({ a: answered(picks.a.option), b: answered(picks.b.option) });
   }
   if (!token) return no(401, "Sign in first.");
-  const helper = token === "token-of-helper";
+  const helper = token === "token-of-helper" || token === "token-of-admin";
   if (path === "join") {
     if (!linkIsOn) return no(410, "This link does not work.");
     joined = true;
@@ -259,8 +259,9 @@ it("goes from a link to a finished round, and saves only what belongs to an acco
   // 1A, and nothing internal: on every screen of the visit, not only the last.
   expect(screens.length).toBeGreaterThan(20);
   for (const screen of screens) {
-    expect(screen).not.toMatch(/\$|wallet|balance|earn|payout|cents|\bpaid\b|inbox|draft|admin|labeler|\bset\b/i);
+    expect(screen).not.toMatch(/\$|wallet|balance|earn|payout|cents|\bpaid\b|helper|inbox|draft|admin|labeler|\bset\b/i);
   }
+  expect(host.querySelectorAll('a[href="/grade/arena"]')).toHaveLength(0);
   // The code is used up: it is not kept, and never went anywhere but the body.
   expect(window.sessionStorage).toHaveLength(0);
   window.removeEventListener(GUESS_FIRST_RESULT_EVENT, ended);
@@ -356,21 +357,28 @@ describe("a paid helper", () => {
     expect(paths()).toEqual(["round", "round", "join", "round"]);
   });
 
-  it("is told on every screen of a round that it is not paid, with the way to the page that is", async () => {
-    const toldAndShown = () =>
-      text().includes("not paid") && host.querySelectorAll('a[href="/grade/arena"]').length === 1;
-    await open(`#invite=${CODE}`);
-    expect(text()).toContain("Pair 1 of 6");
-    expect(toldAndShown()).toBe(true);
-    await guess("a", "Yes");
-    await guess("b", "Yes");
-    expect(text()).toContain("Which was more fun to play?");
-    expect(toldAndShown()).toBe(true);
-    await press("A");
-    await finish();
-    expect(text()).toContain("Nice round");
-    expect(toldAndShown()).toBe(true);
-  });
+  it.each(["helper", "admin"])(
+    "is told on every screen of a round that picks count for %s, with one link to Taste Arena",
+    async (role) => {
+      signedIn(role);
+      const toldAndShown = () =>
+        text().includes("Signed in as a helper — your picks here count too.") &&
+        !text().match(/\$|wallet|cents/i) &&
+        host.querySelectorAll('a[href="/grade/arena"]').length === 1 &&
+        host.querySelector('a[href="/grade/arena"]')?.textContent?.trim() === "Go to Taste Arena";
+      await open(`#invite=${CODE}`);
+      expect(text()).toContain("Pair 1 of 6");
+      expect(toldAndShown()).toBe(true);
+      await guess("a", "Yes");
+      await guess("b", "Yes");
+      expect(text()).toContain("Which was more fun to play?");
+      expect(toldAndShown()).toBe(true);
+      await press("A");
+      await finish();
+      expect(text()).toContain("Nice round");
+      expect(toldAndShown()).toBe(true);
+    },
+  );
 
   it("plays again by the link this page was opened with", async () => {
     await open(`#invite=${CODE}`);

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import LabelPlanEditor, { type PlanEditor, validPlanEditor } from "@/components/admin/LabelPlanEditor";
 import {
@@ -596,6 +597,13 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
               </span>
             </summary>
             <div className="pb-3">
+              <p className="mb-2 text-xs text-text-secondary-strong">
+                See one combined balance across Labeling, Arena, and invite links on{" "}
+                <Link href="/admin/access" className="font-semibold text-kit-accent underline">
+                  Access &amp; Balances
+                </Link>
+                .
+              </p>
               {helpersList}
             </div>
           </details>

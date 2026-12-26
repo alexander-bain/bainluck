@@ -191,6 +191,121 @@ async def update_account_access_level(
             )
         current_categories = next_categories
 
+    if (
+        has_level
+        and canonical_from_level in ("reader", "friend")
+        and canonical_to_level in ("labeler", "admin")
+    ):
+        # Freeze any historical untagged invite-link picks as free so promoting a friend
+        # to a paid helper role never turns past free rounds into billable work (#16556).
+        from app.services import helper_payouts, taste_arena_service as _arena
+        from app.services.durable_snapshots import (
+            STATUS_OK as _STATUS_OK,
+            publish_cas_snapshot_in_txn as _pub_cas_txn,
+        )
+        from app.utils.durable_state import DurableEnvelope as _Env
+
+        untagged = await helper_payouts.find_untagged_invite_grade_keys(db, int(user.id))
+        if untagged:
+            prof, pgen = await _arena.load_profile_with_generation(db, int(user.id))
+            paid_keys = {str(k) for k in (prof.get("paid_grade_keys") or ()) if k}
+            newly_free = [k for k in untagged if k not in paid_keys]
+            if newly_free:
+                prof["free_grade_keys"] = sorted(
+                    set(prof.get("free_grade_keys") or ()) | set(newly_free)
+                )
+                _now = datetime.now(timezone.utc)
+                cas_res = await _pub_cas_txn(
+                    db,
+                    _Env.build(
+                        identity=_arena.profile_identity(int(user.id)),
+                        schema_version=_arena.PROFILE_SCHEMA_VERSION,
+                        payload=prof,
+                        generated_at=_now,
+                        generation=_arena._next_generation(pgen, _now),
+                        source="taste_arena",
+                    ),
+                    expected_generation=pgen,
+                )
+                if cas_res.get("status") != _STATUS_OK:
+                    await db.rollback()
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Could not preserve free round history during role change. Retry.",
+                    )
+
+    if (
+        has_level
+        and canonical_from_level in ("labeler", "admin")
+        and canonical_to_level in ("reader", "friend")
+    ):
+        # Lock existing unsettled extra work at the helper's prior rate and remember
+        # any untagged paid invite picks so removing or later restoring a helper
+        # never drops earned debt or turns past paid rounds free (#16556).
+        from app.services import helper_payouts, taste_arena_service as _arena
+        from app.services.durable_snapshots import (
+            STATUS_OK as _STATUS_OK,
+            publish_cas_snapshot_in_txn as _pub_cas_txn,
+        )
+        from app.utils.durable_state import DurableEnvelope as _Env
+
+        cfg = await _arena.load_config(db)
+        prior_rate = _arena._rate_for_user(cfg, int(user.id), canonical_from_level)
+        day = _arena.today_pt_str()
+        prof, pgen = await _arena.load_profile_with_generation(db, int(user.id), today_str=day)
+        raw_free = {str(k) for k in (prof.get("free_grade_keys") or ()) if k}
+        raw_paid = {str(k) for k in (prof.get("paid_grade_keys") or ()) if k} | {
+            str(k) for k in (prof.get("booked_extra_rates") or {}).keys() if k
+        }
+        untagged = await helper_payouts.find_untagged_invite_grade_keys(db, int(user.id))
+        untagged_paid = [k for k in untagged if k not in raw_free]
+        merged_paid = raw_paid | set(untagged_paid)
+        work_by_uid = await helper_payouts.load_work_summaries(
+            db,
+            user_ids=[int(user.id)],
+            user_levels={int(user.id): canonical_from_level},
+            free_grade_keys_by_uid={int(user.id): raw_free} if raw_free else None,
+            paid_grade_keys_by_uid={int(user.id): merged_paid} if merged_paid else None,
+            today_pt_iso=day,
+        )
+        label_state = await helper_payouts.load_label_inbox_settlement_state(db, int(user.id))
+        bal = helper_payouts.compute_unified_balance(
+            profile=prof,
+            work=work_by_uid.get(int(user.id)) or {},
+            rate_cents=prior_rate,
+            label_state=label_state,
+        )
+        booked = dict(prof.get("booked_extra_rates") or {})
+        locked_new = False
+        for gkey in bal["unsettled_extra_keys"]:
+            if gkey not in booked:
+                booked[gkey] = int(prior_rate)
+                locked_new = True
+        added_paid = bool(untagged_paid and not set(untagged_paid).issubset(raw_paid))
+        if locked_new or added_paid:
+            prof["booked_extra_rates"] = booked
+            if added_paid:
+                prof["paid_grade_keys"] = sorted(merged_paid)
+            _now = datetime.now(timezone.utc)
+            cas_res = await _pub_cas_txn(
+                db,
+                _Env.build(
+                    identity=_arena.profile_identity(int(user.id)),
+                    schema_version=_arena.PROFILE_SCHEMA_VERSION,
+                    payload=prof,
+                    generated_at=_now,
+                    generation=_arena._next_generation(pgen, _now),
+                    source="taste_arena",
+                ),
+                expected_generation=pgen,
+            )
+            if cas_res.get("status") != _STATUS_OK:
+                await db.rollback()
+                raise HTTPException(
+                    status_code=503,
+                    detail="Could not preserve earned balance during role change. Retry.",
+                )
+
     await db.commit()
 
     if has_level:
@@ -3109,6 +3224,7 @@ from app.routes.admin_events import router as events_router  # noqa: E402
 from app.routes.admin_teams import router as teams_router  # noqa: E402
 from app.routes.admin_repairs import router as repairs_router  # noqa: E402
 from app.routes.admin_grader_invites import router as grader_invites_router  # noqa: E402
+from app.routes.admin_helper_payouts import router as helper_payouts_router  # noqa: E402
 
 router.include_router(celery_router)
 router.include_router(matching_router)
@@ -3120,3 +3236,4 @@ router.include_router(events_router)
 router.include_router(teams_router)
 router.include_router(repairs_router)
 router.include_router(grader_invites_router)
+router.include_router(helper_payouts_router)
