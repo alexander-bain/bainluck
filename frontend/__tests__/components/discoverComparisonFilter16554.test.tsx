@@ -146,3 +146,91 @@ it("keeps only the real title and still accepts explicit topic and venue filters
   enter();
   expect(document.activeElement).toBe(target);
 });
+
+function thresholdCard(
+  id: number, columns: string[], cu: "field" | "threshold" = "threshold",
+): Extract<Comparison, { kind: "milestones" }> {
+  const parents = (row: number) => columns.map((_, i) => String(id * 100 + row * 10 + i));
+  const market_ids = cu === "field" ? parents(0) : [0, 1, 2].flatMap(parents);
+  return {
+    kind: "milestones", source: "kalshi", title: "Market cap · 2030", section: "Thresholds",
+    subject: "Organization", columns, cu, market_ids, by_subject: true,
+    expires_at: new Date(Date.now() + 60000).toISOString(), oldest_quote: null,
+    field_highs: [.75, .52].slice(0, columns.length),
+    rows: ["East Bay", "Silver Hill", "Fern"].map((name, i) => ({
+      name, probabilities: [.75 - i / 10, .52 - i / 10].slice(0, columns.length),
+      cell_markets: cu === "field" ? parents(0) : parents(i), outcome_ids: parents(i),
+    })),
+  };
+}
+
+it.each(["field", "threshold"] as const)("finds the printed %s amount and keeps the original jump", async cu => {
+  await mount([
+    revenue(20, "North"),
+    thresholdCard(11, ["≥ 9007199254740993.01 USD", "≥ 9007199254740994.02 USD"], cu),
+    thresholdCard(13, ["≥ 9007199254740993.02 USD", "≥ 9007199254740994.01 USD"], cu),
+  ]);
+  const dialog = host.querySelector("dialog")!;
+  dialog.close = jest.fn();
+  const target = host.querySelectorAll("article")[2];
+  target.parentElement!.scrollTo = jest.fn();
+  for (const amount of ["≥ 9,007,199,254,740,993.02 USD", "9007199254740993.02", ">=9007199254740993.02"]) {
+    filter("Kalshi " + amount + " Silver Hill");
+    expect(dialog.querySelectorAll("li")).toHaveLength(1);
+    expect(dialog.querySelector("li")?.textContent).toContain("≥ 9,007,199,254,740,993.02 USD");
+    expect(dialog.querySelector("li")?.textContent).toContain("Silver Hill");
+  }
+  enter();
+  expect(document.activeElement).toBe(target);
+});
+
+it.each(["10.25", "≤ 10.75", "-10.75", "10.75%", "10.75 %", "10,75", "≥ 10.75 East Hill"])(
+  "never jumps on a mismatched threshold or name (%s)", async query => {
+    await mount([revenue(20, "North"), thresholdCard(11, ["≥ 10.75 USD", "≥ 11.25 USD"])]);
+    const dialog = host.querySelector("dialog")!;
+    dialog.close = jest.fn();
+    host.querySelector("article")!.parentElement!.scrollTo = jest.fn();
+    filter(query);
+    enter();
+    expect(dialog.querySelector("li")).toBeNull();
+    expect(dialog.close).not.toHaveBeenCalled();
+  }
+);
+
+it("keeps a signed percentage together on a single threshold", async () => {
+  await mount([
+    revenue(20, "North"),
+    thresholdCard(11, ["≤ -10.75%"]),
+    thresholdCard(12, ["≤ 10.75%"]),
+  ]);
+  for (const text of ["≤ -10.75%", "<=−10.75 %", "-10.75"]) {
+    filter(text);
+    expect(host.querySelectorAll("dialog li")).toHaveLength(1);
+    expect(host.querySelector("dialog li")?.textContent).toContain("≤ -10.75%");
+  }
+});
+
+it("keeps an ordinary year and name query separate from an amount", async () => {
+  await mount([revenue(20, "North"), thresholdCard(11, ["≥ 1000 USD", "≥ 1500 USD"])]);
+  filter("2030 East Bay");
+  expect(host.querySelectorAll("dialog li")).toHaveLength(1);
+  expect(host.querySelector("dialog li")?.textContent).toContain("East Bay");
+  filter("2030, ≥ 1,500 USD East Bay");
+  expect(host.querySelector("dialog li")?.textContent).toContain("≥ 1,500 USD");
+});
+it("cannot build a decimal from two rank cutoffs on a mixed shelf", async () => {
+  const podium = filmPodium("7", ["North", "West", "East", "Fern"]);
+  await mount([
+    { ...podium, rank_type: "top", columns: [5, 10, 25] },
+    thresholdCard(11, ["≥ 10.75 USD", "≥ 11.25 USD"]),
+  ]);
+  const dialog = host.querySelector("dialog")!;
+  dialog.close = jest.fn();
+  host.querySelector("article")!.parentElement!.scrollTo = jest.fn();
+  filter("10.25");
+  enter();
+  expect(dialog.querySelector("li")).toBeNull();
+  expect(dialog.close).not.toHaveBeenCalled();
+  filter("Top 10");
+  expect(dialog.querySelectorAll("li")).toHaveLength(1);
+});
