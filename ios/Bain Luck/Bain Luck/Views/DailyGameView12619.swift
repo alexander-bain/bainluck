@@ -71,6 +71,7 @@ struct DailyGameView12619: View {
     @State private var lastLoadedBoardKey: String?
     @State private var canReloadExistingBoard = false
     @State private var moreDetailsExpanded15642 = false
+    @State private var inlineLeaderboardExpanded = false
     @State private var yourCardsExpanded15642 = false
     @State private var comeBackAskDismissed15642: Bool
     @State private var comeBackAskAcceptedInSession15642 = false
@@ -2198,6 +2199,41 @@ struct DailyGameView12619: View {
                     await refreshStatsSlot15642(pack: pack, force: false)
                 }
 
+            if !fullOverlap && inlineLeaderboardExpanded {
+                DailyGamePublicBoardCard12619(
+                    vm: publicBoardVM,
+                    currentPlayerEntryId: currentPlayerPublicBoardEntryId,
+                    onPageChange: { nextPage in
+                        Task {
+                            await publicBoardVM.load(
+                                day: currentBoardDayPT,
+                                page: nextPage,
+                                entryId: currentPlayerPublicBoardEntryId,
+                                groupCode: activeGroupBoardCode,
+                                isRestoredAccount: vm.restoredAccountGame != nil
+                            )
+                        }
+                    },
+                    onRetry: {
+                        Task {
+                            await publicBoardVM.load(
+                                day: currentBoardDayPT,
+                                page: currentPublicBoardPage,
+                                entryId: currentPlayerPublicBoardEntryId,
+                                groupCode: activeGroupBoardCode,
+                                isRestoredAccount: vm.restoredAccountGame != nil
+                            )
+                        }
+                    },
+                    reportController: boardReportController,
+                    isToday: vm.isShowingTodaysDaily,
+                    groupEntryIds: groupIds,
+                    playerScore: vm.totalPoints,
+                    allowServerMeWithoutExplicitId: vm.restoredAccountGame == nil
+                )
+                .id("dailyGame12619.everyoneTodayAnchor")
+            }
+
             unnamedBoardRenameSlot858A(pack: pack, summaryDayHoldSlotKey: summaryDayHoldSlotKey)
 
             let showCrownOffer = activeGroupBoardCode != nil
@@ -2305,6 +2341,41 @@ struct DailyGameView12619: View {
 
                 if moreDetailsExpanded15642 {
                     VStack(alignment: .leading, spacing: 14) {
+                    if !fullOverlap && !inlineLeaderboardExpanded {
+                        DailyGamePublicBoardCard12619(
+                            vm: publicBoardVM,
+                            currentPlayerEntryId: currentPlayerPublicBoardEntryId,
+                            onPageChange: { nextPage in
+                                Task {
+                                    await publicBoardVM.load(
+                                        day: currentBoardDayPT,
+                                        page: nextPage,
+                                        entryId: currentPlayerPublicBoardEntryId,
+                                        groupCode: activeGroupBoardCode,
+                                        isRestoredAccount: vm.restoredAccountGame != nil
+                                    )
+                                }
+                            },
+                            onRetry: {
+                                Task {
+                                    await publicBoardVM.load(
+                                        day: currentBoardDayPT,
+                                        page: currentPublicBoardPage,
+                                        entryId: currentPlayerPublicBoardEntryId,
+                                        groupCode: activeGroupBoardCode,
+                                        isRestoredAccount: vm.restoredAccountGame != nil
+                                    )
+                                }
+                            },
+                            reportController: boardReportController,
+                            isToday: vm.isShowingTodaysDaily,
+                            groupEntryIds: groupIds,
+                            playerScore: vm.totalPoints,
+                            allowServerMeWithoutExplicitId: vm.restoredAccountGame == nil
+                        )
+                        .id("dailyGame12619.everyoneTodayAnchor")
+                    }
+
                     VStack(alignment: .leading, spacing: 8) {
                         Text(DailyGameCopy12619.stepBreakdownHeading)
                             .font(.caption.weight(.bold))
@@ -2399,41 +2470,6 @@ struct DailyGameView12619: View {
                         DailyGameScoreCurveNoticeCard704A(
                             message: DailyGameScoreCurveCopy704A.failedLoadCurveMessage
                         )
-                    }
-
-                    if !fullOverlap {
-                        DailyGamePublicBoardCard12619(
-                            vm: publicBoardVM,
-                            currentPlayerEntryId: currentPlayerPublicBoardEntryId,
-                            onPageChange: { nextPage in
-                                Task {
-                                    await publicBoardVM.load(
-                                        day: currentBoardDayPT,
-                                        page: nextPage,
-                                        entryId: currentPlayerPublicBoardEntryId,
-                                        groupCode: activeGroupBoardCode,
-                                        isRestoredAccount: vm.restoredAccountGame != nil
-                                    )
-                                }
-                            },
-                            onRetry: {
-                                Task {
-                                    await publicBoardVM.load(
-                                        day: currentBoardDayPT,
-                                        page: currentPublicBoardPage,
-                                        entryId: currentPlayerPublicBoardEntryId,
-                                        groupCode: activeGroupBoardCode,
-                                        isRestoredAccount: vm.restoredAccountGame != nil
-                                    )
-                                }
-                            },
-                            reportController: boardReportController,
-                            isToday: vm.isShowingTodaysDaily,
-                            groupEntryIds: groupIds,
-                            playerScore: vm.totalPoints,
-                            allowServerMeWithoutExplicitId: vm.restoredAccountGame == nil
-                        )
-                        .id("dailyGame12619.everyoneTodayAnchor")
                     }
                     }
                     .padding(.top, 10)
@@ -2784,7 +2820,11 @@ struct DailyGameView12619: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(minHeight: 44, alignment: .leading)
                             .accessibilityIdentifier("dailyGame12619.firstToPlayToday")
-                    } else if let me = verifiedMe {
+                    } else if board.totalCount > 0 {
+                        let toggleSuffix = inlineLeaderboardExpanded ? "Hide board" : "See board"
+                        let buttonLabel = verifiedMe.map {
+                            "\(DailyGamePublicBoardLogic12619.ordinal($0.rank)) of \(board.totalCount) \(noun) · \(toggleSuffix)"
+                        } ?? "See all \(board.totalCount) \(noun) · \(toggleSuffix)"
                         Button {
                             AnalyticsService.trackGuessResultsTap(
                                 guessDay: vm.pack?.id ?? currentBoardDayPT ?? "",
@@ -2792,14 +2832,9 @@ struct DailyGameView12619: View {
                                 hasGroup: activeGroupBoardCode != nil,
                                 isLegacyPack: false
                             )
-                            moreDetailsExpanded15642 = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                                ReduceMotionSupport.withMotion(.easeInOut(duration: 0.25), reduceMotion: accessibilityReduceMotion) {
-                                    scrollProxy.scrollTo("dailyGame12619.everyoneTodayAnchor", anchor: .top)
-                                }
-                            }
+                            inlineLeaderboardExpanded.toggle()
                         } label: {
-                            Text("\(DailyGamePublicBoardLogic12619.ordinal(me.rank)) of \(board.totalCount) \(noun)")
+                            Text(buttonLabel)
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(DS.blueReadable)
                                 .underline()
@@ -4905,10 +4940,17 @@ struct DailyGameView12619: View {
         }
         let expectedPackVersion = vm.playedPackVersion
         let errorGenBeforeAutoSend = groupBoardVM.submissionErrorGeneration
+        let signedInDefaultName: String? = (isSignedIn && !groupStore.hasExplicitBoardName)
+            ? {
+                let candidate = groupStore.prefilledChangeName(signedInGivenName: playerName)
+                return candidate.isEmpty ? nil : candidate
+            }()
+            : nil
         let outcome = await boardAutoSender.sendFinishedGame(
             dayPT: dayPT,
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
+            preferredNickname: signedInDefaultName,
             incomingGroupCode: incoming,
             packVersion: expectedPackVersion
         )

@@ -2819,6 +2819,7 @@ export default function ChanceGame({
   const saveInFlightRef = useRef(false);
   const [browserSaved, setBrowserSaved] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [inlineLeaderboardOpen, setInlineLeaderboardOpen] = useState(false);
   const everyoneTodayRef = useRef<HTMLDivElement | null>(null);
 
   const doneCardsCount = game.here[0]?.guesses.filter((g) => g !== null).length ?? 0;
@@ -4750,8 +4751,33 @@ export default function ChanceGame({
                 "you",
               ].map((n) => n.toLowerCase()),
             );
+            const liveAuth = latestAuthRef.current;
+            const rawSignedInName =
+              liveAuth?.isAuthenticated && liveAuth.user?.displayName
+                ? liveAuth.user.displayName.trim()
+                : "";
+            const fullSignedInLowered = rawSignedInName.toLowerCase();
+            const signedInFirstToken =
+              rawSignedInName &&
+              fullSignedInLowered !== "you" &&
+              fullSignedInLowered !== COIN_NAME.toLowerCase()
+                ? (rawSignedInName.split(/\s+/)[0] ?? "")
+                : "";
+            const signedInDefaultName = (() => {
+              if (!signedInFirstToken) return null;
+              const capped = signedInFirstToken.slice(0, 12);
+              if (!isAllowedNicknameChars(capped)) return null;
+              const cleaned = cleanDailyNickname(capped);
+              if (!cleaned) return null;
+              const lowered = cleaned.toLowerCase();
+              if (lowered === "you" || lowered === COIN_NAME.toLowerCase()) return null;
+              return cleaned;
+            })();
             let candidateNick = pickAvailableDefaultBoardName(
-              existingGroupEntry?.nickname ?? boardNicknameRef.current ?? loadOrCreateDeviceDefaultPlayerName(),
+              existingGroupEntry?.nickname ??
+                boardNicknameRef.current ??
+                signedInDefaultName ??
+                loadOrCreateDeviceDefaultPlayerName(),
               taken,
             );
             let savedOk = false;
@@ -7958,8 +7984,8 @@ export default function ChanceGame({
   const everyoneTodayLinkLabel =
     readyPublicBoard && !isOnlyPlayerOnDayBoard && readyPublicBoard.total_count > 0
       ? readyPublicBoard.me
-        ? `${formatOrdinal(readyPublicBoard.me.rank)} of ${readyPublicBoard.total_count} ${overlapNoun}`
-        : `See all ${readyPublicBoard.total_count} ${overlapNoun}`
+        ? `${formatOrdinal(readyPublicBoard.me.rank)} of ${readyPublicBoard.total_count} ${overlapNoun} · ${inlineLeaderboardOpen ? "Hide board" : "See board"}`
+        : `See all ${readyPublicBoard.total_count} ${overlapNoun} · ${inlineLeaderboardOpen ? "Hide board" : "See board"}`
       : null;
 
   const message = shareMessage(
@@ -8607,26 +8633,52 @@ export default function ChanceGame({
               <button
                 type="button"
                 data-testid="everyone-today-link"
+                aria-expanded={inlineLeaderboardOpen}
                 onClick={() => {
+                  const nextOpen = !inlineLeaderboardOpen;
+                  setInlineLeaderboardOpen(nextOpen);
                   trackGuessResultsTap({
                     guess_day: pack.id,
                     tap_target: "jump_everyone_today",
                     has_group: Boolean(groupCode),
                     is_legacy_pack: isLegacyPack,
                   });
-                  setDetailsOpen(true);
-                  setTimeout(() => {
-                    const targetEl = everyoneTodayRef.current;
-                    if (targetEl && typeof targetEl.scrollIntoView === "function") {
-                      targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
-                    }
-                  }, 40);
                 }}
                 className="inline-flex min-h-[44px] items-center text-sm font-bold text-text-primary underline underline-offset-4 active:opacity-70"
               >
                 {everyoneTodayLinkLabel}
               </button>
             ) : null}
+          </div>
+        )}
+
+        {!isLegacyPack && !fullDayOverlap && inlineLeaderboardOpen && (
+          <div ref={everyoneTodayRef} id="everyone-today">
+            <PublicBoardPanel
+              pack={pack}
+              isToday={isToday}
+              board={publicBoard}
+              loading={publicBoardLoading}
+              error={publicBoardError}
+              myEntryIds={myEntryIds}
+              primaryEntryId={primaryEntryId}
+              herePlayerCount={game.here.length}
+              playerScoreForLuck={game.here.length > 0 ? challengeScore : null}
+              onPageChange={(nextPage) => setPublicPage(nextPage)}
+              onRetry={() => setPublicRefreshTick((t) => t + 1)}
+              onSendChallenge={() => {
+                void handleSendChallenge();
+              }}
+              challengeCopied={checklistLinkCopied}
+              checklistOpen={
+                effectiveReturnStage === "first_session" &&
+                returnSelfForecast === "yes"
+              }
+              adminModeration={boardAdminModeration}
+              boardReport={boardReport}
+              boardBlock={boardBlock}
+              groupEntryIds={groupHumanEntryIds}
+            />
           </div>
         )}
 
@@ -8985,6 +9037,36 @@ export default function ChanceGame({
             </span>
           </summary>
           <div className="space-y-4 pt-1">
+            {!isLegacyPack && !fullDayOverlap && !inlineLeaderboardOpen && (
+              <div ref={everyoneTodayRef} id="everyone-today">
+                <PublicBoardPanel
+                  pack={pack}
+                  isToday={isToday}
+                  board={publicBoard}
+                  loading={publicBoardLoading}
+                  error={publicBoardError}
+                  myEntryIds={myEntryIds}
+                  primaryEntryId={primaryEntryId}
+                  herePlayerCount={game.here.length}
+                  playerScoreForLuck={game.here.length > 0 ? challengeScore : null}
+                  onPageChange={(nextPage) => setPublicPage(nextPage)}
+                  onRetry={() => setPublicRefreshTick((t) => t + 1)}
+                  onSendChallenge={() => {
+                    void handleSendChallenge();
+                  }}
+                  challengeCopied={checklistLinkCopied}
+                  checklistOpen={
+                    effectiveReturnStage === "first_session" &&
+                    returnSelfForecast === "yes"
+                  }
+                  adminModeration={boardAdminModeration}
+                  boardReport={boardReport}
+                  boardBlock={boardBlock}
+                  groupEntryIds={groupHumanEntryIds}
+                />
+              </div>
+            )}
+
             {!solo && (
               <section className={PANEL} data-testid="step-wins">
                 <div className="text-sm font-black text-text-primary">Who won each step</div>
@@ -9055,36 +9137,6 @@ export default function ChanceGame({
                 playerScore={challengeScore}
                 excludedOwnScore={publicBoard?.me?.points ?? null}
               />
-            )}
-
-            {!isLegacyPack && !fullDayOverlap && (
-              <div ref={everyoneTodayRef} id="everyone-today">
-                <PublicBoardPanel
-                  pack={pack}
-                  isToday={isToday}
-                  board={publicBoard}
-                  loading={publicBoardLoading}
-                  error={publicBoardError}
-                  myEntryIds={myEntryIds}
-                  primaryEntryId={primaryEntryId}
-                  herePlayerCount={game.here.length}
-                  playerScoreForLuck={game.here.length > 0 ? challengeScore : null}
-                  onPageChange={(nextPage) => setPublicPage(nextPage)}
-                  onRetry={() => setPublicRefreshTick((t) => t + 1)}
-                  onSendChallenge={() => {
-                    void handleSendChallenge();
-                  }}
-                  challengeCopied={checklistLinkCopied}
-                  checklistOpen={
-                    effectiveReturnStage === "first_session" &&
-                    returnSelfForecast === "yes"
-                  }
-                  adminModeration={boardAdminModeration}
-                  boardReport={boardReport}
-                  boardBlock={boardBlock}
-                  groupEntryIds={groupHumanEntryIds}
-                />
-              </div>
             )}
 
             {!isLegacyPack && blockedNames.length > 0 && (

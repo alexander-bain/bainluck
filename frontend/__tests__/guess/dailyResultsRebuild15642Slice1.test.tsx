@@ -325,7 +325,7 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
     const detailsEl = host.querySelector<HTMLDetailsElement>('[data-testid="results-more-details"]')!;
     expect(shareEl).not.toBeNull();
     expect(stepTableEl).not.toBeNull();
-    expect(dayLinkEl.textContent).toBe("2nd of 4 today");
+    expect(dayLinkEl.textContent).toBe("2nd of 4 today · See board");
     expect(detailsEl.open).toBe(false);
     expect(Boolean(shareEl.compareDocumentPosition(stepTableEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(stepTableEl.compareDocumentPosition(dayLinkEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
@@ -372,12 +372,15 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
     expect(topicWinsText).toMatch(/\d+ a card/);
     expect(topicWinsText).not.toMatch(/\d+\.\d+ a card/);
 
-    // 6. Partial overlap: clicking "2nd of 4 today" opens Everyone today with "your group" pills on 101 & 202, not on 303 & 404
+    // 6. Partial overlap: clicking "2nd of 4 today · See board" opens Everyone today inline above the fold (More details stays folded)
     await act(async () => {
       (dayLinkEl as HTMLButtonElement).click();
     });
-    expect(detailsEl.open).toBe(true);
+    expect(detailsEl.open).toBe(false);
+    expect(dayLinkEl.textContent).toBe("2nd of 4 today · Hide board");
     const publicBoardEl = host.querySelector('[data-testid="public-board"]')!;
+    expect(Boolean(dayLinkEl.compareDocumentPosition(publicBoardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(publicBoardEl.compareDocumentPosition(detailsEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(publicBoardEl.querySelector("h3")?.textContent).toBe("Everyone today");
     expect(publicBoardEl.querySelector('[data-testid="public-board-group-tag-101"]')?.textContent).toBe("your group");
     expect(publicBoardEl.querySelector('[data-testid="public-board-group-tag-202"]')?.textContent).toBe("your group");
@@ -678,6 +681,6 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
     await waitForCondition(() => host.querySelector('[data-testid="everyone-today-link"]') !== null);
 
     expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You won your group.");
-    expect(host.querySelector('[data-testid="everyone-today-link"]')?.textContent).toBe("2nd of 5 today");
+    expect(host.querySelector('[data-testid="everyone-today-link"]')?.textContent).toBe("2nd of 5 today · See board");
   });
 });

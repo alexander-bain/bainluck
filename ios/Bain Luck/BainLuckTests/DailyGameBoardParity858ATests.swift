@@ -108,6 +108,108 @@ final class DailyGameBoardParity858ATests: XCTestCase {
     }
 
     #if os(iOS)
+    func testSignedInPlayerDefaultsToFirstNameWithoutBlankStandIn() async throws {
+        let edition = try makeEdition()
+        let (defaults, suite) = makeDefaults("SignedInFirstName")
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(dayPT: edition.day, answers: [0, 2, 70], timedOutIndices: [])
+        )
+
+        var submittedNicknames: [String] = []
+        let submitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
+            submittedNicknames.append(submission.nickname)
+            return DailyGameGroupBoardResponse12619(
+                day: edition.day,
+                editionCode: edition.editionCode,
+                groupCode: code,
+                entries: [
+                    DailyGameGroupBoardEntry12619(
+                        entryId: 95,
+                        nickname: submission.nickname,
+                        points: 185,
+                        stepPoints: [50, 65, 70],
+                        stepLabels: ["50", "65", "70"],
+                        totalTimeSeconds: 32
+                    )
+                ],
+                entryId: 95,
+                entryKey: "k-95"
+            )
+        }
+        let groupVM = DailyGameGroupBoardViewModel12619(
+            loader: { code, _ in
+                DailyGameGroupBoardResponse12619(
+                    day: edition.day,
+                    editionCode: edition.editionCode,
+                    groupCode: code,
+                    entries: [
+                        DailyGameGroupBoardEntry12619(
+                            entryId: 95,
+                            nickname: submittedNicknames.last ?? "Jordan",
+                            points: 185,
+                            stepPoints: [50, 65, 70],
+                            stepLabels: ["50", "65", "70"],
+                            totalTimeSeconds: 32
+                        )
+                    ],
+                    entryId: 95,
+                    entryKey: "k-95"
+                )
+            },
+            submitter: submitter
+        )
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+            DailyGamePublicBoardResponse12619(
+                day: edition.day,
+                editionCode: edition.editionCode,
+                totalCount: 2,
+                page: 1,
+                pageSize: 20,
+                totalPages: 1,
+                entries: [
+                    DailyGamePublicBoardEntry12619(entryId: 95, rank: 1, nickname: submittedNicknames.last ?? "Jordan", points: 185, stepPoints: [50, 65, 70], stepLabels: ["50", "65", "70"]),
+                    DailyGamePublicBoardEntry12619(entryId: 96, rank: 2, nickname: "Sam", points: 150, stepPoints: [40, 50, 60], stepLabels: ["40", "50", "60"]),
+                ],
+                me: DailyGamePublicBoardEntry12619(entryId: 95, rank: 1, nickname: submittedNicknames.last ?? "Jordan", points: 185),
+                pureLuck: DailyGamePublicBoardPureLuck12619(rank: 3, points: 110, stepPoints: [30, 40, 40], stepLabels: ["30", "40", "40"])
+            )
+        })
+        let autoSender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: submitter,
+            playerNumberGenerator: { 4821 }
+        )
+        let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+        await gameVM.load()
+
+        let mounted = mountView(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: gameVM,
+                    isSignedIn: true,
+                    playerName: "Jordan Example",
+                    groupCode: nil,
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM,
+                    boardAutoSender: autoSender
+                )
+            }
+        )
+        defer { mounted.tearDown() }
+
+        let posted = await pumpUntil(host: mounted.host) { submittedNicknames.count == 1 }
+        XCTAssertTrue(posted, "Signed-in finish must auto-post once")
+        XCTAssertEqual(submittedNicknames.first, "Jordan", "Must use clean first name, never surname or Player XXXX")
+    }
+    #endif
+
+    #if os(iOS)
     func testInlineUnnamedBoardRenamePatchesEntryUpdatesBoardAndAsksOnce858A() async throws {
         let edition = try makeEdition()
         let (defaults, suite) = makeDefaults("InlineRename")
@@ -223,8 +325,8 @@ final class DailyGameBoardParity858ATests: XCTestCase {
             NavigationStack {
                 DailyGameView12619(
                     vm: gameVM,
-                    isSignedIn: true,
-                    playerName: "Alex Bain",
+                    isSignedIn: false,
+                    playerName: nil,
                     groupCode: nil,
                     groupBoardVM: groupVM,
                     groupStore: store,
