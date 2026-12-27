@@ -29,7 +29,8 @@ export function DiscoverRow({ open, title, start }: {
 }
 
 type RoundProps = {
-  close: () => void;
+  /** `saved` is whether the server confirmed a grade while this was open. */
+  close: (saved: boolean) => void;
   skips: React.MutableRefObject<Set<number>>;
 };
 
@@ -40,26 +41,70 @@ export default function DiscoverRound(props: RoundProps) {
   return <Review {...props} secret={secret} />;
 }
 
+/** A card the round has been past. */
+interface Past {
+  /** The grade chosen. Null is a skip. */
+  label: Verdict | null;
+  /**
+   * "held" is chosen and not sent yet, so it can still change. "unsure" was sent and got no reply, so
+   * it can be tried again. "refused" is the server's no: nothing new is stored. "unknown" is a no after
+   * a try without a reply, when the first try may be the one that is stored.
+   */
+  is: "held" | "unsure" | "unknown" | "saved" | "refused" | "skipped";
+}
+const REFUSED = "The card changed or is unavailable, or you already reviewed this story.";
+/** The second tap of a double tap must not grade the card that has just come up. */
+const DOUBLE_TAP_MS = 300;
+
+/**
+ * The server keeps the first grade a card gets. So the last grade waits here until the owner goes on
+ * to the next card, finishes or leaves, and Back changes it before anything is stored.
+ */
 function Review({ secret, close, skips }: RoundProps & { secret: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const pending = useRef<AbortController | null>(null);
+  const drawing = useRef<AbortController | null>(null);
+  const working = useRef(false);
+  const anySaved = useRef(false);
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState<Round>();
   const [counts, setCounts] = useState<Counts>();
-  // A null entry is a local skip. It has no receipt to delete.
-  const [history, setHistory] = useState<(Receipt | null)[]>([]);
+  const [past, setPast] = useState<Past[]>([]);
+  // Looking at the last card again. Otherwise it is the next one, which nobody has answered.
+  const [back, setBack] = useState(false);
   const [finished, setFinished] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [stale, setStale] = useState<number[]>([]);
-  const card = round?.items[history.length];
+  const quietUntil = useRef(0);
+  const next = round?.items[past.length];
+  const last = past.at(-1);
+  const place = back ? past.length - 1 : past.length;
+  const card = round?.items[place];
   const done = round && (!card || finished);
-  const answered = history.filter(Boolean).length;
+  const looking = back && !done ? last : undefined;
+  const open = !looking || ["held", "unsure", "skipped"].includes(looking.is);
+  const many = (...kinds: Past["is"][]) => past.filter(({ is }) => kinds.includes(is)).length;
+  const unconfirmed = many("unsure", "unknown");
+  const named = (value?: Verdict | null) => round?.choices.find((choice) => choice.value === value)?.label;
+
+  // For a grade that is still here when the page goes away.
+  const goes = useRef<{ away: () => void; gone: () => void }>({ away: () => {}, gone: () => {} });
+  goes.current = {
+    away: () => { if (last?.is === "held") void run(async () => setPast((await sendLast()).past)); },
+    gone: () => {
+      if (last?.is !== "held" || working.current) return;
+      judge(secret, new AbortController().signal, round!.items[past.length - 1], last.label!).catch(() => {});
+    },
+  };
   useEffect(() => {
     const node = dialog.current!;
     node.showModal();
+    // A phone may drop a page once it is put away, and says nothing more.
+    const away = () => { if (document.visibilityState === "hidden") goes.current.away(); };
+    document.addEventListener("visibilitychange", away);
     return () => {
-      pending.current?.abort();
+      document.removeEventListener("visibilitychange", away);
+      drawing.current?.abort();
+      goes.current.gone();
       node.close();
     };
   }, []);
@@ -67,61 +112,112 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     if (dialog.current) dialog.current.scrollTop = 0;
   }, [card, done]);
 
-  async function run(task: (signal: AbortSignal) => Promise<void>, failure: string) {
-    if (pending.current) return;
-    const request = new AbortController();
-    pending.current = request;
+  async function run(task: () => Promise<void>) {
+    if (working.current) return;
+    working.current = true;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      await task(request.signal);
-    } catch {
-      if (!request.signal.aborted) setError(failure);
+      await task();
     } finally {
-      pending.current = null;
+      working.current = false;
       setBusy(false);
     }
   }
 
   function start() {
-    void run(async (signal) => {
-      const next = await drawRound(secret, signal);
-      // Filter only after the complete draw has passed validation. Keep served ranks.
-      setRound({ ...next, items: next.items.filter(item => !skips.current.has(item.market_id)) });
-      setCounts(next);
-      setHistory([]);
-      setStale([]);
-      setFinished(false);
-    }, "Could not load a verified round. Try again.");
+    void run(async () => {
+      const request = new AbortController();
+      drawing.current = request;
+      try {
+        const drawn = await drawRound(secret, request.signal);
+        // Filter only after the complete draw has passed validation. Keep served ranks.
+        setRound({ ...drawn, items: drawn.items.filter(item => !skips.current.has(item.market_id)) });
+        setCounts(drawn);
+        setPast([]);
+        setBack(false);
+        setFinished(false);
+      } catch {
+        if (!request.signal.aborted) setError("Could not load a verified round. Try again.");
+      } finally {
+        drawing.current = null;
+      }
+    });
+  }
+
+  /** Send the last grade if it is still here. `sure` is false when no reply came, so it needs another try. */
+  async function sendLast(entry = last): Promise<{ past: Past[]; sure: boolean }> {
+    if (entry?.is !== "held" && entry?.is !== "unsure") return { past, sure: true };
+    const now = (is: Past["is"]) => [...past.slice(0, -1), { ...entry, is }];
+    try {
+      const receipt = await judge(secret, new AbortController().signal, round!.items[past.length - 1], entry.label!);
+      if (receipt !== "stale") {
+        anySaved.current = true;
+        setCounts(receipt);
+        return { past: now("saved"), sure: true };
+      }
+      setError(entry.is === "held" ? `Your last grade was not saved. ${REFUSED}` : "Could not confirm your last grade. It may be saved.");
+      return { past: now(entry.is === "held" ? "refused" : "unknown"), sure: true };
+    } catch {
+      setError("Could not confirm your last grade. Try again.");
+      return { past: now("unsure"), sure: false };
+    }
+  }
+
+  /** Answer or skip the next card, once the grade before it is stored. */
+  function goOn(label: Verdict | null) {
+    if (!next || Date.now() < quietUntil.current) return;
+    void run(async () => {
+      const { past: sent, sure } = await sendLast();
+      if (!sure) return setPast(sent);
+      const ends = sent.length + 1 === round!.items.length;
+      setPast([...sent, { label, is: label ? "held" : "skipped" }]);
+      if (!label) skips.current.add(next.market_id);
+      // No card comes after the last one to go back from, so its grade stays in sight until it is saved.
+      setBack(ends && Boolean(label));
+      if (!label) setNotice("Skipped");
+      else if (!ends) setNotice(`You chose ${named(label)}. Tap Back to change it.`);
+      quietUntil.current = Date.now() + DOUBLE_TAP_MS;
+    });
   }
 
   function answer(label: Verdict) {
-    if (!card || stale.includes(card.market_id)) return;
-    void run(async (signal) => {
-      const receipt = await judge(secret, signal, card, label);
-      if (receipt === "stale") {
-        setStale([...stale, card.market_id]);
-        return;
-      }
-      setCounts(receipt);
-      setHistory([...history, receipt]);
-      setNotice("Grade saved.");
-    }, "Could not confirm this answer. Check before trying again.");
+    if (!looking) return goOn(label);
+    if (working.current || !card) return;
+    void run(async () => {
+      const entry: Past = { label, is: looking.is === "unsure" ? "unsure" : "held" };
+      // The first try may be stored already, so there is nothing to gain by waiting with this one.
+      const sent = entry.is === "unsure" ? await sendLast(entry) : { past: [...past.slice(0, -1), entry], sure: true };
+      setPast(sent.past);
+      if (!sent.sure) return;
+      skips.current.delete(card.market_id);
+      if (label !== looking.label && sent.past.at(-1)?.is !== "unknown") setNotice(`Changed to ${named(label)}.`);
+      setBack(!next);
+      quietUntil.current = Date.now() + DOUBLE_TAP_MS;
+    });
   }
 
-  function skip() {
-    if (pending.current || !card) return;
+  function look(again: boolean) {
+    if (working.current) return;
     setError("");
-    skips.current.add(card.market_id);
-    setNotice("Skipped");
-    setHistory([...history, null]);
+    setNotice("");
+    setFinished(false);
+    setBack(again);
+  }
+
+  function finish() {
+    void run(async () => {
+      setPast((await sendLast()).past);
+      setBack(false);
+      setFinished(true);
+    });
   }
 
   function leave() {
     if (busy) return;
-    if (card && history.length && !finished) setFinished(true);
-    else close();
+    if (card && past.length && !finished) finish();
+    else close(anySaved.current);
   }
 
   return (
@@ -130,7 +226,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
       <div className="mb-3 flex items-center justify-between gap-2">
         <h2 className="text-lg font-semibold">Discover cards</h2>
         <button type="button" disabled={busy} className="min-h-11 min-w-11 text-sm font-semibold text-kit-accent" onClick={leave}>
-          {card && history.length && !finished ? "Finish now" : "Back to inbox"}
+          {card && past.length && !finished ? "Finish now" : "Back to inbox"}
         </button>
       </div>
       {notice && <p role="status" className="mb-3 text-sm font-semibold text-kit-accent">{notice}</p>}
@@ -139,6 +235,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
         <div className="space-y-4">
           <p className="text-sm leading-relaxed">Help choose what readers see first. Review up to 20 cards from the current feed. Stop after any card.</p>
           <p className="text-sm text-text-secondary-strong">Drop records a grade. It does not remove the card. Skip leaves it unanswered.</p>
+          <p className="text-sm text-text-secondary-strong">Back changes your last grade. It is saved when you go on, finish or leave.</p>
           <button type="button" disabled={busy} className={primary} onClick={start}>{busy ? "Loading…" : "Start round"}</button>
         </div>
       ) : done ? (
@@ -147,38 +244,59 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
           <p className="text-sm text-text-secondary-strong">These grades help us check which cards belong on Discover.</p>
           <dl className="divide-y divide-surface-border rounded-xl bg-surface-card px-4 text-sm tabular-nums">
             {[
-              ["Answered this round", answered],
-              ["Skipped this round", history.length - answered],
-              ["Discover judgments stored", counts?.total],
-              ["Held back for testing", counts?.held_back],
+              ["Answered this round", many("saved")],
+              ["Skipped this round", many("skipped")],
+              ...(many("refused") ? [["Not saved", many("refused")] as const] : []),
+              ...(unconfirmed ? [["Not confirmed", unconfirmed] as const] : []),
+              // A grade that was saved without a reply is not in these two.
+              ["Discover judgments stored", `${unconfirmed ? "At least " : ""}${counts?.total}`],
+              ["Held back for testing", `${unconfirmed ? "At least " : ""}${counts?.held_back}`],
             ].map(([title, n]) => (
               <div key={title} className="flex justify-between gap-2 py-3"><dt>{title}</dt><dd className="font-semibold">{n}</dd></div>
             ))}
           </dl>
           <button type="button" className={primary} disabled={busy} onClick={start}>{busy ? "Loading…" : "Start a fresh round"}</button>
+          {(last?.is === "skipped" || last?.is === "unsure") && (
+            <button type="button" className={secondary + " w-full"} disabled={busy} onClick={() => look(true)}>Back to last card</button>
+          )}
         </div>
       ) : card && (
         <>
-          <div aria-live="polite" className="mb-3 flex flex-wrap justify-between gap-2 text-sm font-medium">
-            <span>{selection[card.selection_reason]}</span>
-            <span className="tabular-nums text-text-secondary-strong">{history.length + 1} of {round.items.length}</span>
+          <div className="mb-3 flex items-center gap-2 text-sm font-medium">
+            <button type="button" disabled={busy || back || !last} className={secondary} onClick={() => look(true)}>← Back</button>
+            {back && next && <button type="button" disabled={busy} className={secondary} onClick={() => look(false)}>Next →</button>}
+            <div aria-live="polite" className="flex grow flex-wrap items-center justify-between gap-x-2">
+              <span>{!back && selection[card.selection_reason]}</span>
+              <span className="tabular-nums text-text-secondary-strong">{place + 1} of {round.items.length}</span>
+            </div>
           </div>
+          {looking && (
+            <p data-testid="discover-last-grade" className="mb-3 text-sm text-text-secondary-strong">
+              {looking.is === "held" ? <>You chose <strong className="text-text-primary">{named(looking.label)}</strong>. Tap another to change it.</>
+                : looking.is === "unsure" ? "Could not confirm your grade on this card. Choose again."
+                : looking.is === "unknown" ? "Could not confirm your grade on this card. It may be saved."
+                : looking.is === "saved" ? `${named(looking.label)} is saved, so it can’t change here any more.`
+                : looking.is === "refused" ? `No new answer saved. ${REFUSED}`
+                : "You skipped this card."}
+            </p>
+          )}
           <div className="[overflow-wrap:anywhere]"><LabelingCard inbox card={card} /></div>
-          {stale.includes(card.market_id) ? (
-            <p role="alert" className="mt-3 text-sm text-kit-warn">No new answer saved. The card changed or is unavailable, or you already reviewed this story.</p>
-          ) : (
+          {open && (
             <div className="mt-4 grid grid-cols-2 gap-2">
               {round.choices.map(({ value, label, hint }) => (
-                <button key={value} type="button" disabled={busy}
-                  className={secondary + " py-2"} onClick={() => answer(value)}>
+                <button key={value} type="button" disabled={busy} aria-pressed={looking && looking.is === "held" && looking.label === value}
+                  className={secondary + " py-2 aria-pressed:border-kit-accent aria-pressed:bg-kit-accent/10"} onClick={() => answer(value)}>
                   {label}<span className="block text-xs font-normal text-text-secondary-strong">{hint}</span>
                 </button>
               ))}
-              <button type="button" disabled={busy} className={secondary} onClick={skip}>Skip</button>
+              {!looking && <button type="button" disabled={busy} className={secondary} onClick={() => goOn(null)}>Skip</button>}
             </div>
           )}
-          {stale.includes(card.market_id) && <button type="button" disabled={busy}
-            className={secondary + " mt-3"} onClick={skip}>Skip</button>}
+          {back && !next && (
+            <button type="button" disabled={busy} className={primary + " mt-4"} onClick={finish}>
+              {last?.is === "held" || last?.is === "unsure" ? "Save and finish" : "Finish"}
+            </button>
+          )}
         </>
       )}
     </dialog>

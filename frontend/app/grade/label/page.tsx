@@ -1068,18 +1068,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
         else if (!isRevision) setSessionSaved((s) => s + 1);
         const nextIdx = itemIdx + 1;
-        if (nextIdx >= batchDetail.items.length) {
+        const ends = nextIdx >= batchDetail.items.length;
+        // The inbox counts what is saved, without waiting for its next list. After a step back
+        // this card may have been counted already.
+        const savedByNow = (batchDetail.already_completed ?? 0) + nextIdx;
+        setBatches((prev) =>
+          prev.map((b) =>
+            b.batch_id === batchDetail.batch_id
+              ? { ...b, completed_count: ends ? b.total_items : Math.min(b.total_items, Math.max(b.completed_count, savedByNow)) }
+              : b,
+          ),
+        );
+        if (ends) {
           setNote("");
           setFixNote("");
           setPendingFixTag(null);
           setNoteOpen(false);
-          setBatches((prev) =>
-            prev.map((b) =>
-              b.batch_id === batchDetail.batch_id
-                ? { ...b, completed_count: b.total_items }
-                : b,
-            ),
-          );
           setStage("summary");
           const savedInSet = batchDetail.items.reduce(
             (count, it) => count + (nextAnswers[it.item_key] ? 1 : 0),
@@ -1349,8 +1353,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   // Background set probes can temporarily replace the list on token renewal.
   // Keep the active round outside the list, scoped to this owner session.
   const canReviewDiscover = !local && isAccountLabeler && accessLevel === "owner" && Boolean(secret);
-  const discover = canReviewDiscover && discoverOpen && <DiscoverRound skips={discoverSkips} close={() => {
+  const discover = canReviewDiscover && discoverOpen && <DiscoverRound skips={discoverSkips} close={(saved) => {
     setDiscoverOpen(false);
+    // One saved grade finishes it for the day, so the inbox can say so before its next list is here.
+    if (saved) setInboxOrder((order) => order?.map((slot) => slot.id === "discover" ? { ...slot, finished: true } : slot));
     void loadBatches(listGrader);
   }} />;
   // A token refresh briefly replaces the list. Keep these siblings mounted
