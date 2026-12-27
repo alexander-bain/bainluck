@@ -512,16 +512,19 @@ _SPACED_SEASON = re.compile(
 
 
 def _strip_slash_season(match: re.Match) -> str:
-    if _stored_window(match[0]) is None:
-        return match[0]
-    if _AFTER_YEAR_UNIT.match(match.string, match.end()):
-        return match[0]
+    token = match[0]
+    if _stored_window(token) is None:
+        return token
+    if "/" not in token and match.string[match.end() : match.end() + 1] == "+":
+        return token
     return " "
 
 
 def _strip_spaced_season(match: re.Match) -> str:
     start_year, end_short = int(match[1]), int(match[2])
-    if end_short != (start_year + 1) % 100 or _AFTER_YEAR_UNIT.match(match.string, match.end()):
+    if end_short != (start_year + 1) % 100:
+        return match[0]
+    if "/" not in match[0] and _AFTER_YEAR_UNIT.match(match.string, match.end()):
         return match[0]
     return " "
 

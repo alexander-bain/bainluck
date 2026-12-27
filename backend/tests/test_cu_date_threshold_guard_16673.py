@@ -283,3 +283,200 @@ def test_build_cu_comparisons_rejects_date_day_threshold_and_accepts_real_ladder
         bogus_markets, entities, {}, as_of=as_of, reserved_market_ids=set()
     )
     assert bogus_report.cards == []
+
+
+@pytest.mark.parametrize(
+    "season_token, bogus_value, expected_drops, expected_window, expected_horizon",
+    [
+        ("2032/33", "33", {DROP_VALUE_IS_DATE}, "2032-33", "annual"),
+        ("2032/2033", "2033", {DROP_VALUE_IS_DATE}, "2032-33", "annual"),
+        ("2032—33", "33", {DROP_VALUE_IS_DATE, DROP_VALUE_NOT_IN_TITLE}, "2032-33", "annual"),
+        ("2032 / 33", "33", {DROP_VALUE_IS_DATE}, None, None),
+    ],
+)
+async def test_slash_season_before_unit_rejects_suffix_across_writers_and_reader(
+    monkeypatch, season_token, bogus_value, expected_drops, expected_window, expected_horizon
+):
+    """#16795 Checker #8111890313: '2032/33 points total reach 75?' never accepts 33/2033."""
+    import json
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from app.tasks import enrich_markets
+    from app.tasks.enrich_markets import enrich_cu_v2_profiles
+    from scripts import run_cu_repeatability_13899 as repeatability
+    from scripts.cu_coverage import worker as coverage_worker
+    from tests.test_cu_frame_grounding import (
+        _install_writer_fakes,
+        _llm_payload,
+        _written_profile,
+    )
+
+    monkeypatch.setattr(enrich_markets, "datetime", fixed_clock_dt := type(
+        "_Fixed",
+        (datetime,),
+        {"now": classmethod(lambda cls, tz=None: NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None))},
+    ))
+    monkeypatch.setattr(coverage_worker, "fixture_leagues", lambda _row: {
+        "linked_league": None, "home_team_league": None, "away_team_league": None
+    })
+
+    class _FakeBegin:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    class _FakeCovDb:
+        async def execute(self, *_a, **_kw):
+            return None
+
+        def begin(self):
+            return _FakeBegin()
+
+    @asynccontextmanager
+    async def _fake_cov_session(engine=None):
+        yield _FakeCovDb()
+
+    monkeypatch.setattr(coverage_worker, "get_task_session", _fake_cov_session)
+    monkeypatch.setattr(coverage_worker.writer, "_resolve_entity_refs", AsyncMock(return_value={}))
+
+    res_dt = datetime(2033, 5, 31, 15, tzinfo=UTC)
+    as_of = datetime(2033, 2, 15, 12, tzinfo=UTC)
+    team_names = ("Lakehaven", "Juniper Bay", "Eastmere", "Port Marlow", "Aster Vale")
+    title = f"Will Lakehaven's {season_token} points total reach 75?"
+
+    for candidate, expect_drops in ((bogus_value, expected_drops), ("75", None)):
+        raw_frame = {
+            "measure": "points",
+            "comparator": "gte",
+            "value": candidate,
+            "unit": "points",
+            "horizon_kind": None,
+            "window_date": None,
+        }
+        payload = _llm_payload(frame=raw_frame)
+
+        sched_session = _install_writer_fakes(
+            monkeypatch, payload=payload, market_name=title, resolution_date=res_dt
+        )
+        await enrich_cu_v2_profiles(limit=1)
+        sched_profile = _written_profile(sched_session)
+
+        cov_profile = await coverage_worker.build_profile(
+            engine=object(),
+            row={
+                "name": title,
+                "resolution_date": res_dt,
+                "status": "open",
+                "outcomes": [{"name": "Yes"}, {"name": "No"}],
+            },
+            content=json.dumps(payload),
+            probabilities=[0.5, 0.5],
+            model="test-model",
+            source={"option_names": ["Yes", "No"]},
+            event_facts={},
+        )
+
+        rep_profile = repeatability.apply_writer_postprocess(
+            {
+                "title": title,
+                "status": "open",
+                "resolution_date": res_dt.isoformat(),
+                "outcomes": [{"name": "Yes", "prob": 0.5}, {"name": "No", "prob": 0.5}],
+            },
+            payload,
+            model_name="test-model",
+        )
+
+        for label, profile in (
+            ("scheduled", sched_profile),
+            ("coverage", cov_profile),
+            ("repeatability", rep_profile),
+        ):
+            if expect_drops is not None:
+                assert profile["frame"] is None, label
+                assert profile["frame_drop_reason"] in expect_drops, label
+            else:
+                assert profile["frame_drop_reason"] is None, label
+                assert profile["frame"]["value"] == "75", label
+                assert profile["frame"]["window_date"] == expected_window, label
+                assert profile["frame"]["horizon_kind"] == expected_horizon, label
+
+    # End-to-end build_cu_comparisons check in both input orders.
+    entities = {
+        i: dict(
+            id=i,
+            canonical_name=name,
+            kind="team",
+            source_team_id=i + 100,
+            sport_key="fiction",
+            slug=None,
+            external_ref=None,
+        )
+        for i, name in enumerate(team_names, 1)
+    }
+
+    def _make_markets(val: str):
+        out = []
+        for i, name in enumerate(team_names, 1):
+            m_title = f"Will {name}'s {season_token} points total reach 75?"
+            p = 0.25 + i * 0.1
+            out.append(
+                dict(
+                    id=900 + i,
+                    name=m_title,
+                    group_id="fiction-points",
+                    source="kalshi",
+                    market_type="claim",
+                    status="open",
+                    category="sports",
+                    resolution_date=res_dt,
+                    mutually_exclusive=False,
+                    external_id=f"arb-{900 + i}",
+                    market_metadata={
+                        DISCOVER_LLM_METADATA_KEY: dict(
+                            schema_version=2,
+                            frame=dict(
+                                measure="points",
+                                comparator="gte",
+                                value=val,
+                                unit="points",
+                                horizon_kind="annual",
+                                window_date="2032-33",
+                            ),
+                        ),
+                        ENTITY_LINKS_METADATA_KEY: dict(title=[i], options=[], batch="example"),
+                    },
+                    outcomes=[
+                        dict(
+                            id=9000 + i,
+                            external_id=f"x-{900 + i}",
+                            market_id=900 + i,
+                            name=name,
+                            current_probability=p,
+                            current_yes_bid=p - 0.02,
+                            current_yes_ask=p + 0.02,
+                            last_updated=as_of - timedelta(minutes=5),
+                        )
+                    ],
+                )
+            )
+        return out
+
+    bogus_mkts = _make_markets(bogus_value)
+    real_mkts = _make_markets("75")
+    for ordered in (bogus_mkts, list(reversed(bogus_mkts))):
+        assert machinery.build_cu_comparisons(
+            ordered, entities, {}, as_of=as_of, reserved_market_ids=set()
+        ).cards == []
+    for ordered in (real_mkts, list(reversed(real_mkts))):
+        cards = machinery.build_cu_comparisons(
+            ordered, entities, {}, as_of=as_of, reserved_market_ids=set()
+        ).cards
+        if expected_window is None:
+            assert cards == []
+        else:
+            assert len(cards) == 1
+            assert cards[0]["columns"][0] == "≥ 75 points"
