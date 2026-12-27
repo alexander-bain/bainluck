@@ -58,7 +58,9 @@ from app.utils.guess_daily import (
     versus_prompt_is_valid,
 )
 from app.utils.guess_rodeo_rules import (
+    has_banned_market_language,
     has_context_lean_language,
+    has_disallowed_event_subject,
     writer_context_requirement_faults,
 )
 from app.utils.guess_sheet_v3_pairings import (
@@ -159,60 +161,12 @@ DEFAULT_STEPS_META: list[dict[str, str]] = [
 _ENDS_ON_WORLD_RE = re.compile(r"\bworld\s+sa(?:ys|id)\b[^.!?]*[.!?]?\s*$", re.IGNORECASE)
 
 #: Reader product-language ban: never surface gambling/venue jargon in /guess copy.
-_BANNED_LANGUAGE_RE = re.compile(
-    r"(?:"
-    r"\bimplied\s+probabilit(?:y|ies)\b|"
-    r"\bamerican\s+odds\b|"
-    r"\bmoney\s*line\b|"
-    r"\bvig\b|"
-    r"\bjuice\b|"
-    r"\bparlay\b|"
-    r"\bkalshi\b|"
-    r"\bpolymarket\b|"
-    r"\bsportsbooks?\b|"
-    r"\bbetting\s+markets?\b|"
-    r"\bprediction\s+markets?\b|"
-    r"\bfutures\s+markets?\b|"
-    r"\b(?:un)?pric(?:e|es|ed|ing)\b|"
-    r"(?<!\w)[+-]\d{3,4}(?!\w)"
-    r")",
-    re.IGNORECASE,
-)
+_BANNED_LANGUAGE_RE = re.compile(r"\bjuice\b|(?<!\w)[+\u2212-]\d{3,4}(?!\w)", re.IGNORECASE)
 
-#: Disallowed daily subjects per Call 179 / #14989: elections/nominations, wars/attacks/ceasefires, deaths, disasters.
-_DISALLOWED_ELECTION_RE = re.compile(
-    r"(?:"
-    r"\b(?:elections?|primaries|caucus(?:es)?|referendum|ballot|runoff|electoral\s+(?:college|votes?))\b|"
-    r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
-    r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
-    r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
-    r"\b(?:prime\s+minister|chancellor|governor|senate|(?<!ottawa\s)senators?|congress(?:man|woman|ional)|parliament)\b|"
-    r"\b(?:next|u\.s\.|us|presidential)\s+president\b|"
-    r"\bpresident\s+of\s+(?:the\s+united\s+states|france|brazil|mexico|south\s+korea|russia|ukraine|israel|taiwan|germany|canada)\b|"
-    r"\belected\s+(?:president|mayor|governor|senator|prime\s+minister)\b|"
-    r"\b(?:us|u\.s\.)?\s*presidency\b"
-    r")",
-    re.IGNORECASE,
-)
-_DISALLOWED_WAR_RE = re.compile(
-    r"(?:"
-    r"(?<!star\s)(?<!tug\s)(?<!tug\sof\s)\b(?:war|wars|warfare)\b|"
-    r"\b(?:ceasefire|cease-fire|airstrikes?|air\s+strikes?|missile\s+strikes?|"
-    r"military\s+(?:action|strikes?|operations?|offensive)|armed\s+conflict|"
-    r"invasion|invad(?:e|es|ed|ing)|bombing|bombardment|deploy\s+troops)\b|"
-    r"\b(?:military|drone|missile|cyber|nuclear|armed|terror|terrorist)\s+attacks?\b|"
-    r"\battacks?\s+(?:on|against)\b|"
-    r"\bstrikes?\s+(?:on|against)\s+(?:iran|israel|ukraine|russia|gaza|taiwan|china|lebanon|syria|yemen)\b"
-    r")",
-    re.IGNORECASE,
-)
-_DISALLOWED_DEATH_DISASTER_RE = re.compile(
-    r"(?:"
-    r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat(?:e|ed|es|ion))\b|"
-    r"\b(?:earthquake|earthquakes|wildfire|wildfires|pandemic|tsunami|famine|(?:natural|nuclear)\s+disaster)\b|"
-    r"\bhurricane\s+[a-z]+\b|"
-    r"(?<!carolina\s)(?<!miami\s)\bhurricanes?\b"
-    r")",
+# Daily has a narrower officeholder exception than Rodeo (Call 179).
+_DAILY_OFFICEHOLDER_RE = re.compile(
+    r"\b(?:prime\s+minister|chancellor|governors?|senate|(?<!ottawa\s)senators?|"
+    r"congress(?:man|woman|ional)|parliament)\b",
     re.IGNORECASE,
 )
 _DISALLOWED_ESPORTS_RE = re.compile(
@@ -668,7 +622,8 @@ def collect_scheduled_main_market_ids_near_day(
 
 
 def has_banned_reader_language(text: str) -> bool:
-    return bool(_BANNED_LANGUAGE_RE.search(str(text or "")))
+    raw = str(text or "")
+    return bool(_BANNED_LANGUAGE_RE.search(raw)) or has_banned_market_language(raw)
 
 
 _INTERROGATIVE_START_RE = re.compile(
@@ -706,39 +661,24 @@ def is_disallowed_daily_subject(
     label_cat_low = str(category if label_category is None else label_category).casefold()
     if not combined:
         return False
-    if _DISALLOWED_ELECTION_RE.search(combined):
+    category_tokens = set(re.findall(r"[a-z]+", cat_low))
+    sports_category = bool(category_tokens & {"nhl", "hockey", "ncaa", "college", "football", "basketball", "sports"})
+    if has_disallowed_event_subject(combined, sports_category=sports_category):
+        return True
+    if _DAILY_OFFICEHOLDER_RE.search(combined):
         # Allow NHL Senators plural team name when hockey/NHL category confirms sports context.
         if not (
             re.search(r"\bsenators\b", combined, re.IGNORECASE)
-            and any(tok in cat_low for tok in ("nhl", "hockey"))
+            and category_tokens & {"nhl", "hockey"}
             and not re.search(
                 r"\b(?:senate|vote|votes|voting|bill|bills|congress|republican|democratic|gop)\b",
                 combined,
                 re.IGNORECASE,
             )
-            and not _DISALLOWED_ELECTION_RE.search(
+            and not _DAILY_OFFICEHOLDER_RE.search(
                 re.sub(r"\bsenators\b", "team", combined, flags=re.IGNORECASE)
             )
         ):
-            return True
-    if _DISALLOWED_WAR_RE.search(combined):
-        return True
-    if _DISALLOWED_DEATH_DISASTER_RE.search(combined):
-        # Allow Carolina/Miami Hurricanes sports markets when category confirms sports.
-        if (
-            re.search(r"\bhurricanes?\b", combined, re.IGNORECASE)
-            and any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports"))
-            and not re.search(
-                r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
-                combined,
-                re.IGNORECASE,
-            )
-            and not _DISALLOWED_DEATH_DISASTER_RE.search(
-                re.sub(r"\bhurricanes?\b", "team", combined, flags=re.IGNORECASE)
-            )
-        ):
-            pass
-        else:
             return True
     if not skip_category_label and label_cat_low:
         cat_tokens = [tok for tok in re.split(r"[^a-z]+", label_cat_low) if tok]
@@ -1240,6 +1180,11 @@ def _context_lines(template: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _option_mention_text(value: str) -> str:
+    """Compare option names the same way across display typography and spacing."""
+    return " ".join(value.casefold().replace("’", "'").replace("‑", "-").split())
+
+
 def _context_names_partial_options(
     template: Mapping[str, Any],
     line: str,
@@ -1253,8 +1198,8 @@ def _context_names_partial_options(
     if len(options) < 2:
         return False
 
-    low_line = str(line or "").casefold()
-    if not low_line.strip():
+    low_line = _option_mention_text(str(line or ""))
+    if not low_line:
         return False
 
     option_phrases: list[list[str]] = []
@@ -1266,7 +1211,7 @@ def _context_names_partial_options(
             raw = str(opt.get(key) or "").strip()
             if not raw or raw.casefold() in _YES_NO_OUTCOMES:
                 continue
-            cleaned_phrase = " ".join(raw.casefold().split())
+            cleaned_phrase = _option_mention_text(raw)
             if len(cleaned_phrase) >= 3 and cleaned_phrase not in _OPTION_GENERIC_TOKENS:
                 phrases.append(cleaned_phrase)
             for tok in re.findall(r"[a-z0-9]{4,}", raw.casefold()):
@@ -1281,7 +1226,7 @@ def _context_names_partial_options(
                     r"\(([A-Z][A-Za-z0-9'’.-]+(?:\s+[A-Z][A-Za-z0-9'’.-]+){1,4})\)",
                     rules_txt,
                 ):
-                    phrases.append(pm.casefold())
+                    phrases.append(_option_mention_text(pm))
         option_phrases.append(phrases)
         option_tokens.append(toks)
 
@@ -1421,11 +1366,16 @@ def _all_card_strings(template: Mapping[str, Any]) -> list[str]:
         str(template.get("sub") or ""),
         str(template.get("roastHigh") or ""),
         str(template.get("roastLow") or ""),
+        str(template.get("emoji") or ""),
     ]
+    extras = template.get("extras")
+    if isinstance(extras, (list, tuple)):
+        texts.extend(str(extra) for extra in extras if extra)
     for opt in template.get("options") or ():
         if isinstance(opt, Mapping):
             texts.append(str(opt.get("label") or ""))
             texts.append(str(opt.get("short") or ""))
+            texts.append(str(opt.get("emoji") or ""))
     return [t for t in texts if t]
 
 
@@ -4176,9 +4126,9 @@ def validate_written_card(
                 return _reject("pair_tie_asymmetry_hidden")
             return _reject(first_fault)
 
-    for txt in _all_card_strings(template):
-        if has_banned_reader_language(txt):
-            return _reject("banned_reader_language")
+    subject_texts = _all_card_strings(template)
+    if any(has_banned_reader_language(txt) for txt in subject_texts):
+        return _reject("banned_reader_language")
 
     for line in _context_lines(template):
         if _DATE_ONLY_FALLBACK_CONTEXT_RE.match(line.strip()):
@@ -4189,7 +4139,6 @@ def validate_written_card(
             return _reject("context_names_partial_options")
 
     ref_mids = _referenced_market_ids(template)
-    subject_texts = list(_all_card_strings(template))
     subject_cats: list[str] = []
     ungraded_subject_cats: list[str] = []
     for mid in ref_mids:
