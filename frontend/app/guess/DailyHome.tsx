@@ -23,7 +23,7 @@ const EMPTY_ENTRY_IDS = new Set<number>();
 export function dailyHome(daily: Daily) {
   const {
     pack, isLegacyPack, isToday, earlierDayNotice, expiredDayNotice, examples, isDesktop,
-    boardVisibilityNotice, game, saved, linkNote, names, setNames, nameDraft, setNameDraft, canShare,
+    boardVisibilityNotice, saved, linkNote, names, setNames, nameDraft, setNameDraft, canShare,
     groupCode, boardLoading, boardError, packChanged, saveError, publicBoard, publicBoardLoading,
     publicBoardError, setPublicPage, setPublicRefreshTick, showStartBoard, setShowStartBoard, adminToken,
     hiddenEntries, unhideBusyId, moderationError, dayLabel, dayPossessive, cleanDraftName, total,
