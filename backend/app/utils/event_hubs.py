@@ -214,6 +214,10 @@ def _candidate(
     return page
 
 
+def _page_order(page: dict) -> tuple[float, str]:
+    return -page["interest_score"], page["slug"]
+
+
 def propose_event_hubs(
     markets: Iterable[Market],
     *,
@@ -234,7 +238,7 @@ def propose_event_hubs(
             continue
         if page:
             pages.append(page)
-    return sorted(pages, key=lambda p: (-p["interest_score"], p["slug"]))[:MAX_HUBS]
+    return sorted(pages, key=_page_order)[:MAX_HUBS]
 
 
 def write_index(redis: Any, pages: list[dict], *, now: datetime, complete: bool) -> int:
@@ -246,10 +250,10 @@ def write_index(redis: Any, pages: list[dict], *, now: datetime, complete: bool)
 
 
 async def _live_pages(db: Any, now: datetime, slug: str | None) -> list[dict]:
-    rc = await request_cache.get_shared_async_redis()
-    if rc is None:
+    index_client = await request_cache.get_shared_async_redis()
+    if index_client is None:
         return []
-    result = await request_cache.bounded_redis_call(lambda: rc.get(INDEX_KEY))
+    result = await request_cache.bounded_redis_call(lambda: index_client.get(INDEX_KEY))
     if not result.is_ok or not result.value:
         return []
     index = json.loads(result.value)
@@ -285,14 +289,18 @@ async def _live_pages(db: Any, now: datetime, slug: str | None) -> list[dict]:
     feedback = await _query_killed_machinery_state(db)
     if not all(feedback[2:]):
         return []
-    # A deleted, unpriced, expired, reclassified or settled member withdraws
-    # the whole advertised set until the next verified worker pass.
-    pages = propose_event_hubs(markets, now=now, covered=set(), feedback=feedback)
-    return [
-        {**page, "state": "published"}
-        for page in pages
-        if hubs.get(page["slug"]) == page["covered_market_ids"]
-    ]
+    # Give each edition the same input as its direct page. A market moving
+    # from A to B can withdraw A, but cannot join B until the next worker pass.
+    pages = []
+    for address, group in hubs.items():
+        member_ids = set(group)
+        members = [market for market in markets if market["id"] in member_ids]
+        if len(members) != len(group):
+            continue
+        for page in propose_event_hubs(members, now=now, covered=set(), feedback=feedback):
+            if page["slug"] == address and page["covered_market_ids"] == group:
+                pages.append({**page, "state": "published"})
+    return sorted(pages, key=_page_order)
 
 
 async def published_hubs(*, slug: str | None = None, budget: float = 0.3) -> list[dict]:

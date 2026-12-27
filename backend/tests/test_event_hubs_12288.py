@@ -227,9 +227,64 @@ async def test_licence_loss_blocks_cached_and_direct_reads(replay, status, recei
     assert after["event_hubs_staged"] == 2
 
 
+async def _assert_playoff_publications(replay, pages, visible):
+    """Use the same two feed anchors and common search term even after withdrawal."""
+    anchors = [
+        {"type": "futures", "score": 7, "data": {"id": p["covered_market_ids"][0]}}
+        for p in pages
+    ]
+    deck = await feed_collections.add_feed_collections(
+        replay.db, anchors, rank_key=lambda item: item["score"]
+    )
+    assert [item["data"] for item in deck if item["type"] == "collection"] == [
+        {**hubs.summary(p), "matched_market_ids": p["covered_market_ids"]} for p in visible
+    ]
+    for instant in (True, False):
+        results = await search_collections.attach_search_collections(
+            replay.db, {"query": "playoffs"}, titles_only=instant
+        )
+        assert results.get("collections", []) == [hubs.summary(p) for p in visible]
+    assert await hubs.published_hubs() == visible
+    for page in pages:
+        if page in visible:
+            assert await get_container(slug=page["slug"], db=replay.db) == page
+        else:
+            with pytest.raises(HTTPException) as error:
+                await get_container(slug=page["slug"], db=replay.db)
+            assert error.value.status_code == 404
+
+
 @pytest.mark.parametrize("fault", ["settlement", "delete", "price", "stale", "veto", "reassigned"])
 async def test_a_member_change_withdraws_only_its_own_publication(replay, fault):
     from sqlalchemy import delete, update
+
+    if fault == "reassigned":
+        # Give B a distinct series and season. One query should find both editions.
+        series_b = {"series_id": "series-b", "series_title": "Studio playoffs", "season": "2033"}
+        replay.sql.execute(
+            update(FuturesMarket)
+            .where(FuturesMarket.category == "awards")
+            .values(market_metadata=series_b)
+        )
+        await replay.run()
+        pages = await hubs.published_hubs()
+        original, other = sorted(pages, key=lambda page: -page["market_count"])
+        assert original["covered_market_ids"] == list(range(1, 8))
+        assert other["covered_market_ids"] == list(range(8, 14))
+        indexed = replay.store[hubs.INDEX_KEY]
+        mid = original["covered_market_ids"][0]
+        market = update(FuturesMarket).where(FuturesMarket.id == mid)
+        saved = replay.sql.get(FuturesMarket, mid).market_metadata
+        await _assert_playoff_publications(replay, pages, pages)
+        for metadata, visible in (
+            ({}, [other]),
+            ({**saved, **series_b}, [other]),
+            (saved, pages),
+        ):
+            replay.sql.execute(market.values(market_metadata=metadata))
+            await _assert_playoff_publications(replay, pages, visible)
+            assert replay.store[hubs.INDEX_KEY] == indexed
+        return
 
     await replay.run()
     original, other = await hubs.published_hubs()
@@ -244,8 +299,6 @@ async def test_a_member_change_withdraws_only_its_own_publication(replay, fault)
         replay.sql.execute(leg.values(current_probability=None))
     elif fault == "stale":
         replay.sql.execute(leg.values(last_updated=NOW - timedelta(days=2)))
-    elif fault == "reassigned":
-        replay.sql.execute(market.values(market_metadata={}))
     elif fault == "veto":
         replay.sql.connection().exec_driver_sql(
             "INSERT INTO ranking_judgments (id, surface, market_name, label, created_at) "
