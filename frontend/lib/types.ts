@@ -1705,6 +1705,10 @@ export interface SearchTeam {
   logo: string | null;
   record: string | null;
   sport_key: string | null;
+  /** #14073: the plain name of a school's sport ("Football", "Men's Basketball",
+   *  "Women's Basketball"), served on a college football or basketball card only. Print
+   *  it as served; a card without it names its league as before. */
+  sport_label?: string | null;
   /** Server-owned whole-name, nickname or curated misspelling match. */
   query_names_team?: boolean;
 }

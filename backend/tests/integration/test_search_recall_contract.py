@@ -4682,6 +4682,11 @@ async def test_a_school_is_listed_once_per_sport_and_never_as_its_catch_all_copy
         (_GULLS, _WNCAAB, "gulls-wbb"),
     ]
     assert [t["record"] for t in answer["teams"]] == ["8-5", "7-4", "9-2"]
+    assert [t["sport_label"] for t in answer["teams"]] == [
+        "Football",
+        "Men's Basketball",
+        "Women's Basketball",
+    ], "plain words a fan says, served so the website and the app print the same ones"
     assert [t["logo"] for t in answer["teams"]] == [
         f"https://img.test/gulls-{sport}.png" for sport in ("fb", "mbb", "wbb")
     ]
@@ -4692,10 +4697,12 @@ async def test_a_school_is_listed_once_per_sport_and_never_as_its_catch_all_copy
 
 
 async def test_a_school_with_no_football_leads_with_mens_basketball(school_routes):
-    assert _team_cards(await school_routes("search", "marlow")) == [
+    answer = await school_routes("search", "marlow")
+    assert _team_cards(answer) == [
         ("Marlow Gulls", _NCAAB, "marlow-mbb"),
         ("Marlow Gulls", _WNCAAB, "marlow-wbb"),
     ]
+    assert [t["sport_label"] for t in answer["teams"]] == ["Men's Basketball", "Women's Basketball"]
 
 
 async def test_a_mascot_lists_each_school_once(school_routes):
@@ -4708,17 +4715,17 @@ async def test_a_mascot_lists_each_school_once(school_routes):
 
 
 async def test_a_catch_all_row_nothing_stands_for_is_still_listed(school_routes):
-    assert _team_cards(await school_routes("search", "pier point")) == [
-        ("Pier Point Herons (W)", "basketball_other", "herons-w")
-    ]
+    answer = await school_routes("search", "pier point")
+    assert _team_cards(answer) == [("Pier Point Herons (W)", "basketball_other", "herons-w")]
+    assert "sport_label" not in answer["teams"][0], "only a school's three sports are renamed"
 
 
 async def test_a_club_outside_college_is_listed_as_before(school_routes):
     """One card for the name, the league row (#4489). The catch-all row is not dropped by
     name for a club: it is the same-name collapse that leaves one card, as on master."""
-    assert _team_cards(await school_routes("search", "quay rovers")) == [
-        ("Quay Rovers", "soccer_harbor", "quay-league")
-    ]
+    answer = await school_routes("search", "quay rovers")
+    assert _team_cards(answer) == [("Quay Rovers", "soccer_harbor", "quay-league")]
+    assert "sport_label" not in answer["teams"][0], "a club's card names its league as before"
 
 
 async def test_the_dropdown_offers_the_school_once_and_never_the_copy(school_routes):

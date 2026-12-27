@@ -111,6 +111,7 @@ from app.utils.settled_hero import is_finished_status
 from app.utils.settled_prematch_batch import attach_settled_prematch_odds
 from app.utils.team_search_dedupe import (
     drop_generic_copies_of_college_rows,
+    label_school_cards,
     school_sport_cards,
 )
 from app.utils.venue_settlement_reader import attach_venue_settlement
@@ -4692,6 +4693,9 @@ async def search_events(
         card_fields=_school_sport_card_fields,
         cap=_SEARCH_TEAM_CARDS,
     )
+    # A school's card says its sport in plain words ("Men's Basketball"), served so that
+    # every client prints the same ones.
+    matched_teams = label_school_cards(matched_teams)
     # The scorer's import lives here; `event_concepts` uses it below.
     from app.utils.search_match_class import rank as _search_rank_candidates
 

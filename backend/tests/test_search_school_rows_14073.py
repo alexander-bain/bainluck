@@ -9,6 +9,7 @@ Invented schools throughout. The routes are exercised on real PostgreSQL in
 ``tests/integration/test_search_recall_contract.py`` (the cases at its end).
 """
 
+import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -424,3 +425,58 @@ def test_the_order_of_different_titles_is_what_it_was():
     titles = [c["text"] for c in rank_catalog_completions("harbor", rows)]
     assert titles == ["Harbor Isle", GULLS, "Harbor Tech Otters", "Harbor Cup winner"]
     assert titles == [c["text"] for c in rank_catalog_completions("harbor", blank)]
+
+
+# --- what a school's card says its sport is --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sport_key, label",
+    [
+        ("americanfootball_ncaaf", "Football"),
+        ("basketball_ncaab", "Men's Basketball"),
+        ("basketball_wncaab", "Women's Basketball"),
+        (" Basketball_NCAAB ", "Men's Basketball"),
+        ("basketball_other", None),
+        ("americanfootball_ncaaf_fcs", None),
+        ("basketball_nba", None),
+        ("baseball_ncaa", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_the_plain_name_of_a_schools_sport(sport_key, label):
+    assert dedupe.school_sport_label(sport_key) == label
+
+
+def test_the_three_labels_are_the_three_sports_a_school_is_listed_under():
+    assert tuple(dedupe.SCHOOL_SPORT_LABELS) == dedupe.SCHOOL_SPORT_KEYS
+    assert len(set(dedupe.SCHOOL_SPORT_LABELS.values())) == 3
+    for label in dedupe.SCHOOL_SPORT_LABELS.values():
+        assert "NCAA" not in label.upper(), "the words a fan says, never the league's initials"
+
+
+def test_only_a_schools_cards_gain_a_label_and_the_list_is_otherwise_as_it_came():
+    cards = [
+        {"id": 1, "name": "Harbor State Gulls", "sport_key": "americanfootball_ncaaf"},
+        {"id": 2, "name": "Harbor State Gulls", "sport_key": "basketball_wncaab"},
+        {"id": 3, "name": "Quay Rovers", "sport_key": "soccer_harbor"},
+        {"id": 4, "name": "Pier Point Herons (W)", "sport_key": "basketball_other"},
+        {"id": 5, "name": "No Key", "sport_key": None},
+    ]
+    out = dedupe.label_school_cards(cards)
+    assert out is cards and [c["id"] for c in out] == [1, 2, 3, 4, 5]
+    assert [c.get("sport_label") for c in out] == [
+        "Football",
+        "Women's Basketball",
+        None,
+        None,
+        None,
+    ]
+    assert all("sport_label" not in c for c in out[2:]), "no key at all, not a null one"
+
+
+def test_the_route_labels_the_cards_it_serves():
+    src = inspect.getsource(search_route.search_events)
+    listed = src.index("matched_teams = school_sport_cards(")
+    assert "matched_teams = label_school_cards(matched_teams)" in src[listed:]

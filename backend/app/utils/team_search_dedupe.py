@@ -205,6 +205,34 @@ SCHOOL_SPORT_KEYS: tuple[str, ...] = (
 )
 
 
+#: What a school's card says its sport is (ruled 2026-12-27): the plain name a fan says,
+#: not the league's initials. Three rows of one school read "Football", "Men's Basketball"
+#: and "Women's Basketball", which tells them apart at a glance; "NCAAB" and "WNCAAB" did
+#: not. The same words are served to every client, so the website and the app agree.
+SCHOOL_SPORT_LABELS: dict[str, str] = {
+    "americanfootball_ncaaf": "Football",
+    "basketball_ncaab": "Men's Basketball",
+    "basketball_wncaab": "Women's Basketball",
+}
+
+
+def school_sport_label(sport_key: str | None) -> str | None:
+    """The plain name of a school's sport, or None for a row that is not one of the three
+    sports a school is listed under. Pure."""
+    return SCHOOL_SPORT_LABELS.get((sport_key or "").strip().lower())
+
+
+def label_school_cards(cards: list[dict]) -> list[dict]:
+    """Set ``sport_label`` on each team card of a school's sport. A card of any other
+    sport is returned as it came, with no such key: its client names the league as before.
+    The same list, in the same order."""
+    for card in cards:
+        label = school_sport_label(card.get("sport_key"))
+        if label:
+            card["sport_label"] = label
+    return cards
+
+
 def _is_college_key(sport_key: str) -> bool:
     return "ncaa" in sport_key
 

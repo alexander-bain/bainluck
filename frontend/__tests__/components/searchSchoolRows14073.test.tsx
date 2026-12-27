@@ -18,7 +18,7 @@ jest.mock("next/link", () => ({
 }));
 jest.mock("@/lib/analytics", () => ({ track: jest.fn(), markSearchDestination: jest.fn() }));
 
-const school = (id: number, sport_key: string, record: string): SearchTeam => ({
+const school = (id: number, sport_key: string, record: string, sport_label?: string): SearchTeam => ({
   id,
   name: "Harbor State Gulls",
   slug: `gulls-${id}`,
@@ -26,13 +26,14 @@ const school = (id: number, sport_key: string, record: string): SearchTeam => ({
   logo: null,
   record,
   sport_key,
+  ...(sport_label ? { sport_label } : {}),
   query_names_team: true,
 });
 
 const CARDS = [
-  school(10, "americanfootball_ncaaf", "8-5"),
-  school(11, "basketball_ncaab", "7-4"),
-  school(12, "basketball_wncaab", "9-2"),
+  school(10, "americanfootball_ncaaf", "8-5", "Football"),
+  school(11, "basketball_ncaab", "7-4", "Men's Basketball"),
+  school(12, "basketball_wncaab", "9-2", "Women's Basketball"),
 ];
 
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
@@ -45,6 +46,23 @@ describe("a school's three Search cards", () => {
     const labels = html.map((one, i) => text(one).replace("Harbor State Gulls", "").replace(CARDS[i].record ?? "", ""));
     expect(new Set(labels).size).toBe(3);
     for (const label of labels) expect(label.replace(/[^A-Za-z]/g, "").length).toBeGreaterThan(3);
+  });
+
+  test("each says its sport in the plain words the server sent", () => {
+    const said = html.map((one) => text(one.replace(/&#x27;/g, "'")));
+    expect(said[0]).toBe("HSG Harbor State Gulls 8-5 · Football");
+    expect(said[1]).toBe("HSG Harbor State Gulls 7-4 · Men's Basketball");
+    expect(said[2]).toBe("HSG Harbor State Gulls 9-2 · Women's Basketball");
+    for (const one of said) expect(one).not.toMatch(/NCAA/i);
+  });
+
+  test("a card the server sent no such words for names its league as before", () => {
+    const older = renderToStaticMarkup(<SearchTeamCard team={school(11, "basketball_ncaab", "7-4")} />);
+    expect(text(older)).toBe("HSG Harbor State Gulls 7-4 · NCAAB");
+    const blank = renderToStaticMarkup(
+      <SearchTeamCard team={{ ...school(11, "basketball_ncaab", "7-4"), sport_label: "  " }} />,
+    );
+    expect(text(blank)).toBe("HSG Harbor State Gulls 7-4 · NCAAB");
   });
 
   test("each shows its own record", () => {
