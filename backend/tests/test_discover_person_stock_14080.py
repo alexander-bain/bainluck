@@ -1,6 +1,8 @@
 """#14080. Exercise a previously unseen stock URL without relying on any portrait."""
 
+import time
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -10,7 +12,8 @@ from app.tasks import enrich_markets
 from app.utils import discover_image_policy as policy
 
 STOCK = "https://images.pexels.com/photos/901234567/pexels-photo-901234567.jpeg?w=900"
-JENSEN = "How many Jensen Huang affairs will be reported by December 31?"
+DEADLINE = datetime(2026, 12, 31, tzinfo=UTC)
+JENSEN = f"How many Jensen Huang affairs will be reported by {DEADLINE:%B %d}?"
 TITLES = (
     JENSEN,
     "How many Jensen Huang interviews will air this week?",
@@ -55,6 +58,12 @@ TITLES = (
     "Will José María Cruz run again?",
     "Will Pat Doe Jr. file an appeal?",
 )
+
+
+@pytest.fixture(autouse=True)
+def fixed_clock(monkeypatch):
+    as_of = DEADLINE.replace(day=1).timestamp()
+    monkeypatch.setattr(time, "time", lambda: as_of)
 
 
 def card(title, mid=1, url=STOCK):
@@ -211,6 +220,52 @@ def db():
             )
         session.commit()
         yield OfflineDB(session)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["Jr.", "Sr.", "II", "III", "IV"])
+async def test_counted_person_keeps_suffix_and_rejects_stock_even_after_rewrite(db, monkeypatch, suffix):
+    monkeypatch.setattr(policy, "_REGISTER_CACHE", [{}])
+    label = f"Mira Vale {suffix}"
+    title = f"How many {label} appearances will be reported?"
+    assert policy.should_skip_pexels_enrichment(title)
+    assert policy.person_stock_veto(title)
+    data = policy.sanitize_discover_feed_item(card(title))["data"]
+    assert data["image_url"] is None
+    mono = data["image_monogram"]
+    assert (mono["kind"], mono["label"], mono["initials"]) == ("person", label, "MV")
+    row = {"market_id": 5, "q": title, "image_url": STOCK}
+    assert policy.sanitize_entertainment_response_images(row)["image_url"] is None
+
+    db.session.execute(text("INSERT INTO futures_markets (id, name) VALUES (5, :title)"), {"title": title})
+    cached = card("Another appearance?", 5)
+    assert (await policy.guard_feed_stock_images(db, [cached]))[0]["data"]["image_url"] is None
+    rewritten = {**row, "q": "Another appearance?"}
+    assert (await policy.guard_entertainment_stock_images(db, rewritten))["image_url"] is None
+
+
+@pytest.mark.asyncio
+async def test_named_bundle_withholds_stock_on_members_and_keeps_verified_banner(db):
+    db.session.execute(text(
+        "INSERT INTO futures_markets (id, name) VALUES (5, 'Second appearance?'), (6, 'Third appearance?')"
+    ))
+    items = [card("Second appearance?", 5), card("Third appearance?", 6, None)]
+    title = "How many Mira Vale appearances will be reported?"
+    bundle = {"type": "bundle", "data": {"title": title, "items": items, "image_url": None}}
+    sanitized = policy.sanitize_discover_feed_item(bundle)
+    checked = (await policy.guard_feed_stock_images(db, [sanitized]))[0]["data"]
+    assert checked["image_url"] is None
+    assert checked["image_monogram"]["initials"] == "MV"
+    assert [child["data"]["image_url"] for child in checked["items"]] == [None, None]
+    assert not checked["items"][0]["data"].get("image_credit")
+    assert items[0]["data"]["image_url"] == STOCK
+
+    portrait = policy.resolve_discover_market_image(name=JENSEN)["image_url"]
+    bundle["data"].update(title=JENSEN, image_url=portrait)
+    verified = policy.sanitize_discover_feed_item(bundle)["data"]
+    assert verified["image_url"] == portrait
+    assert verified["image_presentation"] == "portrait"
+    assert STOCK not in str(verified)
 
 
 @pytest.mark.asyncio

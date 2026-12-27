@@ -137,8 +137,7 @@ function hostOf(url: string | null | undefined): string {
 }
 
 export function isPexelsStockUrl(url: string | null | undefined): boolean {
-  const host = hostOf(url);
-  return host === "images.pexels.com" || host.endsWith(".pexels.com");
+  return hostMatches(hostOf(url).replace(/\.$/, ""), "pexels.com");
 }
 
 export function isBlockedPexelsPhoto(url: string | null | undefined): boolean {
@@ -232,6 +231,9 @@ function firstMeaningfulOutcome(
   return null;
 }
 
+const PERSON_SUFFIX = /\s+(?:Jr\.?|Sr\.?|II|III|IV|Junior|Senior)$/i;
+const COUNTED_NAME = /^How many\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ][\p{L}.'’-]*(?:\s+[A-ZÀ-ÖØ-Þ][\p{L}.'’-]*){1,4})(?=\s+[a-z])/u;
+
 export function classifyDiscoverSubject(
   name: string | null | undefined,
   category: string | null | undefined,
@@ -248,6 +250,14 @@ export function classifyDiscoverSubject(
       if (person.toLowerCase() === "trump") person = "Donald Trump";
       else if (person.toLowerCase() === "putin") person = "Vladimir Putin";
       return { kind: "person", label: person, tickerOk: false };
+    }
+  }
+  // Old cached count questions may have neither a monogram nor a stock veto.
+  const counted = COUNTED_NAME.exec(title)?.[1];
+  if (counted) {
+    const name = counted.replace(PERSON_SUFFIX, "");
+    if (looksLikePersonName(name) && !/\b(?:[A-Z]{2,}|Federal|Reserve|Bank|Election|Open)\b/.test(name)) {
+      return { kind: "person", label: counted, tickerOk: false };
     }
   }
   if (MUSIC_TITLE_RE.test(title)) {
@@ -357,6 +367,26 @@ function parseWireMonogram(raw: unknown): DiscoverMonogram | null {
   };
 }
 
+export function resolveBundleBanner(
+  title: string,
+  question: string | null | undefined,
+  imageUrl: string | null | undefined,
+  presentation: string | null | undefined,
+  primary: { name: string; image_url?: string | null; image_presentation?: string | null } | null,
+) {
+  // Only older payloads omit the field. A served null explicitly withholds art.
+  const url = imageUrl === undefined ? primary?.image_url : imageUrl;
+  if (isPexelsStockUrl(url) && [title, question, primary?.name].some(
+    (text) => classifyDiscoverSubject(text, null).kind === "person",
+  )) {
+    return { imageUrl: null, imagePresentation: null };
+  }
+  return {
+    imageUrl: url,
+    imagePresentation: imageUrl === undefined ? primary?.image_presentation : presentation,
+  };
+}
+
 export function resolveDiscoverFuturesVisual(data: {
   name?: string | null;
   llm_sport_category?: string | null;
@@ -372,7 +402,10 @@ export function resolveDiscoverFuturesVisual(data: {
   const wireMono = parseWireMonogram(wire.image_monogram);
   const [bgHex, accentHex] = hashPalette(classified.label, classified.kind);
   const monogram: DiscoverMonogram = wireMono ?? {
-    initials: computeDiscoverInitials(classified.label, classified.tickerOk),
+    initials: computeDiscoverInitials(
+      classified.kind === "person" ? classified.label.replace(PERSON_SUFFIX, "") : classified.label,
+      classified.tickerOk,
+    ),
     label: classified.label,
     kind: classified.kind,
     bgHex,
@@ -385,7 +418,7 @@ export function resolveDiscoverFuturesVisual(data: {
       url = "";
     } else if (classified.kind === "song" && isTmdbUrl(url)) {
       url = "";
-    } else if (classified.kind !== "topic" && isPexelsStockUrl(url)) {
+    } else if ((classified.kind !== "topic" || wireMono?.kind === "person") && isPexelsStockUrl(url)) {
       url = "";
     }
   }

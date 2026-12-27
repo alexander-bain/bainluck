@@ -33,7 +33,8 @@ from app.utils.music_image_guard import (
     is_music_market_ineligible_for_tmdb,
     sanitize_market_image_fields,
 )
-from app.utils.nation_flags import flag_url as nation_flag_url, is_nation
+from app.utils.nation_flags import flag_url as nation_flag_url
+from app.utils.nation_flags import is_nation
 
 logger = logging.getLogger(__name__)
 
@@ -1312,23 +1313,27 @@ def _presentation_for_url(url: str, fallback: str = "photo") -> str:
 # A stock veto is deliberately weaker evidence than an identity match. A
 # possible name can withhold a photograph, never select somebody's portrait.
 _NAME_SPAN = re.compile(rf"(?<![\w'’]){_PERSON_TOKEN}(?:\s+{_PERSON_TOKEN}){{1,5}}(?!\w)")
-_NAME_PREFIXES = frozenset("""
-    how will does did is are was can could would should what who which when where why
-    next first last best most many before after the this president senator governor
-    prime minister mr mrs ms dr ceo
-""".split())
-_NON_NAME_WORDS = frozenset("""
-    new election presidential senate house governor mayor minister prime president
-    federal state national central bank reserve power balance annual monthly
-    inflation price oil rate rates high low winner championship cup finals open
-    tour prize tennis market series league champion top grand prix airport holdings
-    secretary government drought dozen season model flight technologies to reach searched
-    january february march april june july august september october november december
-""".split())
+_NAME_PREFIXES = frozenset([
+    "how", "will", "does", "did", "is", "are", "was", "can", "could", "would", "should", "what", "who", "which", "when", "where", "why",
+    "next", "first", "last", "best", "most", "many", "before", "after", "the", "this", "president", "senator", "governor",
+    "prime", "minister", "mr", "mrs", "ms", "dr", "ceo",
+])
+_NON_NAME_WORDS = frozenset([
+    "new", "election", "presidential", "senate", "house", "governor", "mayor", "minister", "prime", "president",
+    "federal", "state", "national", "central", "bank", "reserve", "power", "balance", "annual", "monthly",
+    "inflation", "price", "oil", "rate", "rates", "high", "low", "winner", "championship", "cup", "finals", "open",
+    "tour", "prize", "tennis", "market", "series", "league", "champion", "top", "grand", "prix", "airport", "holdings",
+    "secretary", "government", "drought", "dozen", "season", "model", "flight", "technologies", "to", "reach", "searched",
+    "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december",
+])
 
 
 def _possible_name(span: str) -> bool:
     tokens = span.split()
+    # Validate the name without mistaking a final Roman suffix for an
+    # acronym. Keep the full span for all identity and portrait lookups.
+    if len(tokens) >= 3 and _PERSON_SUFFIX.fullmatch(tokens[-1].rstrip(".")):
+        tokens.pop()
     if len(tokens) < 2 or any(t.lower() in _NON_NAME_WORDS for t in tokens):
         return False
     if any(t.isupper() and len(t) > 1 and "." not in t for t in tokens):
@@ -1396,10 +1401,10 @@ async def linked_person_market_ids(db, links_by_market: dict[int, Any]) -> set[i
     protected: set[int] = set()
     ids = list(by_entity)
     for offset in range(0, len(ids), 5000):
-        result = await db.execute(
+        person_rows = await db.execute(
             select(Entity.id).where(Entity.kind == "person", Entity.id.in_(ids[offset:offset + 5000]))
         )
-        for key in result.scalars():
+        for key in person_rows.scalars():
             protected.update(by_entity[key])
     return protected
 
@@ -1945,7 +1950,10 @@ def _player_over_cached_backdrop(data: dict[str, Any], category: str | None) -> 
 
 
 def sanitize_discover_feed_item(
-    item: dict[str, Any], *, protected: frozenset[int] | set[int] = frozenset()
+    item: dict[str, Any],
+    *,
+    protected: frozenset[int] | set[int] = frozenset(),
+    withhold_stock: bool = False,
 ) -> dict[str, Any]:
     """Return a shallow-copied feed item with Discover image policy applied."""
     if not isinstance(item, dict):
@@ -1968,7 +1976,7 @@ def sanitize_discover_feed_item(
             or _player_over_cached_backdrop(raw_data, category)
             or resolve_discover_market_image(
                 name=raw_data.get("name"),
-                has_person_link=raw_data.get("id") in protected or (
+                has_person_link=withhold_stock or raw_data.get("id") in protected or (
                     item.get("_raw_market_name") != raw_data.get("name")
                     and person_stock_veto(item.get("_raw_market_name"))
                 ),
@@ -2019,8 +2027,14 @@ def sanitize_discover_feed_item(
             or raw_data.get("image_url")
         ):
             return item
+        # A member can be rendered as the banner even if its own title is
+        # anonymous. Carry the bundle's veto down without guessing an identity.
+        title_str = str(raw_data.get("title") or "").strip()
+        named = withhold_stock or person_stock_veto(title_str) or person_stock_veto(
+            str(raw_data.get("shared_question") or "")
+        )
         sub_items = [
-            sanitize_discover_feed_item(sub, protected=protected) if isinstance(sub, dict) else sub
+            sanitize_discover_feed_item(sub, protected=protected, withhold_stock=named)
             for sub in (raw_data.get("items") or [])
         ]
         # Machinery groupings can explicitly suppress card photography (e.g. map-only
@@ -2033,8 +2047,7 @@ def sanitize_discover_feed_item(
             if isinstance(mc_meta, dict)
             else None
         )
-        title_str = str(raw_data.get("title") or "").strip()
-        veto = person_stock_veto(title_str) or any(
+        veto = named or any(
             isinstance(sub, dict) and (sub.get("data") or {}).get("id") in protected
             for sub in sub_items
         )
@@ -2141,7 +2154,9 @@ def sanitize_discover_feed_item(
                     bundle_license = sd.get("image_license")
                     bundle_source_page = sd.get("image_source_page")
                     break
-                if bundle_mono is None and sd.get("image_monogram"):
+                # The native banner also falls back to the first member.
+                # Use the named bundle's initials over an anonymous member's.
+                if not named and bundle_mono is None and sd.get("image_monogram"):
                     bundle_mono = sd["image_monogram"]
 
         if not bundle_img:
