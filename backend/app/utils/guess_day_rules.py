@@ -16,11 +16,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from app.utils.guess_daily import leader_prompt_is_valid
+from app.utils.guess_daily_templates import _referenced_market_ids, template_family_key
 from app.utils.guess_daily_writer import (
     _card_subject_keys,
     _context_lines,
     _context_names_partial_options,
-    _referenced_market_ids,
 )
 from app.utils.guess_rodeo_rules import has_context_lean_language
 from app.utils.nfl_team_matching import NFL_TEAM_NAMES
@@ -28,6 +28,7 @@ from app.utils.statpal_league_rosters import LEAGUE_TEAM_NAMES
 
 STEPS = ("easy", "medium", "hard")
 MAX_FROM_ONE_LEAGUE_OR_SHOW = 2
+MAX_FROM_ONE_TEMPLATE_FAMILY = 1
 MAX_AWARDS_SHOW_CARDS = 3
 
 _LEAGUE_WORDS: dict[str, str] = {
@@ -108,11 +109,14 @@ def day_rule_faults(
     ]
     faults: list[str] = []
     slots_by_group: dict[str, list[str]] = defaultdict(list)
+    slots_by_family: dict[str, list[str]] = defaultdict(list)
     slot_by_market: dict[int, str] = {}
     slot_by_subject: dict[str, str] = {}
 
     for card in cards:
         slot = str(card.get("id") or "?")
+        if family := template_family_key(card, market_details):
+            slots_by_family[family].append(slot)
         for group in _leagues_and_shows(card):
             slots_by_group[group].append(slot)
         if card.get("kind") == "leader" and not leader_prompt_is_valid(
@@ -141,8 +145,10 @@ def day_rule_faults(
         for key in _card_subject_keys(card, market_details):
             slot_by_subject.setdefault(key, slot)
 
-    # Neither line below says which league, show or kind: the evening check files them in a
-    # public issue the night before the set is played.
+    # The evening check files these in public. Never emit keys or card text.
+    for slots in slots_by_family.values():
+        if len(slots) > MAX_FROM_ONE_TEMPLATE_FAMILY:
+            faults.append(f"repeated_template_family:{','.join(slots)}")
     for _group, slots in sorted(slots_by_group.items()):
         if len(slots) > MAX_FROM_ONE_LEAGUE_OR_SHOW:
             faults.append(f"more_than_two_from_one_league_or_show:{','.join(slots)}")
