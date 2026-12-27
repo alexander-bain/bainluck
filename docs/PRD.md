@@ -147,7 +147,7 @@ What we have to be good at, how we know, and the number today (priority 2). Defi
 - **Where Apple offers a standard piece, we use it** (87: A): Safari's Smart App Banner and Live Activities today, SharePlay next.
 
 ### Admin
-Six-section layout (Health, Analytics, Content Quality, Data & Matching, Bug Reports, Access & Invites) with health tiles, unified Taste/Labeling grading and balances, and deep pages behind each (#16556). Detection belongs to sentinels; the owner's judgment is spent on taste and on what ships.
+Six-section layout (Health, Analytics, Content Quality, Data & Matching, Bug Reports, Access & Invites) with health tiles, unified Taste/Labeling grading (unified Helper/Balance readout pending merge in #16732), and deep pages behind each (#16556). Detection belongs to sentinels; the owner's judgment is spent on taste and on what ships.
 
 ---
 
