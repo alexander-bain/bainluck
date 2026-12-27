@@ -856,6 +856,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           note: inInbox || comparing || answer === "skip" ? null : outgoingNote || null,
           ...(isRevision ? { revise: true } : {}),
           ...(comparing && comparisonOmit !== null ? { comparison_omit: comparisonOmit } : {}),
+          ...(comparing && Array.isArray(batchDetail.choices)
+            ? { comparison_labels: batchDetail.choices.map((choice) => choice.label) }
+            : {}),
           ...(played && playedReason ? { played_reason: playedReason } : {}),
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
           ...(inInbox || showEarnings ? { elapsed_ms: elapsed() } : {}),
@@ -867,9 +870,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (local) {
           res = await local.post("answers", payloadBody);
         } else {
+          const answerPath = comparing
+            ? "/api/admin/ranking/label/comparison-answers"
+            : "/api/admin/ranking/label/answers";
           res = await saveWithOneRetry(
             () =>
-              adminFetch("/api/admin/ranking/label/answers", secret, {
+              adminFetch(answerPath, secret, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(payloadBody),
@@ -889,7 +895,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             return;
           }
           if (preview && (res.status === 409 || res.status === 422)) return "expired" as const;
-          if (comparing && res.status === 409) {
+          if (comparing && (res.status === 409 || res.status === 404)) {
             setError("This pair changed. Return to your inbox and reopen the set.");
             return;
           }

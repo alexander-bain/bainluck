@@ -594,6 +594,9 @@ async def submit(db: AsyncSession, request: Request, body: Any) -> dict:
         now = daily_label_set.utc_now()
         if daily_label_set.today_daily_date_str(now) != batch.day:
             raise HTTPException(409, "Refresh for today's new comparisons.")
+        current_labels = [c["label"] for c in choices.CHOICES]
+        if getattr(body, "comparison_labels", None) != current_labels:
+            raise HTTPException(409, "This pair changed. Refresh the inbox.")
         grade = build_ranking_grade(
             slate_id=choices.BATCH,
             surface=choices.SURFACE,
