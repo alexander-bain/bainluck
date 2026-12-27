@@ -1,4 +1,5 @@
 import RAW_COVERAGE from "@/lib/evals/data/cu-coverage.json";
+import RAW_FAULT_LIBRARY from "@/lib/evals/data/cu-fault-library.json";
 import RAW_REPEATABILITY from "@/lib/evals/data/cu-repeatability.json";
 import RAW_SCORECARD from "@/lib/evals/data/cu-scorecard.json";
 import { sourceLink } from "@/lib/evals/sources";
@@ -22,6 +23,21 @@ export interface CuCoverageResult {
   allInCostUsd: number;
   allInCostCents: number;
   sourceId: string;
+}
+
+export interface CuFaultLibraryGroup {
+  id: string;
+  label: string;
+  cases: number;
+}
+
+export interface CuFaultLibrarySummary {
+  asOf: string;
+  totalCases: number;
+  groupCount: number;
+  modelCalls: number;
+  sourceId: string;
+  groups: readonly CuFaultLibraryGroup[];
 }
 
 export interface CuCountBucket {
@@ -68,6 +84,7 @@ export interface CuScorecard {
   slices: Record<string, Record<string, CuSliceGroup>>;
   repeatability: CuRepeatabilityResult | null;
   coverage: CuCoverageResult | null;
+  faultLibrary: CuFaultLibrarySummary | null;
 }
 
 export const CU_FIELD_WORDS: Record<string, string> = {
@@ -128,6 +145,15 @@ export function plainCuSliceGroupLabel(groupKey: string): string {
 
 export function formatCuCostUsd(value: number): string {
   return `$${value.toFixed(value >= 1 ? 2 : 3)}`;
+}
+
+export function formatCuPerMarketUsd(value: number): string {
+  return `$${value.toFixed(value < 0.01 ? 4 : 3)}`;
+}
+
+export function formatCuAccuracyPct(bucket: CuCountBucket): string | null {
+  if (bucket.total <= 0) return null;
+  return `${Math.round((bucket.right / bucket.total) * 100)}%`;
 }
 
 function emptyBucket(): CuCountBucket {
@@ -221,6 +247,7 @@ export function parseCuScorecard(raw: unknown): CuScorecard | null {
     slices,
     repeatability: parseCuRepeatability(r.repeatability),
     coverage: parseCuCoverage(r.coverage),
+    faultLibrary: parseCuFaultLibrary(r.fault_library),
   };
 }
 
@@ -305,6 +332,55 @@ export function loadCuCoverage(): CuCoverageResult | null {
   return parseCuCoverage(RAW_COVERAGE);
 }
 
+/** Parse the checked-in CI fault library summary artifact. */
+export function parseCuFaultLibrary(raw: unknown): CuFaultLibrarySummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const asOf = typeof r.as_of === "string" ? r.as_of : "";
+  if (!asOf) return null;
+  if (
+    typeof r.total_cases !== "number" ||
+    typeof r.group_count !== "number" ||
+    typeof r.model_calls !== "number" ||
+    typeof r.source_id !== "string" ||
+    !r.source_id ||
+    !Array.isArray(r.groups)
+  ) {
+    return null;
+  }
+  const groups: CuFaultLibraryGroup[] = r.groups
+    .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === "object"))
+    .map((g) => ({
+      id: typeof g.id === "string" ? g.id : "",
+      label: typeof g.label === "string" ? g.label : "",
+      cases: typeof g.cases === "number" ? g.cases : 0,
+    }))
+    .filter((g) => g.id.length > 0 && g.label.length > 0);
+  if (groups.length === 0) return null;
+  return {
+    asOf,
+    totalCases: r.total_cases,
+    groupCount: r.group_count,
+    modelCalls: r.model_calls,
+    sourceId: r.source_id,
+    groups,
+  };
+}
+
+/** Build the dated LAST RUN truth tag for the CI fault library. */
+export function cuFaultLibraryTruth(lib: CuFaultLibrarySummary): MeasuredTruth {
+  return {
+    kind: "last_run",
+    asOf: lib.asOf,
+    source: sourceLink(lib.sourceId),
+  };
+}
+
+/** Load the checked-in CU fault library summary JSON. */
+export function loadCuFaultLibrary(): CuFaultLibrarySummary | null {
+  return parseCuFaultLibrary(RAW_FAULT_LIBRARY);
+}
+
 export function loadCuScorecard(): CuScorecard | null {
   const scorecard = parseCuScorecard(RAW_SCORECARD);
   if (!scorecard) return null;
@@ -312,6 +388,7 @@ export function loadCuScorecard(): CuScorecard | null {
     ...scorecard,
     repeatability: scorecard.repeatability ?? loadCuRepeatability(),
     coverage: scorecard.coverage ?? loadCuCoverage(),
+    faultLibrary: scorecard.faultLibrary ?? loadCuFaultLibrary(),
   };
 }
 

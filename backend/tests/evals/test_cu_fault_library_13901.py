@@ -139,3 +139,25 @@ def test_negative_control_fault_library_contains_zero_model_clients():
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported_modules.add(node.module.split(".")[0])
     assert {"openai", "httpx", "requests"}.isdisjoint(imported_modules)
+
+
+def test_evals_fault_library_summary_matches_fixture():
+    fixture = _load_fixture()
+    summary_path = (
+        Path(__file__).resolve().parents[3]
+        / "frontend"
+        / "lib"
+        / "evals"
+        / "data"
+        / "cu-fault-library.json"
+    )
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    fixture_groups = {
+        key: len(val) for key, val in fixture.items() if isinstance(val, list)
+    }
+    assert summary["model_calls"] == 0
+    assert summary["group_count"] == len(fixture_groups)
+    assert summary["total_cases"] == sum(fixture_groups.values())
+    assert len(summary["groups"]) == len(fixture_groups)
+    assert {g["id"]: g["cases"] for g in summary["groups"]} == fixture_groups
+
