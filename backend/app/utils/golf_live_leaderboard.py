@@ -52,6 +52,43 @@ _DELAY_STATUS_TOKENS: frozenset[str] = frozenset(
         "play_suspended",
     }
 )
+_ACTIVE_RESUME_STATUS_TOKENS: frozenset[str] = frozenset(
+    {
+        "in_play",
+        "in_progress",
+        "active",
+        "live",
+        "resumed",
+        "playing",
+    }
+)
+
+
+def is_active_resume_play_status(raw: Any) -> bool:
+    """True when a provider status string explicitly indicates active/resumed play."""
+    return _normalize_status_token(raw) in _ACTIVE_RESUME_STATUS_TOKENS
+
+
+def is_confirmed_golf_finish(raw_win_probs: Sequence[Any]) -> bool:
+    """True only when every raw win prob is present, strictly 0.0 or 1.0, and one is 1.0.
+
+    Evaluated strictly BEFORE rounding so near-finish values like 0.9996/0.0004,
+    omitted values (``None``), or all-zero boards never settle an undecided event (#16769).
+    """
+    if not raw_win_probs:
+        return False
+    has_winner = False
+    for raw in raw_win_probs:
+        if raw is None or isinstance(raw, bool):
+            return False
+        if not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+            return False
+        val = float(raw)
+        if val == 1.0:
+            has_winner = True
+        elif val != 0.0:
+            return False
+    return has_winner
 
 _FINISH_TYPES: tuple[str, ...] = ("win", "top_5", "top_10", "top_20", "make_cut")
 _GOLFER_MONOGRAM_BG = "#14532d"

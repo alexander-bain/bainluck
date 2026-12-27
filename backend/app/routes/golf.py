@@ -87,6 +87,7 @@ from app.utils.golf_live_leaderboard import (
     enrich_leaderboard_payload,
     enrich_tournament_live_payload,
     extract_live_metadata_from_markets,
+    is_confirmed_golf_finish,
     resolve_golf_tournament_state,
 )
 from app.utils.futures_source_mark import futures_outcome_source_mark
@@ -9528,14 +9529,10 @@ async def get_golf_leaderboard(
             "current_round": p.current_round,
         })
 
-    # Detect completed tournaments: only when EVERY player has an explicit win
-    # prob and all are exactly 0 or 100 — omitted win values must never be
-    # coerced to 0.0 and mistaken for settlement (#16769).
-    is_completed = (
-        bool(leaderboard)
-        and all(entry["win_prob"] is not None for entry in leaderboard)
-        and all(entry["win_prob"] in (0.0, 100.0) for entry in leaderboard)
-    )
+    # Detect completed tournaments strictly on raw unrounded win probabilities
+    # BEFORE rounding: omitted values, all-zero fields, and near-finish pairs
+    # like 0.9996/0.0004 must never settle an undecided event (#16769).
+    is_completed = is_confirmed_golf_finish([p.win for p in players])
 
     if not is_completed:
         _allocate_live_win_field(

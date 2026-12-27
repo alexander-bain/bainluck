@@ -890,6 +890,18 @@ async def test_resolved_delay_clears_stale_status_and_reason_across_two_polls(
             if "FROM futures_markets" in sql:
                 return _PollResult([market])
             if "FROM futures_outcomes" in sql:
+                params = stmt.compile().params
+                if "NOT IN" in sql:
+                    fresh = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set, frozenset)):
+                            fresh.update(v)
+                    return _PollResult(
+                        [o for o in outcomes if o.external_id not in fresh and o.current_probability is not None]
+                    )
+                for v in params.values():
+                    if isinstance(v, str) and v.startswith("dg_"):
+                        return _PollResult([o for o in outcomes if o.external_id == v])
                 return _PollResult(outcomes)
             return _PollResult([])
 
@@ -1208,3 +1220,463 @@ async def test_genuine_one_and_zero_finish_stays_settled(monkeypatch):
     assert result["status"] == "completed"
     assert result["live_state"] == "settled"
     assert result["delay_reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_live_poll_keeps_delayed_market_open_on_missing_or_near_finish_probs(monkeypatch):
+    """Checker 8109769010 #1 & #2: poll must not close on [None, 0.0] or [0.9996, 0.0004]."""
+    import contextlib
+    import app.tasks.datagolf as datagolf_task
+    import app.tasks.redis_state as redis_state
+
+    class _FakeRedis:
+        def __init__(self):
+            self.store = {}
+
+        def get(self, k):
+            return self.store.get(k)
+
+        def set(self, k, v, ex=None):
+            self.store[k] = v
+
+        def setex(self, k, ttl, v):
+            self.store[k] = v
+
+        def delete(self, *keys):
+            for k in keys:
+                self.store.pop(k, None)
+
+        def sadd(self, k, *vals):
+            self.store.setdefault(k, set()).update(vals)
+
+        def expire(self, k, ttl):
+            return True
+
+    class _PollResult:
+        def __init__(self, rows):
+            self._rows = list(rows)
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return list(self._rows)
+
+        def scalar_one_or_none(self):
+            return self._rows[0] if self._rows else None
+
+        @property
+        def rowcount(self):
+            return 0
+
+    poll_day_midnight = FIXED_NOW.replace(hour=0, minute=0, second=0, microsecond=0)
+    market = FuturesMarket(
+        id=201,
+        source="datagolf",
+        external_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        status="open",
+        mutually_exclusive=True,
+        commence_time=poll_day_midnight - timedelta(days=3),
+        resolution_date=poll_day_midnight,
+        settled_at=None,
+        market_metadata={"datagolf_event_id": "14", "tour": "pga"},
+    )
+    outcomes = [
+        FuturesOutcome(id=11, market_id=201, external_id="dg_18417", name="Scottie Scheffler", current_probability=0.65),
+        FuturesOutcome(id=12, market_id=201, external_id="dg_28237", name="Rory McIlroy", current_probability=0.35),
+    ]
+
+    class _PollSession:
+        async def execute(self, stmt):
+            sql = str(stmt)
+            if "FROM futures_markets" in sql:
+                return _PollResult([market])
+            if "FROM futures_outcomes" in sql:
+                params = stmt.compile().params
+                if "NOT IN" in sql:
+                    fresh = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set, frozenset)):
+                            fresh.update(v)
+                    return _PollResult(
+                        [o for o in outcomes if o.external_id not in fresh and o.current_probability is not None]
+                    )
+                for v in params.values():
+                    if isinstance(v, str) and v.startswith("dg_"):
+                        return _PollResult([o for o in outcomes if o.external_id == v])
+                return _PollResult(outcomes)
+            return _PollResult([])
+
+        def add(self, obj):
+            return None
+
+        async def flush(self):
+            return None
+
+        async def commit(self):
+            return None
+
+    @contextlib.asynccontextmanager
+    async def _fake_session_ctx():
+        yield _PollSession()
+
+    _freeze_golf_clock(monkeypatch)
+    monkeypatch.setattr(datagolf_task, "datetime", _FrozenDatetime)
+    monkeypatch.setattr(datagolf_task, "POLL_TOURS", ["pga"])
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: fake_redis)
+    monkeypatch.setattr(datagolf_task, "get_task_session", _fake_session_ctx)
+
+    poll_state = {"players": [], "info": {}}
+
+    class _FakeDGService:
+        async def get_in_play_with_info(self, tour="pga"):
+            return poll_state["players"], dict(poll_state["info"])
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(datagolf_api, "DataGolfAPIService", lambda: _FakeDGService())
+
+    # Poll 1: R4 rain delay, holes 17 & 16, one missing win value and one explicit 0.0.
+    poll_state["players"] = [
+        datagolf_api.DataGolfPlayer(
+            dg_id=18417, player_name="Scottie Scheffler", win=None,
+            position="1", total_score=-12, today_score=-3, thru="17", current_round=4,
+        ),
+        datagolf_api.DataGolfPlayer(
+            dg_id=28237, player_name="Rory McIlroy", win=0.0,
+            position="2", total_score=-9, today_score=0, thru="16", current_round=4,
+        ),
+    ]
+    poll_state["info"] = {
+        "event_name": "Masters Tournament",
+        "event_id": "14",
+        "current_round": 4,
+        "play_status": "rain_delay",
+        "delay_reason": "Heavy rain on 17",
+    }
+    await datagolf_task._poll_datagolf_live()
+    assert market.status == "open"
+    assert market.settled_at is None
+
+    # Poll 2: resumed 0.8 / 0.2 board still advances outcomes on the open market.
+    poll_state["players"] = [
+        datagolf_api.DataGolfPlayer(
+            dg_id=18417, player_name="Scottie Scheffler", win=0.8,
+            position="1", total_score=-12, today_score=-3, thru="17", current_round=4,
+        ),
+        datagolf_api.DataGolfPlayer(
+            dg_id=28237, player_name="Rory McIlroy", win=0.2,
+            position="2", total_score=-10, today_score=-1, thru="17", current_round=4,
+        ),
+    ]
+    poll_state["info"] = {
+        "event_name": "Masters Tournament",
+        "event_id": "14",
+        "current_round": 4,
+        "play_status": "in-play",
+    }
+    await datagolf_task._poll_datagolf_live()
+    assert market.status == "open"
+    assert market.settled_at is None
+    assert outcomes[0].current_probability == pytest.approx(0.8)
+    assert outcomes[1].current_probability == pytest.approx(0.2)
+
+    # Poll 3: near-finish 0.9996 / 0.0004 must NOT resolve before rounding.
+    poll_state["players"] = [
+        datagolf_api.DataGolfPlayer(
+            dg_id=18417, player_name="Scottie Scheffler", win=0.9996,
+            position="1", total_score=-13, today_score=-4, thru="17", current_round=4,
+        ),
+        datagolf_api.DataGolfPlayer(
+            dg_id=28237, player_name="Rory McIlroy", win=0.0004,
+            position="2", total_score=-10, today_score=-1, thru="17", current_round=4,
+        ),
+    ]
+    poll_state["info"] = {
+        "event_name": "Masters Tournament",
+        "event_id": "14",
+        "current_round": 4,
+        "play_status": "rain_delay",
+        "delay_reason": "Darkness",
+    }
+    await datagolf_task._poll_datagolf_live()
+    assert market.status == "open"
+    assert market.settled_at is None
+
+    # Poll 4: genuine 1.0 / 0.0 finish still resolves.
+    poll_state["players"] = [
+        datagolf_api.DataGolfPlayer(
+            dg_id=18417, player_name="Scottie Scheffler", win=1.0,
+            position="1", total_score=-13, today_score=-4, thru="F", current_round=4,
+        ),
+        datagolf_api.DataGolfPlayer(
+            dg_id=28237, player_name="Rory McIlroy", win=0.0,
+            position="2", total_score=-10, today_score=-1, thru="F", current_round=4,
+        ),
+    ]
+    poll_state["info"] = {
+        "event_name": "Masters Tournament",
+        "event_id": "14",
+        "current_round": 4,
+    }
+    await datagolf_task._poll_datagolf_live()
+    assert market.status == "resolved"
+    assert market.settled_at == FIXED_NOW
+
+
+@pytest.mark.asyncio
+async def test_leaderboard_near_finish_09996_00004_stays_delayed_not_settled(monkeypatch):
+    """Checker 8109769010 #2: raw 0.9996 / 0.0004 must not round to 100 / 0 before finish check."""
+    _freeze_golf_clock(monkeypatch)
+    players = [
+        datagolf_api.DataGolfPlayer(
+            dg_id=1001,
+            player_name="Leader Player",
+            win=0.9996,
+            position="1",
+            total_score=-13,
+            today_score=-4,
+            thru="17",
+            current_round=4,
+        ),
+        datagolf_api.DataGolfPlayer(
+            dg_id=1002,
+            player_name="Chaser Player",
+            win=0.0004,
+            position="2",
+            total_score=-10,
+            today_score=-1,
+            thru="16",
+            current_round=4,
+        ),
+    ]
+
+    class _FakeDGService:
+        async def get_in_play_with_info(self, tour="pga"):
+            return players, {
+                "event_name": "Aster Invitational",
+                "current_round": 4,
+                "play_status": "rain_delay",
+                "delay_reason": "Standing water on 18",
+                "last_updated": FIXED_NOW.isoformat(),
+            }
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(datagolf_api, "DataGolfAPIService", lambda: _FakeDGService())
+    monkeypatch.setattr(golf_route, "_leaderboard_cache", {})
+    monkeypatch.setattr(database, "async_session_maker", lambda: (_ for _ in ()).throw(RuntimeError("offline")))
+
+    result = await golf_route.get_golf_leaderboard("pga")
+    assert result["status"] == "live"
+    assert result["live_state"] == "delayed"
+    assert result["play_status"] == "rain_delay"
+    assert result["delay_reason"] == "Standing water on 18"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_key,status_value", [("play_status", "in-play"), ("status", "in-play")])
+async def test_status_only_resume_clears_delay_flag_and_reason_without_is_delayed_false(
+    monkeypatch, status_key, status_value
+):
+    """Checker 8109769010 #3: play_status='in-play' or status='in-play' alone clears stale delay."""
+    import contextlib
+    import app.tasks.datagolf as datagolf_task
+    import app.tasks.redis_state as redis_state
+
+    class _FakeRedis:
+        def __init__(self):
+            self.store = {}
+
+        def get(self, k):
+            return self.store.get(k)
+
+        def set(self, k, v, ex=None):
+            self.store[k] = v
+
+        def setex(self, k, ttl, v):
+            self.store[k] = v
+
+        def delete(self, *keys):
+            for k in keys:
+                self.store.pop(k, None)
+
+        def sadd(self, k, *vals):
+            self.store.setdefault(k, set()).update(vals)
+
+        def expire(self, k, ttl):
+            return True
+
+    class _PollResult:
+        def __init__(self, rows):
+            self._rows = list(rows)
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return list(self._rows)
+
+        def scalar_one_or_none(self):
+            return self._rows[0] if self._rows else None
+
+        @property
+        def rowcount(self):
+            return 0
+
+    market = FuturesMarket(
+        id=301,
+        source="datagolf",
+        external_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        status="open",
+        mutually_exclusive=True,
+        commence_time=FIXED_NOW - timedelta(days=1),
+        resolution_date=FIXED_NOW + timedelta(days=2),
+        market_metadata={"datagolf_event_id": "14", "tour": "pga"},
+    )
+    outcomes = [
+        FuturesOutcome(id=21, market_id=301, external_id="dg_18417", name="Scottie Scheffler", current_probability=0.45),
+        FuturesOutcome(id=22, market_id=301, external_id="dg_28237", name="Rory McIlroy", current_probability=0.35),
+    ]
+
+    class _PollSession:
+        async def execute(self, stmt):
+            sql = str(stmt)
+            if "FROM futures_markets" in sql:
+                return _PollResult([market])
+            if "FROM futures_outcomes" in sql:
+                params = stmt.compile().params
+                if "NOT IN" in sql:
+                    fresh = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set, frozenset)):
+                            fresh.update(v)
+                    return _PollResult(
+                        [o for o in outcomes if o.external_id not in fresh and o.current_probability is not None]
+                    )
+                for v in params.values():
+                    if isinstance(v, str) and v.startswith("dg_"):
+                        return _PollResult([o for o in outcomes if o.external_id == v])
+                return _PollResult(outcomes)
+            return _PollResult([])
+
+        def add(self, obj):
+            return None
+
+        async def flush(self):
+            return None
+
+        async def commit(self):
+            return None
+
+    @contextlib.asynccontextmanager
+    async def _fake_session_ctx():
+        yield _PollSession()
+
+    _freeze_golf_clock(monkeypatch)
+    monkeypatch.setattr(datagolf_task, "datetime", _FrozenDatetime)
+    monkeypatch.setattr(datagolf_task, "POLL_TOURS", ["pga"])
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: fake_redis)
+    monkeypatch.setattr(datagolf_task, "get_task_session", _fake_session_ctx)
+
+    poll_state = {"players": [], "info": {}}
+
+    class _FakeDGService:
+        async def get_in_play_with_info(self, tour="pga"):
+            return poll_state["players"], dict(poll_state["info"])
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(datagolf_api, "DataGolfAPIService", lambda: _FakeDGService())
+
+    # Round 2: delayed with reason.
+    poll_state["players"] = [
+        datagolf_api.DataGolfPlayer(
+            dg_id=18417, player_name="Scottie Scheffler", win=0.45,
+            position="1", total_score=-6, today_score=-2, thru="8", current_round=2,
+        ),
+        datagolf_api.DataGolfPlayer(
+            dg_id=28237, player_name="Rory McIlroy", win=0.35,
+            position="2", total_score=-5, today_score=-1, thru="7", current_round=2,
+        ),
+    ]
+    poll_state["info"] = {
+        "event_name": "Masters Tournament",
+        "event_id": "14",
+        "current_round": 2,
+        "is_delayed": True,
+        "delay_reason": "Lightning in the area",
+    }
+    await datagolf_task._poll_datagolf_live()
+    delayed_meta = glb.extract_live_metadata_from_markets([market])
+    assert delayed_meta["is_delayed"] is True
+    assert delayed_meta["delay_reason"] == "Lightning in the area"
+
+    # Round 3: status-only resume (no is_delayed key).
+    poll_state["players"] = [
+        datagolf_api.DataGolfPlayer(
+            dg_id=18417, player_name="Scottie Scheffler", win=0.52,
+            position="1", total_score=-9, today_score=-3, thru="10", current_round=3,
+        ),
+        datagolf_api.DataGolfPlayer(
+            dg_id=28237, player_name="Rory McIlroy", win=0.30,
+            position="2", total_score=-7, today_score=-2, thru="9", current_round=3,
+        ),
+    ]
+    poll_state["info"] = {
+        "event_name": "Masters Tournament",
+        "event_id": "14",
+        "current_round": 3,
+        status_key: status_value,
+    }
+    await datagolf_task._poll_datagolf_live()
+    resumed_meta = glb.extract_live_metadata_from_markets([market])
+    assert resumed_meta["is_delayed"] is False
+    assert "delay_reason" not in resumed_meta
+    assert resumed_meta["play_status"] == status_value
+
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market_row(sync_db, mid=101, source="datagolf", ext_id="datagolf:pga:14:win", name="Masters Tournament - Winner")
+        sync_db.commit()
+
+        resumed_payload = await golf_route.get_golf_tournament(
+            slug="the-masters",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={
+                "tournaments": [_base_tournament(schedule_status="in-progress", live_metadata=resumed_meta)],
+                "biggest_movers": [],
+                "pga_schedule": [],
+            },
+        )
+        assert resumed_payload["tournament"]["live_state"] == "in_play"
+        assert resumed_payload["tournament"]["current_round"] == 3
+        assert resumed_payload["tournament"]["delay_reason"] is None
+
+        settled_payload = await golf_route.get_golf_tournament(
+            slug="the-masters",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={
+                "tournaments": [
+                    _base_tournament(
+                        schedule_status="completed",
+                        champion="Scottie Scheffler",
+                        live_metadata=delayed_meta,
+                    )
+                ],
+                "biggest_movers": [],
+                "pga_schedule": [],
+            },
+        )
+        assert settled_payload["tournament"]["live_state"] == "settled"
+        assert settled_payload["tournament"]["delay_reason"] is None
+    finally:
+        sync_db.close()
+        engine.dispose()

@@ -1166,6 +1166,10 @@ async def _poll_datagolf_live() -> dict:
     from app.services.datagolf_api import DataGolfAPIService
     from app.models.models import FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
     from app.tasks.redis_state import get_redis_client
+    from app.utils.golf_live_leaderboard import (
+        is_active_resume_play_status,
+        is_confirmed_golf_finish,
+    )
 
     service = DataGolfAPIService()
     stats = {"tours_polled": 0, "live_events": 0, "snapshots_written": 0, "skipped": 0}
@@ -1579,9 +1583,15 @@ async def _poll_datagolf_live() -> dict:
                             **(market.market_metadata or {}),
                             **live_meta_update,
                         }
-                        # Explicit resume (is_delayed=false) clears any carried-over
-                        # delay status/reason instead of preserving stale metadata (#16769).
-                        if is_delayed_flag is False:
+                        # Explicit resume (is_delayed=false) OR an active/in-play status
+                        # without is_delayed=true clears any carried-over delay flag and
+                        # stale delay reason instead of preserving prior poll metadata (#16769).
+                        explicit_resume = (is_delayed_flag is False) or (
+                            is_delayed_flag is None
+                            and is_active_resume_play_status(raw_play_status)
+                        )
+                        if explicit_resume:
+                            merged_meta["is_delayed"] = False
                             if raw_play_status is None:
                                 merged_meta.pop("play_status", None)
                             if info_dict.get("delay_reason") is None:
@@ -1767,15 +1777,12 @@ async def _poll_datagolf_live() -> dict:
                                 sorted({m.external_id for m in markets})[:6],
                             )
 
-                    # Detect tournament completion: if ALL players in the "win"
-                    # market have prob exactly 0.0 or 1.0, the event is finished.
-                    # Resolve ONLY the markets we actually matched & wrote this tick
-                    # so a completed next-week board cannot resolve a skipped event.
-                    win_probs = [
-                        _get_prob(p, "win") for p in players
-                        if _get_prob(p, "win") is not None
-                    ]
-                    if win_probs and all(p in (0.0, 1.0) for p in win_probs):
+                    # Detect tournament completion strictly on raw unrounded win probs:
+                    # every player must have an explicit 0.0 or 1.0 and one must be 1.0.
+                    # Omitted values, all-zero fields, and near-finish values like
+                    # 0.9996/0.0004 must never close an undecided market (#16769).
+                    raw_win_probs = [_get_prob(p, "win") for p in players]
+                    if is_confirmed_golf_finish(raw_win_probs):
                         resolved = 0
                         skipped_future = 0
                         for market in written_markets:
