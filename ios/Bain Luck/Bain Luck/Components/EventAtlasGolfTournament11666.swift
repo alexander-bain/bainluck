@@ -93,12 +93,50 @@ enum EventAtlasGolfTournament11666 {
         let position: String
         let parDisplay: String
         let totalScoreRaw: Int?
+        var todayDisplay: String? = nil
+        var thruDisplay: String? = nil
+        var isCut: Bool? = nil
+        var winProbability: Double? = nil
+        var top5Probability: Double? = nil
+        var top10Probability: Double? = nil
+        var top20Probability: Double? = nil
+        var makeCutProbability: Double? = nil
+        var movement1h: Double? = nil
+        var movement1hPoints: Double? = nil
+        var headshotUrl: String? = nil
+        var headshotPresentation: String? = nil
+        var headshotMonogram: GolfHeadshotMonogram? = nil
+        var isWinner: Bool? = nil
     }
 
     nonisolated struct LiveLeaderboardCard: Equatable, Sendable {
         let eventName: String
         let currentRound: Int?
         let rows: [LiveLeaderboardRow]
+        var liveState: GolfLiveState? = nil
+        var cutLine: GolfCutLineData? = nil
+        var playStatus: String? = nil
+        var delayReason: String? = nil
+        var movers1h: [GolfOneHourMoverData] = []
+
+        var hasEnrichedLiveData: Bool {
+            if liveState != nil || cutLine != nil || delayReason != nil || !movers1h.isEmpty {
+                return true
+            }
+            return rows.contains { row in
+                row.todayDisplay != nil
+                    || row.thruDisplay != nil
+                    || row.isCut != nil
+                    || row.top5Probability != nil
+                    || row.top10Probability != nil
+                    || row.top20Probability != nil
+                    || row.makeCutProbability != nil
+                    || row.movement1h != nil
+                    || row.movement1hPoints != nil
+                    || row.headshotUrl != nil
+                    || row.headshotMonogram != nil
+            }
+        }
 
         func selectedRow(named golferName: String?) -> LiveLeaderboardRow? {
             guard let golferName else { return rows.first }
@@ -235,9 +273,16 @@ enum EventAtlasGolfTournament11666 {
 
     nonisolated static func buildLiveLeaderboardCard(
         for tournament: GolfTournamentData,
-        from response: GolfLeaderboardResponse
+        from response: GolfLeaderboardResponse,
+        moversFallback: [GolfOneHourMoverData] = []
     ) -> LiveLeaderboardCard? {
-        guard response.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "live",
+        let rawStatus = response.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isActiveStatus = rawStatus == "live"
+            || response.liveState == .inPlay
+            || response.liveState == .delayed
+        guard isActiveStatus,
+              response.liveState != .settled,
+              tournament.liveState != .settled,
               !response.players.isEmpty,
               matchesTournamentIdentity(
                   tournamentName: tournament.name,
@@ -248,11 +293,24 @@ enum EventAtlasGolfTournament11666 {
             return nil
         }
 
-        let resolvedRound = response.currentRound ?? response.players.compactMap(\.currentRound).max()
+        let resolvedRound = response.currentRound
+            ?? tournament.currentRound
+            ?? response.players.compactMap(\.currentRound).max()
         let rows: [LiveLeaderboardRow] = response.players.compactMap { player in
             let name = player.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return nil }
             let pos = player.position.trimmingCharacters(in: .whitespacesAndNewlines)
+            let todayFormatted = GolfLiveSurfacing16771.formatDisplayScore(player.today, raw: player.todayRaw)
+            let thruTrimmed = player.thru.trimmingCharacters(in: .whitespacesAndNewlines)
+            let winProb01: Double? = {
+                if let nested = player.finishProbabilities {
+                    return validChance(nested.win)
+                }
+                if let pct = player.winProb, pct.isFinite {
+                    return validChance(pct > 1.0 ? pct / 100.0 : pct)
+                }
+                return nil
+            }()
             return LiveLeaderboardRow(
                 golferName: name,
                 position: pos.isEmpty ? "—" : pos,
@@ -260,14 +318,192 @@ enum EventAtlasGolfTournament11666 {
                     score: player.score,
                     totalScoreRaw: player.totalScoreRaw
                 ),
-                totalScoreRaw: player.totalScoreRaw
+                totalScoreRaw: player.totalScoreRaw,
+                todayDisplay: todayFormatted,
+                thruDisplay: thruTrimmed.isEmpty ? nil : thruTrimmed,
+                isCut: player.isCut,
+                winProbability: winProb01,
+                top5Probability: validChance(player.finishProbabilities?.top5 ?? player.top5Prob.map { $0 / 100.0 }),
+                top10Probability: validChance(player.finishProbabilities?.top10 ?? player.top10Prob.map { $0 / 100.0 }),
+                top20Probability: validChance(player.finishProbabilities?.top20 ?? player.top20Prob.map { $0 / 100.0 }),
+                makeCutProbability: validChance(player.finishProbabilities?.makeCut ?? player.makeCutProb.map { $0 / 100.0 }),
+                movement1h: player.movement1h,
+                movement1hPoints: player.movement1hPoints,
+                headshotUrl: player.headshotUrl,
+                headshotPresentation: player.headshotPresentation,
+                headshotMonogram: player.headshotMonogram
             )
         }
         guard !rows.isEmpty else { return nil }
+        let resolvedState: GolfLiveState? = {
+            if let s = response.liveState { return s }
+            if let s = tournament.liveState { return s }
+            if GolfLiveSurfacing16771.isDelayStatus(response.playStatus)
+                || GolfLiveSurfacing16771.isDelayStatus(tournament.playStatus) {
+                return .delayed
+            }
+            return nil
+        }()
         return LiveLeaderboardCard(
             eventName: response.eventName ?? tournament.name,
             currentRound: resolvedRound,
-            rows: rows
+            rows: rows,
+            liveState: resolvedState,
+            cutLine: response.cutLine ?? tournament.cutLine,
+            playStatus: response.playStatus ?? tournament.playStatus,
+            delayReason: response.delayReason ?? tournament.delayReason,
+            movers1h: response.movers1h.isEmpty ? moversFallback : response.movers1h
+        )
+    }
+
+    /// Builds a unified `#16771` leaderboard card straight from `GolfTournamentPresentation`
+    /// when the tournament detail response carries `#16777` live scoring / multi-finish metadata.
+    nonisolated static func buildLiveLeaderboardCard(
+        from presentation: GolfTournamentPresentation
+    ) -> LiveLeaderboardCard? {
+        let hasAnyEnrichment = presentation.liveState != nil
+            || presentation.cutLine != nil
+            || presentation.delayReason != nil
+            || !presentation.movers1h.isEmpty
+            || presentation.field.contains(where: { $0.hasEnrichedLiveMetadata })
+        guard hasAnyEnrichment, !presentation.field.isEmpty else { return nil }
+
+        let rows: [LiveLeaderboardRow] = presentation.field.map { row in
+            let winProb01: Double? = {
+                if let raw = row.rawWinProbability { return validChance(raw) }
+                if presentation.liveState == .delayed { return nil }
+                return validChance(row.probability)
+            }()
+            let resolvedPosition: String = {
+                if let reported = (row.positionDisplay?.trimmingCharacters(in: .whitespacesAndNewlines)),
+                   !reported.isEmpty {
+                    return reported
+                }
+                return presentation.liveState == .preTournament ? "\(row.position)" : "—"
+            }()
+            return LiveLeaderboardRow(
+                golferName: row.name,
+                position: resolvedPosition,
+                parDisplay: GolfLiveSurfacing16771.formatDisplayScore(row.totalScoreDisplay, raw: row.totalScore) ?? "—",
+                totalScoreRaw: row.totalScore,
+                todayDisplay: GolfLiveSurfacing16771.formatDisplayScore(row.todayScoreDisplay, raw: row.todayScore),
+                thruDisplay: (row.thru?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 },
+                isCut: row.isCut,
+                winProbability: winProb01,
+                top5Probability: validChance(row.top5Probability),
+                top10Probability: validChance(row.top10Probability),
+                top20Probability: validChance(row.top20Probability),
+                makeCutProbability: validChance(row.makeCutProbability),
+                movement1h: row.movement1h,
+                movement1hPoints: row.movement1hPoints,
+                headshotUrl: row.headshotUrl,
+                headshotPresentation: row.headshotPresentation,
+                headshotMonogram: row.headshotMonogram,
+                isWinner: GolfTournamentPresentation.resolvedWinnerFlag(for: row)
+            )
+        }
+        return LiveLeaderboardCard(
+            eventName: presentation.name,
+            currentRound: presentation.currentRound,
+            rows: rows,
+            liveState: presentation.liveState,
+            cutLine: presentation.cutLine,
+            playStatus: presentation.playStatus,
+            delayReason: presentation.delayReason,
+            movers1h: presentation.movers1h
+        )
+    }
+
+    /// Merges `/api/golf/leaderboard` data with `/api/golf/tournaments/{slug}` `#16777` enrichment
+    /// so every column (scoring, multi-finish, cut line, headshots, 1h swing) is populated without
+    /// duplicating rows or letting stale live metadata overwrite a settled tournament.
+    nonisolated static func buildUnifiedLiveLeaderboardCard(
+        from presentation: GolfTournamentPresentation,
+        atlasData: TournamentAtlasData,
+        resolvedState: GolfLiveState
+    ) -> LiveLeaderboardCard? {
+        guard let base = buildLiveLeaderboardCard(from: presentation) ?? atlasData.liveLeaderboard else {
+            return nil
+        }
+        guard base.hasEnrichedLiveData || atlasData.liveLeaderboard?.hasEnrichedLiveData == true else {
+            return nil
+        }
+        let lb = atlasData.liveLeaderboard
+        let fieldByName = Dictionary(
+            presentation.field.map { (normalizeGolferName($0.name), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let isSettled = resolvedState == .settled
+        let sourceRows: [LiveLeaderboardRow] = {
+            if isSettled, let fromDetail = buildLiveLeaderboardCard(from: presentation) {
+                return fromDetail.rows
+            }
+            if let lb, !lb.rows.isEmpty {
+                return lb.rows
+            }
+            return base.rows
+        }()
+        let mergedRows: [LiveLeaderboardRow] = sourceRows.map { row in
+            let fieldRow = fieldByName[normalizeGolferName(row.golferName)]
+            let mergedWin: Double? = {
+                if row.winProbability != nil { return row.winProbability }
+                if let fieldRow { return fieldRow.rawWinProbability }
+                return nil
+            }()
+            return LiveLeaderboardRow(
+                golferName: row.golferName,
+                position: row.position != "—" ? row.position : (fieldRow?.positionDisplay ?? row.position),
+                parDisplay: row.parDisplay != "—" ? row.parDisplay : (GolfLiveSurfacing16771.formatDisplayScore(fieldRow?.totalScoreDisplay, raw: fieldRow?.totalScore) ?? "—"),
+                totalScoreRaw: row.totalScoreRaw ?? fieldRow?.totalScore,
+                todayDisplay: isSettled ? nil : (row.todayDisplay ?? GolfLiveSurfacing16771.formatDisplayScore(fieldRow?.todayScoreDisplay, raw: fieldRow?.todayScore)),
+                thruDisplay: isSettled ? nil : (row.thruDisplay ?? fieldRow?.thru),
+                isCut: row.isCut ?? fieldRow?.isCut,
+                winProbability: mergedWin,
+                top5Probability: row.top5Probability ?? fieldRow?.top5Probability,
+                top10Probability: row.top10Probability ?? fieldRow?.top10Probability,
+                top20Probability: row.top20Probability ?? fieldRow?.top20Probability,
+                makeCutProbability: row.makeCutProbability ?? fieldRow?.makeCutProbability,
+                movement1h: isSettled ? nil : (row.movement1h ?? fieldRow?.movement1h),
+                movement1hPoints: isSettled ? nil : (row.movement1hPoints ?? fieldRow?.movement1hPoints),
+                headshotUrl: row.headshotUrl ?? fieldRow?.headshotUrl,
+                headshotPresentation: row.headshotPresentation ?? fieldRow?.headshotPresentation,
+                headshotMonogram: row.headshotMonogram ?? fieldRow?.headshotMonogram,
+                isWinner: row.isWinner ?? fieldRow.flatMap { GolfTournamentPresentation.resolvedWinnerFlag(for: $0) }
+            )
+        }
+        let sortedRows: [LiveLeaderboardRow] = {
+            if isSettled {
+                return mergedRows.sorted { lhs, rhs in
+                    let lw = lhs.isWinner == true
+                    let rw = rhs.isWinner == true
+                    if lw != rw { return lw }
+                    let lc = lhs.isCut == true
+                    let rc = rhs.isCut == true
+                    if lc != rc { return !lc }
+                    if let ls = lhs.totalScoreRaw, let rs = rhs.totalScoreRaw, ls != rs { return ls < rs }
+                    return false
+                }
+            }
+            if resolvedState == .preTournament {
+                return mergedRows.sorted { ($0.winProbability ?? -1) > ($1.winProbability ?? -1) }
+            }
+            return mergedRows.sorted { lhs, rhs in
+                let lc = lhs.isCut == true
+                let rc = rhs.isCut == true
+                if lc != rc { return !lc }
+                if let ls = lhs.totalScoreRaw, let rs = rhs.totalScoreRaw, ls != rs { return ls < rs }
+                return (lhs.winProbability ?? -1) > (rhs.winProbability ?? -1)
+            }
+        }()
+        return LiveLeaderboardCard(
+            eventName: presentation.name,
+            currentRound: presentation.currentRound ?? lb?.currentRound,
+            rows: sortedRows,
+            liveState: resolvedState,
+            cutLine: isSettled ? (presentation.cutLine ?? lb?.cutLine) : (lb?.cutLine ?? presentation.cutLine),
+            playStatus: isSettled ? nil : (presentation.playStatus ?? lb?.playStatus),
+            delayReason: isSettled ? nil : (presentation.delayReason ?? lb?.delayReason),
+            movers1h: isSettled ? [] : (presentation.movers1h.isEmpty ? (lb?.movers1h ?? []) : presentation.movers1h)
         )
     }
 
@@ -311,11 +547,13 @@ enum EventAtlasGolfTournament11666 {
         commenceTime: String?,
         winnerMarket: FuturesMarketDetail?,
         field: [GolfTournamentFieldRow],
-        now: Date = Date()
+        now: Date = Date(),
+        liveState: GolfLiveState? = nil
     ) -> GolfFinishPhase10868 {
         let status = normalizeStatus(scheduleStatus)
         let marketStatus = normalizeStatus(winnerMarket?.status)
-        if EventState.isFinished(status)
+        if liveState == .settled
+            || EventState.isFinished(status)
             || SettledQuote.isSettled(status)
             || EventState.isFinished(marketStatus)
             || SettledQuote.isSettled(marketStatus)
@@ -323,6 +561,12 @@ enum EventAtlasGolfTournament11666 {
             || (winnerMarket?.outcomes.contains(where: { $0.isWinner == true }) == true)
         {
             return .final
+        }
+        if liveState == .delayed || liveState == .inPlay {
+            return .recorded
+        }
+        if liveState == .preTournament {
+            return .before
         }
         if let status, !status.isEmpty, !SettledQuote.isPregame(status) || status == "active" {
             return .recorded
@@ -457,7 +701,8 @@ enum EventAtlasGolfTournament11666 {
         switch phase {
         case .before:
             // Before tee-off, never read openingProbability as the current quote.
-            let rawProb = validChance(fallbackWinRow?.probability ?? outcome?.probability)
+            let winProb = fallbackWinRow?.rawWinProbability
+            let rawProb = validChance(fallbackWinRow != nil ? winProb : outcome?.probability)
             if let rawProb, recent {
                 let text = formatProbability(rawProb)
                 beforeObs = GolfFinishObservation10868(
@@ -485,7 +730,8 @@ enum EventAtlasGolfTournament11666 {
                 beforeObs = nil
                 beforeMissing = "Not recorded"
             }
-            let liveProb = validChance(fallbackWinRow?.probability ?? outcome?.probability)
+            let winProb = fallbackWinRow?.rawWinProbability
+            let liveProb = validChance(fallbackWinRow != nil ? winProb : outcome?.probability)
             if let liveProb, recent {
                 recordedObs = GolfFinishObservation10868(
                     probability: liveProb,
@@ -605,7 +851,8 @@ enum EventAtlasGolfTournament11666 {
             commenceTime: presentation.commenceTime,
             winnerMarket: atlasData.winnerMarket,
             field: presentation.field,
-            now: now
+            now: now,
+            liveState: presentation.liveState ?? atlasData.liveLeaderboard?.liveState
         )
         let isSettled = phase == .final
         let target = normalizeGolferName(selectedGolferName)
@@ -985,7 +1232,8 @@ enum EventAtlasGolfTournament11666 {
             commenceTime: presentation.commenceTime,
             winnerMarket: atlasData.winnerMarket,
             field: presentation.field,
-            now: now
+            now: now,
+            liveState: presentation.liveState ?? atlasData.liveLeaderboard?.liveState
         )
         let resolved = isMarketResolved(atlasData.winnerMarket) || phase == .final
         let winFailed = atlasData.failedMarketSlots.contains("win")
@@ -1040,7 +1288,10 @@ enum EventAtlasGolfTournament11666 {
             let currentProb: Double? = {
                 guard phase != .final, !winFailed else { return nil }
                 guard recent else { return nil }
-                return validChance(fieldRow?.probability ?? outcome?.probability ?? meta?.currentProbability)
+                if let fieldRow {
+                    return validChance(fieldRow.rawWinProbability)
+                }
+                return validChance(outcome?.probability ?? meta?.currentProbability)
             }()
 
             let verdict: OutcomeVerdict? = {
@@ -1194,8 +1445,40 @@ struct EventAtlasGolfTournamentSection11666: View {
         )
     }
 
+    private var resolvedLiveState: GolfLiveState {
+        presentation.resolvedLiveState(
+            winnerMarket: atlasData.winnerMarket,
+            leaderboard: atlasData.liveLeaderboard,
+            now: now
+        )
+    }
+
+    private var unifiedLeaderboard: EventAtlasGolfTournament11666.LiveLeaderboardCard? {
+        EventAtlasGolfTournament11666.buildUnifiedLiveLeaderboardCard(
+            from: presentation,
+            atlasData: atlasData,
+            resolvedState: resolvedLiveState
+        )
+    }
+
     var body: some View {
+        let activeState = resolvedLiveState
+        let activeLeaderboard = unifiedLeaderboard
+        let delayReason = presentation.delayReason ?? atlasData.liveLeaderboard?.delayReason
+        let playStatus = presentation.playStatus ?? atlasData.liveLeaderboard?.playStatus
+        let movers = activeState == .settled
+            ? []
+            : (presentation.movers1h.isEmpty ? (atlasData.liveLeaderboard?.movers1h ?? []) : presentation.movers1h)
+
         VStack(alignment: .leading, spacing: 12) {
+            if activeState == .delayed {
+                GolfRainDelayBannerView16771(
+                    currentRound: presentation.currentRound ?? atlasData.liveLeaderboard?.currentRound,
+                    delayReason: delayReason,
+                    playStatus: playStatus
+                )
+            }
+
             EventAtlasGolfHeadlineCardView192A(
                 presentation: presentation,
                 contenders: headlineContenders,
@@ -1205,6 +1488,8 @@ struct EventAtlasGolfTournamentSection11666: View {
                 retryingLiveLeaderboard: retryingLiveLeaderboard,
                 onRetryLiveLeaderboard: onRetryLiveLeaderboard,
                 phase: finishInput.phase,
+                liveState: activeState,
+                delayReason: delayReason,
                 onOpenFullField: { showFullFieldSheet = true },
                 onOpenDetails: {
                     activeDetailsItem = EventAtlasGolfTournament11666.buildFinishDetailsItem(
@@ -1215,6 +1500,22 @@ struct EventAtlasGolfTournamentSection11666: View {
                     )
                 }
             )
+
+            if !movers.isEmpty {
+                GolfWhatJustMovedStrip16771(
+                    movers: movers,
+                    onSelectGolfer: { name in selectedGolferName = name }
+                )
+            }
+
+            if let activeLeaderboard {
+                GolfLiveLeaderboardCardView16771(
+                    card: activeLeaderboard,
+                    liveState: activeState,
+                    selectedGolferName: effectiveSelectedGolfer,
+                    onSelectGolfer: { name in selectedGolferName = name }
+                )
+            }
 
             EventAtlasGolfJourneyCardView11666(
                 contenders: headlineContenders,
@@ -1316,6 +1617,8 @@ struct EventAtlasGolfHeadlineCardView192A: View {
     var retryingLiveLeaderboard: Bool = false
     var onRetryLiveLeaderboard: (() -> Void)? = nil
     let phase: GolfFinishPhase10868
+    var liveState: GolfLiveState? = nil
+    var delayReason: String? = nil
     let onOpenFullField: () -> Void
     let onOpenDetails: () -> Void
 
@@ -1344,7 +1647,14 @@ struct EventAtlasGolfHeadlineCardView192A: View {
     }
 
     private var tournamentLiveRoundCapsuleText: String {
-        if let round = liveLeaderboard?.currentRound, round >= 1 {
+        let round = liveLeaderboard?.currentRound ?? presentation.currentRound
+        if liveState == .delayed {
+            if let round, round >= 1 {
+                return "DELAYED · R\(round)"
+            }
+            return "DELAYED"
+        }
+        if let round, round >= 1 {
             return "LIVE · R\(round)"
         }
         return "LIVE"
@@ -1453,17 +1763,18 @@ struct EventAtlasGolfHeadlineCardView192A: View {
     private var topEyebrowRow: some View {
         HStack(spacing: 8) {
             if phase == .recorded {
+                let isDelayed = liveState == .delayed
                 HStack(spacing: 4) {
                     Circle()
-                        .fill(DS.cardBg)
+                        .fill(isDelayed ? Color.white : DS.cardBg)
                         .frame(width: 5, height: 5)
                     Text(tournamentLiveRoundCapsuleText)
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(DS.cardBg)
+                        .foregroundStyle(isDelayed ? Color.white : DS.cardBg)
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(Capsule().fill(DS.danger))
+                .background(Capsule().fill(isDelayed ? Color(hex: "#B45309") : DS.danger))
             } else if phase == .final {
                 Text("FINAL")
                     .font(.caption2.weight(.bold))
@@ -1477,7 +1788,7 @@ struct EventAtlasGolfHeadlineCardView192A: View {
 
             Spacer(minLength: 4)
 
-            if phase == .recorded {
+            if phase == .recorded && liveState != .delayed {
                 EkgTraceShape(beating: true)
                     .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                     .foregroundStyle(DS.emerald)
@@ -1681,11 +1992,15 @@ struct EventAtlasGolfHeadlineCardView192A: View {
             }
         } else if let current = contender.currentProbability {
             let formatted = phase == .recorded
-                ? EventAtlasGolfTournament11666.liveStreamingProbabilityText(current)
+                ? (current == 0.0 ? "0%" : EventAtlasGolfTournament11666.liveStreamingProbabilityText(current))
                 : EventAtlasGolfTournament11666.wholePercentProbabilityText(current)
             Text(formatted)
                 .font(.callout.weight(.bold).monospacedDigit())
                 .foregroundStyle(color)
+        } else if phase == .recorded {
+            Text(absentProbabilityMarker)
+                .font(.callout.weight(.semibold).monospacedDigit())
+                .foregroundStyle(DS.textSecondaryReadable)
         } else {
             Text("No recent probability")
                 .font(.caption2)

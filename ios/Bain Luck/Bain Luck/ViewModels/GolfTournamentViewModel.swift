@@ -265,7 +265,8 @@ final class GolfTournamentViewModel: ObservableObject {
         out.hasMakeCutMarket = (makeCutId != nil)
 
         let rawStatus = response.tournament.scheduleStatus?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let isSettledOrFinished = EventState.isFinished(rawStatus)
+        let isSettledOrFinished = response.tournament.liveState == .settled
+            || EventState.isFinished(rawStatus)
             || SettledQuote.isSettled(rawStatus)
             || response.golfers.contains(where: { GolfTournamentPresentation.resolvedWinnerFlag(for: $0) == true })
         let effectiveLeaderboardFetcher: (@Sendable (String) async throws -> GolfLeaderboardResponse)? = {
@@ -402,11 +403,20 @@ final class GolfTournamentViewModel: ObservableObject {
         if let lbResp {
             out.liveLeaderboard = EventAtlasGolfTournament11666.buildLiveLeaderboardCard(
                 for: response.tournament,
-                from: lbResp
+                from: lbResp,
+                moversFallback: response.movers1h
             )
             out.liveLeaderboardFailed = false
         } else {
             out.liveLeaderboardFailed = lbFailed
+        }
+        // If `/leaderboard` did not attach a card (older server, no_event, or delayed endpoint)
+        // but the tournament detail payload itself carries `#16777` live leaderboard fields,
+        // synthesize the live leaderboard directly from the detail response (#16771).
+        if out.liveLeaderboard == nil, !isSettledOrFinished {
+            out.liveLeaderboard = EventAtlasGolfTournament11666.buildLiveLeaderboardCard(
+                from: GolfTournamentPresentation(response: response)
+            )
         }
 
         if winFailed { out.failedMarketSlots.insert("win") }
@@ -433,6 +443,13 @@ nonisolated struct GolfTournamentPresentation: Equatable, Sendable {
     let tourLabel: String?
     var scheduleStatus: String? = nil
     var commenceTime: String? = nil
+    var liveState: GolfLiveState? = nil
+    var currentRound: Int? = nil
+    var cutLine: GolfCutLineData? = nil
+    var leaderboardUpdatedAt: String? = nil
+    var playStatus: String? = nil
+    var delayReason: String? = nil
+    var movers1h: [GolfOneHourMoverData] = []
     var evolutionMarketId: Int? = nil
     var markets: [GolfTournamentMarketGroup] = []
     var roundTopGroups: [GolfRoundTopGroup] = []
@@ -454,6 +471,13 @@ nonisolated struct GolfTournamentPresentation: Equatable, Sendable {
         tourLabel = t.tourLabel
         scheduleStatus = t.scheduleStatus
         commenceTime = t.commenceTime ?? t.startDate
+        liveState = t.liveState
+        currentRound = t.currentRound ?? response.golfers.compactMap(\.currentRound).max()
+        cutLine = t.cutLine
+        leaderboardUpdatedAt = t.leaderboardUpdatedAt
+        playStatus = t.playStatus
+        delayReason = t.delayReason
+        movers1h = response.movers1h
         evolutionMarketId = response.evolutionMarketId
         markets = response.markets
         roundTopGroups = response.roundTopGroups
@@ -491,9 +515,74 @@ nonisolated struct GolfTournamentPresentation: Equatable, Sendable {
                     pregameProbability: golfer.pregameProbability,
                     pregameSourceMark: golfer.pregameSourceMark,
                     isWinner: Self.resolvedWinnerFlag(for: golfer),
-                    sourceMark: golfer.sourceMark
+                    sourceMark: golfer.sourceMark,
+                    rawWinProbability: golfer.rawWinProbability,
+                    positionDisplay: golfer.position,
+                    totalScore: golfer.totalScore,
+                    totalScoreDisplay: golfer.totalScoreDisplay,
+                    todayScore: golfer.todayScore,
+                    todayScoreDisplay: golfer.todayScoreDisplay,
+                    thru: golfer.thru,
+                    currentRound: golfer.currentRound,
+                    isCut: golfer.isCut,
+                    top5Probability: golfer.finishProbabilities?.top5 ?? golfer.top5Prob.map { $0 / 100.0 },
+                    top10Probability: golfer.finishProbabilities?.top10 ?? golfer.top10Prob.map { $0 / 100.0 },
+                    top20Probability: golfer.finishProbabilities?.top20 ?? golfer.top20Prob.map { $0 / 100.0 },
+                    makeCutProbability: golfer.finishProbabilities?.makeCut ?? golfer.makeCutProb.map { $0 / 100.0 },
+                    finishSourceMarks: golfer.finishSourceMarks,
+                    movement1h: golfer.movement1h,
+                    movement1hPoints: golfer.movement1hPoints,
+                    headshotUrl: golfer.headshotUrl,
+                    headshotPresentation: golfer.headshotPresentation,
+                    headshotMonogram: golfer.headshotMonogram
                 )
             }
+    }
+
+    /// Resolves the canonical `#16777` live state. Settlement is always terminal;
+    /// a `delayed` tournament with missing (`nil`) win probabilities stays `.delayed`.
+    func resolvedLiveState(
+        winnerMarket: FuturesMarketDetail? = nil,
+        leaderboard: EventAtlasGolfTournament11666.LiveLeaderboardCard? = nil,
+        now: Date = Date()
+    ) -> GolfLiveState {
+        let schedNorm = GolfLiveSurfacing16771.normalizeStatusToken(scheduleStatus)
+        let marketNorm = GolfLiveSurfacing16771.normalizeStatusToken(winnerMarket?.status)
+        let hasConfirmedWinner = field.contains(where: { Self.resolvedWinnerFlag(for: $0) == true })
+            || (winnerMarket?.outcomes.contains(where: { $0.isWinner == true }) == true)
+        if liveState == .settled
+            || EventState.isFinished(schedNorm)
+            || SettledQuote.isSettled(schedNorm)
+            || EventState.isFinished(marketNorm)
+            || SettledQuote.isSettled(marketNorm)
+            || hasConfirmedWinner {
+            return .settled
+        }
+        if liveState == .delayed
+            || leaderboard?.liveState == .delayed
+            || GolfLiveSurfacing16771.isDelayStatus(playStatus)
+            || GolfLiveSurfacing16771.isDelayStatus(leaderboard?.playStatus)
+            || GolfLiveSurfacing16771.isDelayStatus(scheduleStatus) {
+            return .delayed
+        }
+        if liveState == .inPlay || leaderboard?.liveState == .inPlay {
+            return .inPlay
+        }
+        if liveState == .preTournament {
+            return .preTournament
+        }
+        switch EventAtlasGolfTournament11666.resolvePhase(
+            scheduleStatus: scheduleStatus,
+            commenceTime: commenceTime,
+            winnerMarket: winnerMarket,
+            field: field,
+            now: now,
+            liveState: liveState
+        ) {
+        case .final: return .settled
+        case .recorded: return .inPlay
+        case .before: return .preTournament
+        }
     }
 
     /// Resolves an explicit tournament-level win/loss flag from a golfer row,
@@ -536,9 +625,47 @@ nonisolated struct GolfTournamentFieldRow: Equatable, Identifiable, Sendable {
     var pregameSourceMark: SourceMark? = nil
     var isWinner: Bool? = nil
     var sourceMark: SourceMark? = nil
+    // Optional `#16777` live leaderboard fields
+    var rawWinProbability: Double? = nil
+    var positionDisplay: String? = nil
+    var totalScore: Int? = nil
+    var totalScoreDisplay: String? = nil
+    var todayScore: Int? = nil
+    var todayScoreDisplay: String? = nil
+    var thru: String? = nil
+    var currentRound: Int? = nil
+    var isCut: Bool? = nil
+    var top5Probability: Double? = nil
+    var top10Probability: Double? = nil
+    var top20Probability: Double? = nil
+    var makeCutProbability: Double? = nil
+    var finishSourceMarks: GolfFinishSourceMarks? = nil
+    var movement1h: Double? = nil
+    var movement1hPoints: Double? = nil
+    var headshotUrl: String? = nil
+    var headshotPresentation: String? = nil
+    var headshotMonogram: GolfHeadshotMonogram? = nil
 
     var probabilityLabel: String {
         renderedPercent.map { formatProbability(probability, renderedPercent: $0) } ?? String(format: "%.1f%%", probability * 100)
+    }
+
+    var hasEnrichedLiveMetadata: Bool {
+        positionDisplay != nil
+            || totalScore != nil
+            || totalScoreDisplay != nil
+            || todayScore != nil
+            || todayScoreDisplay != nil
+            || thru != nil
+            || isCut != nil
+            || top5Probability != nil
+            || top10Probability != nil
+            || top20Probability != nil
+            || makeCutProbability != nil
+            || movement1h != nil
+            || movement1hPoints != nil
+            || headshotUrl != nil
+            || headshotMonogram != nil
     }
 
     var id: String { name }
