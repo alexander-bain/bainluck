@@ -216,6 +216,82 @@ describe("groupSportsBandItems (#13013)", () => {
       if (blocks[0].kind === "singletons") expect(blocks[0].showHeading).toBe(false);
     }
   });
+
+  test("keeps a live headline in a lower-ranked league ahead of non-headline games in a higher-ranked league", () => {
+    const items = [
+      makeGame(1, "basketball_nba", "NBA", "Harbor Gulls", "Pine Owls", "live", -1, {
+        event_tags: ["importance:exhibition"],
+      }),
+      makeGame(2, "basketball_nba", "NBA", "Stone Bears", "Cedar Hawks", "live", -1, {
+        event_tags: ["importance:exhibition"],
+      }),
+      makeGame(3, "soccer_epl", "EPL", "Summit City", "Valley United", "live", -1, {
+        event_tags: ["tier:1", "importance:playoff"],
+      }),
+    ];
+
+    const blocks = groupSportsBandItems("live", items);
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0].kind).toBe("singletons");
+    if (blocks[0].kind === "singletons") {
+      expect(blocks[0].items.map((i) => (i.data as { id: number }).id)).toEqual([3]);
+      expect(blocks[0].showHeading).toBe(false);
+    }
+    expect(blocks[1].kind).toBe("league");
+    if (blocks[1].kind === "league") {
+      expect(blocks[1].group.key).toBe("basketball_nba");
+      expect(blocks[1].group.items.map((i) => (i.data as { id: number }).id)).toEqual([1, 2]);
+    }
+  });
+
+  test("places postseason headline leagues ahead of regular-season tier:1 leagues", () => {
+    const items = [
+      makeGame(1, "basketball_nba", "NBA", "Harbor Gulls", "Pine Owls", "live", -1, {
+        event_tags: ["tier:1", "importance:regular_season"],
+      }),
+      makeGame(2, "basketball_nba", "NBA", "Stone Bears", "Cedar Hawks", "live", -1, {
+        event_tags: ["tier:1", "importance:regular_season"],
+      }),
+      makeGame(3, "icehockey_nhl", "NHL", "Lake Comets", "Red Foxes", "live", -1, {
+        event_tags: ["tier:1", "importance:playoff"],
+      }),
+    ];
+
+    const blocks = groupSportsBandItems("live", items);
+    expect(blocks.map((b) => (b.kind === "league" ? b.group.key : b.id))).toEqual([
+      "icehockey_nhl",
+      "basketball_nba",
+    ]);
+  });
+
+  test("never drops non-event items and keeps major tournaments ahead of non-headline games", () => {
+    const majorTournament = {
+      type: "tournament",
+      score: 90,
+      data: { key: "made-up-open", name: "Made-Up Open", is_major: true, golfers: [] },
+    } as unknown as FeedItem;
+    const minorTournament = {
+      type: "tournament",
+      score: 40,
+      data: { key: "made-up-classic", name: "Made-Up Classic", is_major: false, golfers: [] },
+    } as unknown as FeedItem;
+    const items = [
+      makeGame(1, "basketball_nba", "NBA", "Harbor Gulls", "Pine Owls", "live", -1, {
+        event_tags: ["importance:exhibition"],
+      }),
+      makeGame(2, "basketball_nba", "NBA", "Stone Bears", "Cedar Hawks", "live", -1, {
+        event_tags: ["importance:exhibition"],
+      }),
+      majorTournament,
+      minorTournament,
+    ];
+
+    const blocks = groupSportsBandItems("live", items);
+    const flattened = blocks.flatMap((b) => (b.kind === "league" ? b.group.items : b.items));
+    expect(flattened).toHaveLength(4);
+    expect(flattened[0]).toBe(majorTournament);
+    expect(flattened[flattened.length - 1]).toBe(minorTournament);
+  });
 });
 
 describe("/sports visual hierarchy and zero duplicate badges (#13013)", () => {

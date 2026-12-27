@@ -1,6 +1,15 @@
 "use client";
 
-import { useState, useMemo, useCallback, useRef, useEffect, type ReactNode } from "react";
+import {
+  useState,
+  useMemo,
+  useCallback,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  type FocusEvent as ReactFocusEvent,
+  type ReactNode,
+} from "react";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import useSWR from "swr";
 import { motion } from "@/components/motion";
@@ -70,6 +79,9 @@ function getSportsItemId(item: FeedItem): string {
   return `tournament-${(item.data as FeedTournamentData).key}`;
 }
 
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
 type PriceVisibilityReport = (owner: string, keys: string[], visible: boolean) => void;
 
 /**
@@ -134,6 +146,81 @@ export default function SportsPage() {
   // The resolver additionally fails closed on any durable session / prior
   // interaction / unreadable storage; authenticated identity always wins.
   const sharedAnonEligibleRef = useRef(true);
+  const feedContainerRef = useRef<HTMLDivElement>(null);
+  const focusedCardRef = useRef<{
+    node: HTMLAnchorElement;
+    href: string;
+    sectionKey: string | null;
+  } | null>(null);
+
+  const handleFeedFocusCapture = useCallback((event: ReactFocusEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    const link = target?.closest?.('[data-testid="sports-card"] a[href]') as HTMLAnchorElement | null;
+    const href = link?.getAttribute("href");
+    if (!link || !href) {
+      focusedCardRef.current = null;
+      return;
+    }
+    const section = link.closest("section[data-section-key]");
+    focusedCardRef.current = {
+      node: link,
+      href,
+      sectionKey: section?.getAttribute("data-section-key") ?? null,
+    };
+  }, []);
+
+  const handleFeedBlurCapture = useCallback((event: ReactFocusEvent<HTMLDivElement>) => {
+    const prev = focusedCardRef.current;
+    if (!prev || (event.target as EventTarget) !== prev.node) return;
+    // Clear when focus moves elsewhere OR the link blurs while still mounted.
+    // If React unmounted the node during regrouping, target.isConnected is false
+    // and relatedTarget is null, so keep the ref for the layout effect below.
+    if (event.relatedTarget !== null || prev.node.isConnected) {
+      focusedCardRef.current = null;
+    }
+  }, []);
+
+  useIsomorphicLayoutEffect(() => {
+    const prev = focusedCardRef.current;
+    if (!prev || prev.node.isConnected) return;
+
+    const active = document.activeElement;
+    const focusDropped = !active || active === document.body || active === prev.node;
+    if (!focusDropped) {
+      focusedCardRef.current = null;
+      return;
+    }
+
+    const container = feedContainerRef.current;
+    if (!container) {
+      focusedCardRef.current = null;
+      return;
+    }
+
+    const scope =
+      prev.sectionKey != null
+        ? ([...container.querySelectorAll<HTMLElement>("section[data-section-key]")].find(
+            (el) => el.getAttribute("data-section-key") === prev.sectionKey,
+          ) ?? null)
+        : container;
+
+    const replacement = scope
+      ? ([...scope.querySelectorAll<HTMLAnchorElement>('[data-testid="sports-card"] a[href]')].find(
+          (el) => el.getAttribute("href") === prev.href,
+        ) ?? null)
+      : null;
+
+    if (replacement) {
+      replacement.focus({ preventScroll: true });
+      focusedCardRef.current = {
+        node: replacement,
+        href: prev.href,
+        sectionKey: prev.sectionKey,
+      };
+    } else {
+      focusedCardRef.current = null;
+    }
+  });
 
   const {
     data: feedData,
@@ -937,7 +1024,12 @@ export default function SportsPage() {
       {/* Main Content */}
       {mergedItems.length > 0 && (
         <>
-          <div className="space-y-6">
+          <div
+            ref={feedContainerRef}
+            onFocusCapture={handleFeedFocusCapture}
+            onBlurCapture={handleFeedBlurCapture}
+            className="space-y-6"
+          >
             {/* Onboarding CTA */}
             <OnboardingBanner teamCount={feedData?.personalization?.team_count} />
 
