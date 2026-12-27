@@ -460,3 +460,161 @@ test("when the page stays visible the second choice remains held so Back can cha
   await press("Finish now");
   expect(labels()).toEqual(["1 keep", "2 great"]);
 });
+
+const hiddenMatrix: Array<{
+  targetCard: 2 | 3;
+  preceding: "ordinary" | "back-change" | "skip-then-back";
+}> = [
+  { targetCard: 2, preceding: "ordinary" },
+  { targetCard: 2, preceding: "back-change" },
+  { targetCard: 2, preceding: "skip-then-back" },
+  { targetCard: 3, preceding: "ordinary" },
+  { targetCard: 3, preceding: "back-change" },
+  { targetCard: 3, preceding: "skip-then-back" },
+];
+
+test.each(hiddenMatrix)(
+  "hiding while the preceding save is in flight sends card $targetCard once after $preceding, omits it from next draw, and sends no duplicates on return",
+  async ({ targetCard, preceding }) => {
+    const expectedPrior: string[] = [];
+    if (targetCard === 3) {
+      await press("Keep");
+      expectedPrior.push("1 keep");
+    }
+    const priorCard = targetCard - 1;
+    if (preceding === "ordinary") {
+      await press("Keep");
+      expectedPrior.push(`${priorCard} keep`);
+    } else if (preceding === "back-change") {
+      await press("Keep");
+      await press("← Back");
+      await press("Great");
+      expectedPrior.push(`${priorCard} great`);
+    } else {
+      await press("Skip");
+      await press("← Back");
+      await press("Great");
+      expectedPrior.push(`${priorCard} great`);
+    }
+
+    hold = () => {};
+    await press("Dull");
+    expect(sent).toEqual(expectedPrior);
+    await putAway(true);
+    const go = hold as () => void;
+    hold = null;
+    await act(async () => go());
+
+    const expectedAll = [...expectedPrior, `${targetCard} dull`];
+    expect(sent).toEqual(expectedAll);
+    expect(labels()).toEqual(expectedAll);
+
+    const draw = await (await server()).json();
+    expect(draw.items.map((c: { market_id: number }) => c.market_id)).toEqual(
+      targetCard === 2 ? [3] : [],
+    );
+    if (targetCard === 3) {
+      expect(text()).toContain("Round complete");
+      expect(text()).toContain("Answered this round3");
+    } else {
+      expect(text()).toContain("3 of 3");
+    }
+
+    await putAway(false);
+    await putAway(true);
+    expect(sent).toEqual(expectedAll);
+  },
+);
+
+test("hiding while card 2 save is in flight preserves uncertainty if final card 3 reply is lost and allows retry", async () => {
+  await press("Keep");
+  await press("Keep");
+  hold = () => {};
+  await press("Dull");
+  expect(sent).toEqual(["1 keep", "2 keep"]);
+  await putAway(true);
+  trouble = "lost";
+  const go = hold as () => void;
+  hold = null;
+  await act(async () => go());
+
+  expect(sent).toEqual(["1 keep", "2 keep", "3 dull"]);
+  expect(labels()).toEqual(["1 keep", "2 keep"]);
+  expect(alert()).toBe(AGAIN);
+  expect(text()).toContain("3 of 3");
+
+  await putAway(false);
+  await press("Dull");
+  expect(alert()).toBeNull();
+  expect(labels()).toEqual(["1 keep", "2 keep", "3 dull"]);
+  await press("Finish now");
+  expect(text()).toContain("Round complete");
+  expect(text()).toContain("Answered this round3");
+  expect(sent).toEqual(["1 keep", "2 keep", "3 dull", "3 dull"]);
+});
+
+test.each([2, 3] as const)(
+  "hiding while a refused prior save (409) is in flight still sends card %i once, omits it from next draw, and sends no duplicates on return",
+  async (targetCard) => {
+    if (targetCard === 3) await press("Keep");
+    await press("Keep");
+    const priorCard = targetCard - 1;
+    changed.add(priorCard);
+
+    hold = () => {};
+    await press("Dull");
+    await putAway(true);
+    const go = hold as () => void;
+    hold = null;
+    await act(async () => go());
+
+    const expectedSent =
+      targetCard === 2
+        ? ["1 keep", "2 dull"]
+        : ["1 keep", "2 keep", "3 dull"];
+    const expectedStored =
+      targetCard === 2 ? ["2 dull"] : ["1 keep", "3 dull"];
+    expect(alert()).toBe(
+      "Your last grade was not saved. The card changed or is unavailable, or you already reviewed this story.",
+    );
+    expect(sent).toEqual(expectedSent);
+    expect(labels()).toEqual(expectedStored);
+
+    const draw = await (await server()).json();
+    expect(draw.items.map((c: { market_id: number }) => c.market_id)).toEqual(
+      targetCard === 2 ? [1, 3] : [2],
+    );
+
+    await putAway(false);
+    await putAway(true);
+    expect(sent).toEqual(expectedSent);
+  },
+);
+
+test.each([2, 3] as const)(
+  "returning to visible before the preceding reply resolves keeps card %i held and editable with Back",
+  async (targetCard) => {
+    if (targetCard === 3) await press("Keep");
+    await press("Keep");
+    hold = () => {};
+    await press("Dull");
+    await putAway(true);
+    await putAway(false);
+    const go = hold as () => void;
+    hold = null;
+    await act(async () => go());
+
+    const expectedPrior =
+      targetCard === 2 ? ["1 keep"] : ["1 keep", "2 keep"];
+    expect(sent).toEqual(expectedPrior);
+    expect(labels()).toEqual(expectedPrior);
+
+    if (targetCard === 2) {
+      await press("← Back");
+    }
+    expect(line()).toBe("You chose Dull. Tap another to change it.");
+    await press("Great");
+    await press(targetCard === 2 ? "Finish now" : "Save and finish");
+    expect(labels()).toEqual([...expectedPrior, `${targetCard} great`]);
+  },
+);

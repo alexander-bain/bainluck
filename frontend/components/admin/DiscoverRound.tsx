@@ -106,6 +106,8 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
       if (document.visibilityState === "hidden") {
         if (working.current) hideWhileWorking.current = true;
         else goes.current.away();
+      } else {
+        hideWhileWorking.current = false;
       }
     };
     document.addEventListener("visibilitychange", away);
@@ -185,7 +187,11 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
       const entry: Past = { label, is: label ? "held" : "skipped" };
       let nextPast: Past[] = [...sent, entry];
       if (!label) skips.current.add(next.market_id);
-      const flushNow = Boolean(label) && hideWhileWorking.current && !unmounted.current;
+      const flushNow =
+        Boolean(label) &&
+        hideWhileWorking.current &&
+        document.visibilityState === "hidden" &&
+        !unmounted.current;
       hideWhileWorking.current = false;
       if (flushNow) {
         // The page was put away while the previous save was in flight, so the
