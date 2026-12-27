@@ -1,0 +1,83 @@
+{
+ "dry_run": {
+  "pairs_read": 112,
+  "pairs_by_outcome": {
+   "waits": 1,
+   "would_join": 111
+  },
+  "names_that_move": 117
+ },
+ "not_joined": [
+  {
+   "keep_id": 848,
+   "copy_id": 32868,
+   "status": "waits",
+   "why": "same-name copies in one sport family: run the cleanup pass first",
+   "copies": [
+    3669
+   ]
+  }
+ ],
+ "joined": {
+  "joined": 111,
+  "waits": 1
+ },
+ "a_second_run": {
+  "already_joined": 111,
+  "waits": 1
+ },
+ "ties_left_on_an_id_that_is_gone_until_the_link_file_runs": 3848,
+ "entities_removed": 111,
+ "markets_rewritten": 2783,
+ "ties": 72064,
+ "ties_moved": 3848,
+ "ties_the_pairs_file_counted": 3848,
+ "markets_reached_by_the_older_name": {
+  "NFL": [
+   0,
+   2117
+  ],
+  "EPL": [
+   0,
+   189
+  ],
+  "Manchester City": [
+   0,
+   94
+  ],
+  "Manchester United": [
+   0,
+   82
+  ],
+  "Liverpool": [
+   0,
+   77
+  ],
+  "Aston Villa": [
+   0,
+   60
+  ],
+  "Chelsea": [
+   0,
+   53
+  ],
+  "Crystal Palace": [
+   0,
+   52
+  ]
+ },
+ "older_names_that_reached_nothing_before": 108,
+ "older_names_that_reach_a_market_after": 110,
+ "copy_names_that_still_reach_their_markets": 111,
+ "undo": {
+  "dry_run": {
+   "keepers": 111,
+   "copies_to_make_again": 111,
+   "names_the_join_added": 117
+  },
+  "copies_made_again": 111,
+  "copies_left_out": [],
+  "markets_rewritten": 2783,
+  "ends": "every entity id, ref, name and tie as before the join"
+ }
+}
