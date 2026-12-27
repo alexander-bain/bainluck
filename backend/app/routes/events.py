@@ -24922,12 +24922,76 @@ def _can_batch_related_futures_withheld(league_futures_mod: Any, page_fn: Any) -
     )
 
 
+class _WithheldOutcomeRow:
+    """Lightweight outcome projection for ``_related_futures_withheld_ids`` (#14074)."""
+
+    __slots__ = (
+        "id",
+        "market_id",
+        "external_id",
+        "name",
+        "current_probability",
+        "current_yes_bid",
+        "current_yes_ask",
+        "opening_probability",
+        "volume_24h",
+        "volume_24h_at",
+        "last_updated",
+        "resolution_source",
+        "is_winner",
+    )
+
+    def __init__(
+        self,
+        id,
+        market_id,
+        external_id,
+        name,
+        current_probability,
+        current_yes_bid,
+        current_yes_ask,
+        opening_probability,
+        volume_24h,
+        volume_24h_at,
+        last_updated,
+        resolution_source,
+        is_winner,
+    ) -> None:
+        self.id = id
+        self.market_id = market_id
+        self.external_id = external_id
+        self.name = name
+        self.current_probability = current_probability
+        self.current_yes_bid = current_yes_bid
+        self.current_yes_ask = current_yes_ask
+        self.opening_probability = opening_probability
+        self.volume_24h = volume_24h
+        self.volume_24h_at = volume_24h_at
+        self.last_updated = last_updated
+        self.resolution_source = resolution_source
+        self.is_winner = is_winner
+
+
+class _WithheldBoardProxy:
+    """Wraps an already-loaded ``FuturesMarket`` with projected ``outcomes``."""
+
+    __slots__ = ("_market", "outcomes")
+
+    def __init__(self, market: Any, outcomes: list[_WithheldOutcomeRow]) -> None:
+        self._market = market
+        self.outcomes = outcomes
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._market, name)
+
+
 async def _related_futures_withheld_ids(
     db: AsyncSession,
     market_ids,
     *,
     live_play: bool = False,
     only_outcome_ids_by_market: dict[int, set[int]] | None = None,
+    markets_by_id: dict[int, Any] | None = None,
 ) -> set[int]:
     """The outcome ids each market's OWN page refuses to price (#9008).
 
@@ -24978,13 +25042,47 @@ async def _related_futures_withheld_ids(
     ids = sorted({int(m) for m in market_ids if m is not None})
     if not ids:
         return set()
-    boards = (
-        await db.execute(
-            select(FuturesMarket)
-            .options(selectinload(FuturesMarket.outcomes))
-            .where(FuturesMarket.id.in_(ids))
+    from app.utils.unified_game_read import _session_bind_token
+
+    boards: list[Any] | None = None
+    if (
+        markets_by_id is not None
+        and _session_bind_token(db) != 0
+        and all(mid in markets_by_id for mid in ids)
+    ):
+        outcome_cols_res = await db.execute(
+            select(
+                FuturesOutcome.id,
+                FuturesOutcome.market_id,
+                FuturesOutcome.external_id,
+                FuturesOutcome.name,
+                FuturesOutcome.current_probability,
+                FuturesOutcome.current_yes_bid,
+                FuturesOutcome.current_yes_ask,
+                FuturesOutcome.opening_probability,
+                FuturesOutcome.volume_24h,
+                FuturesOutcome.volume_24h_at,
+                FuturesOutcome.last_updated,
+                FuturesOutcome.resolution_source,
+                FuturesOutcome.is_winner,
+            ).where(FuturesOutcome.market_id.in_(ids))
         )
-    ).scalars().all()
+        by_mid: dict[int, list[_WithheldOutcomeRow]] = {mid: [] for mid in ids}
+        for r in outcome_cols_res.all():
+            by_mid[r[1]].append(
+                _WithheldOutcomeRow(
+                    r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12]
+                )
+            )
+        boards = [_WithheldBoardProxy(markets_by_id[mid], by_mid[mid]) for mid in ids]
+    if boards is None:
+        boards = (
+            await db.execute(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.id.in_(ids))
+            )
+        ).scalars().all()
     if not boards:
         return set()
 
@@ -25061,6 +25159,9 @@ async def _related_futures_withheld_ids(
                 exc_info=True,
             )
     return withheld
+
+
+_DEFAULT_RELATED_FUTURES_WITHHELD_IDS = _related_futures_withheld_ids
 
 
 async def _build_related_futures(
@@ -25681,9 +25782,22 @@ async def _build_related_futures(
     # superset, and step 5 carries no result cap for a false row to consume —
     # and this test is the seam that decides whether a candidate is served.
     # Rule, escapes and controls: `app/utils/team_pattern_match.py`.
-    from app.utils.team_pattern_match import any_pattern_matches_token
+    from app.utils.team_pattern_match import any_pattern_matches_token, compile_token_patterns
+
+    _compiled_matchers: dict[int, Any] = {}
+    home_team_matcher = compile_token_patterns(home_team_patterns)
+    away_team_matcher = compile_token_patterns(away_team_patterns)
+    home_full_matcher = compile_token_patterns(home_patterns)
+    away_full_matcher = compile_token_patterns(away_patterns)
+    _compiled_matchers[id(home_team_patterns)] = home_team_matcher
+    _compiled_matchers[id(away_team_patterns)] = away_team_matcher
+    _compiled_matchers[id(home_patterns)] = home_full_matcher
+    _compiled_matchers[id(away_patterns)] = away_full_matcher
 
     def _matches_any(name: str, patterns: list[str]) -> bool:
+        matcher = _compiled_matchers.get(id(patterns))
+        if matcher is not None:
+            return matcher.matches(name)
         return any_pattern_matches_token(name or "", patterns)
 
     now = datetime.now(timezone.utc)
@@ -26061,19 +26175,27 @@ async def _build_related_futures(
     # Liga Portugal rows and `Cal Poly` on the Commanders through `Spread:
     # Eastern Washington (-5.5)`; 0 other rows move.
     field_of_clubs_market_ids: set = set()
+    _another_club_cache: dict[str, bool] = {}
     for _foc_idx, outcome in enumerate(outcomes):
         if _foc_idx and _foc_idx % _RELATED_FUTURES_YIELD_EVERY == 0:
             await asyncio.sleep(0)
         if outcome.market_id in field_of_clubs_market_ids:
             continue
-        if _matches_any(outcome.name, home_team_patterns) or _matches_any(
-            outcome.name, away_team_patterns
-        ):
+        oname = outcome.name
+        if home_team_matcher.matches(oname) or away_team_matcher.matches(oname):
             continue
-        if label_is_another_club(
-            outcome.name, (home_label_identity, away_label_identity)
-        ):
+        is_other_club = _another_club_cache.get(oname)
+        if is_other_club is None:
+            is_other_club = bool(
+                label_is_another_club(oname, (home_label_identity, away_label_identity))
+            )
+            _another_club_cache[oname] = is_other_club
+        if is_other_club:
             field_of_clubs_market_ids.add(outcome.market_id)
+
+    _market_meta_cache: dict[int, tuple[str, str, str | None, Any, Any, Any]] = {}
+    _market_name_match_cache: dict[int, tuple[bool, bool]] = {}
+    _name_fallback_cache: dict[tuple[str | None, Any], tuple[bool, bool]] = {}
 
     for _out_idx, outcome in enumerate(outcomes):
         if _out_idx and _out_idx % _RELATED_FUTURES_YIELD_EVERY == 0:
@@ -26154,56 +26276,62 @@ async def _build_related_futures(
         # on the opponent's side rather than reaching ours through the token
         # that is the Islanders'.
         if not is_home and not is_away:
-            # Fall back to name matching on outcome (team outcomes).
-            # #7867: people also occur outside the award tier. Establish that
-            # identity from the existing full-name roster index, never from
-            # absence among teams or the shape of a name. The index spans
-            # leagues, but contributes personhood only, not club membership.
-            # Load it only for a name the fallback would otherwise admit.
-            known_person = False
-            if market.market_tier != AWARD_MARKET_TIER and (
-                _matches_any(outcome.name, home_patterns)
-                or _matches_any(outcome.name, away_patterns)
-            ):
-                person_key = _roster_player_name_key(outcome.name or "")
-                if person_key is not None:
-                    known_person = bool(await _roster_player_team_ids(db, person_key))
-            home_claim = outcome_claim_patterns(
-                market.market_tier, outcome.name, home_patterns, home_team_patterns,
-                known_person=known_person,
-            )
-            away_claim = outcome_claim_patterns(
-                market.market_tier, outcome.name, away_patterns, away_team_patterns,
-                known_person=known_person,
-            )
-            # #8896: a mascot two clubs share, qualified by a word that is not
-            # ours (`Mississippi Rebels` on UNLV), is the other school's too.
-            is_home = (
-                _matches_any(outcome.name, home_claim)
-                and not label_names_another_club(outcome.name, home_claim, home_label_identity)
-                and not label_qualifies_a_shared_mascot(
-                    outcome.name, home_claim, home_label_identity
+            _fb_key = (outcome.name, market.market_tier)
+            _fb_hit = _name_fallback_cache.get(_fb_key)
+            if _fb_hit is not None:
+                is_home, is_away = _fb_hit
+            else:
+                known_person = False
+                if market.market_tier != AWARD_MARKET_TIER and (
+                    home_full_matcher.matches(outcome.name)
+                    or away_full_matcher.matches(outcome.name)
+                ):
+                    person_key = _roster_player_name_key(outcome.name or "")
+                    if person_key is not None:
+                        known_person = bool(await _roster_player_team_ids(db, person_key))
+                home_claim = outcome_claim_patterns(
+                    market.market_tier, outcome.name, home_patterns, home_team_patterns,
+                    known_person=known_person,
                 )
-            )
-            is_away = (
-                _matches_any(outcome.name, away_claim)
-                and not label_names_another_club(outcome.name, away_claim, away_label_identity)
-                and not label_qualifies_a_shared_mascot(
-                    outcome.name, away_claim, away_label_identity
+                away_claim = outcome_claim_patterns(
+                    market.market_tier, outcome.name, away_patterns, away_team_patterns,
+                    known_person=known_person,
                 )
-            )
+                is_home = (
+                    _matches_any(outcome.name, home_claim)
+                    and not label_names_another_club(outcome.name, home_claim, home_label_identity)
+                    and not label_qualifies_a_shared_mascot(
+                        outcome.name, home_claim, home_label_identity
+                    )
+                )
+                is_away = (
+                    _matches_any(outcome.name, away_claim)
+                    and not label_names_another_club(outcome.name, away_claim, away_label_identity)
+                    and not label_qualifies_a_shared_mascot(
+                        outcome.name, away_claim, away_label_identity
+                    )
+                )
+                _name_fallback_cache[_fb_key] = (is_home, is_away)
 
         claimed_by_a_club = is_home or is_away
         if not is_home and not is_away and outcome.market_id not in field_of_clubs_market_ids:
             # Fall back to name matching on MARKET name (game props)
             # e.g., "Boston at Golden State: Rebounds" → market name matches
             # — never for a field of clubs (#8620, above the loop).
-            is_home = _matches_any(market.name, home_team_patterns) and not label_names_another_club(
-                market.name, home_team_patterns, home_label_identity
-            )
-            is_away = _matches_any(market.name, away_team_patterns) and not label_names_another_club(
-                market.name, away_team_patterns, away_label_identity
-            )
+            _mkt_match = _market_name_match_cache.get(market.id)
+            if _mkt_match is None:
+                _mkt_match = (
+                    home_team_matcher.matches(market.name)
+                    and not label_names_another_club(
+                        market.name, home_team_patterns, home_label_identity
+                    ),
+                    away_team_matcher.matches(market.name)
+                    and not label_names_another_club(
+                        market.name, away_team_patterns, away_label_identity
+                    ),
+                )
+                _market_name_match_cache[market.id] = _mkt_match
+            is_home, is_away = _mkt_match
 
         if not is_home and not is_away:
             continue
@@ -26236,17 +26364,19 @@ async def _build_related_futures(
         else:
             next_update = now.replace(minute=next_poll_minute, second=0, microsecond=0)
 
-        # ── Normalize label, category, merge group ──
-        clean_label = normalize_market_label(market.name or "")
-        display_category = classify_market_category(
-            clean_label, raw_name=market.name or "", market_category=market.category or "",
-        )
-        merge_group = get_merge_group(clean_label)
-
-        # Compute playoff stage classification (single source of truth)
-        stage_type, stage_display, stage_order = compute_playoff_stage(
-            clean_label, raw_name=market.name or "",
-        )
+        # ── Normalize label, category, merge group (cached per market) ──
+        _mmeta = _market_meta_cache.get(market.id)
+        if _mmeta is None:
+            _raw_mname = market.name or ""
+            _clean = normalize_market_label(_raw_mname)
+            _disp_cat = classify_market_category(
+                _clean, raw_name=_raw_mname, market_category=market.category or "",
+            )
+            _mg = get_merge_group(_clean)
+            _st, _sd, _so = compute_playoff_stage(_clean, raw_name=_raw_mname)
+            _mmeta = (_clean, _disp_cat, _mg, _st, _sd, _so)
+            _market_meta_cache[market.id] = _mmeta
+        clean_label, display_category, merge_group, stage_type, stage_display, stage_order = _mmeta
 
         resolved_name = resolve_binary_matchup_outcome_name(
             outcome.name, market.name or ""
@@ -26317,12 +26447,21 @@ async def _build_related_futures(
     # so a refused Kalshi leg could otherwise beat a priced Polymarket copy of the
     # same answer, and `relevance_score` above was scored off the refused number.
     _mark_stage("classify")
-    rail_withheld = await _related_futures_withheld_ids(
-        db,
-        row_markets.keys(),
-        live_play=event.status == "live",
-        only_outcome_ids_by_market=matched_oids_by_market,
-    )
+    if _related_futures_withheld_ids is _DEFAULT_RELATED_FUTURES_WITHHELD_IDS:
+        rail_withheld = await _related_futures_withheld_ids(
+            db,
+            row_markets.keys(),
+            live_play=event.status == "live",
+            only_outcome_ids_by_market=matched_oids_by_market,
+            markets_by_id=row_markets,
+        )
+    else:
+        rail_withheld = await _related_futures_withheld_ids(
+            db,
+            row_markets.keys(),
+            live_play=event.status == "live",
+            only_outcome_ids_by_market=matched_oids_by_market,
+        )
     if rail_withheld:
         home_futures = [f for f in home_futures if f["outcome_id"] not in rail_withheld]
         away_futures = [f for f in away_futures if f["outcome_id"] not in rail_withheld]
@@ -26664,19 +26803,32 @@ async def _build_related_futures(
             .order_by(FuturesOutcome.market_id, FuturesOutcome.current_probability.desc())
         )
         series_outcomes = series_outcomes_result.scalars().all()
-        # #9008 — the series card is a whole board, so a refused leg stays on it,
-        # named, with its price keys present and null (the clients test `!== null`).
-        series_withheld = await _related_futures_withheld_ids(
-            db, series_market_ids, live_play=event.status == "live"
-        )
-        # Imported here, not at the top: `league_futures` imports this module.
-        from app.routes.league_futures import _field_has_a_winner, _outcome_is_settled
-
-        # Group outcomes by market, then format each market as one entry
+        # Group outcomes by market before calling withheld helper so already-loaded markets are reused.
         from collections import defaultdict
         series_by_market: dict[int, list] = defaultdict(list)
         for so in series_outcomes:
             series_by_market[so.market_id].append(so)
+        # #9008 — the series card is a whole board, so a refused leg stays on it,
+        # named, with its price keys present and null (the clients test `!== null`).
+        if _related_futures_withheld_ids is _DEFAULT_RELATED_FUTURES_WITHHELD_IDS:
+            series_withheld = await _related_futures_withheld_ids(
+                db,
+                series_market_ids,
+                live_play=event.status == "live",
+                markets_by_id={
+                    mid: legs[0].market
+                    for mid, legs in series_by_market.items()
+                    if legs and legs[0].market is not None
+                },
+            )
+        else:
+            series_withheld = await _related_futures_withheld_ids(
+                db,
+                series_market_ids,
+                live_play=event.status == "live",
+            )
+        # Imported here, not at the top: `league_futures` imports this module.
+        from app.routes.league_futures import _field_has_a_winner, _outcome_is_settled
 
         for mid, outcomes_list in series_by_market.items():
             if not outcomes_list:
