@@ -25,7 +25,13 @@ export interface SportsBandLeagueGroup {
 
 export type SportsBandBlock =
   | { kind: "league"; id: string; group: SportsBandLeagueGroup }
-  | { kind: "singletons"; id: string; items: FeedItem[]; showHeading: boolean };
+  | {
+      kind: "singletons";
+      id: string;
+      items: FeedItem[];
+      showHeading: boolean;
+      heading?: string;
+    };
 
 const GROUPED_BAND_KEYS: ReadonlySet<string> = new Set(["live", "upcoming"]);
 
@@ -178,4 +184,115 @@ export function groupSportsBandItems(
   );
 
   return [...headlineBlocks, ...otherBlocks];
+}
+
+/**
+ * Keep already-rendered cards in their existing blocks and positions across
+ * unattended background refreshes (#14341 / #16792). Initial load uses
+ * `groupSportsBandItems` directly; subsequent polls preserve surviving cards
+ * in place and append newly arrived cards at the end so neither order nor
+ * vertical position jumps under a reader's eyes or keyboard focus.
+ */
+export function stabilizeSportsBandBlocks(
+  sectionKey: string,
+  items: FeedItem[],
+  previousBlocks: SportsBandBlock[] | undefined,
+  itemKey: (item: FeedItem) => string,
+): SportsBandBlock[] {
+  if (items.length === 0) return [];
+  if (
+    !previousBlocks ||
+    previousBlocks.length === 0 ||
+    !GROUPED_BAND_KEYS.has(sectionKey)
+  ) {
+    return groupSportsBandItems(sectionKey, items);
+  }
+
+  const byId = new Map<string, FeedItem>();
+  for (const item of items) byId.set(itemKey(item), item);
+
+  const placed = new Set<string>();
+  const nextBlocks: SportsBandBlock[] = [];
+
+  for (const block of previousBlocks) {
+    if (block.kind === "league") {
+      const surviving: FeedItem[] = [];
+      for (const prevItem of block.group.items) {
+        const id = itemKey(prevItem);
+        const current = byId.get(id);
+        if (current && !placed.has(id)) {
+          placed.add(id);
+          surviving.push(current);
+        }
+      }
+      if (surviving.length > 0) {
+        nextBlocks.push({
+          kind: "league",
+          id: block.id,
+          group: { ...block.group, items: surviving },
+        });
+      }
+    } else {
+      const surviving: FeedItem[] = [];
+      for (const prevItem of block.items) {
+        const id = itemKey(prevItem);
+        const current = byId.get(id);
+        if (current && !placed.has(id)) {
+          placed.add(id);
+          surviving.push(current);
+        }
+      }
+      if (surviving.length > 0) {
+        nextBlocks.push({ ...block, items: surviving });
+      }
+    }
+  }
+
+  if (nextBlocks.length === 0) {
+    return groupSportsBandItems(sectionKey, items);
+  }
+
+  const arrived = items.filter((item) => !placed.has(itemKey(item)));
+  if (arrived.length === 0) return nextBlocks;
+
+  const arrivedOrdered = [
+    ...arrived.filter(isHeadlineCard),
+    ...arrived.filter((item) => !isHeadlineCard(item)),
+  ];
+
+  const hasHeading = nextBlocks.some(
+    (block) => block.kind === "league" || block.showHeading,
+  );
+  if (!hasHeading) {
+    const first = nextBlocks[0];
+    if (first.kind === "singletons" && nextBlocks.length === 1) {
+      nextBlocks[0] = { ...first, items: [...first.items, ...arrivedOrdered] };
+      return nextBlocks;
+    }
+    nextBlocks.push({
+      kind: "singletons",
+      id: "singletons-all",
+      items: arrivedOrdered,
+      showHeading: false,
+    });
+    return nextBlocks;
+  }
+
+  const last = nextBlocks[nextBlocks.length - 1];
+  if (last.kind === "singletons" && last.showHeading) {
+    nextBlocks[nextBlocks.length - 1] = {
+      ...last,
+      items: [...last.items, ...arrivedOrdered],
+    };
+  } else {
+    nextBlocks.push({
+      kind: "singletons",
+      id: "arrived-singletons",
+      items: arrivedOrdered,
+      showHeading: true,
+      heading: "More games",
+    });
+  }
+
+  return nextBlocks;
 }

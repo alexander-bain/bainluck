@@ -48,7 +48,7 @@ import {
   leagueResultsLinks,
 } from "@/lib/sports/finishedSection";
 import { orderSportsGameSections } from "@/lib/sports/headline";
-import { groupSportsBandItems } from "@/lib/sports/bandGroups";
+import { stabilizeSportsBandBlocks, type SportsBandBlock } from "@/lib/sports/bandGroups";
 import { splitTuckedGames, tuckedGamesLabel } from "@/lib/sports/tuckedGames";
 import { FinishedMoreResultsNote } from "@/components/sports/FinishedMoreResultsNote";
 import { TuckedGamesRow } from "@/components/sports/TuckedGamesRow";
@@ -312,9 +312,11 @@ export default function SportsPage() {
   // page 2+ would ride under a signed-in identity after a late sign-in.
   const feedIdentity = sportsFeedIdentity(user?.uid);
   const feedIdentityRef = useRef(feedIdentity);
+  const sectionBlocksRef = useRef<Record<string, SportsBandBlock[]>>({});
   useEffect(() => {
     if (feedIdentityRef.current === feedIdentity) return;
     feedIdentityRef.current = feedIdentity;
+    sectionBlocksRef.current = {};
     setPagedItems([]);
     setHasMore(true);
     setFeedUnavailable(false);
@@ -732,6 +734,21 @@ export default function SportsPage() {
     () => orderSportsGameSections(feedSections.filter((s) => s.key !== "markets")),
     [feedSections]
   );
+  const stabilizedSectionBlocks = useMemo(() => {
+    const out: Record<string, SportsBandBlock[]> = {};
+    for (const section of gameSections) {
+      const { main } = splitTuckedGames(section.key, section.items);
+      const next = stabilizeSportsBandBlocks(
+        section.key,
+        main,
+        sectionBlocksRef.current[section.key],
+        getSportsItemId,
+      );
+      out[section.key] = next;
+    }
+    sectionBlocksRef.current = out;
+    return out;
+  }, [gameSections]);
   const marketsSection = useMemo(
     () => feedSections.find((s) => s.key === "markets") ?? null,
     [feedSections]
@@ -753,7 +770,9 @@ export default function SportsPage() {
       const groupedMarkets = isMarkets ? groupTopMarkets(section.items) : null;
       // #14727 — the games the server folds away wait behind one row.
       const { main, tucked } = splitTuckedGames(section.key, section.items);
-      const bandBlocks = isMarkets ? [] : groupSportsBandItems(section.key, main);
+      const bandBlocks = isMarkets
+        ? []
+        : (stabilizedSectionBlocks[section.key] ?? []);
       const tuckedOpen = openTucked[section.key] === true;
       const tuckedId = `sports-more-${section.key}`;
 
@@ -897,7 +916,7 @@ export default function SportsPage() {
                         data-testid={`sports-league-heading-${section.key}-more`}
                         className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-text-secondary-strong"
                       >
-                        <span>More leagues</span>
+                        <span>{block.heading ?? "More leagues"}</span>
                         <span className="font-medium tabular-nums text-text-muted">
                           {block.items.length}
                         </span>
@@ -940,7 +959,7 @@ export default function SportsPage() {
         </section>
       );
     },
-    [handleThumbsUp, handleThumbsDown, setPriceVisibility, openTucked, isAuthenticated]
+    [handleThumbsUp, handleThumbsDown, setPriceVisibility, openTucked, isAuthenticated, stabilizedSectionBlocks]
   );
 
   // =========================================================================

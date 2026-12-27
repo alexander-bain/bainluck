@@ -302,4 +302,50 @@ describe("/sports keyboard focus retention across regrouping refreshes (#16792)"
     expect(finishedLink).not.toBeNull();
     expect(document.activeElement).not.toBe(finishedLink);
   });
+
+  test("holds visible live order, exact DOM node, and focus across forward + reverse polls (Checker #8123811838)", async () => {
+    const liveHrefs = () =>
+      [...host.querySelectorAll('[data-section-key="live"] [data-testid="sports-card"] a[href]')].map(
+        (a) => a.getAttribute("href"),
+      );
+
+    await mount([NBA_1, NHL_2]);
+    const nhlLink = cardLink(2)!;
+    await act(async () => nhlLink.focus());
+    expect(liveHrefs()).toEqual(["/events/1", "/events/2"]);
+    expect(document.activeElement).toBe(nhlLink);
+
+    // Next poll adds a second live NBA game (#3): must append, never jump ahead of focused NHL #2
+    await pollWith([NBA_1, NHL_2, NBA_3]);
+    expect(liveHrefs()).toEqual(["/events/1", "/events/2", "/events/3"]);
+    expect(nhlLink.isConnected).toBe(true);
+    expect(document.activeElement).toBe(nhlLink);
+    expect(host.querySelector('[data-section-key="live"]')?.querySelectorAll("h3")).toHaveLength(0);
+
+    // Following poll moves NBA #3 to final: NHL #2 remains second, same DOM node, still focused
+    const nba3Final = makeGame(3, "basketball_nba", "NBA", "Stone Bears", "Cedar Hawks", "completed");
+    await pollWith([NBA_1, NHL_2, nba3Final]);
+    expect(liveHrefs()).toEqual(["/events/1", "/events/2"]);
+    expect(nhlLink.isConnected).toBe(true);
+    expect(document.activeElement).toBe(nhlLink);
+  });
+
+  test("keeps existing grouped league blocks stationary when a new live game arrives on poll", async () => {
+    const liveHrefs = () =>
+      [...host.querySelectorAll('[data-section-key="live"] [data-testid="sports-card"] a[href]')].map(
+        (a) => a.getAttribute("href"),
+      );
+    const nba4 = makeGame(4, "basketball_nba", "NBA", "Mesa Suns", "Creek Foxes");
+
+    await mount([NBA_1, NBA_3, NHL_2]);
+    const nhlLink = cardLink(2)!;
+    await act(async () => nhlLink.focus());
+    expect(liveHrefs()).toEqual(["/events/1", "/events/3", "/events/2"]);
+
+    // New NBA game appends at the end instead of inflating the NBA block above NHL #2
+    await pollWith([NBA_1, NBA_3, NHL_2, nba4]);
+    expect(liveHrefs()).toEqual(["/events/1", "/events/3", "/events/2", "/events/4"]);
+    expect(nhlLink.isConnected).toBe(true);
+    expect(document.activeElement).toBe(nhlLink);
+  });
 });
