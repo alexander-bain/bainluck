@@ -1,4 +1,8 @@
-"""Team search shows a club once: women's ``*_other`` copies (#14218) and cup copies (#13338)."""
+"""Team search shows a club once: women's ``*_other`` copies (#14218) and cup copies (#13338).
+
+Search also shows a SCHOOL once per sport people follow it in (#14073): its football, men's
+basketball and women's basketball rows, and not the catch-all ``*_other`` copy of one of them.
+"""
 
 from __future__ import annotations
 
@@ -182,3 +186,157 @@ def fold_club_cup_rows(
             placed.add(shown)
             out.append(rows[shown])
     return out
+
+
+# --- a school on Search: one row per sport, no catch-all copies (#14073) ---------------------
+#
+# ``teams`` holds one row per sport for a school, all under one name ("Harbor State Gulls" for
+# football, men's and women's basketball, baseball, lacrosse), and ingest also makes a row
+# under the sport's catch-all key (``basketball_other``) when it cannot place a fixture in a
+# league, often with ``(W)`` after the name. Search collapsed the same-name rows to the
+# football row (#8993), so a search for a school showed football and the catch-all copy: the
+# basketball rows a reader could follow were hidden and the one that says nothing was shown.
+
+#: The sports a school is listed under on Search, in the order they are listed.
+SCHOOL_SPORT_KEYS: tuple[str, ...] = (
+    "americanfootball_ncaaf",
+    "basketball_ncaab",
+    "basketball_wncaab",
+)
+
+
+def _is_college_key(sport_key: str) -> bool:
+    return "ncaa" in sport_key
+
+
+def drop_generic_copies_of_college_rows(
+    rows: Sequence[_T],
+    *,
+    get_name: Callable[[_T], str | None],
+    get_sport_key: Callable[[_T], str | None],
+) -> list[_T]:
+    """Drop a catch-all row that repeats a college row of the same list. Pure.
+
+    A ``*_other`` row goes only when the row it repeats is there to stand for it:
+
+    * named ``X (W)`` or ``X (Women)``: a women's college row named ``X`` in the same sport;
+    * named ``X``: a men's college row named ``X`` in the same sport.
+
+    Names are compared whole, accents and punctuation aside. College rows only: a school's
+    name carries its mascot, so two different teams do not share one, while a catch-all
+    ``Arsenal`` beside a league ``Arsenal`` can be another country's club (that case is
+    ``fold_club_cup_rows``' to decide). Every other row keeps its place.
+    """
+    college: set[tuple[str, str, str]] = set()
+    for row in rows:
+        sport_key = (get_sport_key(row) or "").strip().lower()
+        name = team_name_fold_key(get_name(row) or "")
+        if not name or sport_key.endswith("_other") or not _is_college_key(sport_key):
+            continue
+        gender = "women" if competition_gender(sport_key) == "women" else "men"
+        college.add((sport_family_key(sport_key) or sport_key, gender, name))
+    if not college:
+        return list(rows)
+
+    out: list[_T] = []
+    for row in rows:
+        sport_key = (get_sport_key(row) or "").strip().lower()
+        name = get_name(row) or ""
+        if sport_key.endswith("_other") and name:
+            womens = bool(_WOMENS_SUFFIX_RE.search(name))
+            base = team_name_fold_key(_WOMENS_SUFFIX_RE.sub("", name).strip())
+            family = sport_family_key(sport_key) or sport_key
+            if base and (family, "women" if womens else "men", base) in college:
+                continue
+        out.append(row)
+    return out
+
+
+def school_sport_rank(sport_key: str | None) -> int:
+    """Where a school's row stands among its same-name rows: football, men's basketball,
+    women's basketball, then any other college sport. 0 for a row that is not a college's,
+    so nothing but a school's own rows is ever reordered by it. Pure."""
+    key = (sport_key or "").strip().lower()
+    if not _is_college_key(key):
+        return 0
+    if key in SCHOOL_SPORT_KEYS:
+        return SCHOOL_SPORT_KEYS.index(key)
+    return len(SCHOOL_SPORT_KEYS)
+
+
+def query_opens_name(query: str | None, name: str | None) -> bool:
+    """Are the typed words the first words of this name? Pure.
+
+    ``stanford`` opens "Stanford Cardinal" and ``notre dame`` opens "Notre Dame Fighting
+    Irish". ``tigers`` opens no school's name, and ``stan`` is not a word of one.
+    """
+    typed = _words(query)
+    named = _words(name)
+    return bool(typed) and len(typed) <= len(named) and named[: len(typed)] == typed
+
+
+def _words(text: str | None) -> list[str]:
+    return re.findall(r"[a-z0-9]+", (text or "").casefold().replace("'", ""))
+
+
+def school_sport_cards(
+    cards: Sequence[dict],
+    rows: Sequence[_T],
+    query: str | None,
+    *,
+    get_id: Callable[[_T], int | None],
+    get_name: Callable[[_T], str | None],
+    get_sport_key: Callable[[_T], str | None],
+    card_fields: Callable[[_T], dict],
+    cap: int,
+) -> list[dict]:
+    """The card list with the leading school shown once per sport. Pure.
+
+    ``cards`` is the list Search already ranked and capped (one card per name) and ``rows``
+    is the whole window it was made from. When the FIRST card is a school and the search
+    opens with the school's own name, that school's other rows under ``SCHOOL_SPORT_KEYS``
+    follow it, in that order. Nothing else changes: the first card stays first, the cards
+    after it keep their order behind the school's rows, and the list is cut at ``cap``.
+
+    Only the leading school, and only when its name was typed. ``tigers`` leads with one
+    school and names forty: three rows of the first would push the others off a list of
+    five. ``michigan`` opens two schools' names; the one Search already leads with is the
+    one listed by sport.
+
+    A row is the same school's when its whole name is the leader's, accents and
+    punctuation aside. Each added card is the leader's card with the row's own fields
+    (``card_fields``) laid over it, so it carries exactly the keys the leader carries.
+    """
+    cards = list(cards)
+    if not cards or cap <= 0:
+        return cards[: max(cap, 0)]
+    lead = cards[0]
+    by_id = {get_id(row): row for row in rows}
+    lead_row = by_id.get(lead.get("id"))
+    if lead_row is None:
+        return cards[:cap]
+    lead_key = (get_sport_key(lead_row) or "").strip().lower()
+    lead_name = get_name(lead_row) or ""
+    if not _is_college_key(lead_key) or lead_key.endswith("_other"):
+        return cards[:cap]
+    if not query_opens_name(query, lead_name):
+        return cards[:cap]
+    name = team_name_fold_key(lead_name)
+    shown = {card.get("id") for card in cards}
+    wanted: dict[str, _T] = {}
+    for row in rows:
+        sport_key = (get_sport_key(row) or "").strip().lower()
+        if (
+            sport_key in SCHOOL_SPORT_KEYS
+            and sport_key != lead_key
+            and sport_key not in wanted
+            and get_id(row) not in shown
+            and team_name_fold_key(get_name(row) or "") == name
+        ):
+            wanted[sport_key] = row
+    added = [
+        {**lead, **card_fields(wanted[sport_key])}
+        for sport_key in SCHOOL_SPORT_KEYS
+        if sport_key in wanted
+    ]
+    return [lead, *added, *cards[1:]][:cap]

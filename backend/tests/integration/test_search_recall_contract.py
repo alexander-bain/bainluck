@@ -4569,3 +4569,169 @@ async def test_named_entities_on_a_real_database(entity_board):
         from sqlalchemy import text
 
         assert (await session.execute(text("SHOW statement_timeout"))).scalar() != "15ms"
+
+
+# ---------------------------------------------------------------------------
+# #14073: a school on Search, in the dropdown and in the completions
+# ---------------------------------------------------------------------------
+#
+# `teams` holds one row per sport for a school, all under one name, and ingest adds a row
+# under the sport's catch-all key (`basketball_other`) when it cannot place a fixture, often
+# named "... (W)". A search for a school showed its football row and that copy. It now shows
+# football, men's basketball and women's basketball, and the copy is gone from the page, the
+# dropdown and the completions. Invented schools; the pure rules are in
+# `tests/test_search_school_rows_14073.py`.
+
+_NCAAF, _NCAAB, _WNCAAB = "americanfootball_ncaaf", "basketball_ncaab", "basketball_wncaab"
+_GULLS = "Harbor State Gulls"
+_SCHOOL_SPORTS = {
+    _NCAAF: "NCAA Football",
+    _NCAAB: "NCAAB",
+    _WNCAAB: "WNCAAB",
+    "baseball_ncaa": "NCAA Baseball",
+    "lacrosse_ncaa": "NCAA Lacrosse",
+    "basketball_other": "Basketball",
+    "soccer_harbor": "Harbor League",
+    "soccer_other": "Soccer",
+}
+#: (name, sport key, slug, record). Listed worst-first on purpose: the read's own order must
+#: not be what puts football first.
+_SCHOOL_TEAMS = [
+    (_GULLS, "lacrosse_ncaa", "gulls-lax", "3-1"),
+    (f"{_GULLS} (W)", "basketball_other", "gulls-w-other", None),
+    (_GULLS, "basketball_other", "gulls-other", None),
+    (_GULLS, "baseball_ncaa", "gulls-baseball", "20-9"),
+    (_GULLS, _WNCAAB, "gulls-wbb", "9-2"),
+    (_GULLS, _NCAAB, "gulls-mbb", "7-4"),
+    (_GULLS, _NCAAF, "gulls-fb", "8-5"),
+    ("Marlow Gulls", _WNCAAB, "marlow-wbb", "5-5"),
+    ("Marlow Gulls", _NCAAB, "marlow-mbb", "6-4"),
+    ("Pier Point Herons (W)", "basketball_other", "herons-w", None),
+    ("Quay Rovers", "soccer_harbor", "quay-league", "10-2-3"),
+    ("Quay Rovers", "soccer_other", "quay-other", None),
+]
+
+
+@pytest.fixture
+async def school_routes(seeded_db):
+    """The three Search addresses over the seed plus the schools above."""
+    from unittest.mock import patch
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import select
+
+    from app.dependencies.auth import get_optional_user
+    from app.main import app
+    from app.models.models import Sport, Team
+    from app.services.database import get_db, get_db_rw
+
+    _engine, maker = seeded_db
+    async with maker() as session:
+        sports = {s.key: s for s in (await session.execute(select(Sport))).scalars()}
+        for key, name in _SCHOOL_SPORTS.items():
+            if key not in sports:
+                sports[key] = Sport(key=key, name=name)
+                session.add(sports[key])
+        await session.flush()
+        session.add_all(
+            Team(
+                sport_id=sports[key].id,
+                name=name,
+                slug=slug,
+                abbreviation="".join(word[0] for word in name.split()[:3]).upper(),
+                current_record=record,
+                # Every row has a logo, the catch-all copies too: #14218's rule drops a copy
+                # only when it has none, and the copies people reported were still listed.
+                logo_url_small=f"https://img.test/{slug}.png",
+            )
+            for name, key, slug, record in _SCHOOL_TEAMS
+        )
+        await session.commit()
+
+    async def _override():
+        async with maker() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override
+    app.dependency_overrides[get_db_rw] = _override
+    app.dependency_overrides[get_optional_user] = lambda: None
+    with patch("app.tasks.redis_state.get_redis_client", side_effect=RuntimeError("no redis")):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+
+            async def ask(path: str, q: str) -> dict:
+                resp = await client.get(f"/api/events/{path}", params={"q": q})
+                assert resp.status_code == 200, f"{path} {q!r} -> HTTP {resp.status_code}"
+                return resp.json()
+
+            yield ask
+    app.dependency_overrides.clear()
+
+
+def _team_cards(answer):
+    return [(t["name"], t["sport_key"], t["slug"]) for t in answer["teams"]]
+
+
+@pytest.mark.parametrize("typed", ["harbor state", "Harbor State Gulls", "harbor"])
+async def test_a_school_is_listed_once_per_sport_and_never_as_its_catch_all_copy(
+    school_routes, typed
+):
+    answer = await school_routes("search", typed)
+    assert _team_cards(answer) == [
+        (_GULLS, _NCAAF, "gulls-fb"),
+        (_GULLS, _NCAAB, "gulls-mbb"),
+        (_GULLS, _WNCAAB, "gulls-wbb"),
+    ]
+    assert [t["record"] for t in answer["teams"]] == ["8-5", "7-4", "9-2"]
+    assert [t["logo"] for t in answer["teams"]] == [
+        f"https://img.test/gulls-{sport}.png" for sport in ("fb", "mbb", "wbb")
+    ]
+    first, *rest = answer["teams"]
+    assert all(set(t) == set(first) for t in rest), "one card shape for the client"
+    assert all("_aliases" not in t for t in answer["teams"]), "private evidence stays private"
+    assert len({t["query_names_team"] for t in answer["teams"]}) == 1
+
+
+async def test_a_school_with_no_football_leads_with_mens_basketball(school_routes):
+    assert _team_cards(await school_routes("search", "marlow")) == [
+        ("Marlow Gulls", _NCAAB, "marlow-mbb"),
+        ("Marlow Gulls", _WNCAAB, "marlow-wbb"),
+    ]
+
+
+async def test_a_mascot_lists_each_school_once(school_routes):
+    """`gulls` names two schools. Three rows of one would crowd the other off a list of five."""
+    answer = await school_routes("search", "gulls")
+    assert sorted(_team_cards(answer)) == [
+        (_GULLS, _NCAAF, "gulls-fb"),
+        ("Marlow Gulls", _NCAAB, "marlow-mbb"),
+    ]
+
+
+async def test_a_catch_all_row_nothing_stands_for_is_still_listed(school_routes):
+    assert _team_cards(await school_routes("search", "pier point")) == [
+        ("Pier Point Herons (W)", "basketball_other", "herons-w")
+    ]
+
+
+async def test_a_club_outside_college_is_listed_as_before(school_routes):
+    """One card for the name, the league row (#4489). The catch-all row is not dropped by
+    name for a club: it is the same-name collapse that leaves one card, as on master."""
+    assert _team_cards(await school_routes("search", "quay rovers")) == [
+        ("Quay Rovers", "soccer_harbor", "quay-league")
+    ]
+
+
+async def test_the_dropdown_offers_the_school_once_and_never_the_copy(school_routes):
+    answer = await school_routes("typeahead", "harbor state")
+    teams = [s for s in answer["suggestions"] if s.get("type") == "team"]
+    assert [(t["text"], t["sport_key"], t["team_slug"]) for t in teams] == [
+        (_GULLS, _NCAAF, "gulls-fb")
+    ]
+
+
+async def test_the_completions_offer_one_title_that_leads_to_the_football_row(school_routes):
+    answer = await school_routes("search/completions", "harbor st")
+    teams = [c for c in answer["completions"] if c["type"] == "team"]
+    assert teams == [{"text": _GULLS, "type": "team", "sport_key": _NCAAF, "team_slug": "gulls-fb"}]
+    herons = await school_routes("search/completions", "pier po")
+    assert [c["text"] for c in herons["completions"]] == ["Pier Point Herons (W)"]

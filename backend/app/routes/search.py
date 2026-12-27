@@ -109,6 +109,10 @@ from app.utils.search_match_class import (
 )
 from app.utils.settled_hero import is_finished_status
 from app.utils.settled_prematch_batch import attach_settled_prematch_odds
+from app.utils.team_search_dedupe import (
+    drop_generic_copies_of_college_rows,
+    school_sport_cards,
+)
 from app.utils.venue_settlement_reader import attach_venue_settlement
 
 import app.routes.events as _events_module
@@ -500,6 +504,26 @@ def _search_future_card(market, withheld, *, query_terms, verified, named_entiti
         market, card["top_outcomes"], named_entities
     )
     return card
+
+
+#: How many team cards `/search` shows (#8756's cap, the default of `_team_card_keyed`).
+_SEARCH_TEAM_CARDS = 5
+
+
+def _school_sport_card_fields(row) -> dict:
+    """What differs between a school's cards: the row's own id, page, mark and record.
+
+    The same reads `_team_card_keyed` makes for those keys. Everything else on the card
+    (the name as shown, the private evidence) is the leading card's (#14073).
+    """
+    return {
+        "id": row.id,
+        "slug": row.slug,
+        "abbreviation": row.abbreviation,
+        "logo": row.logo_url_small,
+        "record": row.current_record,
+        "sport_key": _normalize_team_sport_key(row.sport_key),
+    }
 
 
 def _search_seen_marks(seen: tuple[set, dict, list]) -> tuple[set, dict, int]:
@@ -4654,6 +4678,20 @@ async def search_events(
     matched_teams = _unify_school_st_spelling(
         [card for _key, card in _team_card_keyed(_team_result_rows, _q_identity)]
     )
+    # #14073: a school whose name was typed is listed once per sport people follow it in
+    # (football, men's basketball, women's basketball), not as its football row alone.
+    # After the ranking and only on the list the reader is shown: which club the games
+    # list follows (#8765) is still read off `_team_card_keyed`, one card per name.
+    matched_teams = school_sport_cards(
+        matched_teams,
+        _team_result_rows or (),
+        _q_identity,
+        get_id=lambda row: row.id,
+        get_name=lambda row: row.name,
+        get_sport_key=lambda row: row.sport_key,
+        card_fields=_school_sport_card_fields,
+        cap=_SEARCH_TEAM_CARDS,
+    )
     # The scorer's import lives here; `event_concepts` uses it below.
     from app.utils.search_match_class import rank as _search_rank_candidates
 
@@ -6068,7 +6106,13 @@ async def typeahead_search(
     # keep their old meaning: the pool the scorer sees is still 3, and a name
     # group still takes the slot its first member would have taken.
     for row in _pick_team_row_per_name([
-        row for row in _ta_team_rows
+        row
+        # #14073: a catch-all copy of a college row of this list is not a second team.
+        for row in drop_generic_copies_of_college_rows(
+            _ta_team_rows,
+            get_name=lambda row: row.name,
+            get_sport_key=lambda row: row.sport_key,
+        )
         # Skip individual-sport "teams" (tennis/MMA/golf/boxing players)
         if not _is_individual_sport(row.sport_key)
     ]):
@@ -8250,10 +8294,19 @@ async def get_search_completions(
                 else_=1,
             ),
             Team.name,
+            # #14073: a school's same-name rows in a fixed order, so the 20 kept are the
+            # same 20 on every request.
+            Team.id,
         )
         .limit(20)
     )
-    for row in await _run_completion_stage(db, "team", deadline, len(q_clean), team_stmt):
+    # #14073: a catch-all copy of a college row ("X (W)" under `basketball_other`) would
+    # be offered as a second title to complete to.
+    for row in drop_generic_copies_of_college_rows(
+        await _run_completion_stage(db, "team", deadline, len(q_clean), team_stmt),
+        get_name=lambda row: row.name,
+        get_sport_key=lambda row: row.sport_key,
+    ):
         if row.name:
             candidates.append(
                 CompletionCandidate(
