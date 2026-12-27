@@ -611,6 +611,88 @@ def extract_live_metadata_from_markets(markets: Sequence[Any] | None) -> dict[st
     return dict(best_lb_meta or fallback_meta or {})
 
 
+def _parse_finish_position(pos: Any) -> int | None:
+    """Parse ``"1"`` or ``"T4"`` into an integer rank; ``None`` for CUT/WD/blank."""
+    if pos is None:
+        return None
+    s = str(pos).strip().upper()
+    if not s or s in {"CUT", "MC", "WD", "DQ", "MDF"}:
+        return None
+    clean = s.lstrip("T")
+    if clean.isdigit():
+        val = int(clean)
+        return val if val >= 1 else None
+    return None
+
+
+def _build_champion_recap(
+    *,
+    champion: str | None,
+    golfers: Sequence[Mapping[str, Any]],
+    champion_lowest_in_play_prob: float | None,
+) -> dict[str, Any] | None:
+    """Build factual 'How It Was Won' summary for a settled tournament (#16771).
+
+    Returns ``None`` whenever no historical evidence exists — never fabricates
+    missing pre-tournament odds or in-play lows.
+    """
+    champ_name = str(champion or "").strip()
+    if not champ_name:
+        return None
+    champ_norm = _norm_player_name(champ_name)
+    champ_row = next(
+        (g for g in golfers if _norm_player_name(str(g.get("name") or "")) == champ_norm),
+        None,
+    )
+    pre_pct = (
+        champ_row.get("pre_tournament_win_prob")
+        if champ_row and champ_row.get("pre_tournament_win_prob") is not None
+        else None
+    )
+    pre_rank = champ_row.get("pre_tournament_rank") if champ_row else None
+
+    low_prob = _safe_finite_prob(champion_lowest_in_play_prob)
+    low_pct = _prob_to_pct(low_prob) if low_prob is not None and 0.0 < low_prob < 1.0 else None
+
+    outperformers: list[dict[str, Any]] = []
+    for g in golfers:
+        pos_num = _parse_finish_position(g.get("position"))
+        if pos_num is None and g.get("is_winner") is True:
+            pos_num = 1
+        if pos_num is None or pos_num > 10:
+            continue
+        g_pre = g.get("pre_tournament_win_prob")
+        g_pre_rank = g.get("pre_tournament_rank")
+        if g_pre is None:
+            continue
+        if (g_pre_rank is not None and g_pre_rank > 10) or float(g_pre) <= 5.0:
+            outperformers.append(
+                {
+                    "name": str(g.get("name") or ""),
+                    "position": str(g.get("position") or ("1" if g.get("is_winner") else pos_num)),
+                    "total_score_display": g.get("total_score_display"),
+                    "pre_tournament_win_prob": float(g_pre),
+                    "pre_tournament_rank": g_pre_rank,
+                    "_pos_num": pos_num,
+                }
+            )
+    outperformers.sort(key=lambda item: (item["pre_tournament_win_prob"], item["_pos_num"], item["name"]))
+    cleaned_outperformers = [
+        {k: v for k, v in item.items() if not k.startswith("_")}
+        for item in outperformers[:3]
+    ]
+
+    if pre_pct is None and low_pct is None and not cleaned_outperformers:
+        return None
+    return {
+        "champion": champ_name,
+        "pre_tournament_win_prob": pre_pct,
+        "pre_tournament_rank": pre_rank,
+        "lowest_in_play_win_prob": low_pct,
+        "top_outperformers": cleaned_outperformers,
+    }
+
+
 def enrich_tournament_live_payload(
     tournament: Mapping[str, Any],
     golfers: list[dict[str, Any]],
@@ -618,9 +700,11 @@ def enrich_tournament_live_payload(
     live_meta: Mapping[str, Any] | None = None,
     placement_sources: Mapping[str, Mapping[str, dict[str, float]]] | None = None,
     timeline_points: Sequence[Mapping[str, Any]] | None = None,
+    pre_tournament_baselines: Mapping[str, float] | None = None,
+    champion_lowest_in_play_prob: float | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Enrich tournament golfers in place and return live summary metadata (#16769)."""
+    """Enrich tournament golfers in place and return live summary metadata (#16769, #16771)."""
     meta = live_meta or {}
     leaderboard = meta.get("leaderboard") if isinstance(meta.get("leaderboard"), list) else []
     lb_by_name = {
@@ -652,6 +736,7 @@ def enrich_tournament_live_payload(
 
     champion = tournament.get("champion")
     p_sources_map = placement_sources or {}
+    baseline_map = pre_tournament_baselines or {}
 
     # Preserve live/delayed leaderboard players whose win probability was omitted
     # in the latest poll (and therefore skipped by _build_one_tournament) as
@@ -758,6 +843,16 @@ def enrich_tournament_live_payload(
         win_prob_01 = _safe_finite_prob(g.get("probability"))
         g["win_prob"] = _prob_to_pct(win_prob_01) if win_prob_01 is not None else None
 
+        # 2b. Pre-tournament expectation baseline & vs-expectation delta (#16771)
+        pre_prob_01 = _safe_finite_prob(baseline_map.get(norm))
+        if pre_prob_01 is None:
+            pre_prob_01 = _safe_finite_prob(g.get("opening_probability"))
+        g["pre_tournament_win_prob"] = _prob_to_pct(pre_prob_01) if pre_prob_01 is not None else None
+        if live_state != "pre_tournament" and win_prob_01 is not None and pre_prob_01 is not None:
+            g["vs_expectation_pts"] = round((win_prob_01 - pre_prob_01) * 100.0, 1)
+        else:
+            g["vs_expectation_pts"] = None
+
         finish_probs: dict[str, float | None] = {"win": win_prob_01}
         finish_marks: dict[str, dict] = {
             "win": g.get("source_mark")
@@ -808,6 +903,36 @@ def enrich_tournament_live_payload(
         # 4. Verified golfer headshot (no stock-photo fallback)
         g.update(resolve_golfer_headshot(name))
 
+    # 5. Pre-tournament expectation rank (1-indexed descending by pre_tournament_win_prob)
+    ranked_pre = sorted(
+        (
+            (float(g["pre_tournament_win_prob"]), idx)
+            for idx, g in enumerate(golfers)
+            if g.get("pre_tournament_win_prob") is not None
+        ),
+        key=lambda item: (-item[0], item[1]),
+    )
+    pre_rank_by_idx: dict[int, int] = {}
+    prev_val: float | None = None
+    prev_rank = 0
+    for pos_i, (val, g_idx) in enumerate(ranked_pre, start=1):
+        if prev_val is None or val != prev_val:
+            prev_rank = pos_i
+            prev_val = val
+        pre_rank_by_idx[g_idx] = prev_rank
+    for idx, g in enumerate(golfers):
+        g["pre_tournament_rank"] = pre_rank_by_idx.get(idx)
+
+    champion_recap = (
+        _build_champion_recap(
+            champion=champion,
+            golfers=golfers,
+            champion_lowest_in_play_prob=champion_lowest_in_play_prob,
+        )
+        if is_settled
+        else None
+    )
+
     return {
         "live_state": live_state,
         "current_round": current_round,
@@ -816,6 +941,7 @@ def enrich_tournament_live_payload(
         "play_status": None if is_settled else play_status,
         "delay_reason": None if is_settled else delay_reason,
         "movers_1h": movers_1h,
+        "champion_recap": champion_recap,
     }
 
 

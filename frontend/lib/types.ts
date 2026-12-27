@@ -2788,6 +2788,39 @@ export interface GolfGolfer {
   headshot_presentation?: "portrait" | "monogram" | null;
   headshot_monogram?: GolfHeadshotMonogram | null;
   headshot_credit?: string | null;
+  // Pre-tournament expectation baseline & delta (#16771)
+  pre_tournament_win_prob?: number | null;
+  pre_tournament_rank?: number | null;
+  vs_expectation_pts?: number | null;
+}
+
+export interface GolfChampionOutperformer {
+  name: string;
+  position: string;
+  total_score_display?: string | null;
+  pre_tournament_win_prob: number;
+  pre_tournament_rank?: number | null;
+}
+
+export interface GolfChampionRecap {
+  champion: string;
+  pre_tournament_win_prob?: number | null;
+  pre_tournament_rank?: number | null;
+  lowest_in_play_win_prob?: number | null;
+  top_outperformers: GolfChampionOutperformer[];
+}
+
+export interface GolfRelatedFutureMarket {
+  market_id: number;
+  market_name: string;
+  source?: string;
+  sources?: { source: string; market_id: number; probability: number | null }[];
+  outcomes: {
+    name: string;
+    probability: number | null;
+    american_odds: number | null;
+    probability_change_24h: number | null;
+  }[];
 }
 
 export interface GolfH2HMatchup {
@@ -2938,22 +2971,12 @@ export interface GolfTournamentDetailResponse {
     leaderboard_updated_at?: string | null;
     play_status?: string | null;
     delay_reason?: string | null;
+    champion_recap?: GolfChampionRecap | null;
   };
   golfers: GolfGolfer[];
   overflow_outcomes?: GolfOverflowOutcome[];
   markets: GolfMarketGroup[];
-  related_futures?: {
-    market_id: number;
-    market_name: string;
-    source?: string;
-    sources?: { source: string; market_id: number; probability: number | null }[];
-    outcomes: {
-      name: string;
-      probability: number | null;
-      american_odds: number | null;
-      probability_change_24h: number | null;
-    }[];
-  }[];
+  related_futures?: GolfRelatedFutureMarket[];
   evolution_market_id: number | null;
   biggest_movers: GolfMover[];
   movers_1h?: GolfMover1h[];

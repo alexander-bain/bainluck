@@ -3,8 +3,15 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { fetchGolfTournament, formatProbability } from "@/lib/api";
+import {
+  selectCutSweat,
+  selectExpectationSurprises,
+  selectPreTournamentBoard,
+} from "@/lib/golfFanStory";
+import { selectTopGolfProps } from "@/lib/golfPropRanking";
 import { formatMovementPoints, movementPoints, NO_READING } from "@/lib/probabilityDisplay";
 import type {
+  GolfChampionRecap,
   GolfCutLine,
   GolfGolfer,
   GolfLiveState,
@@ -165,9 +172,386 @@ function SwingCell({ movement }: { movement: number | null | undefined }) {
   }
   const isUp = pts > 0;
   return (
-    <span className={isUp ? "text-emerald-700 font-medium" : "text-rose-700 font-medium"}>
+    <span className={`whitespace-nowrap ${isUp ? "text-emerald-700 font-medium" : "text-rose-700 font-medium"}`}>
       {isUp ? "▲" : "▼"} {formatMovementPoints(movement)} pts
     </span>
+  );
+}
+
+function formatSignedPts(pts: number | null | undefined): string {
+  if (pts == null || !Number.isFinite(pts)) return NO_READING;
+  const rounded = Math.round(pts * 10) / 10;
+  if (rounded === 0) return "0.0";
+  return `${rounded > 0 ? "+" : ""}${rounded.toFixed(1)}`;
+}
+
+function VsPreCell({ pts }: { pts: number | null | undefined }) {
+  if (pts == null || !Number.isFinite(pts)) {
+    return <span className="text-text-muted">{NO_READING}</span>;
+  }
+  const rounded = Math.round(pts * 10) / 10;
+  if (rounded === 0) {
+    return <span className="text-text-secondary">0.0</span>;
+  }
+  const isUp = rounded > 0;
+  return (
+    <span className={isUp ? "text-emerald-700 font-medium" : "text-rose-700 font-medium"}>
+      {formatSignedPts(rounded)} pts
+    </span>
+  );
+}
+
+function sourceDisplayLabel(src?: string): string | null {
+  if (!src) return null;
+  const map: Record<string, string> = {
+    datagolf: "DataGolf",
+    datagolf_model: "DataGolf model",
+    polymarket: "Polymarket",
+    kalshi: "Kalshi",
+    odds_api: "Sportsbooks",
+  };
+  return map[src] ?? src.charAt(0).toUpperCase() + src.slice(1);
+}
+
+function HowItWasWonPanel({ recap }: { recap: GolfChampionRecap }) {
+  const hasPre = recap.pre_tournament_win_prob != null && Number.isFinite(recap.pre_tournament_win_prob);
+  const hasLow = recap.lowest_in_play_win_prob != null && Number.isFinite(recap.lowest_in_play_win_prob);
+  const outperformers = recap.top_outperformers ?? [];
+  if (!hasPre && !hasLow && outperformers.length === 0) return null;
+
+  return (
+    <div
+      data-testid="golf-how-it-was-won"
+      className="w-full min-w-0 rounded-lg border border-emerald-200/80 bg-emerald-50/40 p-3 sm:p-3.5 space-y-2.5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-emerald-900">
+          How It Was Won
+        </h2>
+        <span className="text-[11px] text-emerald-800/80">{recap.champion}</span>
+      </div>
+      {(hasPre || hasLow) && (
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-3 text-xs">
+          {hasPre && (
+            <div className="rounded-md border border-emerald-200 bg-surface-card px-2.5 py-1.5 min-w-0">
+              <div className="text-[10px] font-medium uppercase tracking-wide text-text-muted">
+                Pre-Tournament
+              </div>
+              <div className="font-mono font-semibold text-text-primary tabular-nums mt-0.5">
+                {formatProbability((recap.pre_tournament_win_prob as number) / 100)}
+                {recap.pre_tournament_rank != null && (
+                  <span className="font-sans font-normal text-text-muted">
+                    {" "}
+                    · #{recap.pre_tournament_rank} fav
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+          {hasLow && (
+            <div className="rounded-md border border-emerald-200 bg-surface-card px-2.5 py-1.5 min-w-0">
+              <div className="text-[10px] font-medium uppercase tracking-wide text-text-muted">
+                Lowest Live Win %
+              </div>
+              <div className="font-mono font-semibold text-text-primary tabular-nums mt-0.5">
+                {formatProbability((recap.lowest_in_play_win_prob as number) / 100)}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {outperformers.length > 0 && (
+        <div className="pt-1 border-t border-emerald-200/70">
+          <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-900/80 mb-1.5">
+            Biggest Top-10 Outperformers
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {outperformers.map((p) => (
+              <div
+                key={p.name}
+                className="rounded-md border border-emerald-200 bg-surface-card px-2.5 py-1 text-xs flex items-center gap-1.5 min-w-0 max-w-full"
+              >
+                <span className="font-medium text-text-primary truncate">{p.name}</span>
+                <span className="font-mono text-text-secondary shrink-0">{p.position}</span>
+                <span className="text-text-muted shrink-0">
+                  · Pre {formatProbability(p.pre_tournament_win_prob / 100)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FavoritesAndSleepersBoard({
+  favorites,
+  sleepers,
+}: {
+  favorites: GolfGolfer[];
+  sleepers: GolfGolfer[];
+}) {
+  if (favorites.length === 0) return null;
+  const renderRow = (g: GolfGolfer) => {
+    const pct =
+      g.pre_tournament_win_prob != null
+        ? formatProbability(g.pre_tournament_win_prob / 100)
+        : formatWinProb(g);
+    return (
+      <div
+        key={g.name}
+        className="flex items-center justify-between gap-2 rounded-lg border border-surface-border bg-surface-elevated/30 px-2.5 py-2 min-w-0"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <GolferAvatar golfer={g} />
+          <span className="text-xs sm:text-sm font-medium text-text-primary truncate">{g.name}</span>
+        </div>
+        <span className="font-mono text-xs sm:text-sm font-semibold text-text-primary tabular-nums shrink-0">
+          {pct}
+        </span>
+      </div>
+    );
+  };
+  return (
+    <section
+      data-testid="golf-favorites-sleepers"
+      className="w-full min-w-0 rounded-xl border border-surface-border bg-surface-card p-3.5 sm:p-4"
+    >
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
+        <div className="space-y-2 min-w-0">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+            Favorites
+          </h2>
+          <div className="space-y-1.5">{favorites.map(renderRow)}</div>
+        </div>
+        {sleepers.length > 0 && (
+          <div className="space-y-2 min-w-0">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+              Sleepers to Watch
+            </h2>
+            <div className="space-y-1.5">{sleepers.map(renderRow)}</div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function SurprisesVsExpectationsCard({
+  risers,
+  fallers,
+}: {
+  risers: GolfGolfer[];
+  fallers: GolfGolfer[];
+}) {
+  if (risers.length === 0 && fallers.length === 0) return null;
+  const renderList = (items: GolfGolfer[], positive: boolean) => (
+    <div className="space-y-1.5 min-w-0">
+      {items.map((g) => (
+        <div
+          key={g.name}
+          className="flex items-center justify-between gap-2 rounded-lg border border-surface-border bg-surface-elevated/25 px-2.5 py-2 min-w-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <GolferAvatar golfer={g} />
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-medium text-text-primary truncate">{g.name}</div>
+              <div className="text-[11px] text-text-muted tabular-nums">
+                {g.pre_tournament_win_prob != null
+                  ? `Pre ${formatProbability(g.pre_tournament_win_prob / 100)}`
+                  : "Pre —"}{" "}
+                → {formatWinProb(g)}
+              </div>
+            </div>
+          </div>
+          <span
+            className={`font-mono text-xs font-semibold tabular-nums shrink-0 ${
+              positive ? "text-emerald-700" : "text-rose-700"
+            }`}
+          >
+            {formatSignedPts(g.vs_expectation_pts)} pts
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+  return (
+    <section
+      data-testid="golf-surprises-vs-expectations"
+      className="w-full min-w-0 rounded-xl border border-surface-border bg-surface-card p-3.5 sm:p-4 space-y-3"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+          Surprises vs. Expectations
+        </h2>
+        <span className="text-[11px] text-text-muted shrink-0">vs Pre-Tournament</span>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 min-w-0">
+        {risers.length > 0 && (
+          <div className="space-y-2 min-w-0">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-emerald-800">
+              Biggest Risers
+            </h3>
+            {renderList(risers, true)}
+          </div>
+        )}
+        {fallers.length > 0 && (
+          <div className="space-y-2 min-w-0">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-rose-800">
+              Stumbling Favorites
+            </h3>
+            {renderList(fallers, false)}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function CutSweatModule({
+  favoritesInDanger,
+  bubbleGrinders,
+  cutDisplay,
+}: {
+  favoritesInDanger: { golfer: GolfGolfer; makeCutProb: number }[];
+  bubbleGrinders: { golfer: GolfGolfer; makeCutProb: number }[];
+  cutDisplay: string | null | undefined;
+}) {
+  const renderCandidate = (
+    item: { golfer: GolfGolfer; makeCutProb: number },
+    dangerTone: boolean,
+  ) => {
+    const g = item.golfer;
+    const scoreText = formatScoreCell(g.total_score_display, g.total_score);
+    return (
+      <div
+        key={g.name}
+        className="flex items-center justify-between gap-2 rounded-lg border border-surface-border bg-surface-card px-2.5 py-2 min-w-0"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <GolferAvatar golfer={g} />
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-medium text-text-primary truncate">{g.name}</div>
+            <div className="text-[11px] text-text-muted tabular-nums">
+              {g.position?.trim() || NO_READING} · {scoreText}
+              {g.thru ? ` · thru ${g.thru}` : ""}
+              {g.pre_tournament_win_prob != null
+                ? ` · Pre ${formatProbability(g.pre_tournament_win_prob / 100)}`
+                : ""}
+            </div>
+          </div>
+        </div>
+        <div className="text-right shrink-0">
+          <div
+            className={`font-mono text-xs sm:text-sm font-semibold tabular-nums ${
+              dangerTone ? "text-rose-700" : "text-amber-800"
+            }`}
+          >
+            {formatProbability(item.makeCutProb)}
+          </div>
+          <div className="text-[10px] text-text-muted">to make cut</div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <section
+      data-testid="golf-cut-sweat"
+      className="w-full min-w-0 rounded-xl border border-amber-300/80 bg-amber-50/40 p-3.5 sm:p-4 space-y-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-amber-900">
+          Cut Sweat · On the Bubble
+        </h2>
+        {cutDisplay && (
+          <span className="rounded-full border border-amber-300 bg-surface-card px-2 py-0.5 text-[11px] font-medium text-amber-900">
+            Projected cut: {cutDisplay}
+          </span>
+        )}
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 min-w-0">
+        {favoritesInDanger.length > 0 && (
+          <div className="space-y-2 min-w-0">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-rose-800">
+              Favorites in Danger
+            </h3>
+            <div className="space-y-1.5">
+              {favoritesInDanger.map((item) => renderCandidate(item, true))}
+            </div>
+          </div>
+        )}
+        {bubbleGrinders.length > 0 && (
+          <div className="space-y-2 min-w-0">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-amber-900">
+              On the Bubble
+            </h3>
+            <div className="space-y-1.5">
+              {bubbleGrinders.map((item) => renderCandidate(item, false))}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function TopTournamentPropsSection({
+  props,
+}: {
+  props: ReturnType<typeof selectTopGolfProps>;
+}) {
+  if (props.length === 0) return null;
+  return (
+    <section
+      data-testid="golf-top-props"
+      aria-label="Top Tournament Props"
+      className="w-full min-w-0 rounded-xl border border-surface-border bg-surface-card p-3.5 sm:p-4 space-y-3"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-text-primary">Top Tournament Props</h2>
+        <span className="text-xs text-text-muted shrink-0">Ranked by drama</span>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 min-w-0">
+        {props.map((item) => {
+          const srcLabel = sourceDisplayLabel(item.market.source);
+          const movePts = movementPoints(item.maxAbsMove);
+          return (
+            <Link
+              key={item.market.market_id}
+              href={`/futures/${item.market.market_id}`}
+              className="block rounded-lg border border-surface-border bg-surface-elevated/25 p-3 hover:bg-surface-elevated/60 hover:border-[#006747]/40 transition-colors min-w-0"
+            >
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className="rounded-full border border-surface-border bg-surface-card px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-text-secondary shrink-0">
+                  {item.sectionLabel}
+                </span>
+                {srcLabel && (
+                  <span className="text-[10px] text-text-muted truncate">{srcLabel}</span>
+                )}
+              </div>
+              <div className="text-xs sm:text-sm font-medium text-text-primary line-clamp-2 break-words">
+                {item.market.market_name}
+              </div>
+              <div className="mt-2 flex items-center justify-between gap-2 text-xs min-w-0">
+                <span className="text-text-secondary truncate">{item.leadOutcomeName}</span>
+                <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
+                  {movePts != null && movePts > 0 && (
+                    <span className="text-[11px] text-text-muted">
+                      ±{formatMovementPoints(item.maxAbsMove)} pts
+                    </span>
+                  )}
+                  <span className="font-semibold text-text-primary">
+                    {formatProbability(item.leadProb)}
+                  </span>
+                </div>
+              </div>
+            </Link>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
@@ -323,6 +707,15 @@ export function GolfLiveLeaderboardView({
 
   const movers1h = data.movers_1h ?? [];
   const hasAny24hMovers = data.biggest_movers && data.biggest_movers.length > 0;
+  const showVsPreCol = liveState === "in_play" || liveState === "delayed";
+  const preBoard = liveState === "pre_tournament" ? selectPreTournamentBoard(data.golfers) : null;
+  const surprises = selectExpectationSurprises(data.golfers, liveState);
+  const cutSweat = selectCutSweat(data.golfers, liveState, currentRound, cutLine);
+  const topProps = selectTopGolfProps(
+    data.related_futures,
+    { liveState, currentRound, golfers: data.golfers },
+    6,
+  );
 
   return (
     <div
@@ -412,7 +805,33 @@ export function GolfLiveLeaderboardView({
               </span>
             </div>
           )}
+
+          {liveState === "settled" && tournament.champion_recap && (
+            <HowItWasWonPanel recap={tournament.champion_recap} />
+          )}
         </header>
+
+        {/* Pre-tournament Favorites & Sleepers board */}
+        {preBoard && (
+          <FavoritesAndSleepersBoard
+            favorites={preBoard.favorites}
+            sleepers={preBoard.sleepers}
+          />
+        )}
+
+        {/* Rounds 1–2 Friday Cut Sweat / On the Bubble */}
+        {cutSweat && (
+          <CutSweatModule
+            favoritesInDanger={cutSweat.favoritesInDanger}
+            bubbleGrinders={cutSweat.bubbleGrinders}
+            cutDisplay={cutLine?.cut_line_display}
+          />
+        )}
+
+        {/* During play: Surprises vs. Pre-Tournament Expectations */}
+        {(surprises.risers.length > 0 || surprises.fallers.length > 0) && (
+          <SurprisesVsExpectationsCard risers={surprises.risers} fallers={surprises.fallers} />
+        )}
 
         {/* What just moved strip (1h live swings, else 24h movers) */}
         {movers1h.length > 0 ? (
@@ -501,6 +920,19 @@ export function GolfLiveLeaderboardView({
                                 <SwingCell movement={swingValue} />
                               </span>
                             )}
+                            {showVsPreCol &&
+                              golfer.vs_expectation_pts != null &&
+                              golfer.vs_expectation_pts !== 0 && (
+                                <span
+                                  className={
+                                    golfer.vs_expectation_pts > 0
+                                      ? "text-emerald-700 font-medium"
+                                      : "text-rose-700 font-medium"
+                                  }
+                                >
+                                  vs Pre {formatSignedPts(golfer.vs_expectation_pts)} pts
+                                </span>
+                              )}
                           </div>
                         </div>
                         <div className="shrink-0 text-right w-10 font-mono tabular-nums">
@@ -539,7 +971,10 @@ export function GolfLiveLeaderboardView({
                     <th className="w-20 py-2.5 px-1.5 text-right">Win</th>
                     <th className="w-20 py-2.5 px-1.5 text-right">Top 10</th>
                     <th className="w-20 py-2.5 px-1.5 text-right">Make Cut</th>
-                    <th className="w-20 py-2.5 pl-1.5 pr-4 text-right whitespace-nowrap">
+                    {showVsPreCol && (
+                      <th className="w-20 py-2.5 px-1.5 text-right whitespace-nowrap">vs Pre</th>
+                    )}
+                    <th className="w-24 py-2.5 pl-1.5 pr-4 text-right whitespace-nowrap">
                       1h swing
                     </th>
                   </tr>
@@ -575,6 +1010,7 @@ export function GolfLiveLeaderboardView({
                         key={`${golfer.name}-${idx}`}
                         showDivider={insertCutDividerBefore}
                         cutLabel={cutLabel}
+                        colSpan={showVsPreCol ? 10 : 9}
                       >
                         <tr
                           data-testid="golf-leaderboard-row"
@@ -624,6 +1060,11 @@ export function GolfLiveLeaderboardView({
                           <td className="py-2.5 px-1.5 text-right font-mono text-sm text-text-secondary tabular-nums align-middle">
                             {makeCutText}
                           </td>
+                          {showVsPreCol && (
+                            <td className="py-2.5 px-1.5 text-right font-mono text-xs tabular-nums align-middle whitespace-nowrap">
+                              <VsPreCell pts={golfer.vs_expectation_pts} />
+                            </td>
+                          )}
                           <td className="py-2.5 pl-1.5 pr-4 text-right font-mono text-xs tabular-nums align-middle">
                             <SwingCell movement={swingValue} />
                           </td>
@@ -641,6 +1082,9 @@ export function GolfLiveLeaderboardView({
             <span>Source: DataGolf &amp; tracked markets</span>
           </div>
         </section>
+
+        {/* Ranked Top Tournament Props */}
+        <TopTournamentPropsSection props={topProps} />
 
         {/* Live multi-golfer win-probability race chart */}
         {showChart && winnerMarketIds.length > 0 && (
@@ -662,10 +1106,12 @@ export function GolfLiveLeaderboardView({
 function FragmentRow({
   showDivider,
   cutLabel,
+  colSpan = 9,
   children,
 }: {
   showDivider: boolean;
   cutLabel: string | null;
+  colSpan?: number;
   children: React.ReactNode;
 }) {
   if (!showDivider) return <>{children}</>;
@@ -673,7 +1119,7 @@ function FragmentRow({
     <>
       <tr data-testid="golf-cut-line-divider" className="bg-amber-50/70">
         <td
-          colSpan={9}
+          colSpan={colSpan}
           className="px-3 sm:px-4 py-1.5 border-y border-dashed border-amber-400 text-[11px] font-semibold uppercase tracking-wider text-amber-900"
         >
           {cutLabel}

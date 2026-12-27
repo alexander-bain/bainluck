@@ -6147,12 +6147,29 @@ async def get_golf_tournament(
         for g in golfers
         if g.get("name")
     }
+    win_market_ids = [
+        mid
+        for grp in sorted_groups
+        if grp.get("type") in ("winner", "win")
+        for mid in (grp.get("market_ids") or ())
+    ]
+    pre_tournament_baselines, champion_lowest_in_play_prob = (
+        await _load_golf_expectation_context(
+            tournament=tournament,
+            live_state=live_state_preview,
+            live_meta=live_meta,
+            winner_market_ids=win_market_ids,
+            db=db,
+        )
+    )
     live_summary = enrich_tournament_live_payload(
         tournament,
         golfers,
         live_meta=live_meta,
         placement_sources=norm_placement_sources,
         timeline_points=recent_timeline_points,
+        pre_tournament_baselines=pre_tournament_baselines,
+        champion_lowest_in_play_prob=champion_lowest_in_play_prob,
     )
 
     return {
@@ -6176,6 +6193,7 @@ async def get_golf_tournament(
             "leaderboard_updated_at": live_summary["leaderboard_updated_at"],
             "play_status": live_summary["play_status"],
             "delay_reason": live_summary["delay_reason"],
+            "champion_recap": live_summary["champion_recap"],
         },
         "golfers": golfers,
         "markets": sorted_groups,
@@ -6187,6 +6205,152 @@ async def get_golf_tournament(
         "h2h_matchups": tournament.get("h2h_matchups", []),
         "round_top_groups": round_top_groups,
     }
+
+
+async def _load_golf_expectation_context(
+    *,
+    tournament: dict,
+    live_state: str,
+    live_meta: dict,
+    winner_market_ids: list[int],
+    db: AsyncSession,
+) -> tuple[dict[str, float], float | None]:
+    """Load pre-tee-off win baselines and settled champion in-play low (#16771).
+
+    Reads only winner-market snapshots; skips snapshot SQL on live tournaments
+    without live leaderboard rows (matching ``_load_recent_golf_timeline_points``
+    and #13436). Returns ``({}, None)`` gracefully when snapshot history is
+    absent so callers fall back cleanly to ``opening_probability`` or explicit
+    ``None`` (never fabricating ``0.0``).
+    """
+    if not winner_market_ids:
+        return {}, None
+    from app.utils.event_concept import (
+        _golf_leaderboard_has_live_rows,
+        _norm_player_name as _norm_lb_name,
+    )
+
+    def _parse_dt(raw: Any) -> datetime | None:
+        if isinstance(raw, datetime):
+            return _ensure_utc(raw)
+        if isinstance(raw, str) and raw.strip():
+            try:
+                return _ensure_utc(datetime.fromisoformat(raw.strip().replace("Z", "+00:00")))
+            except ValueError:
+                return None
+        return None
+
+    commence_dt = _parse_dt(tournament.get("commence_time"))
+    if commence_dt is None and tournament.get("start_date"):
+        commence_dt = _parse_dt(f"{str(tournament['start_date'])[:10]}T12:00:00+00:00")
+    end_dt = _parse_dt(tournament.get("resolution_date"))
+    if end_dt is None and tournament.get("end_date"):
+        end_dt = _parse_dt(f"{str(tournament['end_date'])[:10]}T23:59:59+00:00")
+
+    try:
+        outcome_rows = (
+            await db.execute(
+                select(
+                    FuturesOutcome.id,
+                    FuturesOutcome.name,
+                    FuturesOutcome.opening_probability,
+                ).where(FuturesOutcome.market_id.in_(winner_market_ids))
+            )
+        ).all()
+        if not outcome_rows:
+            return {}, None
+
+        oid_to_norm: dict[int, str] = {}
+        opening_by_norm: dict[str, list[float]] = {}
+        for oid, oname, open_p in outcome_rows:
+            if oid is None or not oname:
+                continue
+            norm = _norm_lb_name(str(oname))
+            if not norm:
+                continue
+            oid_to_norm[int(oid)] = norm
+            if open_p is not None:
+                try:
+                    val = float(open_p)
+                    if 0.0 <= val <= 1.0:
+                        opening_by_norm.setdefault(norm, []).append(val)
+                except (TypeError, ValueError):
+                    pass
+
+        if not oid_to_norm:
+            return {}, None
+
+        baselines: dict[str, float] = {}
+        can_query_snapshots = live_state in ("pre_tournament", "settled") or (
+            _golf_leaderboard_has_live_rows(live_meta.get("leaderboard"))
+        )
+        if commence_dt is not None and can_query_snapshots:
+            pre_snaps = (
+                await db.execute(
+                    select(
+                        FuturesOddsSnapshot.outcome_id,
+                        FuturesOddsSnapshot.captured_at,
+                        FuturesOddsSnapshot.probability,
+                    )
+                    .where(
+                        FuturesOddsSnapshot.outcome_id.in_(list(oid_to_norm.keys())),
+                        FuturesOddsSnapshot.captured_at <= commence_dt,
+                        FuturesOddsSnapshot.probability.isnot(None),
+                    )
+                    .order_by(FuturesOddsSnapshot.captured_at.desc())
+                    .limit(GOLF_TIMELINE_MAX_SQL_ROWS)
+                )
+            ).all()
+            latest_pre_by_oid: dict[int, float] = {}
+            for oid, _cap, prob in pre_snaps:
+                oid_int = int(oid)
+                if oid_int in latest_pre_by_oid or prob is None:
+                    continue
+                val = float(prob)
+                if 0.0 <= val <= 1.0:
+                    latest_pre_by_oid[oid_int] = val
+            pre_vals_by_norm: dict[str, list[float]] = {}
+            for oid_int, val in latest_pre_by_oid.items():
+                pre_vals_by_norm.setdefault(oid_to_norm[oid_int], []).append(val)
+            for norm, vals in pre_vals_by_norm.items():
+                baselines[norm] = round(sum(vals) / len(vals), 4)
+
+        for norm, vals in opening_by_norm.items():
+            if norm not in baselines and vals:
+                baselines[norm] = round(sum(vals) / len(vals), 4)
+
+        champ_low: float | None = None
+        champion = str(tournament.get("champion") or "").strip()
+        if live_state == "settled" and champion and commence_dt is not None:
+            champ_norm = _norm_lb_name(champion)
+            champ_oids = [oid for oid, n in oid_to_norm.items() if n == champ_norm]
+            if champ_oids:
+                clauses = [
+                    FuturesOddsSnapshot.outcome_id.in_(champ_oids),
+                    FuturesOddsSnapshot.captured_at >= commence_dt,
+                    FuturesOddsSnapshot.probability.isnot(None),
+                    FuturesOddsSnapshot.probability > 0.0,
+                    FuturesOddsSnapshot.probability < 1.0,
+                ]
+                if end_dt is not None:
+                    clauses.append(FuturesOddsSnapshot.captured_at <= end_dt)
+                in_play_rows = (
+                    await db.execute(
+                        select(FuturesOddsSnapshot.probability).where(*clauses).limit(2000)
+                    )
+                ).all()
+                valid_probs = [
+                    float(r[0])
+                    for r in in_play_rows
+                    if r[0] is not None and 0.0 < float(r[0]) < 1.0
+                ]
+                if valid_probs:
+                    champ_low = round(min(valid_probs), 4)
+
+        return baselines, champ_low
+    except Exception:
+        logger.debug("Golf expectation baseline load skipped", exc_info=True)
+        return {}, None
 
 
 async def _load_recent_golf_timeline_points(

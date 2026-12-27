@@ -1,0 +1,491 @@
+"""#16771 Wave 2 — Pre-tournament baseline, vs-expectation deltas, and champion recap.
+
+Offline pytest coverage over all four tournament states:
+- ``pre_tournament``: populates ``pre_tournament_win_prob`` / ``pre_tournament_rank``
+  from pre-tee snapshots or ``opening_probability``; ``vs_expectation_pts`` and
+  ``champion_recap`` stay explicit ``None``; missing baseline never fabricates ``0.0``.
+- Round 2 ``in_play``: computes ``vs_expectation_pts`` (risers and fallers) strictly
+  from winner-market snapshots/openings — ``top_10`` and ``make_cut`` snapshots never
+  leak into ``pre_tournament_win_prob``.
+- Round 4 tight finish: keeps ``vs_expectation_pts`` distinct from ``movement_1h_points``;
+  omitted live win reading (``None``) keeps ``vs_expectation_pts is None``.
+- ``settled``: builds factual ``champion_recap`` ("How It Was Won") with pre-tournament
+  win %, lowest live in-play win % overcome, and biggest top-10 outperformers; returns
+  ``None`` when no historical readings exist (never fabricates ``0%``).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+
+import app.routes.golf as golf_route
+from app.models.models import FuturesOddsSnapshot, FuturesOutcome
+from app.utils import golf_live_leaderboard as glb
+
+_REAL_DATETIME = datetime
+FIXED_NOW = _REAL_DATETIME(2026, 4, 10, 20, 0, 0, tzinfo=timezone.utc)
+
+
+class _FrozenDatetimeMeta(type):
+    def __instancecheck__(cls, instance):
+        return isinstance(instance, _REAL_DATETIME)
+
+
+class _FrozenDatetime(_REAL_DATETIME, metaclass=_FrozenDatetimeMeta):
+    @classmethod
+    def now(cls, tz=None):
+        return FIXED_NOW if tz is None else FIXED_NOW.astimezone(tz)
+
+
+def _freeze_clock(monkeypatch) -> None:
+    monkeypatch.setattr(golf_route, "datetime", _FrozenDatetime)
+    monkeypatch.setattr(glb, "datetime", _FrozenDatetime)
+
+
+def _create_sqlite_session():
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE futures_markets (
+                    id INTEGER PRIMARY KEY,
+                    source TEXT,
+                    external_id TEXT,
+                    sport_id INTEGER,
+                    event_id INTEGER,
+                    name TEXT,
+                    description TEXT,
+                    category TEXT,
+                    llm_sport_category TEXT,
+                    market_tier INTEGER,
+                    market_type TEXT,
+                    llm_gender TEXT,
+                    llm_level TEXT,
+                    llm_league TEXT,
+                    canonical_market_key TEXT,
+                    category_tags TEXT,
+                    market_tags TEXT,
+                    market_metadata TEXT,
+                    mutually_exclusive BOOLEAN,
+                    commence_time DATETIME,
+                    resolution_date DATETIME,
+                    expiration_time DATETIME,
+                    status TEXT,
+                    settled_at DATETIME,
+                    group_id TEXT,
+                    group_type TEXT,
+                    group_position INTEGER,
+                    image_url TEXT,
+                    image_width INTEGER,
+                    image_height INTEGER,
+                    hook_description TEXT,
+                    hook_generated_at DATETIME,
+                    hook_leader_at_generation TEXT,
+                    is_editorial_recall BOOLEAN,
+                    curation_score_adj INTEGER,
+                    volume INTEGER,
+                    volume_24h INTEGER,
+                    max_movement_24h REAL,
+                    open_interest INTEGER,
+                    liquidity REAL,
+                    volume_updated_at DATETIME,
+                    created_at DATETIME,
+                    updated_at DATETIME
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE futures_outcomes (
+                    id INTEGER PRIMARY KEY,
+                    market_id INTEGER,
+                    external_id TEXT,
+                    name TEXT,
+                    team_id INTEGER,
+                    current_probability REAL,
+                    current_american_odds INTEGER,
+                    current_yes_bid REAL,
+                    current_yes_ask REAL,
+                    opening_probability REAL,
+                    opening_american_odds INTEGER,
+                    opening_captured_at DATETIME,
+                    calibration_probability REAL,
+                    probability_change_24h REAL,
+                    rank INTEGER,
+                    rank_change_24h INTEGER,
+                    opening_source TEXT,
+                    is_winner BOOLEAN,
+                    resolution_source TEXT,
+                    volume INTEGER,
+                    last_updated DATETIME,
+                    price_changed_at DATETIME,
+                    volume_24h REAL,
+                    volume_24h_at DATETIME
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE futures_odds_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    outcome_id INTEGER,
+                    bookmaker TEXT,
+                    probability REAL,
+                    american_odds INTEGER,
+                    yes_bid REAL,
+                    yes_ask REAL,
+                    last_price REAL,
+                    captured_at DATETIME,
+                    reading_count INTEGER DEFAULT 1,
+                    valid_until DATETIME
+                )
+                """
+            )
+        )
+    return engine, Session(engine)
+
+
+class _AsyncResultWrapper:
+    def __init__(self, result):
+        self._result = result
+
+    def all(self):
+        return self._result.all()
+
+    def scalars(self):
+        return self._result.scalars()
+
+    def scalar_one_or_none(self):
+        return self._result.scalar_one_or_none()
+
+
+class _AsyncSessionShim:
+    def __init__(self, sync_db: Session):
+        self._db = sync_db
+
+    async def execute(self, stmt, *args, **kwargs):
+        return _AsyncResultWrapper(self._db.execute(stmt, *args, **kwargs))
+
+    async def rollback(self):
+        self._db.rollback()
+
+
+def _seed_market(sync_db: Session, *, mid: int, ext_id: str, name: str, status: str = "open"):
+    sync_db.execute(
+        text(
+            "INSERT INTO futures_markets (id, source, external_id, name, status, mutually_exclusive) "
+            "VALUES (:id, 'datagolf', :ext, :name, :status, :me)"
+        ),
+        {"id": mid, "ext": ext_id, "name": name, "status": status, "me": 1 if ext_id.endswith(":win") else 0},
+    )
+
+
+def _tournament(
+    *,
+    schedule_status: str,
+    start_offset_days: int,
+    end_offset_days: int,
+    golfers: list[dict],
+    live_meta: dict | None = None,
+    champion: str | None = None,
+    market_ids: list[int] | None = None,
+    market_names: list[str] | None = None,
+) -> dict:
+    start_d = (FIXED_NOW + timedelta(days=start_offset_days)).date().isoformat()
+    end_d = (FIXED_NOW + timedelta(days=end_offset_days)).date().isoformat()
+    return {
+        "name": "Wave Two Classic",
+        "slug": "wave-two-classic",
+        "key": "wave_two_classic",
+        "is_major": False,
+        "is_womens": False,
+        "start_date": start_d,
+        "end_date": end_d,
+        "venue": "Harbor Links",
+        "location": "Monterey, CA",
+        "schedule_status": schedule_status,
+        "champion": champion,
+        "commence_time": f"{start_d}T12:00:00+00:00",
+        "resolution_date": f"{end_d}T23:59:59+00:00",
+        "market_ids": market_ids or [101],
+        "market_names": market_names or ["Wave Two Classic - Winner"],
+        "market_sources": ["datagolf"],
+        "golfers": golfers,
+        "_all_golfers": golfers,
+        "h2h_matchups": [],
+        **({"_live_metadata": live_meta} if live_meta is not None else {}),
+    }
+
+
+@pytest.mark.asyncio
+async def test_pre_tournament_baseline_and_missing_safety(monkeypatch):
+    _freeze_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market(sync_db, mid=101, ext_id="datagolf:pga:99:win", name="Wave Two Classic - Winner")
+        tee_time = _REAL_DATETIME.fromisoformat(
+            f"{(FIXED_NOW + timedelta(days=3)).date().isoformat()}T12:00:00+00:00"
+        )
+        sync_db.add_all(
+            [
+                FuturesOutcome(id=1, market_id=101, external_id="dg_1", name="Alpha Golfer", current_probability=0.25, opening_probability=0.20),
+                FuturesOutcome(id=2, market_id=101, external_id="dg_2", name="Beta Golfer", current_probability=0.10, opening_probability=0.10),
+                FuturesOutcome(id=3, market_id=101, external_id="dg_3", name="No Baseline Golfer", current_probability=0.04, opening_probability=None),
+                # Snapshot right before tee-off overrides opening_probability.
+                FuturesOddsSnapshot(outcome_id=1, bookmaker="datagolf_model", probability=0.28, captured_at=tee_time - timedelta(hours=2)),
+            ]
+        )
+        sync_db.commit()
+
+        golfers = [
+            {"name": "Alpha Golfer", "probability": 0.25, "rank": 1, "sources": {"datagolf_model": 0.25}},
+            {"name": "Beta Golfer", "probability": 0.10, "rank": 2, "sources": {"datagolf_model": 0.10}},
+            {"name": "No Baseline Golfer", "probability": 0.04, "rank": 3, "sources": {"datagolf_model": 0.04}},
+        ]
+        tourn = _tournament(schedule_status="upcoming", start_offset_days=3, end_offset_days=6, golfers=golfers)
+        payload = await golf_route.get_golf_tournament(
+            slug="wave-two-classic",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={"tournaments": [tourn], "biggest_movers": [], "pga_schedule": []},
+        )
+
+        assert payload["tournament"]["live_state"] == "pre_tournament"
+        assert payload["tournament"]["champion_recap"] is None
+
+        by_name = {g["name"]: g for g in payload["golfers"]}
+        assert by_name["Alpha Golfer"]["pre_tournament_win_prob"] == 28.0
+        assert by_name["Alpha Golfer"]["pre_tournament_rank"] == 1
+        assert by_name["Alpha Golfer"]["vs_expectation_pts"] is None
+
+        assert by_name["Beta Golfer"]["pre_tournament_win_prob"] == 10.0
+        assert by_name["Beta Golfer"]["pre_tournament_rank"] == 2
+        assert by_name["Beta Golfer"]["vs_expectation_pts"] is None
+
+        # Missing baseline must stay explicit None — never fabricated 0%.
+        assert by_name["No Baseline Golfer"]["pre_tournament_win_prob"] is None
+        assert by_name["No Baseline Golfer"]["pre_tournament_rank"] is None
+        assert by_name["No Baseline Golfer"]["vs_expectation_pts"] is None
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_round_2_deltas_ignore_placement_market_snapshots(monkeypatch):
+    _freeze_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market(sync_db, mid=101, ext_id="datagolf:pga:99:win", name="Wave Two Classic - Winner")
+        _seed_market(sync_db, mid=102, ext_id="datagolf:pga:99:top_10", name="Wave Two Classic - Top 10 Finish")
+        _seed_market(sync_db, mid=103, ext_id="datagolf:pga:99:make_cut", name="Wave Two Classic - Make the Cut")
+
+        tee_time = _REAL_DATETIME.fromisoformat(
+            f"{(FIXED_NOW - timedelta(days=1)).date().isoformat()}T12:00:00+00:00"
+        )
+        sync_db.add_all(
+            [
+                FuturesOutcome(id=1, market_id=101, external_id="dg_1", name="Favorite Faller", current_probability=0.14, opening_probability=0.26),
+                FuturesOutcome(id=2, market_id=101, external_id="dg_2", name="Sleeper Riser", current_probability=0.21, opening_probability=0.05),
+                # Placement outcomes with much higher pre-tee probabilities MUST NOT contaminate winner baseline.
+                FuturesOutcome(id=10, market_id=102, external_id="dg_2", name="Sleeper Riser", current_probability=0.68, opening_probability=0.72),
+                FuturesOutcome(id=11, market_id=103, external_id="dg_2", name="Sleeper Riser", current_probability=0.95, opening_probability=0.90),
+                FuturesOddsSnapshot(outcome_id=1, bookmaker="datagolf_model", probability=0.26, captured_at=tee_time - timedelta(hours=3)),
+                FuturesOddsSnapshot(outcome_id=2, bookmaker="datagolf_model", probability=0.05, captured_at=tee_time - timedelta(hours=3)),
+                FuturesOddsSnapshot(outcome_id=10, bookmaker="datagolf_model", probability=0.75, captured_at=tee_time - timedelta(hours=1)),
+                FuturesOddsSnapshot(outcome_id=11, bookmaker="datagolf_model", probability=0.92, captured_at=tee_time - timedelta(hours=1)),
+            ]
+        )
+        sync_db.commit()
+
+        golfers = [
+            {"name": "Favorite Faller", "probability": 0.14, "rank": 2, "sources": {"datagolf_model": 0.14}},
+            {"name": "Sleeper Riser", "probability": 0.21, "rank": 1, "sources": {"datagolf_model": 0.21}},
+        ]
+        live_meta = {
+            "current_round": 2,
+            "cut_line_score": "E",
+            "cut_line_status": "projected",
+            "leaderboard_updated_at": FIXED_NOW.isoformat(),
+            "leaderboard": [
+                {"dg_id": 1, "name": "Favorite Faller", "position": "T32", "total_score": -1, "today_score": 2, "thru": "11", "current_round": 2, "make_cut": 0.58},
+                {"dg_id": 2, "name": "Sleeper Riser", "position": "1", "total_score": -9, "today_score": -5, "thru": "12", "current_round": 2, "make_cut": 0.99},
+                # Omitted live reading stays explicit None for vs_expectation_pts too.
+                {"dg_id": 3, "name": "Omitted Player", "position": "T45", "total_score": 0, "today_score": 0, "thru": "8", "current_round": 2, "win": None, "make_cut": 0.51},
+            ],
+        }
+        tourn = _tournament(
+            schedule_status="in-progress",
+            start_offset_days=-1,
+            end_offset_days=2,
+            golfers=golfers,
+            live_meta=live_meta,
+            market_ids=[101, 102, 103],
+            market_names=[
+                "Wave Two Classic - Winner",
+                "Wave Two Classic - Top 10 Finish",
+                "Wave Two Classic - Make the Cut",
+            ],
+        )
+        payload = await golf_route.get_golf_tournament(
+            slug="wave-two-classic",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={"tournaments": [tourn], "biggest_movers": [], "pga_schedule": []},
+        )
+        by_name = {g["name"]: g for g in payload["golfers"]}
+        assert by_name["Favorite Faller"]["pre_tournament_win_prob"] == 26.0
+        assert by_name["Favorite Faller"]["pre_tournament_rank"] == 1
+        assert by_name["Favorite Faller"]["vs_expectation_pts"] == pytest.approx(-12.0)
+
+        assert by_name["Sleeper Riser"]["pre_tournament_win_prob"] == 5.0
+        assert by_name["Sleeper Riser"]["pre_tournament_rank"] == 2
+        assert by_name["Sleeper Riser"]["vs_expectation_pts"] == pytest.approx(16.0)
+
+        assert by_name["Omitted Player"]["probability"] is None
+        assert by_name["Omitted Player"]["pre_tournament_win_prob"] is None
+        assert by_name["Omitted Player"]["vs_expectation_pts"] is None
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_round_4_vs_expectation_distinct_from_1h_movement(monkeypatch):
+    _freeze_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market(sync_db, mid=101, ext_id="datagolf:pga:99:win", name="Wave Two Classic - Winner")
+        tee_time = _REAL_DATETIME.fromisoformat(
+            f"{(FIXED_NOW - timedelta(days=3)).date().isoformat()}T12:00:00+00:00"
+        )
+        sync_db.add_all(
+            [
+                FuturesOutcome(id=1, market_id=101, external_id="dg_1", name="Charge Leader", current_probability=0.52),
+                FuturesOutcome(id=2, market_id=101, external_id="dg_2", name="Early Favorite", current_probability=0.34),
+                # Pre-tee baselines: Charge 0.08, Early Favorite 0.40
+                FuturesOddsSnapshot(outcome_id=1, bookmaker="datagolf_model", probability=0.08, captured_at=tee_time - timedelta(hours=1)),
+                FuturesOddsSnapshot(outcome_id=2, bookmaker="datagolf_model", probability=0.40, captured_at=tee_time - timedelta(hours=1)),
+                # 1h ago: Charge 0.42 (+10.0 pts in 1h, +44.0 pts vs pre), Early Fav 0.36 (-2.0 pts in 1h, -6.0 pts vs pre)
+                FuturesOddsSnapshot(outcome_id=1, bookmaker="datagolf_model", probability=0.42, captured_at=FIXED_NOW - timedelta(minutes=60)),
+                FuturesOddsSnapshot(outcome_id=1, bookmaker="datagolf_model", probability=0.52, captured_at=FIXED_NOW),
+                FuturesOddsSnapshot(outcome_id=2, bookmaker="datagolf_model", probability=0.36, captured_at=FIXED_NOW - timedelta(minutes=60)),
+                FuturesOddsSnapshot(outcome_id=2, bookmaker="datagolf_model", probability=0.34, captured_at=FIXED_NOW),
+            ]
+        )
+        sync_db.commit()
+
+        golfers = [
+            {"name": "Charge Leader", "probability": 0.52, "rank": 1, "sources": {"datagolf_model": 0.52}},
+            {"name": "Early Favorite", "probability": 0.34, "rank": 2, "sources": {"datagolf_model": 0.34}},
+        ]
+        live_meta = {
+            "current_round": 4,
+            "cut_line_score": 0,
+            "cut_line_status": "final",
+            "leaderboard_updated_at": FIXED_NOW.isoformat(),
+            "leaderboard": [
+                {"dg_id": 1, "name": "Charge Leader", "position": "1", "total_score": -14, "today_score": -5, "thru": "16", "current_round": 4},
+                {"dg_id": 2, "name": "Early Favorite", "position": "2", "total_score": -13, "today_score": -1, "thru": "16", "current_round": 4},
+            ],
+        }
+        tourn = _tournament(schedule_status="in-progress", start_offset_days=-3, end_offset_days=0, golfers=golfers, live_meta=live_meta)
+        payload = await golf_route.get_golf_tournament(
+            slug="wave-two-classic",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={"tournaments": [tourn], "biggest_movers": [], "pga_schedule": []},
+        )
+        by_name = {g["name"]: g for g in payload["golfers"]}
+        charge = by_name["Charge Leader"]
+        assert charge["vs_expectation_pts"] == pytest.approx(44.0)
+        assert charge["movement_1h_points"] != charge["vs_expectation_pts"]
+        assert payload["tournament"]["champion_recap"] is None
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_settled_champion_recap_with_history_and_missing_history(monkeypatch):
+    _freeze_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market(sync_db, mid=101, ext_id="datagolf:pga:99:win", name="Wave Two Classic - Winner", status="resolved")
+        tee_time = _REAL_DATETIME.fromisoformat(
+            f"{(FIXED_NOW - timedelta(days=5)).date().isoformat()}T12:00:00+00:00"
+        )
+        sync_db.add_all(
+            [
+                FuturesOutcome(id=1, market_id=101, external_id="dg_1", name="Underdog Champ", current_probability=1.0, opening_probability=0.03),
+                FuturesOutcome(id=2, market_id=101, external_id="dg_2", name="Top Favorite", current_probability=0.0, opening_probability=0.30),
+                FuturesOutcome(id=3, market_id=101, external_id="dg_3", name="Longshot Five", current_probability=0.0, opening_probability=0.015),
+                # Pre-tee baseline snapshots
+                FuturesOddsSnapshot(outcome_id=1, bookmaker="datagolf_model", probability=0.04, captured_at=tee_time - timedelta(hours=2)),
+                FuturesOddsSnapshot(outcome_id=2, bookmaker="datagolf_model", probability=0.32, captured_at=tee_time - timedelta(hours=2)),
+                FuturesOddsSnapshot(outcome_id=3, bookmaker="datagolf_model", probability=0.015, captured_at=tee_time - timedelta(hours=2)),
+                # In-play champion readings (0.012 lowest in-play overcome; ignore exact 0.0 and 1.0)
+                FuturesOddsSnapshot(outcome_id=1, bookmaker="datagolf_model", probability=0.0, captured_at=tee_time + timedelta(hours=5)),
+                FuturesOddsSnapshot(outcome_id=1, bookmaker="datagolf_model", probability=0.012, captured_at=tee_time + timedelta(hours=24)),
+                FuturesOddsSnapshot(outcome_id=1, bookmaker="datagolf_model", probability=0.22, captured_at=tee_time + timedelta(hours=48)),
+                FuturesOddsSnapshot(outcome_id=1, bookmaker="datagolf_model", probability=1.0, captured_at=tee_time + timedelta(hours=72)),
+            ]
+        )
+        sync_db.commit()
+
+        settled_golfers = [
+            {"name": "Underdog Champ", "probability": 1.0, "rank": 1, "is_winner": True, "position": "1", "total_score": -15, "sources": {"datagolf_model": 1.0}},
+            {"name": "Top Favorite", "probability": 0.0, "rank": 2, "is_winner": False, "position": "T2", "total_score": -13, "sources": {"datagolf_model": 0.0}},
+            {"name": "Longshot Five", "probability": 0.0, "rank": 3, "is_winner": False, "position": "T5", "total_score": -10, "sources": {"datagolf_model": 0.0}},
+        ]
+        tourn = _tournament(
+            schedule_status="completed",
+            champion="Underdog Champ",
+            start_offset_days=-5,
+            end_offset_days=-2,
+            golfers=settled_golfers,
+        )
+        payload = await golf_route.get_golf_tournament(
+            slug="wave-two-classic",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={"tournaments": [tourn], "biggest_movers": [], "pga_schedule": []},
+        )
+        recap = payload["tournament"]["champion_recap"]
+        assert recap is not None
+        assert recap["champion"] == "Underdog Champ"
+        assert recap["pre_tournament_win_prob"] == 4.0
+        assert recap["pre_tournament_rank"] == 2
+        assert recap["lowest_in_play_win_prob"] == 1.2
+        assert [p["name"] for p in recap["top_outperformers"]] == ["Longshot Five", "Underdog Champ"]
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+    # Zero-history settled control: champion_recap MUST be None (never fabricated 0%).
+    engine2, sync_db2 = _create_sqlite_session()
+    try:
+        _seed_market(sync_db2, mid=201, ext_id="datagolf:pga:99:win", name="Wave Two Classic - Winner", status="resolved")
+        sync_db2.commit()
+        empty_tourn = _tournament(
+            schedule_status="completed",
+            champion="Unknown Champ",
+            start_offset_days=-5,
+            end_offset_days=-2,
+            market_ids=[201],
+            golfers=[{"name": "Unknown Champ", "probability": 1.0, "rank": 1, "is_winner": True, "position": "1", "sources": {"datagolf_model": 1.0}}],
+        )
+        empty_payload = await golf_route.get_golf_tournament(
+            slug="wave-two-classic",
+            db=_AsyncSessionShim(sync_db2),
+            golf_data={"tournaments": [empty_tourn], "biggest_movers": [], "pga_schedule": []},
+        )
+        assert empty_payload["tournament"]["champion_recap"] is None
+    finally:
+        sync_db2.close()
+        engine2.dispose()
