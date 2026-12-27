@@ -1,0 +1,15 @@
+{
+ "rows": 127,
+ "pairs": 112,
+ "controls": 15,
+ "pairs_yes": 112,
+ "pairs_no": 0,
+ "pairs_cannot_tell": 0,
+ "not_answered": [],
+ "no_or_cannot_tell_without_a_note": [],
+ "answers_for_rows_not_on_the_sheet": [],
+ "controls_called_the_same": [],
+ "controls_that_may_be_called_the_same": 1,
+ "the_grade_stands": true,
+ "pairs_that_leave_the_join": []
+}
