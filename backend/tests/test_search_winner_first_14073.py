@@ -58,6 +58,64 @@ def test_the_searches_that_do_not(typed):
     assert not rules.asks_who_wins(typed)
 
 
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "super bowl",
+        "Super Bowl",
+        "the super bowl",
+        "super bowl?",
+        "superbowl",
+        "world series",
+        "The World Series",
+        "stanley cup",
+        "nba finals",
+        "march madness",
+        "masters",
+        "the masters",
+    ],
+)
+def test_the_name_of_a_marquee_championship_alone_asks_for_its_winner(typed):
+    """Ruled by the owner: "super bowl" opens with the champion's board, as "who will win
+    the super bowl" does, not with the ad and attendance markets that hold its name."""
+    assert rules.names_a_marquee_championship(typed)
+    assert rules.asks_for_the_winner(typed)
+    assert not rules.asks_who_wins(typed), "it asks by being the name, not by a winner word"
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "super bowl ads",  # asks about the ads
+        "super bowl halftime show",
+        "super bowl lxi",  # one game
+        "2030 super bowl",
+        "chiefs super bowl",  # a team's own cards
+        "world series of poker",
+        "masters degree",
+        "the",
+        "super",
+        "bowl",
+        "nba",
+        "finals",
+        "final four",  # not on the list
+        "champions league",
+        "",
+        None,
+    ],
+)
+def test_anything_more_or_less_than_the_name_does_not(typed):
+    assert not rules.names_a_marquee_championship(typed)
+    assert not rules.asks_for_the_winner(typed)
+
+
+def test_a_winner_question_asks_for_the_winner_whatever_it_names():
+    assert rules.asks_for_the_winner("harbor cup winner")
+    assert not rules.names_a_marquee_championship("harbor cup winner")
+    assert all(name == tuple(word.lower() for word in name) for name in rules.MARQUEE_CHAMPIONSHIPS)
+    assert not any(set(name) & rules.WINNER_WORDS for name in rules.MARQUEE_CHAMPIONSHIPS)
+
+
 # --- is the title a winner board ------------------------------------------------------------------------
 
 
@@ -183,16 +241,50 @@ def test_champions_is_the_events_name_and_keeps_no_synonym():
     ) == [[("champions", None), ("league", None)]]
 
 
+def test_the_bare_name_of_a_marquee_championship_is_worded_like_its_winner_question():
+    assert wordings("super bowl", [("super", None), ("bowl", None)]) == [
+        [("super", None), ("bowl", None)],
+        THE_OTHER_WORDING,
+    ]
+    assert wordings("superbowl", [("superbowl", "super bowl")]) == [
+        [("superbowl", "super bowl")],
+        THE_OTHER_WORDING,
+    ]
+    assert wordings("stanley cup", [("stanley", None), ("cup", None)]) == [
+        [("stanley", None), ("cup", None)],
+        [("pro", None), ("hockey", None), ("champion", None)],
+    ]
+    assert wordings("nba finals", [("nba", None), ("finals", None)]) == [
+        [("nba", None), ("finals", None)],
+        [("pro", None), ("basketball", None), ("champion", None)],
+    ]
+
+
+def test_the_article_of_a_bare_name_is_not_one_of_the_events_words():
+    """"the masters" is the Masters: a board titled "Masters Tournament Winner" holds no
+    "the". A winner question keeps every word the route hands it, as before."""
+    assert wordings("the masters", [("the", None), ("masters", None)]) == [[("masters", None)]]
+    assert wordings("the super bowl", [("the", None), ("super", None), ("bowl", None)]) == [
+        [("super", None), ("bowl", None)],
+        THE_OTHER_WORDING,
+    ]
+    assert wordings("the masters winner", [("the", None), ("masters", None), ("winner", "champion")]) == [
+        [("the", None), ("masters", None)]
+    ]
+
+
 def test_a_search_that_does_not_ask_or_names_no_event_has_no_wording():
-    assert wordings("super bowl", [("super", None), ("bowl", None)]) == []
+    assert wordings("super bowl halftime", [("super", None), ("bowl", None), ("halftime", None)]) == []
+    assert wordings("super bowl ads", [("super", None), ("bowl", None), ("ads", None)]) == []
     assert wordings("winner", [("winner", "champion")]) == []
     assert wordings(None, [("super", None)]) == []
 
 
 def test_the_name_alone_gets_no_other_wording_from_the_routes_own_table():
-    """The Super Bowl's and the World Series's boards are reached by a winner question
-    and by a search that also names a team. The bare name keeps the page it had, and the
-    statement it compiled: the route's own phrase table does not hold them."""
+    """The Super Bowl's, the World Series's and the Stanley Cup's boards are reached by a
+    search for the winner (a winner question, or the bare name) and by a search that
+    also names a team. The route's own phrase table does not hold them, so nothing else
+    about such a search's statement changes."""
     for table in (events_route._QUERY_PHRASE_ALIASES, page_rules._QUERY_PHRASE_ALIASES):
         assert not set(rules.CHAMPION_BOARD_WORDINGS) & set(table)
     assert page_rules._QUERY_PHRASE_ALIASES == events_route._QUERY_PHRASE_ALIASES
@@ -292,8 +384,12 @@ def test_the_routes_pass_moves_nothing_for_a_search_that_does_not_ask(monkeypatc
     monkeypatch.setattr(events_route, "_search_board_is_decided", lambda m: m.decided)
     plain = [("super", None), ("bowl", None)]
     markets = [AD, CHAMPION]
-    assert events_route._winner_boards_first(markets, plain, "super bowl") is markets
+    more = [*plain, ("halftime", None)]
+    assert events_route._winner_boards_first(markets, more, "super bowl halftime") is markets
     assert events_route._winner_boards_first(markets, plain, None) is markets
+    # The bare name of a marquee championship asks for the winner too.
+    assert events_route._winner_boards_first(markets, plain, "super bowl") == [CHAMPION, AD]
+    assert events_route._winner_boards_first(markets, plain, "the super bowl") == [CHAMPION, AD]
     asked = [*plain, ("winner", "champion")]
     assert events_route._winner_boards_first(markets, asked, "super bowl winner") == [CHAMPION, AD]
     # The title a reader is shown counts as well as the stored one.
@@ -326,8 +422,14 @@ def test_one_arm_per_wording_each_a_winner_board_holding_the_events_whole_words(
 
 def test_a_search_that_asks_for_no_winner_adds_nothing_to_the_statement():
     plain = [("super", None), ("bowl", None)]
-    assert events_route._winner_question_futures_arms(plain, "super bowl") == []
+    more = [*plain, ("halftime", None)]
+    assert events_route._winner_question_futures_arms(more, "super bowl halftime") == []
     assert events_route._winner_question_futures_arms([("winner", "champion")], "winner") == []
+    # The bare name of a marquee championship compiles the same two arms its winner
+    # question does: the typed name, and the nickname's other wording.
+    bare = events_route._winner_question_futures_arms(plain, "super bowl")
+    asked = events_route._winner_question_futures_arms([*plain, ("winner", "champion")], "super bowl winner")
+    assert [compiled(arm) for arm in bare] == [compiled(arm) for arm in asked] and len(bare) == 2
 
 
 def test_the_arms_have_their_three_wirings_and_the_dropdown_leads_with_the_board_too():
@@ -375,9 +477,9 @@ def test_the_winner_board_takes_the_first_market_place_and_no_other_row_moves():
 
 
 def test_the_dropdown_is_left_alone_when_there_is_nothing_to_move():
-    plain = [("super", None), ("bowl", None)]
+    more = [("super", None), ("bowl", None), ("halftime", None)]
     rows = [TEAM, MVP_ROW, AD_ROW, BOARD_ROW]
-    assert page_rules.winner_board_first_in_the_dropdown(rows, "super bowl", plain) is rows
+    assert page_rules.winner_board_first_in_the_dropdown(rows, "super bowl halftime", more) is rows
     first = [BOARD_ROW, MVP_ROW, AD_ROW]
     assert page_rules.winner_board_first_in_the_dropdown(first, "super bowl winner", ASKED) is first
     none = [TEAM, MVP_ROW, AD_ROW]
@@ -425,6 +527,14 @@ def test_the_dropdown_has_the_same_three_wirings_and_skips_a_word_still_being_ty
 # --- the page-level promotion leaves the winner board where the route put it ------------------------
 
 
+def test_the_dropdown_of_a_bare_marquee_name_leads_its_markets_with_the_board():
+    plain = [("super", None), ("bowl", None)]
+    rows = [TEAM, MVP_ROW, HUB, AD_ROW, BOARD_ROW]
+    for typed, expanded in (("super bowl", plain), ("the super bowl", [("the", None), *plain])):
+        out = page_rules.winner_board_first_in_the_dropdown(rows, typed, expanded)
+        assert out == [TEAM, BOARD_ROW, HUB, MVP_ROW, AD_ROW], typed
+
+
 def card(name):
     return {
         "id": name,
@@ -438,7 +548,13 @@ def test_the_title_promotion_does_not_unseat_the_winner_board():
     """ "superbowl winner": no typed word is in "2030 NFL Champion", which the promotion
     reads as a card that is not about the search, and "... Coin Toss Winner" holds them."""
     cards = [card("2030 NFL Champion"), card("Super Bowl LXV Coin Toss Winner")]
-    for typed in ("superbowl winner", "super bowl winner", "who will win the super bowl"):
+    for typed in (
+        "superbowl winner",
+        "super bowl winner",
+        "who will win the super bowl",
+        "superbowl",  # the bare name asks for the winner too (ruled by the owner)
+        "super bowl",
+    ):
         ctx = page_rules._build_query_context(typed)
         assert page_rules._leads_a_winner_question("2030 NFL Champion", typed, ctx), typed
         out, leader = page_rules._promote_entity_title_over_minor_outcome(cards, typed)
@@ -446,8 +562,8 @@ def test_the_title_promotion_does_not_unseat_the_winner_board():
 
 
 def test_it_still_promotes_when_the_search_asks_for_no_winner_or_the_top_card_is_not_the_board():
-    ctx = page_rules._build_query_context("superbowl")
-    assert not page_rules._leads_a_winner_question("2030 NFL Champion", "superbowl", ctx)
+    ctx = page_rules._build_query_context("superbowl halftime")
+    assert not page_rules._leads_a_winner_question("2030 NFL Champion", "superbowl halftime", ctx)
     asked = page_rules._build_query_context("superbowl winner")
     assert not page_rules._leads_a_winner_question(
         "Marlow Mayor Election Winner", "superbowl winner", asked

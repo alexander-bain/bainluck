@@ -80,6 +80,16 @@ def test_the_winner_questions_ask_for_the_winner_board_first():
     assert asked["world series winner"] == ("first:mlb champion",)
 
 
+def test_the_bare_names_of_the_marquee_championships_ask_for_it_first_too():
+    """Ruled by the owner: "super bowl" alone opens with the champion's board. Asked nightly
+    for the four whose board's title was read on the catalog copy."""
+    asked = dict(GOLD_FAMILY)
+    assert "first:nfl champion" in asked["super bowl"]
+    assert "first:college basketball champion" in asked["march madness"]
+    assert "first:nba champion" in asked["nba finals"]
+    assert "first:mlb champion" in asked["world series"]
+
+
 def test_the_named_option_is_read_off_the_market_that_was_meant():
     assert unmet("market:college basketball", "names:marlow") == []
     # Avery Stone leads another card. That is not this market stating him.

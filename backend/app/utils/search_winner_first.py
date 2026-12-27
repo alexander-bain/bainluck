@@ -6,7 +6,9 @@ that answers the search is titled "2027 Pro Football Champion" and holds neither
 
 Two rules, both pure and both about a market's TITLE:
 
-* the search asks who wins when it says "winner" or "champion" or asks "who will win";
+* the search asks who wins when it says "winner" or "champion" or asks "who will win",
+  or when it is nothing but the name of a championship everyone means the winner of
+  ("super bowl", "the masters": ``MARQUEE_CHAMPIONSHIPS``);
 * a title is a winner board when it ends by naming the winner ("... Champion",
   "... Winner", with at most an edition after it) or opens by asking for one ("Who will
   win ...", "Winner of ...").
@@ -46,15 +48,35 @@ _ASKS_WHO_WINS = re.compile(
 MOST_OTHER_WORDS = 1
 
 #: The champion's board of an event whose own name is in OTHER titles. Kalshi titles the
-#: two boards "2027 Pro Football Champion" and "2027 Pro Baseball Champion"; neither
-#: holds the event's name, while dozens of side markets do ("Will <brand> run an Ad
-#: during the Super Bowl?"). Search's phrase table leaves these two out because a search
-#: for the name alone already fills a page, and it stays that way: these wordings are
-#: used only for a winner question and for a search that also names a team.
+#: boards "2027 Pro Football Champion", "2027 Pro Baseball Champion" and "2027 Pro
+#: Hockey Champion"; none holds the event's name, while dozens of side markets do ("Will
+#: <brand> run an Ad during the Super Bowl?"). Search's own phrase table leaves these out
+#: and is not changed here: these wordings are read only to find the winner board (for a
+#: winner question, and for the name alone) and for a search that also names a team.
 CHAMPION_BOARD_WORDINGS: dict[tuple[str, ...], tuple[tuple[str, ...], ...]] = {
     ("super", "bowl"): (("pro", "football", "champion"),),
     ("world", "series"): (("pro", "baseball", "champion"),),
+    ("stanley", "cup"): (("pro", "hockey", "champion"),),
 }
+
+#: Championships whose name alone is a search for the winner (ruled 2026-12-27). "super
+#: bowl" used to open with the same page of ad and attendance markets that "who will win
+#: the super bowl" did. The whole search has to be the name, a leading "the" aside:
+#: "super bowl ads" asks about the ads and "super bowl lxi" about one game. A short list
+#: on purpose. Each entry is a name people type for the champion and for nothing else.
+MARQUEE_CHAMPIONSHIPS: frozenset[tuple[str, ...]] = frozenset(
+    {
+        ("super", "bowl"),
+        ("superbowl",),
+        ("world", "series"),
+        ("stanley", "cup"),
+        ("nba", "finals"),
+        ("march", "madness"),
+        ("masters",),
+    }
+)
+#: Words a search may put in front of such a name without asking for anything else.
+_ARTICLES = frozenset({"the"})
 
 _WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)?")
 #: Ends by naming the winner, with at most an edition after it: "2027 Pro Football
@@ -81,6 +103,18 @@ def asks_who_wins(query: str | None) -> bool:
     """The search asks for a winner: "<event> winner", "<event> champion", "who will win
     <event>"."""
     return bool(query) and _ASKS_WHO_WINS.search(query) is not None
+
+
+def names_a_marquee_championship(query: str | None) -> bool:
+    """The search is the name of a marquee championship and nothing more."""
+    named = tuple(word for word in words_of(query) if word not in _ARTICLES)
+    return named in MARQUEE_CHAMPIONSHIPS
+
+
+def asks_for_the_winner(query: str | None) -> bool:
+    """The search is answered first by the board that says who wins: it asks who wins,
+    or it is the bare name of a marquee championship."""
+    return asks_who_wins(query) or names_a_marquee_championship(query)
 
 
 def is_winner_board(title: str | None) -> bool:
@@ -153,21 +187,23 @@ def event_wordings(
     other_wordings: Callable[[list[str]], list[list[str]]],
 ) -> list[Wording]:
     """The ways the event of a winner question can be worded, or [] when the search does
-    not ask who wins.
+    not ask for the winner (:func:`asks_for_the_winner`).
 
     ``expanded`` are the search's words, each with its other spelling. The winner words
-    are set aside ("super bowl winner" is about the Super Bowl). The event's own words
+    are set aside ("super bowl winner" is about the Super Bowl), and so is the article
+    of a bare marquee name ("the masters" is the Masters). The event's own words
     come first, as typed: the champion/winner synonym is dropped, or "champions league
     winner" would be every "... League ... Winner". Then any other wording of a nickname
     (``other_wordings``, the caller's phrase table): "pro football champion". A nickname
     typed as one word ("superbowl") is looked up by the words ``synonyms`` gives for it.
     """
-    if not asks_who_wins(query):
+    if not asks_for_the_winner(query):
         return []
+    aside = WINNER_WORDS if asks_who_wins(query) else WINNER_WORDS | _ARTICLES
     event: Wording = [
         (term, None if other in ("winner", "champion") else other or None)
         for term, other in expanded
-        if term.lower() not in WINNER_WORDS
+        if term.lower() not in aside
     ]
     if not event:
         return []

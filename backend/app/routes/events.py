@@ -4913,7 +4913,8 @@ def _winner_event_wordings(
     expanded: list[tuple[str, str | None]], raw_query: str | None
 ) -> list[list[tuple[str, str | None]]]:
     """The ways the event of a winner question can be worded, or [] when the search does
-    not ask who wins (#14073).
+    not ask for the winner (#14073). The bare name of a marquee championship asks for
+    it too ("super bowl", "the masters": `search_winner_first.MARQUEE_CHAMPIONSHIPS`).
 
     The winner words are set aside ("super bowl winner" is about the Super Bowl), then
     the event's own words come first and any other wording of a nickname after them
@@ -4975,10 +4976,11 @@ def _winner_event_word_in_name(term: str, expansion: str | None):
 def _winner_boards_first(
     markets: list, expanded: list[tuple[str, str | None]], raw_query: str | None
 ) -> list:
-    """#14073: "who will win the super bowl", "super bowl winner" and "super bowl
-    champion" open with the market that says who wins, ahead of the ad, halftime and
-    attendance markets that merely hold the event's name. The same list when the search
-    does not ask who wins or reaches no such board. Rules: `search_winner_first`."""
+    """#14073: "who will win the super bowl", "super bowl winner", "super bowl champion"
+    and the bare name of a marquee championship ("super bowl") open with the market that
+    says who wins, ahead of the ad, halftime and attendance markets that merely hold the
+    event's name. The same list when the search does not ask for the winner or reaches
+    no such board. Rules: `search_winner_first`."""
     wordings = _winner_event_wordings(expanded, raw_query)
     if not wordings:
         return markets

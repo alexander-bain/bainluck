@@ -4972,19 +4972,73 @@ async def test_the_dropdown_lists_the_winner_board_ahead_of_its_other_markets(
     assert markets and markets[0] == _CHAMPION, markets
 
 
-async def test_the_dropdown_of_the_events_name_alone_is_as_it_was(tied_page, typeahead):
+@pytest.mark.parametrize("typed", ["super bowl", "Super Bowl", "the super bowl", "superbowl"])
+async def test_the_bare_name_of_a_marquee_championship_opens_with_its_champion_board(tied_page, typed):
+    """Ruled 2026-12-27: the name alone is a search for the winner too. It opened with the
+    same page of ad and attendance markets that the winner question did."""
+    before, after = await tied_page(typed, *_super_bowl_boards())
+    for page in (before, after):
+        assert _titles(page)[0] == _CHAMPION, _titles(page)
+        assert len(_titles(page)) == len(set(_titles(page))), "one card each"
+        assert len(_titles(page)) == 10 and any("Ad during" in title for title in _titles(page)[1:])
+
+
+async def test_the_game_itself_leads_beside_the_champion_board(tied_page):
+    """"Super Bowl LXV Winner" says who wins as plainly as the season's board does."""
+    game = "Super Bowl LXV Winner"
+    before, _after = await tied_page(
+        "super bowl", _board("game", game, ("Marlow", "Lakeside"), tier=5, volume=2), *_super_bowl_boards()
+    )
+    assert sorted(_titles(before)[:2]) == sorted([_CHAMPION, game]), _titles(before)
+
+
+async def test_the_dropdown_of_the_bare_name_lists_the_champion_board_first_too(tied_page, typeahead):
     await tied_page("super bowl", *_super_bowl_boards())
     rows = (await typeahead("super bowl"))["suggestions"]
     markets = [row["text"] for row in rows if row["type"] == "futures"]
-    assert markets and "Super Bowl" in markets[0], markets
+    assert markets and markets[0] == _CHAMPION, markets
 
 
-async def test_the_events_name_alone_keeps_the_page_it_had(tied_page):
-    """Ruled 2026-12-27 for the three winner wordings. The bare name is another search:
-    it still opens with the titles that hold what was typed."""
-    before, _after = await tied_page("super bowl", *_super_bowl_boards())
+@pytest.mark.parametrize("typed", ["super bowl ad", "super bowl attend"])
+async def test_a_search_for_more_than_the_name_keeps_the_page_it_had(tied_page, typed):
+    """"super bowl ad" asks about the ads. Only the name alone is a search for the winner."""
+    before, _after = await tied_page(typed, *_super_bowl_boards())
+    assert _titles(before) and _CHAMPION not in _titles(before)[:1], _titles(before)
     assert "Super Bowl" in _titles(before)[0]
-    assert len(_titles(before)) == 10
+
+
+@pytest.mark.parametrize(
+    "typed, stored, shown, crowd",
+    [
+        ("world series", "2030 Pro Baseball Champion", "2030 MLB Champion",
+         "Will Team {i} advance to the World Series in the 2030 MLB Playoffs?"),
+        ("stanley cup", "2030 Pro Hockey Champion", "2030 NHL Champion",
+         "Will Team {i} advance to the Second Round of the 2030 Stanley Cup Playoffs?"),
+        ("nba finals", "2030 Pro Basketball Champion", "2030 NBA Champion",
+         "Will Team {i} advance to the NBA Finals in the 2030 NBA Playoffs?"),
+        ("the masters", "2030 The Masters Champion", "2030 The Masters Champion",
+         "Will Player {i} make the cut at the Masters?"),
+    ],
+)
+async def test_each_marquee_name_opens_with_its_own_board(tied_page, typed, stored, shown, crowd):
+    """The board is at the bottom by tier and by volume, under more side markets than a
+    page holds, each of which holds the typed name."""
+    side = [_board(f"s{i}", crowd.format(i=i), _YES_NO, tier=1, volume=900_000 - i) for i in range(14)]
+    before, after = await tied_page(typed, *side, _board("board", stored, tier=5, volume=1))
+    for page in (before, after):
+        assert _titles(page)[0] == shown, _titles(page)
+
+
+async def test_march_madness_alone_opens_with_both_champion_boards(tied_page):
+    wins = [
+        _board(f"w{i}", f"College Basketball (M): Team {i} Regular Season Wins", ("Over", "Under"), tier=1, volume=900 - i)
+        for i in range(12)
+    ]
+    womens = "Women's 2030 College Basketball Champion"
+    before, _after = await tied_page(
+        "march madness", *wins, _board("hoops", _HOOPS, tier=5, volume=2), _board("womens", womens, tier=5, volume=1)
+    )
+    assert sorted(_titles(before)[:2]) == sorted([_HOOPS, womens]), _titles(before)
 
 
 async def test_a_question_about_one_team_is_not_a_winner_question(tied_page):
@@ -5042,8 +5096,10 @@ async def test_a_search_that_asks_for_no_winner_compiles_no_winner_arm():
     from app.routes import events as events_route
 
     plain = [("super", None), ("bowl", None)]
-    assert events_route._winner_question_futures_arms(plain, "super bowl") == []
-    assert events_route._winner_question_futures_arms(plain, "super bowl halftime") == []
+    assert events_route._winner_question_futures_arms([*plain, ("halftime", None)], "super bowl halftime") == []
+    assert events_route._winner_question_futures_arms([*plain, ("ads", None)], "super bowl ads") == []
+    # The bare name of a marquee championship is a search for the winner (ruled 2026-12-27).
+    assert len(events_route._winner_question_futures_arms(plain, "super bowl")) == 2
     assert events_route._winner_question_futures_arms([("winner", "champion")], "winner") == []
     arms = events_route._winner_question_futures_arms([*plain, ("winner", "champion")], "super bowl winner")
     assert len(arms) == 2, "the typed name, and the nickname's other wording"
