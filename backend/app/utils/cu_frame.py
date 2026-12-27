@@ -177,7 +177,7 @@ _DAY_BEFORE_MONTH = re.compile(
     r"([0-9]{1,2}(?:st|nd|rd|th)?\s+)$",
     re.IGNORECASE,
 )
-_NUMBER_BEFORE = re.compile(r"(?<![\w.,/-])([0-9]{1,2})(?:st|nd|rd|th)?\s+$")
+_NUMBER_BEFORE = re.compile(r"(?<![\w.,/–—-])([0-9]{1,2})(?:st|nd|rd|th)?\s+$")
 # A part of a year or of a month: "Q4 2026", "fiscal 2027", "Fall 2027", "mid-March 2027".
 _PART_BEFORE = re.compile(
     r"\b(?:Q[1-4]|[1-4]Q|H[12]|[12]H|FY|fiscal(?:\s+year)?"
@@ -190,6 +190,15 @@ _PART_AFTER = re.compile(r"\s*(?:Q[1-4]|H[12])\b", re.IGNORECASE)
 _SPAN = r"(?:[-–—/&]|to|through|thru|until|till|and)"
 _SPAN_BETWEEN = re.compile(rf"\s*{_SPAN}\s*", re.IGNORECASE)
 _MONTH_SPAN_BEFORE = re.compile(rf"\b(?:{_MONTH_NAME})\.?\s*{_SPAN}\s*$", re.IGNORECASE)
+_DAY_RANGE_BEFORE_MONTH = re.compile(
+    rf"(?<![\w.,])([0-9]{{1,2}})(?:st|nd|rd|th)?\s*{_SPAN}\s*([0-9]{{1,2}})(?:st|nd|rd|th)?\s+$",
+    re.IGNORECASE,
+)
+_DAY_RANGE_AFTER_MONTH_DAY = re.compile(
+    r"(?:\s*[-–—]\s*|\s+to\s+|\s+through\s+|\s+thru\s+)([0-9]{1,2})(?:st|nd|rd|th)?"
+    r"(?=\s*(?:,?\s*(?:19|20|21)[0-9]{2}\b|[?,.;:)]|$))",
+    re.IGNORECASE,
+)
 _DIGITS_AFTER = re.compile(r"\s*[-–—/]\s*[0-9]")
 _DIGITS_BEFORE = re.compile(r"[0-9]\s*[-–—/]\s*$")
 _DEADLINE_BEFORE = re.compile(
@@ -294,12 +303,19 @@ def _title_windows(title: str) -> list[tuple[int, str | None]]:
         start, end = match.span()
         window = _stored_window(match[0])
         if match[0][0].isalpha() and match[0][-4:].isdigit() and len(match[0].split()) == 2:
+            day_range = _DAY_RANGE_BEFORE_MONTH.search(title, 0, start)
             day = _DAY_BEFORE_MONTH.search(title, 0, start)
             number = _NUMBER_BEFORE.search(title, 0, start)
-            if day:
+            if day_range and 1 <= int(day_range[1]) <= 31 and 1 <= int(day_range[2]) <= 31:
+                window = None
+            elif day:
                 start = day.start(1)
                 window = _stored_window(title[start:end])
             elif number and 1 <= int(number[1]) <= 31:
+                window = None
+        if window and window.startswith("--"):
+            after_range = _DAY_RANGE_AFTER_MONTH_DAY.match(title, end)
+            if after_range and 1 <= int(after_range[1]) <= 31:
                 window = None
         if match[0][0].isalpha() and _MONTH_SPAN_BEFORE.search(title, 0, start):
             window = None
@@ -363,7 +379,31 @@ def _normalize_window_date(raw: Any, title: str) -> str | None:
         return None
     # A year out of "March 2027" is coarse and true. Out of "2026-27" it is neither.
     cut = any(window and _is_season(window) and token in window for window in stated)
-    return None if cut else meant
+    if cut:
+        return None
+    if len(meant) == 7 and not _is_season(meant):
+        # Never accept a month literal ("March 2032") out of a day range ("1-30 March 2032"),
+        # a day ("on 5 March 2032"), a month span ("Feb-March 2032"), or a partial month ("mid-March 2032").
+        matches = list(
+            re.finditer(
+                r"(?<![0-9A-Za-z.])" + re.escape(token) + r"(?![0-9A-Za-z])",
+                title,
+                re.IGNORECASE,
+            )
+        )
+        if matches and all(
+            (
+                (dr := _DAY_RANGE_BEFORE_MONTH.search(title, 0, m.start()))
+                and 1 <= int(dr[1]) <= 31
+                and 1 <= int(dr[2]) <= 31
+            )
+            or _DAY_BEFORE_MONTH.search(title, 0, m.start())
+            or _MONTH_SPAN_BEFORE.search(title, 0, m.start())
+            or _PART_BEFORE.search(title, 0, m.start())
+            for m in matches
+        ):
+            return None
+    return meant
 
 
 def _settles_around(window: str, settles_on: date) -> bool:
