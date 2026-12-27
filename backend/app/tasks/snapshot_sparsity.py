@@ -11,9 +11,54 @@ from datetime import datetime, timezone, timedelta
 from sqlalchemy import text
 
 from app.tasks.base import get_task_session, run_async
-from app.tasks.redis_state import record_task_metric
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_h2h_home_away(
+    outcomes: list[dict],
+    home_team: str | None,
+    away_team: str | None,
+    *,
+    fuzzy: bool = False,
+) -> tuple[int | float | None, int | float | None, float | None, float | None]:
+    """Return ``(home_moneyline, away_moneyline, home_prob, away_prob)`` matched by team name (#16503).
+
+    De-vigs via ``moneyline_to_probability(home_odds, away_odds)`` when both sides
+    are numeric; never assumes ``outcomes[0]`` is home.
+    """
+    from app.utils.odds_math import moneyline_to_probability
+
+    home_odds = away_odds = None
+    if fuzzy:
+        from app.utils.name_normalization import names_match
+
+    def _matches(outcome_name: str, team_name: str | None) -> bool:
+        if not outcome_name or not team_name:
+            return False
+        if fuzzy:
+            return names_match(team_name, outcome_name)
+        return outcome_name == team_name
+
+    for o in outcomes:
+        name = o.get("name") or ""
+        price = o.get("price")
+        if home_odds is None and _matches(name, home_team):
+            home_odds = price
+        elif away_odds is None and _matches(name, away_team):
+            away_odds = price
+
+    home_prob = away_prob = None
+    if (
+        isinstance(home_odds, (int, float))
+        and not isinstance(home_odds, bool)
+        and isinstance(away_odds, (int, float))
+        and not isinstance(away_odds, bool)
+    ):
+        home_prob, away_prob = moneyline_to_probability(
+            home_odds, away_odds, remove_juice=True
+        )
+    return home_odds, away_odds, home_prob, away_prob
 
 TIER1_SPORTS = {
     "basketball_nba", "icehockey_nhl", "baseball_mlb",
@@ -32,7 +77,6 @@ async def _check_and_backfill():
     """Find sparse events and backfill from historical API."""
     from app.services.odds_api import OddsAPIService
     from app.models.models import OddsSnapshot
-    from app.utils.odds_math import moneyline_to_probability
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from app.tasks.redis_state import get_redis_client
 
@@ -46,8 +90,8 @@ async def _check_and_backfill():
             SELECT
                 e.id,
                 s.key AS sport_key,
-                e.home_team,
-                e.away_team,
+                e.home_team_name,
+                e.away_team_name,
                 e.commence_time,
                 e.external_id,
                 COUNT(os.id) AS snapshot_count
@@ -58,7 +102,7 @@ async def _check_and_backfill():
               AND e.commence_time >= :cutoff
               AND e.external_id IS NOT NULL
               AND s.key IN ({sports_filter})
-            GROUP BY e.id, s.key, e.home_team, e.away_team, e.commence_time, e.external_id
+            GROUP BY e.id, s.key, e.home_team_name, e.away_team_name, e.commence_time, e.external_id
             HAVING COUNT(os.id) < :threshold
             ORDER BY e.commence_time
             LIMIT :max_events
@@ -90,97 +134,101 @@ async def _check_and_backfill():
 
         service = OddsAPIService()
         total_backfilled = 0
+        try:
+            for event in sparse_events:
+                event_id = event.id
+                sport_key = event.sport_key
+                external_id = event.external_id
+                commence_time = event.commence_time
 
-        for event in sparse_events:
-            event_id = event.id
-            sport_key = event.sport_key
-            external_id = event.external_id
-            commence_time = event.commence_time
+                if commence_time.tzinfo is None:
+                    commence_time = commence_time.replace(tzinfo=timezone.utc)
 
-            if commence_time.tzinfo is None:
-                commence_time = commence_time.replace(tzinfo=timezone.utc)
+                game_duration_hours = 4.0
+                start = commence_time - timedelta(hours=1)
+                end = commence_time + timedelta(hours=game_duration_hours)
 
-            game_duration_hours = 4.0
-            start = commence_time - timedelta(hours=1)
-            end = commence_time + timedelta(hours=game_duration_hours)
+                snapshots_added = 0
+                current = start
 
-            snapshots_added = 0
-            current = start
+                while current <= end:
+                    date_param = current.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    try:
+                        url = f"{service.BASE_URL}/historical/sports/{sport_key}/odds"
+                        response = await service.client.get(url, params={
+                            "apiKey": service.api_key,
+                            "regions": "us",
+                            "markets": "h2h",
+                            "date": date_param,
+                        })
+                        service._capture_quota(response)
 
-            while current <= end:
-                date_param = current.strftime("%Y-%m-%dT%H:%M:%SZ")
-                try:
-                    url = f"{service.BASE_URL}/historical/sports/{sport_key}/odds"
-                    response = await service.client.get(url, params={
-                        "apiKey": service.api_key,
-                        "regions": "us",
-                        "markets": "h2h",
-                        "date": date_param,
-                    })
-                    service._capture_quota(response)
-
-                    if response.status_code != 200:
-                        current += timedelta(minutes=5)
-                        continue
-
-                    data = response.json()
-                    for ev in data.get("data", []):
-                        if ev.get("id") != external_id:
+                        if response.status_code != 200:
+                            current += timedelta(minutes=5)
                             continue
 
-                        for bm in ev.get("bookmakers", []):
-                            for mkt in bm.get("markets", []):
-                                if mkt["key"] != "h2h":
-                                    continue
+                        data = response.json()
+                        for ev in data.get("data", []):
+                            if ev.get("id") != external_id:
+                                continue
 
-                                outcomes = mkt.get("outcomes", [])
-                                if len(outcomes) < 2:
-                                    continue
+                            for bm in ev.get("bookmakers", []):
+                                for mkt in bm.get("markets", []):
+                                    if mkt["key"] != "h2h":
+                                        continue
 
-                                home_prob, away_prob = None, None
-                                for o in outcomes:
-                                    prob = moneyline_to_probability(o["price"]) if isinstance(o["price"], (int, float)) else None
-                                    if o["name"] == ev.get("home_team"):
-                                        home_prob = prob
-                                    elif o["name"] == ev.get("away_team"):
-                                        away_prob = prob
+                                    outcomes = mkt.get("outcomes", [])
+                                    if len(outcomes) < 2:
+                                        continue
 
-                                ts = data.get("timestamp", date_param)
-                                captured_at = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                                    home_odds, away_odds, home_prob, away_prob = (
+                                        _extract_h2h_home_away(
+                                            outcomes,
+                                            ev.get("home_team"),
+                                            ev.get("away_team"),
+                                        )
+                                    )
+                                    if home_odds is None and away_odds is None:
+                                        continue
 
-                                stmt = pg_insert(OddsSnapshot).values(
-                                    event_id=event_id,
-                                    bookmaker=bm["key"],
-                                    home_odds=outcomes[0].get("price"),
-                                    away_odds=outcomes[1].get("price") if len(outcomes) > 1 else None,
-                                    home_probability=home_prob,
-                                    away_probability=away_prob,
-                                    captured_at=captured_at,
-                                ).on_conflict_do_nothing()
-                                await session.execute(stmt)
-                                snapshots_added += 1
+                                    ts = data.get("timestamp", date_param)
+                                    captured_at = datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
-                    next_ts = data.get("next_timestamp")
-                    if next_ts:
-                        current = datetime.fromisoformat(next_ts.replace("Z", "+00:00"))
-                    else:
+                                    stmt = pg_insert(OddsSnapshot).values(
+                                        event_id=event_id,
+                                        bookmaker=bm["key"],
+                                        home_moneyline=home_odds,
+                                        away_moneyline=away_odds,
+                                        home_win_probability=home_prob,
+                                        away_win_probability=away_prob,
+                                        captured_at=captured_at,
+                                    ).on_conflict_do_nothing()
+                                    await session.execute(stmt)
+                                    snapshots_added += 1
+
+                        next_ts = data.get("next_timestamp")
+                        if next_ts:
+                            current = datetime.fromisoformat(next_ts.replace("Z", "+00:00"))
+                        else:
+                            current += timedelta(minutes=5)
+
+                    except Exception as e:
+                        logger.warning("Backfill error for event %d at %s: %s", event_id, date_param, e)
                         current += timedelta(minutes=5)
 
-                except Exception as e:
-                    logger.warning("Backfill error for event %d at %s: %s", event_id, date_param, e)
-                    current += timedelta(minutes=5)
+                if snapshots_added > 0:
+                    from app.services.finished_event_history import invalidate_finished_event_history
 
-            if snapshots_added > 0:
-                from app.services.finished_event_history import invalidate_finished_event_history
-
-                await invalidate_finished_event_history(session, [event_id])
-            await session.commit()
-            total_backfilled += snapshots_added
-            logger.info(
-                "Backfilled %d snapshots for %s %s @ %s (event %d, was %d)",
-                snapshots_added, event.away_team, event.home_team,
-                str(commence_time)[:16], event_id, event.snapshot_count,
-            )
+                    await invalidate_finished_event_history(session, [event_id])
+                await session.commit()
+                total_backfilled += snapshots_added
+                logger.info(
+                    "Backfilled %d snapshots for %s %s @ %s (event %d, was %d)",
+                    snapshots_added, event.away_team_name, event.home_team_name,
+                    str(commence_time)[:16], event_id, event.snapshot_count,
+                )
+        finally:
+            await service.close()
 
         return {
             "sparse_events": len(sparse_events),
@@ -233,98 +281,102 @@ async def _backfill_historical_for_sport(sport: str, days_back: int = 30, max_ev
         service = OddsAPIService()
         results = []
         total_snapshots = 0
+        try:
+            for event in sparse_events:
+                commence = event.commence_time
+                if commence.tzinfo is None:
+                    commence = commence.replace(tzinfo=timezone.utc)
 
-        for event in sparse_events:
-            commence = event.commence_time
-            if commence.tzinfo is None:
-                commence = commence.replace(tzinfo=timezone.utc)
+                start = commence - timedelta(hours=1)
+                end = commence + timedelta(hours=4)
+                current = start
+                event_snapshots = 0
 
-            start = commence - timedelta(hours=1)
-            end = commence + timedelta(hours=4)
-            current = start
-            event_snapshots = 0
+                while current <= end:
+                    date_param = current.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    try:
+                        url = f"{service.BASE_URL}/historical/sports/{sport}/odds"
+                        response = await service.client.get(url, params={
+                            "apiKey": service.api_key,
+                            "regions": "us",
+                            "markets": "h2h",
+                            "date": date_param,
+                        })
+                        service._capture_quota(response)
 
-            while current <= end:
-                date_param = current.strftime("%Y-%m-%dT%H:%M:%SZ")
-                try:
-                    url = f"{service.BASE_URL}/historical/sports/{sport}/odds"
-                    response = await service.client.get(url, params={
-                        "apiKey": service.api_key,
-                        "regions": "us",
-                        "markets": "h2h",
-                        "date": date_param,
-                    })
-                    service._capture_quota(response)
-
-                    if response.status_code != 200:
-                        current += timedelta(minutes=10)
-                        continue
-
-                    data = response.json()
-
-                    for ev_data in data.get("data", []):
-                        if ev_data.get("id") != event.external_id:
+                        if response.status_code != 200:
+                            current += timedelta(minutes=10)
                             continue
 
-                        for bm in ev_data.get("bookmakers", []):
-                            for mkt in bm.get("markets", []):
-                                if mkt["key"] != "h2h":
-                                    continue
-                                outcomes = mkt.get("outcomes", [])
-                                if len(outcomes) < 2:
-                                    continue
+                        data = response.json()
 
-                                home_prob, away_prob = None, None
-                                for o in outcomes:
-                                    prob = moneyline_to_probability(o["price"]) if isinstance(o["price"], (int, float)) else None
-                                    if o["name"] == ev_data.get("home_team"):
-                                        home_prob = prob
-                                    elif o["name"] == ev_data.get("away_team"):
-                                        away_prob = prob
+                        for ev_data in data.get("data", []):
+                            if ev_data.get("id") != event.external_id:
+                                continue
 
-                                ts = data.get("timestamp", date_param)
-                                captured_at = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                            for bm in ev_data.get("bookmakers", []):
+                                for mkt in bm.get("markets", []):
+                                    if mkt["key"] != "h2h":
+                                        continue
+                                    outcomes = mkt.get("outcomes", [])
+                                    if len(outcomes) < 2:
+                                        continue
 
-                                stmt = pg_insert(OddsSnapshot).values(
-                                    event_id=event.id,
-                                    bookmaker=bm["key"],
-                                    home_odds=outcomes[0].get("price"),
-                                    away_odds=outcomes[1].get("price") if len(outcomes) > 1 else None,
-                                    home_probability=home_prob,
-                                    away_probability=away_prob,
-                                    captured_at=captured_at,
-                                ).on_conflict_do_nothing()
-                                await session.execute(stmt)
-                                event_snapshots += 1
+                                    home_odds, away_odds, home_prob, away_prob = (
+                                        _extract_h2h_home_away(
+                                            outcomes,
+                                            ev_data.get("home_team"),
+                                            ev_data.get("away_team"),
+                                        )
+                                    )
+                                    if home_odds is None and away_odds is None:
+                                        continue
 
-                    next_ts = data.get("next_timestamp")
-                    if next_ts:
-                        current = datetime.fromisoformat(next_ts.replace("Z", "+00:00"))
-                    else:
+                                    ts = data.get("timestamp", date_param)
+                                    captured_at = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+                                    stmt = pg_insert(OddsSnapshot).values(
+                                        event_id=event.id,
+                                        bookmaker=bm["key"],
+                                        home_moneyline=home_odds,
+                                        away_moneyline=away_odds,
+                                        home_win_probability=home_prob,
+                                        away_win_probability=away_prob,
+                                        captured_at=captured_at,
+                                    ).on_conflict_do_nothing()
+                                    await session.execute(stmt)
+                                    event_snapshots += 1
+
+                        next_ts = data.get("next_timestamp")
+                        if next_ts:
+                            current = datetime.fromisoformat(next_ts.replace("Z", "+00:00"))
+                        else:
+                            current += timedelta(minutes=10)
+
+                    except Exception as e:
+                        logger.warning("Backfill error event %d at %s: %s", event.id, date_param, e)
                         current += timedelta(minutes=10)
 
-                except Exception as e:
-                    logger.warning("Backfill error event %d at %s: %s", event.id, date_param, e)
-                    current += timedelta(minutes=10)
+                if event_snapshots > 0:
+                    from app.services.finished_event_history import invalidate_finished_event_history
 
-            if event_snapshots > 0:
-                from app.services.finished_event_history import invalidate_finished_event_history
+                    await invalidate_finished_event_history(session, [event.id])
+                await session.commit()
+                total_snapshots += event_snapshots
+                logger.info(
+                    "Backfilled %d snaps for %s @ %s (event %d, was %d)",
+                    event_snapshots, event.away_team_name, event.home_team_name,
+                    event.id, event.snap_count,
+                )
 
-                await invalidate_finished_event_history(session, [event.id])
-            await session.commit()
-            total_snapshots += event_snapshots
-            logger.info(
-                "Backfilled %d snaps for %s @ %s (event %d, was %d)",
-                event_snapshots, event.away_team_name, event.home_team_name,
-                event.id, event.snap_count,
-            )
-
-            results.append({
-                "event_id": event.id,
-                "teams": f"{event.away_team_name} @ {event.home_team_name}",
-                "existing": event.snap_count,
-                "new": event_snapshots,
-            })
+                results.append({
+                    "event_id": event.id,
+                    "teams": f"{event.away_team_name} @ {event.home_team_name}",
+                    "existing": event.snap_count,
+                    "new": event_snapshots,
+                })
+        finally:
+            await service.close()
 
         return {
             "sport": sport,
@@ -383,144 +435,149 @@ async def _lookup_and_backfill_missing_extids(sport: str, days_back: int = 30, m
         linked = 0
         backfilled_snaps = 0
         results = []
+        try:
+            for event in events:
+                commence = event.commence_time
+                if commence.tzinfo is None:
+                    commence = commence.replace(tzinfo=timezone.utc)
 
-        for event in events:
-            commence = event.commence_time
-            if commence.tzinfo is None:
-                commence = commence.replace(tzinfo=timezone.utc)
+                # Query historical API at game time to find the Odds API event
+                date_param = commence.strftime("%Y-%m-%dT%H:%M:%SZ")
+                found_ext_id = None
 
-            # Query historical API at game time to find the Odds API event
-            date_param = commence.strftime("%Y-%m-%dT%H:%M:%SZ")
-            found_ext_id = None
+                try:
+                    url = f"{service.BASE_URL}/historical/sports/{sport}/odds"
+                    response = await service.client.get(url, params={
+                        "apiKey": service.api_key,
+                        "regions": "us",
+                        "markets": "h2h",
+                        "date": date_param,
+                    })
+                    service._capture_quota(response)
 
-            try:
-                url = f"{service.BASE_URL}/historical/sports/{sport}/odds"
-                response = await service.client.get(url, params={
-                    "apiKey": service.api_key,
-                    "regions": "us",
-                    "markets": "h2h",
-                    "date": date_param,
-                })
-                service._capture_quota(response)
+                    if response.status_code == 200:
+                        data = response.json()
+                        for ev_data in data.get("data", []):
+                            api_home = ev_data.get("home_team", "")
+                            api_away = ev_data.get("away_team", "")
+                            api_time = datetime.fromisoformat(
+                                ev_data["commence_time"].replace("Z", "+00:00")
+                            )
 
-                if response.status_code == 200:
-                    data = response.json()
-                    for ev_data in data.get("data", []):
-                        api_home = ev_data.get("home_team", "")
-                        api_away = ev_data.get("away_team", "")
-                        api_time = datetime.fromisoformat(
-                            ev_data["commence_time"].replace("Z", "+00:00")
-                        )
+                            # Time must be within 6 hours
+                            if abs((api_time - commence).total_seconds()) > 21600:
+                                continue
 
-                        # Time must be within 6 hours
-                        if abs((api_time - commence).total_seconds()) > 21600:
-                            continue
+                            # Fuzzy name match (handles "NY Knicks" vs "New York Knicks")
+                            if ((names_match(event.home_team_name, api_home) and
+                                 names_match(event.away_team_name, api_away)) or
+                                (names_match(event.home_team_name, api_away) and
+                                 names_match(event.away_team_name, api_home))):
+                                found_ext_id = ev_data["id"]
+                                break
 
-                        # Fuzzy name match (handles "NY Knicks" vs "New York Knicks")
-                        if ((names_match(event.home_team_name, api_home) and
-                             names_match(event.away_team_name, api_away)) or
-                            (names_match(event.home_team_name, api_away) and
-                             names_match(event.away_team_name, api_home))):
-                            found_ext_id = ev_data["id"]
-                            break
+                except Exception as e:
+                    logger.warning("Historical lookup failed for event %d: %s", event.id, e)
 
-            except Exception as e:
-                logger.warning("Historical lookup failed for event %d: %s", event.id, e)
+                if found_ext_id:
+                    # Link the external_id
+                    await session.execute(text("""
+                        UPDATE events SET external_id = :ext_id WHERE id = :event_id
+                    """), {"ext_id": found_ext_id, "event_id": event.id})
+                    await session.commit()
+                    linked += 1
 
-            if found_ext_id:
-                # Link the external_id
-                await session.execute(text("""
-                    UPDATE events SET external_id = :ext_id WHERE id = :event_id
-                """), {"ext_id": found_ext_id, "event_id": event.id})
-                await session.commit()
-                linked += 1
+                    # Now backfill snapshots using the found external_id
+                    start = commence - timedelta(hours=1)
+                    end = commence + timedelta(hours=4)
+                    current = start
+                    event_snaps = 0
 
-                # Now backfill snapshots using the found external_id
-                start = commence - timedelta(hours=1)
-                end = commence + timedelta(hours=4)
-                current = start
-                event_snaps = 0
+                    while current <= end:
+                        dp = current.strftime("%Y-%m-%dT%H:%M:%SZ")
+                        try:
+                            resp = await service.client.get(
+                                f"{service.BASE_URL}/historical/sports/{sport}/odds",
+                                params={
+                                    "apiKey": service.api_key,
+                                    "regions": "us",
+                                    "markets": "h2h",
+                                    "date": dp,
+                                }
+                            )
+                            service._capture_quota(resp)
 
-                while current <= end:
-                    dp = current.strftime("%Y-%m-%dT%H:%M:%SZ")
-                    try:
-                        resp = await service.client.get(
-                            f"{service.BASE_URL}/historical/sports/{sport}/odds",
-                            params={
-                                "apiKey": service.api_key,
-                                "regions": "us",
-                                "markets": "h2h",
-                                "date": dp,
-                            }
-                        )
-                        service._capture_quota(resp)
+                            if resp.status_code == 200:
+                                hist = resp.json()
+                                for ed in hist.get("data", []):
+                                    if ed.get("id") != found_ext_id:
+                                        continue
+                                    for bm in ed.get("bookmakers", []):
+                                        for mkt in bm.get("markets", []):
+                                            if mkt["key"] != "h2h":
+                                                continue
+                                            outcomes = mkt.get("outcomes", [])
+                                            if len(outcomes) < 2:
+                                                continue
+                                            home_odds, away_odds, home_prob, away_prob = (
+                                                _extract_h2h_home_away(
+                                                    outcomes,
+                                                    event.home_team_name,
+                                                    event.away_team_name,
+                                                    fuzzy=True,
+                                                )
+                                            )
+                                            if home_odds is None and away_odds is None:
+                                                continue
+                                            ts = hist.get("timestamp", dp)
+                                            cap_at = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                                            stmt = pg_insert(OddsSnapshot).values(
+                                                event_id=event.id,
+                                                bookmaker=bm["key"],
+                                                home_moneyline=home_odds,
+                                                away_moneyline=away_odds,
+                                                home_win_probability=home_prob,
+                                                away_win_probability=away_prob,
+                                                captured_at=cap_at,
+                                            ).on_conflict_do_nothing()
+                                            await session.execute(stmt)
+                                            event_snaps += 1
 
-                        if resp.status_code == 200:
-                            hist = resp.json()
-                            for ed in hist.get("data", []):
-                                if ed.get("id") != found_ext_id:
-                                    continue
-                                for bm in ed.get("bookmakers", []):
-                                    for mkt in bm.get("markets", []):
-                                        if mkt["key"] != "h2h":
-                                            continue
-                                        outcomes = mkt.get("outcomes", [])
-                                        if len(outcomes) < 2:
-                                            continue
-                                        home_prob, away_prob = None, None
-                                        for o in outcomes:
-                                            prob = moneyline_to_probability(o["price"]) if isinstance(o["price"], (int, float)) else None
-                                            if o["name"] == ed.get("home_team"):
-                                                home_prob = prob
-                                            elif o["name"] == ed.get("away_team"):
-                                                away_prob = prob
-                                        ts = hist.get("timestamp", dp)
-                                        cap_at = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                                        stmt = pg_insert(OddsSnapshot).values(
-                                            event_id=event.id,
-                                            bookmaker=bm["key"],
-                                            home_odds=outcomes[0].get("price"),
-                                            away_odds=outcomes[1].get("price") if len(outcomes) > 1 else None,
-                                            home_probability=home_prob,
-                                            away_probability=away_prob,
-                                            captured_at=cap_at,
-                                        ).on_conflict_do_nothing()
-                                        await session.execute(stmt)
-                                        event_snaps += 1
-
-                            next_ts = hist.get("next_timestamp")
-                            if next_ts:
-                                current = datetime.fromisoformat(next_ts.replace("Z", "+00:00"))
+                                next_ts = hist.get("next_timestamp")
+                                if next_ts:
+                                    current = datetime.fromisoformat(next_ts.replace("Z", "+00:00"))
+                                else:
+                                    current += timedelta(minutes=10)
                             else:
                                 current += timedelta(minutes=10)
-                        else:
+                        except Exception:
                             current += timedelta(minutes=10)
-                    except Exception:
-                        current += timedelta(minutes=10)
 
-                if event_snaps > 0:
-                    from app.services.finished_event_history import invalidate_finished_event_history
+                    if event_snaps > 0:
+                        from app.services.finished_event_history import invalidate_finished_event_history
 
-                    await invalidate_finished_event_history(session, [event.id])
-                await session.commit()
-                backfilled_snaps += event_snaps
+                        await invalidate_finished_event_history(session, [event.id])
+                    await session.commit()
+                    backfilled_snaps += event_snaps
 
-                results.append({
-                    "event_id": event.id,
-                    "teams": f"{event.away_team_name} @ {event.home_team_name}",
-                    "found_ext_id": found_ext_id,
-                    "new_snaps": event_snaps,
-                })
-                logger.info("Linked+backfilled event %d: %s @ %s → ext=%s, %d snaps",
-                           event.id, event.away_team_name, event.home_team_name,
-                           found_ext_id[:12], event_snaps)
-            else:
-                results.append({
-                    "event_id": event.id,
-                    "teams": f"{event.away_team_name} @ {event.home_team_name}",
-                    "found_ext_id": None,
-                    "new_snaps": 0,
-                })
+                    results.append({
+                        "event_id": event.id,
+                        "teams": f"{event.away_team_name} @ {event.home_team_name}",
+                        "found_ext_id": found_ext_id,
+                        "new_snaps": event_snaps,
+                    })
+                    logger.info("Linked+backfilled event %d: %s @ %s → ext=%s, %d snaps",
+                               event.id, event.away_team_name, event.home_team_name,
+                               found_ext_id[:12], event_snaps)
+                else:
+                    results.append({
+                        "event_id": event.id,
+                        "teams": f"{event.away_team_name} @ {event.home_team_name}",
+                        "found_ext_id": None,
+                        "new_snaps": 0,
+                    })
+        finally:
+            await service.close()
 
         return {
             "sport": sport,

@@ -1,0 +1,384 @@
+"""#16503 — Offline coverage for the four manual repair jobs.
+
+Verifies without network or production access that:
+1. `check_snapshot_sparsity` / `_check_and_backfill` import cleanly (no dead
+   `record_task_metric`), query `e.home_team_name` / `e.away_team_name`, orient
+   reversed h2h outcomes by team name rather than position, close
+   `OddsAPIService`, and pass a coroutine to `_tracked_run`.
+2. `_backfill_historical_for_sport` orients reversed h2h outcomes by team name
+   and closes `OddsAPIService`.
+3. `_lookup_and_backfill_missing_extids` links `external_id`, orients reversed
+   h2h outcomes to our event's home/away teams even if API teams are swapped,
+   and closes `OddsAPIService`.
+4. `_fetch_and_write_espn_periods` uses `ESPNAPIService` (not the removed
+   `ESPNApiClient` context manager), writes period markers + `box_score_data`,
+   handles `context is None` authority-dark safely, and closes the client.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy.dialects import postgresql
+
+import app.services.espn_api as espn_api
+import app.services.finished_event_history as finished_history
+import app.services.odds_api as odds_api
+import app.tasks as tasks_pkg
+import app.tasks.game_state_backfill as game_state_backfill
+import app.tasks.redis_state as redis_state
+import app.tasks.snapshot_sparsity as snapshot_sparsity
+from app.models.models import WinProbSnapshot
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, payload: dict):
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+
+class _FakeResult:
+    def __init__(self, rows=None):
+        self._rows = list(rows or [])
+
+    def all(self):
+        return list(self._rows)
+
+
+class _FakeSession:
+    def __init__(self, rows_by_call: list[list]):
+        self._rows_by_call = list(rows_by_call)
+        self.sql_log: list[str] = []
+        self.inserted: list[dict] = []
+        self.updated_params: list[dict] = []
+        self.commits = 0
+
+    async def execute(self, stmt, params=None):
+        sql = str(stmt)
+        self.sql_log.append(sql)
+        if "INSERT INTO odds_snapshots" in sql:
+            compiled = stmt.compile(dialect=postgresql.dialect())
+            self.inserted.append(compiled.params)
+            return _FakeResult([])
+        if "UPDATE events SET external_id" in sql:
+            self.updated_params.append(dict(params or {}))
+            return _FakeResult([])
+        rows = self._rows_by_call.pop(0) if self._rows_by_call else []
+        return _FakeResult(rows)
+
+    async def commit(self):
+        self.commits += 1
+
+
+class _FakeOddsService:
+    BASE_URL = "https://api.the-odds-api.com/v4"
+
+    def __init__(self, responses: list[_FakeResponse]):
+        self.api_key = "test-key"
+        self.last_requests_remaining = 42
+        self.closed = False
+        self._responses = list(responses)
+        self.client = SimpleNamespace(get=self._get)
+
+    async def _get(self, url, params=None):
+        return self._responses.pop(0) if self._responses else _FakeResponse(404, {})
+
+    def _capture_quota(self, response):
+        return None
+
+    async def close(self):
+        self.closed = True
+
+
+def _ctx(session):
+    class _Ctx:
+        async def __aenter__(self):
+            return session
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    return _Ctx()
+
+
+def test_snapshot_sparsity_imports_cleanly_without_record_task_metric():
+    mod = importlib.reload(snapshot_sparsity)
+    assert not hasattr(mod, "record_task_metric")
+
+
+def test_check_snapshot_sparsity_celery_wrapper_passes_coroutine_to_tracked_run(monkeypatch):
+    seen = {}
+
+    def _fake_tracked_run(name, coro):
+        seen["name"] = name
+        seen["is_coro"] = asyncio.iscoroutine(coro)
+        coro.close()
+        return {"sparse_events": 0, "backfilled": 0}
+
+    monkeypatch.setattr(tasks_pkg, "_tracked_run", _fake_tracked_run)
+    result = tasks_pkg.check_snapshot_sparsity.run()
+    assert result == {"sparse_events": 0, "backfilled": 0}
+    assert seen == {"name": "check_snapshot_sparsity", "is_coro": True}
+
+
+def test_check_and_backfill_uses_team_name_columns_and_orients_outcomes(monkeypatch):
+    commence = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+    event_row = SimpleNamespace(
+        id=101,
+        sport_key="basketball_nba",
+        home_team_name="Harbor Hawks",
+        away_team_name="Canyon Owls",
+        commence_time=commence,
+        external_id="odds-ext-101",
+        snapshot_count=2,
+    )
+    session = _FakeSession([[event_row]])
+    payload = {
+        "timestamp": "2026-12-25T19:00:00Z",
+        "next_timestamp": "2026-12-26T05:00:00Z",
+        "data": [
+            {
+                "id": "odds-ext-101",
+                "home_team": "Harbor Hawks",
+                "away_team": "Canyon Owls",
+                "bookmakers": [
+                    {
+                        "key": "example_book",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                # Away listed FIRST — must still store Harbor Hawks as home.
+                                "outcomes": [
+                                    {"name": "Canyon Owls", "price": 150},
+                                    {"name": "Harbor Hawks", "price": -170},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    service = _FakeOddsService([_FakeResponse(200, payload)])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(session))
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: None)
+    monkeypatch.setattr(odds_api, "OddsAPIService", lambda: service)
+    monkeypatch.setattr(finished_history, "invalidate_finished_event_history", AsyncMock())
+
+    result = asyncio.run(snapshot_sparsity._check_and_backfill())
+
+    assert "e.home_team_name" in session.sql_log[0]
+    assert "e.away_team_name" in session.sql_log[0]
+    assert "e.home_team," not in session.sql_log[0]
+    assert result["sparse_events"] == 1
+    assert result["backfilled"] == 1
+    assert service.closed is True
+    assert len(session.inserted) == 1
+    row = session.inserted[0]
+    assert row["home_moneyline"] == -170
+    assert row["away_moneyline"] == 150
+    assert row["home_win_probability"] > row["away_win_probability"]
+    assert row["home_win_probability"] + row["away_win_probability"] == pytest.approx(1.0)
+
+
+def test_backfill_historical_for_sport_orients_outcomes_and_closes_service(monkeypatch):
+    commence = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+    event_row = SimpleNamespace(
+        id=202,
+        home_team_name="Harbor Hawks",
+        away_team_name="Canyon Owls",
+        commence_time=commence,
+        external_id="odds-ext-202",
+        status="completed",
+        snap_count=1,
+    )
+    session = _FakeSession([[event_row]])
+    payload = {
+        "timestamp": "2026-12-25T19:00:00Z",
+        "next_timestamp": "2026-12-26T05:00:00Z",
+        "data": [
+            {
+                "id": "odds-ext-202",
+                "home_team": "Harbor Hawks",
+                "away_team": "Canyon Owls",
+                "bookmakers": [
+                    {
+                        "key": "example_book",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Canyon Owls", "price": 140},
+                                    {"name": "Harbor Hawks", "price": -160},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    service = _FakeOddsService([_FakeResponse(200, payload)])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(session))
+    monkeypatch.setattr(odds_api, "OddsAPIService", lambda: service)
+    monkeypatch.setattr(finished_history, "invalidate_finished_event_history", AsyncMock())
+
+    result = asyncio.run(
+        snapshot_sparsity._backfill_historical_for_sport("basketball_nba", days_back=7)
+    )
+
+    assert result["total_new_snapshots"] == 1
+    assert service.closed is True
+    row = session.inserted[0]
+    assert row["home_moneyline"] == -160
+    assert row["away_moneyline"] == 140
+    assert row["home_win_probability"] > row["away_win_probability"]
+    assert row["home_win_probability"] + row["away_win_probability"] == pytest.approx(1.0)
+
+
+def test_lookup_and_backfill_missing_extids_links_and_orients_swapped_teams(monkeypatch):
+    commence = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+    event_row = SimpleNamespace(
+        id=303,
+        home_team_name="Harbor Hawks",
+        away_team_name="Canyon Owls",
+        commence_time=commence,
+        external_id=None,
+        status="completed",
+        snap_count=0,
+    )
+    session = _FakeSession([[event_row]])
+    lookup_payload = {
+        "data": [
+            {
+                "id": "odds-ext-303",
+                # API swapped home/away relative to our Event row.
+                "home_team": "Canyon Owls",
+                "away_team": "Harbor Hawks",
+                "commence_time": "2026-12-25T20:00:00Z",
+            }
+        ]
+    }
+    hist_payload = {
+        "timestamp": "2026-12-25T19:00:00Z",
+        "next_timestamp": "2026-12-26T05:00:00Z",
+        "data": [
+            {
+                "id": "odds-ext-303",
+                "home_team": "Canyon Owls",
+                "away_team": "Harbor Hawks",
+                "bookmakers": [
+                    {
+                        "key": "example_book",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Canyon Owls", "price": 180},
+                                    {"name": "Harbor Hawks", "price": -210},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    service = _FakeOddsService(
+        [_FakeResponse(200, lookup_payload), _FakeResponse(200, hist_payload)]
+    )
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(session))
+    monkeypatch.setattr(odds_api, "OddsAPIService", lambda: service)
+    monkeypatch.setattr(finished_history, "invalidate_finished_event_history", AsyncMock())
+
+    result = asyncio.run(
+        snapshot_sparsity._lookup_and_backfill_missing_extids("basketball_nba", days_back=7)
+    )
+
+    assert result["linked"] == 1
+    assert result["backfilled_snaps"] == 1
+    assert service.closed is True
+    assert session.updated_params == [{"ext_id": "odds-ext-303", "event_id": 303}]
+    row = session.inserted[0]
+    assert row["home_moneyline"] == -210
+    assert row["away_moneyline"] == 180
+    assert row["home_win_probability"] > row["away_win_probability"]
+    assert row["home_win_probability"] + row["away_win_probability"] == pytest.approx(1.0)
+
+
+class _RecordingSession:
+    def __init__(self):
+        self.added = []
+
+    def add(self, obj):
+        self.added.append(obj)
+
+
+@pytest.mark.parametrize("context,expected_written", [
+    (
+        {
+            "scoring_plays": [
+                {"period": 1, "home_score": 2, "away_score": 0},
+                {"period": 2, "home_score": 5, "away_score": 3},
+            ]
+        },
+        2,
+    ),
+    (None, 0),
+])
+def test_fetch_and_write_espn_periods_uses_espn_api_service_and_closes(
+    monkeypatch, context, expected_written
+):
+    created = []
+
+    class _FakeESPNService:
+        def __init__(self):
+            self.closed = False
+            created.append(self)
+
+        async def get_event_context(self, sport_key, espn_id):
+            assert sport_key == "basketball_nba"
+            assert espn_id == "999001"
+            return context
+
+        async def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(espn_api, "ESPNAPIService", _FakeESPNService)
+
+    session = _RecordingSession()
+    commence = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+    event = SimpleNamespace(
+        id=404,
+        espn_id="999001",
+        commence_time=commence,
+        box_score_data=None,
+    )
+    score_timestamps = {
+        (2, 0): datetime(2026, 12, 25, 20, 15, tzinfo=timezone.utc),
+        (5, 3): datetime(2026, 12, 25, 20, 45, tzinfo=timezone.utc),
+    }
+
+    written = asyncio.run(
+        game_state_backfill._fetch_and_write_espn_periods(
+            session, event, "basketball_nba", score_timestamps
+        )
+    )
+
+    assert len(created) == 1
+    assert created[0].closed is True
+    assert written == expected_written
+    if expected_written:
+        assert event.box_score_data == context
+        assert all(isinstance(o, WinProbSnapshot) for o in session.added)
+    else:
+        assert event.box_score_data is None
+        assert session.added == []

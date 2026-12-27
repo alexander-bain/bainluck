@@ -441,10 +441,13 @@ async def _fetch_and_write_espn_periods(
     for future use.
     """
     try:
-        from app.services.espn_api import ESPNApiClient
+        from app.services.espn_api import ESPNAPIService
 
-        async with ESPNApiClient() as espn:
+        espn = ESPNAPIService()
+        try:
             context = await espn.get_event_context(sport_key, event.espn_id)
+        finally:
+            await espn.close()
 
         if context is None:
             # AUTHORITY DARK (lane1/045) — ESPN did not answer. Distinct from
