@@ -23,6 +23,14 @@ if TYPE_CHECKING:
 
 Judgment = tuple[dict[str, Any], list[str], list[str]]
 _ORDINAL = {"great": 2, "keep": 1, "dull": 0, "fix": None, "drop": None}
+_MALFORMED = (
+    KeyError,
+    TypeError,
+    ValueError,
+    AttributeError,
+    OverflowError,
+    RecursionError,
+)
 # These imports in reconcile.py construct shown_text from hist["key_to_title"].
 _RECONSTRUCTED = {
     "practice_round1",
@@ -282,7 +290,8 @@ def eligible_judgments(
 
     Never assume multiple founder aliases identify one person. Select one
     privately via grader_id when several have admissible evidence. Replayed
-    saves count once. Disagreeing copies and ambiguous assignments are removed.
+    saves count once. A card corrected with Back counts with its newest grade.
+    Other disagreeing copies and ambiguous assignments are removed.
     The preference for a winner is invariant under swapping both sides.
     """
     if grader_id is not None and not _text(grader_id):
@@ -307,6 +316,36 @@ def eligible_refit_judgments(
     return _select(rows, atom_map, grader_id, rejection_counts, assigned_uids)
 
 
+def _replaced(rows: list[Judgment]) -> set[int]:
+    """Positions of the grades that a person corrected with Back.
+
+    In an ordinary set a correction is a second save by the same person of the
+    same card in the same set (#16314). The newest save is the grade, as on the
+    server. It replaces the older ones even when it fails a check below. The card
+    then sits out, because its old grade is a known mistake.
+
+    Another person, another set or two grades at one instant prove no correction.
+    """
+    saves = defaultdict(list)
+    for i, entry in enumerate(rows):
+        try:
+            row = entry[0]
+            if row["judgment_type"] != "ordinal_5":
+                continue
+            card = (row["grader_id"], row["slate_id"], row["item_key"])
+            save = (_utc(row["graded_at"]), row["canonical_grade"], i)
+            saves[card].append(save)
+        except _MALFORMED:
+            continue  # Turned away below.
+    replaced: set[int] = set()
+    for group in saves.values():
+        latest = max(at for at, _, _ in group)
+        newest = [grade for at, grade, _ in group if at == latest]
+        if all(grade == newest[0] for grade in newest):
+            replaced.update(i for _, grade, i in group if grade != newest[0])
+    return replaced
+
+
 def _select(
     rows: Iterable[Judgment],
     atom_map: Mapping[str, MarketItem],
@@ -315,25 +354,22 @@ def _select(
     assigned_uids: set[str] | None,
 ) -> list[Judgment]:
     rejected = rejection_counts if rejection_counts is not None else Counter()
+    rows = list(rows)
+    replaced = _replaced(rows) if assigned_uids is None else set()
     valid = []
     graders: set[str] = set()
-    for entry in rows:
+    for i, entry in enumerate(rows):
         try:
             row, left, right = entry
             if grader_id is not None and row.get("grader_id") != grader_id:
                 raise _Reject("other_grader")
+            if i in replaced:
+                raise _Reject("replaced")
             at = _admit(entry, atom_map, assigned_uids)
         except _Reject as exc:
             rejected[str(exc)] += 1
             continue
-        except (
-            KeyError,
-            TypeError,
-            ValueError,
-            AttributeError,
-            OverflowError,
-            RecursionError,
-        ):
+        except _MALFORMED:
             rejected["malformed"] += 1
             continue
         graders.add(row["grader_id"])
