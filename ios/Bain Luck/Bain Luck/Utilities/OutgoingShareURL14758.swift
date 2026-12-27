@@ -109,11 +109,13 @@ nonisolated enum ShowdownLinkURL15350 {
     /// or `bainluck://guess/showdown/r/<roundCode>`.
     static func roundCode(from url: URL) -> String? {
         let components: [String]
-        if url.scheme == "bainluck" {
+        let loweredScheme = url.scheme?.lowercased()
+        let loweredHost = url.host?.lowercased()
+        if loweredScheme == "bainluck" {
             var list = [url.host].compactMap { $0 }
             list += url.pathComponents.filter { $0 != "/" }
             components = list
-        } else if url.host == "bainluck.com" || url.host == "www.bainluck.com" {
+        } else if loweredHost == "bainluck.com" || loweredHost == "www.bainluck.com" {
             components = url.pathComponents.filter { $0 != "/" }
         } else {
             return nil

@@ -1,0 +1,122 @@
+/**
+ * #16275 — Universal Links (AASA legacy `paths` + iOS 13+ `components`) and
+ * native Safari Smart App Banner checks for `/guess` share and game routes.
+ */
+import * as fs from "fs";
+import * as path from "path";
+
+const REPO_ROOT = path.join(__dirname, "..", "..", "..");
+const FRONTEND_ROOT = path.join(__dirname, "..", "..");
+const AASA_PATH = path.join(
+  FRONTEND_ROOT,
+  "public",
+  ".well-known",
+  "apple-app-site-association",
+);
+const APP_ID = "J893F72P4R.com.bainluck.Bain-Luck";
+const CLIP_ID = "J893F72P4R.com.bainluck.Bain-Luck.Clip";
+
+describe("#16275 — AASA Universal Links cover /guess queries and subroutes", () => {
+  const aasa = JSON.parse(fs.readFileSync(AASA_PATH, "utf8"));
+  const detail = aasa?.applinks?.details?.[0];
+
+  test("declares both legacy appID/paths and modern iOS 13+ appIDs/components", () => {
+    expect(detail?.appID).toBe(APP_ID);
+    expect(detail?.appIDs).toEqual([APP_ID]);
+    expect(Array.isArray(detail?.paths)).toBe(true);
+    expect(Array.isArray(detail?.components)).toBe(true);
+  });
+
+  test("legacy paths include /guess, /guess?* (group/day/share links), and /guess/*", () => {
+    expect(detail.paths).toEqual(
+      expect.arrayContaining([
+        "/events/*",
+        "/futures/*",
+        "/ei/hall-of-fame",
+        "/search",
+        "/search?*",
+        "/my-stuff",
+        "/preferences",
+        "/guess",
+        "/guess?*",
+        "/guess/*",
+      ]),
+    );
+  });
+
+  test("iOS 13+ components cover every path family including /guess and /guess/*", () => {
+    const patterns = detail.components.map((entry: { "/": string }) => entry["/"]);
+    expect(patterns).toEqual(
+      expect.arrayContaining([
+        "/events/*",
+        "/futures/*",
+        "/ei/hall-of-fame",
+        "/search",
+        "/my-stuff",
+        "/preferences",
+        "/guess",
+        "/guess/*",
+      ]),
+    );
+  });
+
+  test("preserves App Clip association", () => {
+    expect(aasa?.appclips?.apps).toEqual([CLIP_ID]);
+  });
+
+  test("next.config.mjs keeps application/json header for AASA and /guess share rewrites", () => {
+    const nextConfig = fs.readFileSync(path.join(FRONTEND_ROOT, "next.config.mjs"), "utf8");
+    expect(nextConfig).toMatch(
+      /source:\s*"\/\.well-known\/apple-app-site-association"[\s\S]{0,200}?"Content-Type"[\s\S]{0,80}?"application\/json"/,
+    );
+    expect(nextConfig).toContain('destination: "/guess/shared"');
+    for (const key of ["s", "n", "day", "group"]) {
+      expect(nextConfig).toContain(`"${key}"`);
+    }
+  });
+
+  test("guess layouts emit native apple-itunes-app metadata with zero custom top Get bar", () => {
+    for (const rel of [
+      "app/layout.tsx",
+      "app/guess/layout.tsx",
+      "app/guess/rodeo/layout.tsx",
+      "app/guess/showdown/layout.tsx",
+      "app/guess/start/layout.tsx",
+      "app/guess/showdown/r/[roundCode]/layout.tsx",
+      "lib/guess/shareMeta.ts",
+      "lib/guess/sharePreview.ts",
+    ]) {
+      const src = fs.readFileSync(path.join(FRONTEND_ROOT, rel), "utf8");
+      expect(src).not.toContain('data-testid="phone-get-the-app-bar"');
+      expect(src).not.toContain('data-testid="phone-get-the-app-link"');
+    }
+
+    // Confirm no hardcoded Smart App Banner meta override exists outside brandCopy helpers.
+    const guessLayout = fs.readFileSync(path.join(FRONTEND_ROOT, "app", "guess", "layout.tsx"), "utf8");
+    expect(guessLayout).toContain('"apple-itunes-app": smartAppBannerContent(');
+    const shareMeta = fs.readFileSync(path.join(FRONTEND_ROOT, "lib", "guess", "shareMeta.ts"), "utf8");
+    expect(shareMeta).toContain('"apple-itunes-app": smartAppBannerContent(');
+    const sharePreview = fs.readFileSync(path.join(FRONTEND_ROOT, "lib", "guess", "sharePreview.ts"), "utf8");
+    expect(sharePreview).toContain('"apple-itunes-app": smartAppBannerContent(');
+  });
+
+  test("NavigationCoordinator.swift handles every /guess subroute advertised in AASA", () => {
+    const navSrc = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "ios",
+        "Bain Luck",
+        "Bain Luck",
+        "Services",
+        "NavigationCoordinator.swift",
+      ),
+      "utf8",
+    );
+    expect(navSrc).toContain("func handleWebUserActivity(_ activity: NSUserActivity) -> Bool");
+    expect(navSrc).toContain('case "rodeo", "known-for-rodeo":');
+    expect(navSrc).toContain('case "start":');
+    expect(navSrc).toContain('case "shared":');
+    expect(navSrc).toContain('case "showdown":');
+    expect(navSrc).toContain("url.host?.lowercased()");
+  });
+});

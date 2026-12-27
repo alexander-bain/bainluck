@@ -4,6 +4,9 @@
     "details": [
       {
         "appID": "J893F72P4R.com.bainluck.Bain-Luck",
+        "appIDs": [
+          "J893F72P4R.com.bainluck.Bain-Luck"
+        ],
         "paths": [
           "/events/*",
           "/futures/*",
@@ -13,7 +16,18 @@
           "/my-stuff",
           "/preferences",
           "/guess",
+          "/guess?*",
           "/guess/*"
+        ],
+        "components": [
+          { "/": "/events/*" },
+          { "/": "/futures/*" },
+          { "/": "/ei/hall-of-fame" },
+          { "/": "/search" },
+          { "/": "/my-stuff" },
+          { "/": "/preferences" },
+          { "/": "/guess" },
+          { "/": "/guess/*" }
         ]
       }
     ]
