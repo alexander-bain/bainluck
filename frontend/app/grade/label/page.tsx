@@ -24,6 +24,7 @@ import { EarningsStrip, useCardEarnings, validEarning, type EarningsView } from 
 import LabelProgress, { FlagUpdates, LocalLabelProgress } from "@/components/admin/LabelProgress";
 import { useVisibleLabelTime } from "@/lib/ranking/useVisibleLabelTime";
 import GradeSwitch from "./GradeSwitch";
+import TeamClustersCard, { useTeamClustersCount } from "./TeamClustersCard";
 import TowardChecks, { RemainingLine } from "./TowardChecks";
 import { waitingLine, type OpenSet } from "./towardChecksModel";
 import { useAreaCounts } from "./useAreaCounts";
@@ -288,6 +289,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     () => !((accessLevel === "admin" || accessLevel === "owner") && Boolean(secret)),
   );
   const [otherGradingFailedCount, setOtherGradingFailedCount] = useState(0);
+  const canSeeTeamClusters =
+    !local && (accessLevel === "admin" || accessLevel === "owner") && Boolean(secret);
+  const teamClustersAwaiting = useTeamClustersCount(canSeeTeamClusters, secret);
   const [confirmArchiveBatchId, setConfirmArchiveBatchId] = useState<string | null>(null);
   const [archivingBatchId, setArchivingBatchId] = useState<string | null>(null);
   const [archiveError, setArchiveError] = useState<string | null>(null);
@@ -1678,6 +1682,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           )}
           <div className="mt-4 space-y-2" data-testid="label-inbox-waiting">
             {waitingRows.map(renderSlot)}
+            <TeamClustersCard awaiting={teamClustersAwaiting} />
             {heldComparison && (
               <div role="status" data-testid="comparison-unavailable"
                 className="rounded-lg border border-surface-border bg-surface-deep p-3 text-sm text-text-primary">
@@ -1691,7 +1696,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 </button>
               </div>
             )}
-            {!heldComparison && !waitingRows.length && !batchesError && !error && otherGradingFailedCount === 0 && !searchEvalFailed && (
+            {!heldComparison &&
+              !waitingRows.length &&
+              !(teamClustersAwaiting && teamClustersAwaiting > 0) &&
+              !batchesError &&
+              !error &&
+              otherGradingFailedCount === 0 &&
+              !searchEvalFailed && (
               <p
                 role="status"
                 data-testid="label-inbox-empty"
