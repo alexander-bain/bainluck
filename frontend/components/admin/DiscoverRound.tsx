@@ -46,15 +46,24 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState<Round>();
   const [counts, setCounts] = useState<Counts>();
-  // A null entry is a local skip. It has no receipt to delete.
+  // The last confirmed grade of each card so far. Null is a card without one, like a skip.
   const [history, setHistory] = useState<(Receipt | null)[]>([]);
+  // Cards whose last save got no reply, so nobody knows which grade the server has.
+  const [unsure, setUnsure] = useState<number[]>([]);
+  // The earlier card being looked at again. Null is the next card nobody has seen yet.
+  const [again, setAgain] = useState<number | null>(null);
   const [finished, setFinished] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [stale, setStale] = useState<number[]>([]);
-  const card = round?.items[history.length];
+  const place = again ?? history.length;
+  const card = round?.items[place];
+  const refused = Boolean(card && stale.includes(card.market_id));
+  const doubt = Boolean(card && unsure.includes(card.market_id));
+  const given = again === null || doubt ? null : history[again];
   const done = round && (!card || finished);
-  const answered = history.filter(Boolean).length;
+  const settled = history.filter((_, i) => !unsure.includes(round!.items[i].market_id));
+  const answered = settled.filter(Boolean).length;
   useEffect(() => {
     const node = dialog.current!;
     node.showModal();
@@ -67,7 +76,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     if (dialog.current) dialog.current.scrollTop = 0;
   }, [card, done]);
 
-  async function run(task: (signal: AbortSignal) => Promise<void>, failure: string) {
+  async function run(task: (signal: AbortSignal) => Promise<void>, failed: () => void) {
     if (pending.current) return;
     const request = new AbortController();
     pending.current = request;
@@ -77,7 +86,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     try {
       await task(request.signal);
     } catch {
-      if (!request.signal.aborted) setError(failure);
+      if (!request.signal.aborted) failed();
     } finally {
       pending.current = null;
       setBusy(false);
@@ -91,23 +100,50 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
       setRound({ ...next, items: next.items.filter(item => !skips.current.has(item.market_id)) });
       setCounts(next);
       setHistory([]);
+      setUnsure([]);
       setStale([]);
       setFinished(false);
-    }, "Could not load a verified round. Try again.");
+    }, () => setError("Could not load a verified round. Try again."));
+  }
+
+  /** One card back. Nothing is sent until another grade is chosen. */
+  function back() {
+    if (pending.current || place === 0) return;
+    setError("");
+    setNotice("");
+    setFinished(false);
+    setAgain(place - 1);
+  }
+
+  function next() {
+    if (pending.current || again === null) return;
+    setError("");
+    setNotice("");
+    setAgain(again + 1 < history.length ? again + 1 : null);
   }
 
   function answer(label: Verdict) {
-    if (!card || stale.includes(card.market_id)) return;
+    if (!card || refused) return;
+    if (given?.label === label) return next();
+    const id = card.market_id;
+    const without = (ids: number[]) => ids.filter((other) => other !== id);
+    /** Put this card's grade in its place, whether it is the newest card or an earlier one. */
+    const record = (receipt: Receipt | null) =>
+      setHistory(again === null ? [...history, receipt] : history.map((old, i) => (i === again ? receipt : old)));
     void run(async (signal) => {
-      const receipt = await judge(secret, signal, card, label);
+      const receipt = await judge(secret, signal, card, label, doubt || Boolean(given));
+      setUnsure(without);
       if (receipt === "stale") {
-        setStale([...stale, card.market_id]);
+        setStale([...stale, id]);
+        if (again !== null) record(null);
         return;
       }
+      skips.current.delete(id);
       setCounts(receipt);
-      setHistory([...history, receipt]);
-      setNotice("Grade saved.");
-    }, "Could not confirm this answer. Check before trying again.");
+      record(receipt);
+      if (again !== null) setAgain(again + 1 < history.length ? again + 1 : null);
+      setNotice(given ? "Grade changed." : "Grade saved.");
+    }, () => setUnsure((ids) => [...without(ids), id]));
   }
 
   function skip() {
@@ -120,8 +156,10 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
 
   function leave() {
     if (busy) return;
-    if (card && history.length && !finished) setFinished(true);
-    else close();
+    if (card && history.length && !finished) {
+      setAgain(null);
+      setFinished(true);
+    } else close();
   }
 
   return (
@@ -148,36 +186,55 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
           <dl className="divide-y divide-surface-border rounded-xl bg-surface-card px-4 text-sm tabular-nums">
             {[
               ["Answered this round", answered],
-              ["Skipped this round", history.length - answered],
-              ["Discover judgments stored", counts?.total],
-              ["Held back for testing", counts?.held_back],
+              ["Skipped this round", settled.length - answered],
+              ...(unsure.length ? [["Not confirmed", unsure.length] as const] : []),
+              // A grade that was saved without a reply is not in these two yet.
+              ["Discover judgments stored", `${unsure.length ? "At least " : ""}${counts?.total}`],
+              ["Held back for testing", `${unsure.length ? "At least " : ""}${counts?.held_back}`],
             ].map(([title, n]) => (
               <div key={title} className="flex justify-between gap-2 py-3"><dt>{title}</dt><dd className="font-semibold">{n}</dd></div>
             ))}
           </dl>
           <button type="button" className={primary} disabled={busy} onClick={start}>{busy ? "Loading…" : "Start a fresh round"}</button>
+          {history.length > 0 && (
+            <button type="button" className={secondary + " w-full"} disabled={busy} onClick={back}>Back to last card</button>
+          )}
         </div>
       ) : card && (
         <>
-          <div aria-live="polite" className="mb-3 flex flex-wrap justify-between gap-2 text-sm font-medium">
-            <span>{selection[card.selection_reason]}</span>
-            <span className="tabular-nums text-text-secondary-strong">{history.length + 1} of {round.items.length}</span>
+          <div className="mb-3 flex items-center gap-2 text-sm font-medium">
+            <button type="button" disabled={busy || place === 0} className={secondary} onClick={back}>← Back</button>
+            {again !== null && <button type="button" disabled={busy} className={secondary} onClick={next}>Next →</button>}
+            <div aria-live="polite" className="flex grow flex-wrap items-center justify-between gap-x-2">
+              <span>{again === null && selection[card.selection_reason]}</span>
+              <span className="tabular-nums text-text-secondary-strong">{place + 1} of {round.items.length}</span>
+            </div>
           </div>
+          {doubt ? (
+            <p role="alert" data-testid="discover-earlier-grade" className="mb-3 text-sm font-semibold text-kit-warn">
+              Could not confirm your grade on this card. Choose again.
+            </p>
+          ) : again !== null && !refused && (
+            <p role="status" data-testid="discover-earlier-grade" className="mb-3 text-sm text-text-secondary-strong">
+              {given ? <>You chose <strong className="text-text-primary">{round.choices.find(({ value }) => value === given.label)?.label}</strong>. Tap another to change it.</>
+                : "This card has no grade yet."}
+            </p>
+          )}
           <div className="[overflow-wrap:anywhere]"><LabelingCard inbox card={card} /></div>
-          {stale.includes(card.market_id) ? (
+          {refused ? (
             <p role="alert" className="mt-3 text-sm text-kit-warn">No new answer saved. The card changed or is unavailable, or you already reviewed this story.</p>
           ) : (
             <div className="mt-4 grid grid-cols-2 gap-2">
               {round.choices.map(({ value, label, hint }) => (
-                <button key={value} type="button" disabled={busy}
-                  className={secondary + " py-2"} onClick={() => answer(value)}>
+                <button key={value} type="button" disabled={busy} aria-pressed={again === null ? undefined : given?.label === value}
+                  className={secondary + " py-2 aria-pressed:border-kit-accent aria-pressed:bg-kit-accent/10"} onClick={() => answer(value)}>
                   {label}<span className="block text-xs font-normal text-text-secondary-strong">{hint}</span>
                 </button>
               ))}
-              <button type="button" disabled={busy} className={secondary} onClick={skip}>Skip</button>
+              {again === null && <button type="button" disabled={busy} className={secondary} onClick={skip}>Skip</button>}
             </div>
           )}
-          {stale.includes(card.market_id) && <button type="button" disabled={busy}
+          {again === null && refused && <button type="button" disabled={busy}
             className={secondary + " mt-3"} onClick={skip}>Skip</button>}
         </>
       )}

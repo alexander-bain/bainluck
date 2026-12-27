@@ -6,11 +6,11 @@ import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import and_, select
+from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -229,6 +229,60 @@ async def _serialize_writes(db: AsyncSession, uid: int) -> None:
     await db.execute(select(User.id).where(User.id == uid).with_for_update())
 
 
+async def _change_answer(
+    db: AsyncSession, owner: Owner, *, market_id: int, card_fingerprint: str, label: str
+) -> int | None:
+    """Give the answer already stored for this very card a new value, in its own row.
+
+    One judgment stays one row, with its first time, its reviewer and the card as it
+    was graded, so nothing here asks whether that card has changed since. The answers
+    before this one stay in the row, each with its time. None when this owner has no
+    answer to the card as it was drawn. The same answer again writes nothing, so a
+    second try after a lost reply is safe.
+    """
+    j = RankingJudgment
+    gate = j.label_metadata["drift_gate"]
+    row = (
+        await db.execute(
+            select(j.id, j.label_metadata, j.created_at)
+            .where(
+                j.reviewer == owner.reviewer,
+                j.surface == "discover",
+                j.item_type == "futures",
+                j.market_id == market_id,
+                gate["surface"].astext == GATE,
+                gate["fingerprint"].astext == card_fingerprint,
+            )
+            .order_by(j.id.desc())
+            .limit(1)
+        )
+    ).first()
+    if row is None:
+        return None
+    judgment_id, metadata, created_at = row
+    before = metadata["discover_answer"]
+    if before != label:
+        given_at = metadata.get("revised_at") or created_at.isoformat()
+        # Core, not the ORM: a JSONB value assigned to a loaded row can be missed.
+        await db.execute(
+            update(j)
+            .where(j.id == judgment_id)
+            .values(
+                label=RANKING_LABEL[label],
+                label_metadata={
+                    **metadata,
+                    "discover_answer": label,
+                    "revised_at": datetime.now(timezone.utc).isoformat(),
+                    "earlier_answers": [
+                        *metadata.get("earlier_answers", []),
+                        {"answer": before, "at": given_at},
+                    ],
+                },
+            )
+        )
+    return judgment_id
+
+
 async def save(
     db: AsyncSession,
     owner: Owner,
@@ -238,8 +292,27 @@ async def save(
     card_fingerprint: str,
     rank_seen: int,
     label: str,
+    revise: bool = False,
 ) -> dict[str, Any]:
+    """Store one answer to one card. A second answer is refused unless ``revise`` is set.
+
+    ``revise`` says what the owner's answer to this card is now. It changes the stored
+    one, or stores the first one when an earlier save never arrived.
+    """
     await _serialize_writes(db, owner.uid)
+    if revise:
+        judgment_id = await _change_answer(
+            db, owner, market_id=market_id, card_fingerprint=card_fingerprint, label=label
+        )
+        if judgment_id is not None:
+            result = {
+                "status": "ok",
+                "id": judgment_id,
+                "label": label,
+                **(await history(db, owner)).counts(),
+            }
+            await db.commit()
+            return result
     market = (await _markets(db, [market_id])).get(market_id)
     if market is None:
         raise HTTPException(409, "This card is no longer available.")
