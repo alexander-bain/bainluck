@@ -51,7 +51,9 @@ Separate Celery tasks by latency sensitivity and runtime cost:
 - `worker-background` (strict `priority` order via `queue_order_strategy`):
   `discover_base`, `scout_nightly`, `freshness_warmers`, then general FIFO
   `background` backfills. Short-cadence user-facing warmers must never queue
-  behind multi-minute bulk backfills.
+  behind multi-minute bulk backfills. (This four-tier order is the target
+  layout; until #16742 lands, `worker-background` runs `discover_base`,
+  `scout_nightly`, and `background` without `freshness_warmers`.)
 - `heavy`: calibration/precompute warmers, daily/weekly sentinels, and
   long-running passes that must not be cycled by main-app releases.
 - Every high-frequency warmer must carry an explicit `expires` bound so stale
