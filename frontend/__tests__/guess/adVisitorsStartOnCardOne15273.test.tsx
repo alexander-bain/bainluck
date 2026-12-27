@@ -126,17 +126,45 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
     expect(find("pure-luck-intro")).toBeNull();
   });
 
-  it("asks an ad visitor who left after card 1 and carried on", async () => {
+  // The check belongs to the game, not to the link it is reopened from.
+  test.each([
+    ["the first answer", "the ad", `/guess${META_AD}`],
+    ["the first answer", "a plain link", "/guess"],
+    ["the check", "the ad", `/guess${META_AD}`],
+    ["the check", "a plain link", "/guess"],
+  ])("still asks an ad visitor who left at %s and came back by %s", async (leftAt, _by, address) => {
     await open(`/guess${META_AD}`);
     await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
     await click(find("lock-button"));
+    if (leftAt === "the check") {
+      await click(find("next-button"));
+      expect(find("bet-check-gate")).not.toBeNull();
+    }
     await close();
 
-    await open(`/guess${META_AD}`);
+    await open(address);
     await click(find("carry-on"));
-    expect(find("reveal")).not.toBeNull();
-    await click(find("next-button"));
+    if (leftAt === "the first answer") {
+      expect(find("reveal")).not.toBeNull();
+      await click(find("next-button"));
+    }
+    expect(find("card")).toBeNull();
     expect(find("bet-check-gate")).not.toBeNull();
+
+    await click(find("bet-check-yes"));
+    expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
+    expect(hasAnsweredBetCheck()).toBe(true);
+  });
+
+  it("asks before card 1 again when the next game is started by Play", async () => {
+    window.localStorage.setItem("bainluck_guess_bet_check_v1", "owed");
+    await open("/guess?from=start");
+    expect(find("bet-check-gate")).not.toBeNull();
+    await close();
+    await open("/guess");
+    await click(find("carry-on"));
+    expect(find("card")).toBeNull();
+    expect(find("bet-check-gate")?.textContent).toContain("Quick one before you start");
   });
 
   it("never asks twice", async () => {

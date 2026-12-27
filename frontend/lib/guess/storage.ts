@@ -208,6 +208,29 @@ export function hasAnsweredBetCheck(): boolean {
   }
 }
 
+/**
+ * An ad visitor plays card 1 first, so the bet check is still owed to them (#15273). It
+ * is kept in the answer's own slot: the answer replaces it, and until then a game carried
+ * on from any link still asks. A game started any other way clears it.
+ */
+export function saveBetCheckOwed(owed: boolean): void {
+  if (hasAnsweredBetCheck()) return;
+  try {
+    if (owed) window.localStorage.setItem(BET_CHECK_SLOT, "owed");
+    else window.localStorage.removeItem(BET_CHECK_SLOT);
+  } catch {
+    // Storage is a convenience. A phone that refuses it still plays.
+  }
+}
+
+export function isBetCheckOwed(): boolean {
+  try {
+    return window.localStorage.getItem(BET_CHECK_SLOT) === "owed";
+  } catch {
+    return false;
+  }
+}
+
 export function saveBetCheckAnswer(answer: "yes" | "no"): void {
   try {
     window.localStorage.setItem(BET_CHECK_SLOT, answer);
