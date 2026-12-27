@@ -21,7 +21,7 @@ jest.mock("@/lib/guess/api", () => ({
   ...jest.requireActual("@/lib/guess/api"),
   fetchTodayPack: jest.fn(),
 }));
-jest.mock("@/app/guess/ChanceGame", () => ({
+jest.mock("@/app/guess/DailyGame", () => ({
   __esModule: true,
   default: ({ pack, isToday }: { pack: GamePack; isToday: boolean }) => (
     <label>

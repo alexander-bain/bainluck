@@ -4,8 +4,10 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
+import { usePlayChances } from "@/hooks/usePlayChances";
 import { cleanDailyNickname, GuessApiError, isAllowedNicknameChars, readerSafeBoardError } from "@/lib/guess/api";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
+import { askAboutRound, chanceOfBeating, chanceOnCard } from "@/lib/guess/playChances";
 import { cleanRodeoCardSub, RODEO_TOPICS, topicLabel, type RodeoCard, type RodeoTopic } from "@/lib/guess/rodeo";
 import { loadCardsSeenHere, rememberShowdownCard } from "@/lib/guess/rodeoStorage";
 import { pacificTodayPackId } from "@/lib/guess/storage";
@@ -43,6 +45,7 @@ import {
   ShowdownSharedResult,
   ShowdownSliderList,
 } from "../../ShowdownSharedResult";
+import YourChance from "../../../YourChance";
 
 type LinkPhase = "loading" | "error" | "setup" | "play" | "final";
 
@@ -514,6 +517,9 @@ export default function ShowdownLinkRound({
   }, [auth, authUserKey, cardIndex, currentGuess, friendDisplayName, guesses, openRound, submitting]);
 
   const card = openRound?.cards[cardIndex];
+  const myChances = usePlayChances(openRound && phase !== "final" ? askAboutRound(openRound.round_code) : null);
+  // The number is against one person, so it is only for a round that shows one. The first name is theirs.
+  const winChance = openRound?.seats.length === 1 ? chanceOfBeating(myChances, playSeatLabels[0]) : null;
   const playerSliderSeats: Seat[] = [{ name: friendBoardName, misses: [], isLuck: false }, { name: PURE_LUCK, misses: [], isLuck: true }];
 
   return (
@@ -621,6 +627,7 @@ export default function ShowdownLinkRound({
               >
                 Play the ten cards
               </button>
+              <YourChance chance={winChance} testId="showdown-win-chance" />
             </>
           )}
         </div>
@@ -685,8 +692,16 @@ export default function ShowdownLinkRound({
                   ? "Next card"
                   : "See who won"}
             </button>
+            {/* Under the button, so it can arrive after the card without moving anything to tap. */}
+            <YourChance chance={chanceOnCard(myChances, card.id)} testId="showdown-personal-hit-chance" />
           </div>
-          {cardIndex === 0 ? (
+          {cardIndex === 0 && winChance ? (
+            // The board below starts everybody level, which this knows better than.
+            <div className={`${SHOWDOWN_PANEL} space-y-2`} data-testid="showdown-before-card-1">
+              <p className="text-sm font-black uppercase tracking-wide text-text-secondary">Before card 1</p>
+              <YourChance chance={winChance} testId="showdown-win-chance" />
+            </div>
+          ) : cardIndex === 0 ? (
             <ShowdownBoard
               title="Before card 1"
               seats={playSeats}

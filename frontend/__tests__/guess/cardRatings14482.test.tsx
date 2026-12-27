@@ -3,6 +3,8 @@ import path from "path";
 
 import { loadCardVote, saveCardVote, submitCardRating } from "@/lib/guess/api";
 
+import { playSource } from "../helpers/playSource";
+
 describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
   const origFetch = globalThis.fetch;
   const origWindow = (globalThis as { window?: unknown }).window;
@@ -96,10 +98,7 @@ describe("/guess per-card and per-roast ratings (#14482 Part 2)", () => {
   });
 
   it("wires light-mode card thumbs, 5-face roast storage, and privacy copy (588: A, 589: B)", () => {
-    const src =
-      fs.readFileSync(path.join(process.cwd(), "app/guess/ChanceGame.tsx"), "utf-8") +
-      "\n" +
-      fs.readFileSync(path.join(process.cwd(), "app/guess/CardRatingBar.tsx"), "utf-8");
+    const src = playSource("app/guess/DailyGame.tsx");
     expect(src).toContain('data-testid="card-rating-bar"');
     expect(src).not.toContain('data-testid="roast-rating-bar"');
     expect(src).not.toContain("rate-roast-");
