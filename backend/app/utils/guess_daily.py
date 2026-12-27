@@ -24,6 +24,7 @@ import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import lru_cache
+from itertools import chain, permutations
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
@@ -1657,6 +1658,26 @@ def _validate_pack_invariants(pack: Mapping[str, Any], day_str: str) -> None:
         raise GuessEditionUnavailableError(f"Pack {day_str} Easy step must have both <50 and >50 sides.")
 
 
+def _rematch_four_slots(
+    fours: Sequence[tuple[dict[str, Any], int | None]], day_seed: str
+) -> bool:
+    """Reposition flexible choices if an earlier card took a required slot."""
+    # There are at most 4! assignments. Work with the already resolved values,
+    # preserving pinned positions, source data and the normal spacing rule.
+    for slots in permutations(range(4), len(fours)):
+        if any(pin is not None and pin != slot for (_, pin), slot in zip(fours, slots)):
+            continue
+        rows = [
+            _build_four_options(card["answer"], f"{day_seed}:{card['id']}", answer_slot=slot)
+            for (card, _), slot in zip(fours, slots)
+        ]
+        if all(rows):
+            for (card, _), options in zip(fours, rows):
+                card["options"] = options
+            return True
+    return False
+
+
 def build_daily_pack(
     day_pt: date,
     schedule_day: Mapping[str, Any],
@@ -1705,6 +1726,15 @@ def build_daily_pack(
         for primary_idx, tmpl in enumerate(primaries):
             slots.append((step_idx, step_key, primary_idx, tmpl))
 
+    from app.utils.guess_day_rules import template_family_key
+
+    families = {
+        id(t): template_family_key(t, market_details)
+        for t in chain((slot[3] for slot in slots), *spare_pools)
+    }
+    used_families: set[str] = set()
+    blocked_families: set[str] = set()
+    kept_fours: list[tuple[dict[str, Any], int | None]] = []
     consumed_by_step: list[set[int]] = [set(), set(), set()]
     kept_by_step: list[list[dict[str, Any]]] = [[], [], []]
     resolved_cards: list[dict[str, Any]] = []
@@ -1754,63 +1784,72 @@ def build_daily_pack(
             return None
 
         step_idx, step_key, primary_idx, tmpl = slots[depth]
-        cards_looked_at += 1
         prev_card = resolved_cards[-1] if resolved_cards else None
         kept_step = kept_by_step[step_idx]
         primary_refusals: list[str] = []
-        outcome = _resolve_with_step_fit(
-            tmpl,
-            market_details,
-            frozen_at,
-            day_seed=day_str,
-            step_key=step_key,
-            kept_in_step=kept_step,
-            prev_global_card=prev_card,
-            refusal_reasons_out=primary_refusals,
-        )
-
-        candidates: list[tuple[Optional[int], dict[str, Any], list[dict[str, Any]]]] = []
-        if outcome is not None:
-            card, prov = outcome
-            candidates.append((None, card, prov))
-        else:
-            swap_reason = primary_refusals[0] if primary_refusals else "step_fit_rejected"
-            cards_looked_at += len(spare_pools[step_idx])
-            for s_idx, spare_tmpl in enumerate(spare_pools[step_idx]):
-                if s_idx in consumed_by_step[step_idx]:
-                    continue
-                spare_outcome = _resolve_with_step_fit(
-                    spare_tmpl,
+        found = False
+        for s_idx, candidate in chain([(None, tmpl)], enumerate(spare_pools[step_idx])):
+            if cards_looked_at >= max_cards_looked_at or invariant_attempts >= max_invariant_attempts:
+                break
+            if s_idx is not None and s_idx in consumed_by_step[step_idx]:
+                continue
+            cards_looked_at += 1
+            family = families[id(candidate)]
+            if family and family in used_families:
+                blocked_families.add(family)
+                if s_idx is None:
+                    primary_refusals.append("repeated_template_family")
+                continue
+            outcome = _resolve_with_step_fit(
+                candidate,
+                market_details,
+                frozen_at,
+                day_seed=day_str,
+                step_key=step_key,
+                kept_in_step=kept_step,
+                prev_global_card=prev_card,
+                refusal_reasons_out=primary_refusals if s_idx is None else None,
+            )
+            is_four = candidate.get("kind") == "four"
+            original_options = []
+            if outcome is None and is_four and kept_fours and len(kept_fours) < 4:
+                # A standalone failure is still final. Only reconsider position
+                # conflicts, with the same sources, gaps and explicit pins.
+                outcome = _resolve_with_step_fit(
+                    candidate,
                     market_details,
                     frozen_at,
                     day_seed=day_str,
                     step_key=step_key,
-                    kept_in_step=kept_step,
+                    kept_in_step=(),
                     prev_global_card=prev_card,
                 )
-                if spare_outcome is None:
+                original_options = [c["options"] for c, _ in kept_fours]
+                if outcome and not _rematch_four_slots(
+                    [*kept_fours, (outcome[0], candidate.get("answer_slot"))], day_str
+                ):
                     continue
-                card, prov = spare_outcome
-                card_copy = dict(card)
-                if card_copy["id"] in used_ids:
-                    card_copy["id"] = f"{card_copy['id']}_{step_idx}_{primary_idx}"
-                prov_copy = [
+            if outcome is None:
+                continue
+            found = True
+            card, prov = outcome
+            if s_idx is not None:
+                if card["id"] in used_ids:
+                    card = {**card, "id": f"{card['id']}_{step_idx}_{primary_idx}"}
+                prov = [
                     {
                         **p,
-                        "card_id": card_copy["id"],
+                        "card_id": card["id"],
                         "swapped_from_slot": str(tmpl.get("id") or ""),
-                        "swapped_reason": swap_reason,
+                        "swapped_reason": primary_refusals[0] if primary_refusals else "step_fit_rejected",
                     }
                     for p in prov
                 ]
-                candidates.append((s_idx, card_copy, prov_copy))
-
-        if not candidates:
-            if first_short_step is None:
-                first_short_step = step_key
-            return None
-
-        for s_idx, card, prov in candidates:
+            if family:
+                used_families.add(family)
+                blocked_families.discard(family)
+            if is_four:
+                kept_fours.append((card, candidate.get("answer_slot")))
             added_id = card["id"] not in used_ids
             if s_idx is not None:
                 consumed_by_step[step_idx].add(s_idx)
@@ -1824,14 +1863,29 @@ def build_daily_pack(
             if result is not None:
                 return result
 
-            del provenance[-len(prov) :]
+            if family:
+                used_families.remove(family)
+            if is_four:
+                kept_fours.pop()
+                for (earlier, _), options in zip(kept_fours, original_options):
+                    earlier["options"] = options
+            if prov:
+                del provenance[-len(prov) :]
             resolved_cards.pop()
             kept_step.pop()
             if added_id:
                 used_ids.discard(card["id"])
             if s_idx is not None:
                 consumed_by_step[step_idx].discard(s_idx)
+            elif not family or family not in blocked_families:
+                # Keep a valid primary unless it blocked a later family that
+                # could only be freed by replacing this earlier card.
+                break
+            else:
+                primary_refusals.append("repeated_template_family")
 
+        if not found and first_short_step is None:
+            first_short_step = step_key
         return None
 
     built = _search(0)
@@ -2035,8 +2089,20 @@ def _pick_step_primaries(
     recent_fps: set[str],
     topic_counts: dict[str, int],
     topics: Sequence[str],
+    used_families: set[str] | None = None,
+    family_by_fp: Mapping[str, str | None] | None = None,
+    later_steps: Sequence[Sequence[str | None]] = (),
 ) -> Optional[list[tuple[str, dict[str, Any]]]]:
     """Select 5 primaries for ``step_key``, preferring non-recent cards and balanced topics."""
+    from app.utils.guess_day_rules import (
+        required_template_families,
+        template_family_key,
+    )
+
+    if used_families is None:
+        used_families = set()
+    if family_by_fp is None:
+        family_by_fp = {fp: template_family_key(t) for fp, t in pool}
     used_fps: set[str] = set()
     chosen: list[tuple[str, dict[str, Any]]] = []
     allowed_kinds = {
@@ -2046,17 +2112,17 @@ def _pick_step_primaries(
     }[step_key]
 
     for target_kind in desired_kinds:
-        candidates = [
+        required = required_template_families(later_steps, used_families)
+        available = [
             (fp, tmpl)
             for fp, tmpl in pool
-            if fp not in used_fps and str(tmpl.get("kind") or "") == target_kind
+            if fp not in used_fps
+            and family_by_fp[fp] not in used_families
+            and tmpl.get("kind") in allowed_kinds
         ]
-        if not candidates:
-            candidates = [
-                (fp, tmpl)
-                for fp, tmpl in pool
-                if fp not in used_fps and str(tmpl.get("kind") or "") in allowed_kinds
-            ]
+        if required:
+            available = [item for item in available if family_by_fp[item[0]] not in required] or available
+        candidates = [item for item in available if item[1].get("kind") == target_kind] or available
         if not candidates:
             return None
 
@@ -2080,6 +2146,8 @@ def _pick_step_primaries(
 
         picked_fp, picked_tmpl = min(candidates, key=_sort_key)
         used_fps.add(picked_fp)
+        if family := family_by_fp[picked_fp]:
+            used_families.add(family)
         chosen.append((picked_fp, picked_tmpl))
         picked_topic = str(picked_tmpl.get("topic") or "")
         if picked_topic in topic_counts:
@@ -2185,6 +2253,10 @@ def synthesize_daily_schedule_day(
         d: _scheduled_primary_fps(v) for d, v in parsed_sched.items()
     }
 
+    from app.utils.guess_day_rules import template_family_key
+
+    family_by_fp = {fp: template_family_key(t) for pool in bank.values() for fp, t in pool}
+    step_families = [[family_by_fp[fp] for fp, _ in bank[step]] for step in _STEP_KEYS]
     last_primaries: Optional[dict[str, list[tuple[str, dict[str, Any]]]]] = None
     last_recent: set[str] = set()
     cur = min(lookback_start, day_pt)
@@ -2201,7 +2273,8 @@ def synthesize_daily_schedule_day(
         cur_str = cur.isoformat()
         picked_for_day: dict[str, list[tuple[str, dict[str, Any]]]] = {}
         day_fps: set[str] = set()
-        for step_key in _STEP_KEYS:
+        used_families: set[str] = set()
+        for step_index, step_key in enumerate(_STEP_KEYS):
             chosen = _pick_step_primaries(
                 cur_str,
                 step_key,
@@ -2210,6 +2283,9 @@ def synthesize_daily_schedule_day(
                 recent_fps=recent_fps,
                 topic_counts=topic_counts,
                 topics=topics,
+                used_families=used_families,
+                family_by_fp=family_by_fp,
+                later_steps=step_families[step_index + 1:],
             )
             if chosen is None:
                 return None

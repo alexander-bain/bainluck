@@ -4358,6 +4358,11 @@ def _assemble_day_entry(
     max_daily_pairs: Optional[int] = None,
 ) -> Optional[dict[str, Any]]:
     """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants."""
+    from app.utils.guess_day_rules import (
+        required_template_families,
+        template_family_key,
+    )
+
     day_str = day_pt.isoformat()
     avoid_main_set = avoid_main_market_ids or set()
     pools: dict[str, list[dict[str, Any]]] = {
@@ -4382,15 +4387,15 @@ def _assemble_day_entry(
     used_claim_fps: set[str] = set()
     used_market_ids: set[int] = set()
     used_subject_keys: set[str] = set()
+    families = {id(c): template_family_key(c, market_details) for pool in pools.values() for c in pool}
+    used_families: set[str] = set()
     selected_cross_market_pairs = 0
     topic_counts = {t: 0 for t in ALLOWED_TOPICS}
 
-    def _cand_is_fresh(cand: Mapping[str, Any], allowed_kinds: set[str], target_kind: Optional[str] = None) -> bool:
-        if card_claim_fingerprint(cand) in used_claim_fps:
+    def _cand_is_fresh(cand: Mapping[str, Any], allowed_kinds: set[str]) -> bool:
+        if families[id(cand)] in used_families or card_claim_fingerprint(cand) in used_claim_fps:
             return False
-        if target_kind is not None and cand.get("kind") != target_kind:
-            return False
-        if target_kind is None and cand.get("kind") not in allowed_kinds:
+        if cand.get("kind") not in allowed_kinds:
             return False
         if max_daily_pairs is not None and _cross_market_pair_ids(cand) is not None:
             if selected_cross_market_pairs >= max_daily_pairs:
@@ -4411,17 +4416,23 @@ def _assemble_day_entry(
 
     taste_enabled = is_live_taste_scoring_enabled()
 
-    for step_key in ("easy", "medium", "hard"):
+    step_families = [[families[id(c)] for c in pool] for pool in pools.values()]
+    for step_index, step_key in enumerate(pools):
         for target_kind in STEP_DESIRED_KINDS[step_key]:
             allowed = (
                 {"side", "versus"}
                 if step_key == "easy"
                 else ({"four", "leader"} if step_key == "medium" else {"chance"})
             )
-            candidates = [c for c in pools[step_key] if _cand_is_fresh(c, allowed, target_kind)]
+            required = required_template_families(step_families[step_index + 1:], used_families)
+            available = [c for c in pools[step_key] if _cand_is_fresh(c, allowed)]
+            if required:
+                available = [c for c in available if families[id(c)] not in required] or available
+            candidates = [c for c in available if c.get("kind") == target_kind] or available
             if not candidates:
-                candidates = [c for c in pools[step_key] if _cand_is_fresh(c, allowed)]
-            if not candidates:
+                if failure_out is not None:
+                    failure_out["step"] = step_key
+                    failure_out["reason"] = f"pack builder needs distinct cards for step '{step_key}'"
                 return None
 
             min_tc = min(topic_counts.values())
@@ -4434,6 +4445,8 @@ def _assemble_day_entry(
                 )
             )
             pick = candidates[0]
+            if family := families[id(pick)]:
+                used_families.add(family)
             used_claim_fps.add(card_claim_fingerprint(pick))
             used_market_ids.update(_referenced_market_ids(pick))
             used_subject_keys.update(_card_subject_keys(pick, market_details))
@@ -4452,12 +4465,14 @@ def _assemble_day_entry(
         prim_fps = {card_claim_fingerprint(c) for c in chosen_primaries[step_key]}
         kept_spares: list[dict[str, Any]] = []
         for c in pools[step_key]:
-            if card_claim_fingerprint(c) in prim_fps:
+            if families[id(c)] in used_families or card_claim_fingerprint(c) in prim_fps:
                 continue
             if max_daily_pairs is not None and _cross_market_pair_ids(c) is not None:
                 if total_pairs_in_set >= max_daily_pairs:
                     continue
                 total_pairs_in_set += 1
+            if family := families[id(c)]:
+                used_families.add(family)
             kept_spares.append(c)
         spares_out[step_key] = kept_spares
 
@@ -4478,7 +4493,7 @@ def _assemble_day_entry(
             failed_step = match.group(1) if match else ("easy" if "Easy step" in msg else "")
             if failed_step == "medium":
                 plain_reason = (
-                    "pack builder could not fit step 'medium': spread 'four' card answers "
+                    "pack builder could not fit step 'medium': include a playable 'leader' and spread 'four' card answers "
                     "across >10%, >20%, and >30% (not clustered at <=10%) so cards can take different answer positions"
                 )
             elif failed_step == "easy" and "<50" in msg:
@@ -6743,7 +6758,10 @@ async def write_guess_daily_day(
             for mid in _plan_entry_market_ids(ent)
             if mid not in refused_market_ids
         }
-        needs_more_plan = len(validated_by_step[target_step]) < 5 and (
+        # Five individually valid cards can still compete for the same slots.
+        # Spend the existing single follow-up on the step the builder rejected.
+        short_or_rejected = len(validated_by_step[target_step]) < 5 or builder_retry_step == target_step
+        needs_more_plan = short_or_rejected and (
             not step_candidates or (write_attempts_by_step[target_step] > 0 and not step_unblocked_mids)
         )
         if needs_more_plan and not follow_up_choose_used and fixed_plan is None:
@@ -7319,11 +7337,13 @@ async def write_guess_daily_day(
             stopped_reason = "token_ceiling_reached"
             break
 
+    final_failure: dict[str, str] = {}
     day_entry = _assemble_day_entry(
         validated_by_step,
         day_pt=target_day,
         market_details=market_details,
         reference_time=reference_time,
+        failure_out=final_failure,
         avoid_main_market_ids=avoid_main_set,
         max_daily_pairs=max_daily_pairs,
     )
@@ -7430,4 +7450,6 @@ async def write_guess_daily_day(
         "avoid_main_candidates_excluded": avoid_main_candidates_excluded,
         "stopped_reason": stopped_reason,
     }
+    if day_entry is None and final_failure.get("step") in step_cycle:
+        metrics["assembly_failed_step"] = final_failure["step"]
     return day_entry, metrics
