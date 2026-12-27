@@ -395,3 +395,326 @@ def test_fetch_and_write_espn_periods_uses_espn_api_service_and_closes(
     else:
         assert event.box_score_data is None
         assert session.added == []
+
+
+@pytest.mark.parametrize("outcomes_order", [
+    [
+        {"name": "Canyon Owls", "price": 180},
+        {"name": "Harbor Hawks", "price": -210},
+    ],
+    [
+        {"name": "Harbor Hawks", "price": -210},
+        {"name": "Canyon Owls", "price": 180},
+    ],
+])
+def test_swapped_provider_teams_preserve_home_away_across_all_three_repairs(
+    monkeypatch, outcomes_order
+):
+    """#16503 Checker finding 1: sparse and sport repairs align to stored home/away."""
+    commence = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+    hist_payload = {
+        "timestamp": "2026-12-25T19:00:00Z",
+        "next_timestamp": "2026-12-26T05:00:00Z",
+        "data": [
+            {
+                "id": "odds-ext-505",
+                "home_team": "Canyon Owls",
+                "away_team": "Harbor Hawks",
+                "commence_time": "2026-12-25T20:00:00Z",
+                "bookmakers": [
+                    {
+                        "key": "example_book",
+                        "markets": [{"key": "h2h", "outcomes": outcomes_order}],
+                    }
+                ],
+            }
+        ],
+    }
+
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: None)
+    monkeypatch.setattr(finished_history, "invalidate_finished_event_history", AsyncMock())
+
+    # 1. Lookup
+    lookup_event = SimpleNamespace(
+        id=505,
+        home_team_name="Harbor Hawks",
+        away_team_name="Canyon Owls",
+        commence_time=commence,
+        external_id=None,
+        status="completed",
+        snap_count=0,
+    )
+    s_lookup = _FakeSession([[lookup_event]])
+    svc_lookup = _FakeOddsService([_FakeResponse(200, hist_payload), _FakeResponse(200, hist_payload)])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_lookup))
+    monkeypatch.setattr(odds_api, "OddsAPIService", lambda: svc_lookup)
+    asyncio.run(snapshot_sparsity._lookup_and_backfill_missing_extids("basketball_nba", days_back=7))
+
+    # 2. Sparse repair
+    sparse_event = SimpleNamespace(
+        id=505,
+        sport_key="basketball_nba",
+        home_team_name="Harbor Hawks",
+        away_team_name="Canyon Owls",
+        commence_time=commence,
+        external_id="odds-ext-505",
+        snapshot_count=2,
+    )
+    s_sparse = _FakeSession([[sparse_event]])
+    svc_sparse = _FakeOddsService([_FakeResponse(200, hist_payload)])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_sparse))
+    monkeypatch.setattr(odds_api, "OddsAPIService", lambda: svc_sparse)
+    asyncio.run(snapshot_sparsity._check_and_backfill())
+
+    # 3. Sport repair
+    sport_event = SimpleNamespace(
+        id=505,
+        home_team_name="Harbor Hawks",
+        away_team_name="Canyon Owls",
+        commence_time=commence,
+        external_id="odds-ext-505",
+        status="completed",
+        snap_count=2,
+    )
+    s_sport = _FakeSession([[sport_event]])
+    svc_sport = _FakeOddsService([_FakeResponse(200, hist_payload)])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_sport))
+    monkeypatch.setattr(odds_api, "OddsAPIService", lambda: svc_sport)
+    asyncio.run(snapshot_sparsity._backfill_historical_for_sport("basketball_nba", days_back=7))
+
+    for label, session in (("lookup", s_lookup), ("sparse", s_sparse), ("sport", s_sport)):
+        assert len(session.inserted) == 1, label
+        row = session.inserted[0]
+        assert row["home_moneyline"] == -210, label
+        assert row["away_moneyline"] == 180, label
+        assert row["home_win_probability"] == pytest.approx(0.6548, abs=5e-4), label
+        assert row["away_win_probability"] == pytest.approx(0.3452, abs=5e-4), label
+
+
+def test_exact_match_beats_fuzzy_for_shared_opening_words(monkeypatch):
+    """#16503 Checker finding 1: teams sharing two opening words never swap under fuzzy."""
+    commence = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+    home = "North Valley Owls"
+    away = "North Valley Foxes"
+    payload = {
+        "timestamp": "2026-12-25T19:00:00Z",
+        "next_timestamp": "2026-12-26T05:00:00Z",
+        "data": [
+            {
+                "id": "odds-ext-606",
+                "home_team": away,
+                "away_team": home,
+                "commence_time": "2026-12-25T20:00:00Z",
+                "bookmakers": [
+                    {
+                        "key": "example_book",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": away, "price": 180},
+                                    {"name": home, "price": -210},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+    home_odds, away_odds, home_prob, away_prob = snapshot_sparsity._extract_h2h_home_away(
+        payload["data"][0]["bookmakers"][0]["markets"][0]["outcomes"],
+        home,
+        away,
+        fuzzy=True,
+    )
+    assert (home_odds, away_odds) == (-210, 180)
+    assert home_prob == pytest.approx(0.6548, abs=5e-4)
+    assert away_prob == pytest.approx(0.3452, abs=5e-4)
+
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: None)
+    monkeypatch.setattr(finished_history, "invalidate_finished_event_history", AsyncMock())
+    lookup_event = SimpleNamespace(
+        id=606,
+        home_team_name=home,
+        away_team_name=away,
+        commence_time=commence,
+        external_id=None,
+        status="completed",
+        snap_count=0,
+    )
+    s_lookup = _FakeSession([[lookup_event]])
+    svc_lookup = _FakeOddsService([_FakeResponse(200, payload), _FakeResponse(200, payload)])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_lookup))
+    monkeypatch.setattr(odds_api, "OddsAPIService", lambda: svc_lookup)
+    asyncio.run(snapshot_sparsity._lookup_and_backfill_missing_extids("basketball_nba", days_back=7))
+    assert s_lookup.inserted[0]["home_moneyline"] == -210
+    assert s_lookup.inserted[0]["away_moneyline"] == 180
+
+
+def test_three_way_soccer_retains_draw_mass_across_all_three_repairs(monkeypatch):
+    """#16503 Checker finding 2: +100 home / +300 away / +200 draw -> 46.15% / 23.08%."""
+    commence = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+    payload = {
+        "timestamp": "2026-12-25T19:00:00Z",
+        "next_timestamp": "2026-12-26T05:00:00Z",
+        "data": [
+            {
+                "id": "odds-ext-707",
+                "home_team": "Harbor United",
+                "away_team": "Canyon City",
+                "commence_time": "2026-12-25T20:00:00Z",
+                "bookmakers": [
+                    {
+                        "key": "example_book",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Harbor United", "price": 100},
+                                    {"name": "Canyon City", "price": 300},
+                                    {"name": "Draw", "price": 200},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: None)
+    monkeypatch.setattr(finished_history, "invalidate_finished_event_history", AsyncMock())
+
+    lookup_event = SimpleNamespace(
+        id=707,
+        home_team_name="Harbor United",
+        away_team_name="Canyon City",
+        commence_time=commence,
+        external_id=None,
+        status="completed",
+        snap_count=0,
+    )
+    s_lookup = _FakeSession([[lookup_event]])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_lookup))
+    monkeypatch.setattr(
+        odds_api,
+        "OddsAPIService",
+        lambda: _FakeOddsService([_FakeResponse(200, payload), _FakeResponse(200, payload)]),
+    )
+    asyncio.run(snapshot_sparsity._lookup_and_backfill_missing_extids("soccer_epl", days_back=7))
+
+    sparse_event = SimpleNamespace(
+        id=707,
+        sport_key="soccer_epl",
+        home_team_name="Harbor United",
+        away_team_name="Canyon City",
+        commence_time=commence,
+        external_id="odds-ext-707",
+        snapshot_count=2,
+    )
+    s_sparse = _FakeSession([[sparse_event]])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_sparse))
+    monkeypatch.setattr(
+        odds_api, "OddsAPIService", lambda: _FakeOddsService([_FakeResponse(200, payload)])
+    )
+    asyncio.run(snapshot_sparsity._check_and_backfill())
+
+    sport_event = SimpleNamespace(
+        id=707,
+        home_team_name="Harbor United",
+        away_team_name="Canyon City",
+        commence_time=commence,
+        external_id="odds-ext-707",
+        status="completed",
+        snap_count=2,
+    )
+    s_sport = _FakeSession([[sport_event]])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_sport))
+    monkeypatch.setattr(
+        odds_api, "OddsAPIService", lambda: _FakeOddsService([_FakeResponse(200, payload)])
+    )
+    asyncio.run(snapshot_sparsity._backfill_historical_for_sport("soccer_epl", days_back=7))
+
+    for label, session in (("lookup", s_lookup), ("sparse", s_sparse), ("sport", s_sport)):
+        row = session.inserted[0]
+        assert row["home_moneyline"] == 100, label
+        assert row["away_moneyline"] == 300, label
+        assert row["home_win_probability"] == pytest.approx(6 / 13, abs=1e-4), label
+        assert row["away_win_probability"] == pytest.approx(3 / 13, abs=1e-4), label
+        assert 1.0 - (row["home_win_probability"] + row["away_win_probability"]) == pytest.approx(
+            4 / 13, abs=1e-4
+        ), label
+
+
+@pytest.mark.parametrize("sport_key,periods,expected_labels", [
+    (
+        "basketball_nba",
+        [1, 2, 3, 4, 5],
+        ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter", "OT"],
+    ),
+    (
+        "basketball_nba",
+        [1, 2, 3, 4, 5, 6],
+        ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter", "OT", "2OT"],
+    ),
+    (
+        "basketball_nba",
+        [1, 2, 3, 4],
+        ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"],
+    ),
+    (
+        "basketball_ncaab",
+        [1, 2, 3],
+        ["1st Half", "2nd Half", "OT"],
+    ),
+    (
+        "icehockey_nhl",
+        [1, 2, 3, 4],
+        ["1st Period", "2nd Period", "3rd Period", "OT"],
+    ),
+    (
+        "baseball_mlb",
+        [1, 2, 3, 4, 5],
+        ["Top 1st", "Top 2nd", "Top 3rd", "Top 4th", "Top 5th"],
+    ),
+])
+def test_fetch_and_write_espn_periods_uses_sport_for_overtime_vs_baseball(
+    monkeypatch, sport_key, periods, expected_labels
+):
+    """#16503 Checker finding 3: basketball OT is never labelled as baseball innings."""
+    context = {
+        "scoring_plays": [
+            {"period": p, "home_score": p * 2, "away_score": p} for p in periods
+        ]
+    }
+
+    class _FakeESPNService:
+        async def get_event_context(self, _sport_key, _espn_id):
+            return context
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(espn_api, "ESPNAPIService", _FakeESPNService)
+
+    session = _RecordingSession()
+    commence = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+    event = SimpleNamespace(
+        id=808,
+        espn_id="999808",
+        commence_time=commence,
+        box_score_data=None,
+    )
+    score_timestamps = {
+        (p * 2, p): datetime(2026, 12, 25, 20, p * 5, tzinfo=timezone.utc) for p in periods
+    }
+
+    written = asyncio.run(
+        game_state_backfill._fetch_and_write_espn_periods(
+            session, event, sport_key, score_timestamps
+        )
+    )
+    assert written == len(expected_labels)
+    assert [snap.game_state["period"] for snap in session.added] == expected_labels

@@ -193,6 +193,7 @@ async def _try_fix_event(session: AsyncSession, event: Event) -> str:
     if box_score_plays:
         periods_written = _write_periods_from_scoring_plays(
             session, event_id, box_score_plays, score_timestamps, event.commence_time,
+            sport_key=sport_key,
         )
         if periods_written >= 2:
             from app.services.finished_event_history import invalidate_finished_event_history
@@ -305,6 +306,7 @@ def _write_periods_from_scoring_plays(
     scoring_plays: list[dict],
     score_timestamps: dict[tuple[int, int], datetime],
     commence_time: Optional[datetime],
+    sport_key: Optional[str] = None,
 ) -> int:
     """Extract distinct periods from ESPN scoring plays and write as WinProbSnapshot.
 
@@ -399,7 +401,9 @@ def _write_periods_from_scoring_plays(
     # Write period markers
     written = 0
     for period_num, ts in sorted(period_timestamps.items()):
-        period_label = _period_num_to_label(period_num, len(sorted_periods))
+        period_label = _period_num_to_label(
+            period_num, len(sorted_periods), sport_key=sport_key
+        )
         session.add(WinProbSnapshot(
             event_id=event_id,
             source="backfill",
@@ -411,10 +415,42 @@ def _write_periods_from_scoring_plays(
     return written
 
 
-def _period_num_to_label(period_num: int, total_periods: int) -> str:
-    """Convert ESPN period number to display label based on total periods."""
+def _period_num_to_label(
+    period_num: int,
+    total_periods: int,
+    sport_key: Optional[str] = None,
+) -> str:
+    """Convert ESPN period number to display label using sport first, then total periods."""
     ordinals = {1: "1st", 2: "2nd", 3: "3rd"}
     ordinal = ordinals.get(period_num, f"{period_num}th")
+    sk = (sport_key or "").lower()
+
+    if sk.startswith("baseball") or "mlb" in sk:
+        return f"Top {ordinal}"
+    if "ncaab" in sk:
+        if period_num in (1, 2):
+            return f"{ordinal} Half"
+        if period_num == 3:
+            return "OT"
+        return f"{period_num - 2}OT"
+    if sk.startswith("basketball") or sk.startswith("americanfootball"):
+        if period_num <= 4:
+            return f"{ordinal} Quarter"
+        if period_num == 5:
+            return "OT"
+        return f"{period_num - 4}OT"
+    if sk.startswith("icehockey"):
+        if period_num <= 3:
+            return f"{ordinal} Period"
+        if period_num == 4:
+            return "OT"
+        return f"{period_num - 3}OT"
+    if sk.startswith("soccer"):
+        if period_num <= 2:
+            return f"{ordinal} Half"
+        if period_num <= 4:
+            return f"{period_num - 2}ET"
+        return "PK"
 
     if total_periods <= 3:
         # Hockey-style periods or soccer halves
@@ -471,6 +507,7 @@ async def _fetch_and_write_espn_periods(
 
         return _write_periods_from_scoring_plays(
             session, event.id, scoring_plays, score_timestamps, event.commence_time,
+            sport_key=sport_key,
         )
 
     except Exception as e:

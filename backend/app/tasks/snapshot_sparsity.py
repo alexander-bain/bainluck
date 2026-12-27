@@ -15,6 +15,10 @@ from app.tasks.base import get_task_session, run_async
 logger = logging.getLogger(__name__)
 
 
+def _is_numeric_price(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _extract_h2h_home_away(
     outcomes: list[dict],
     home_team: str | None,
@@ -24,40 +28,57 @@ def _extract_h2h_home_away(
 ) -> tuple[int | float | None, int | float | None, float | None, float | None]:
     """Return ``(home_moneyline, away_moneyline, home_prob, away_prob)`` matched by team name (#16503).
 
-    De-vigs via ``moneyline_to_probability(home_odds, away_odds)`` when both sides
-    are numeric; never assumes ``outcomes[0]`` is home.
+    Exact case-insensitive stripped matches always run before optional fuzzy matching,
+    so teams sharing opening words are never swapped. De-vigs over the FULL outcome
+    board via ``h2h_pair_on_the_full_board`` so three-way draws retain their mass.
     """
-    from app.utils.odds_math import moneyline_to_probability
+    from app.utils.odds_math import h2h_pair_on_the_full_board
 
-    home_odds = away_odds = None
-    if fuzzy:
+    home_key = (home_team or "").strip().casefold()
+    away_key = (away_team or "").strip().casefold()
+    home_idx: int | None = None
+    away_idx: int | None = None
+
+    # Pass 1: exact full-name match (case-insensitive, stripped).
+    for i, o in enumerate(outcomes):
+        name_key = (o.get("name") or "").strip().casefold()
+        if not name_key:
+            continue
+        if home_idx is None and home_key and name_key == home_key:
+            home_idx = i
+        elif away_idx is None and away_key and name_key == away_key:
+            away_idx = i
+
+    # Pass 2: fuzzy fallback ONLY for unmatched sides, and only when unambiguous.
+    if fuzzy and (home_idx is None or away_idx is None):
         from app.utils.name_normalization import names_match
 
-    def _matches(outcome_name: str, team_name: str | None) -> bool:
-        if not outcome_name or not team_name:
-            return False
-        if fuzzy:
-            return names_match(team_name, outcome_name)
-        return outcome_name == team_name
+        for i, o in enumerate(outcomes):
+            if i == home_idx or i == away_idx:
+                continue
+            name = o.get("name") or ""
+            if not name:
+                continue
+            matches_home = bool(home_team) and names_match(home_team, name)
+            matches_away = bool(away_team) and names_match(away_team, name)
+            if matches_home and not matches_away and home_idx is None:
+                home_idx = i
+            elif matches_away and not matches_home and away_idx is None:
+                away_idx = i
 
-    for o in outcomes:
-        name = o.get("name") or ""
-        price = o.get("price")
-        if home_odds is None and _matches(name, home_team):
-            home_odds = price
-        elif away_odds is None and _matches(name, away_team):
-            away_odds = price
+    home_odds = outcomes[home_idx].get("price") if home_idx is not None else None
+    away_odds = outcomes[away_idx].get("price") if away_idx is not None else None
+    other_odds = [
+        o.get("price")
+        for i, o in enumerate(outcomes)
+        if i != home_idx and i != away_idx and _is_numeric_price(o.get("price"))
+    ]
 
     home_prob = away_prob = None
-    if (
-        isinstance(home_odds, (int, float))
-        and not isinstance(home_odds, bool)
-        and isinstance(away_odds, (int, float))
-        and not isinstance(away_odds, bool)
-    ):
-        home_prob, away_prob = moneyline_to_probability(
-            home_odds, away_odds, remove_juice=True
-        )
+    if _is_numeric_price(home_odds) and _is_numeric_price(away_odds):
+        pair = h2h_pair_on_the_full_board(home_odds, away_odds, other_odds)
+        if pair is not None:
+            home_prob, away_prob = pair
     return home_odds, away_odds, home_prob, away_prob
 
 TIER1_SPORTS = {
@@ -184,8 +205,9 @@ async def _check_and_backfill():
                                     home_odds, away_odds, home_prob, away_prob = (
                                         _extract_h2h_home_away(
                                             outcomes,
-                                            ev.get("home_team"),
-                                            ev.get("away_team"),
+                                            event.home_team_name,
+                                            event.away_team_name,
+                                            fuzzy=True,
                                         )
                                     )
                                     if home_odds is None and away_odds is None:
@@ -248,7 +270,6 @@ async def _backfill_historical_for_sport(sport: str, days_back: int = 30, max_ev
     from sqlalchemy import text
     from app.services.odds_api import OddsAPIService
     from app.models.models import OddsSnapshot
-    from app.utils.odds_math import moneyline_to_probability
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=days_back)
@@ -325,8 +346,9 @@ async def _backfill_historical_for_sport(sport: str, days_back: int = 30, max_ev
                                     home_odds, away_odds, home_prob, away_prob = (
                                         _extract_h2h_home_away(
                                             outcomes,
-                                            ev_data.get("home_team"),
-                                            ev_data.get("away_team"),
+                                            event.home_team_name,
+                                            event.away_team_name,
+                                            fuzzy=True,
                                         )
                                     )
                                     if home_odds is None and away_odds is None:
@@ -399,7 +421,6 @@ async def _lookup_and_backfill_missing_extids(sport: str, days_back: int = 30, m
     from sqlalchemy import text
     from app.services.odds_api import OddsAPIService
     from app.models.models import OddsSnapshot
-    from app.utils.odds_math import moneyline_to_probability
     from app.utils.name_normalization import names_match
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
