@@ -95,6 +95,24 @@ function GolferAvatar({ golfer }: { golfer: GolfGolfer }) {
   );
 }
 
+function formatWinProb(golfer: GolfGolfer): string {
+  const prob = golfer.probability as number | null | undefined;
+  if (prob == null || !Number.isFinite(prob)) return NO_READING;
+  return formatProbability(
+    prob,
+    golfer.rendered_percent != null
+      ? { rendered: golfer.rendered_percent }
+      : undefined,
+  );
+}
+
+function formatPosCell(golfer: GolfGolfer, state: GolfLiveState): string {
+  if (state === "pre_tournament") {
+    return golfer.rank != null ? String(golfer.rank) : NO_READING;
+  }
+  return golfer.position?.trim() || NO_READING;
+}
+
 function formatFinishProb(
   fraction: number | null | undefined,
   legacyPct: number | null | undefined,
@@ -430,10 +448,7 @@ export function GolfLiveLeaderboardView({
               {/* Mobile card-row layout (< md): zero horizontal overflow at 390px */}
               <div className="md:hidden divide-y divide-surface-border/60">
                 {rows.map((golfer, idx) => {
-                  const posText =
-                    liveState === "pre_tournament"
-                      ? String(golfer.rank)
-                      : golfer.position?.trim() || NO_READING;
+                  const posText = formatPosCell(golfer, liveState);
                   const isCutRow = golfer.is_cut === true;
                   const totalText =
                     liveState === "pre_tournament"
@@ -444,12 +459,7 @@ export function GolfLiveLeaderboardView({
                       ? NO_READING
                       : formatScoreCell(golfer.today_score_display, golfer.today_score);
                   const thruText = formatThruCell(golfer.thru, liveState);
-                  const winText = formatProbability(
-                    golfer.probability,
-                    golfer.rendered_percent != null
-                      ? { rendered: golfer.rendered_percent }
-                      : undefined,
-                  );
+                  const winText = formatWinProb(golfer);
                   const top10Text = formatFinishProb(
                     golfer.finish_probabilities?.top_10,
                     golfer.top_10_prob,
@@ -536,10 +546,7 @@ export function GolfLiveLeaderboardView({
                 </thead>
                 <tbody className="divide-y divide-surface-border/60">
                   {rows.map((golfer, idx) => {
-                    const posText =
-                      liveState === "pre_tournament"
-                        ? String(golfer.rank)
-                        : golfer.position?.trim() || NO_READING;
+                    const posText = formatPosCell(golfer, liveState);
                     const isCutRow = golfer.is_cut === true;
                     const totalText =
                       liveState === "pre_tournament"
@@ -550,12 +557,7 @@ export function GolfLiveLeaderboardView({
                         ? NO_READING
                         : formatScoreCell(golfer.today_score_display, golfer.today_score);
                     const thruText = formatThruCell(golfer.thru, liveState);
-                    const winText = formatProbability(
-                      golfer.probability,
-                      golfer.rendered_percent != null
-                        ? { rendered: golfer.rendered_percent }
-                        : undefined,
-                    );
+                    const winText = formatWinProb(golfer);
                     const top10Text = formatFinishProb(
                       golfer.finish_probabilities?.top_10,
                       golfer.top_10_prob,

@@ -397,4 +397,115 @@ describe("GolfLiveLeaderboard (#16770)", () => {
     );
     expect(preUnknownPosCell).toContain(">3<");
   });
+
+  it("renders — for omitted null win readings beside explicit 0%, and keeps projected-cut T71 active", () => {
+    const golfers = [
+      makeGolfer({
+        name: "Omitted Leader",
+        rank: null as unknown as number,
+        position: "1",
+        probability: null as unknown as number,
+        win_prob: null,
+        total_score: -6,
+        total_score_display: "-6",
+        thru: "10",
+        is_cut: null,
+        finish_probabilities: { win: null, top_10: null, make_cut: null },
+        top_10_prob: null,
+        make_cut_prob: null,
+      }),
+      makeGolfer({
+        name: "Below Projected T71",
+        rank: 2,
+        position: "T71",
+        probability: 0.004,
+        win_prob: 0.4,
+        total_score: 1,
+        total_score_display: "+1",
+        today_score: 1,
+        today_score_display: "+1",
+        thru: "7",
+        is_cut: null,
+      }),
+      makeGolfer({
+        name: "Confirmed Cut Zero",
+        rank: 3,
+        position: "CUT",
+        probability: 0,
+        win_prob: 0,
+        total_score: 5,
+        total_score_display: "+5",
+        today_score: 3,
+        today_score_display: "+3",
+        thru: "F",
+        is_cut: true,
+        finish_probabilities: { win: 0, top_10: 0, make_cut: 0 },
+        top_10_prob: 0,
+        make_cut_prob: 0,
+      }),
+    ];
+
+    const html = renderToStaticMarkup(
+      <GolfLiveLeaderboardView
+        data={makePayload({
+          tournament: {
+            ...makePayload().tournament,
+            live_state: "delayed",
+            current_round: 2,
+            delay_reason: "Thunderstorms",
+            cut_line: {
+              cut_line_score: 0,
+              cut_line_display: "E",
+              cut_line_status: "projected",
+              players_making_cut: 0,
+              players_missed_cut: 1,
+            },
+          },
+          golfers,
+          movers_1h: [],
+        })}
+        slug="the-masters"
+        showChart={false}
+      />,
+    );
+
+    // Desktop assertions
+    const desktop = html.slice(html.indexOf('data-testid="golf-live-leaderboard-table"'));
+    const omittedStart = desktop.lastIndexOf("<tr", desktop.indexOf("Omitted Leader"));
+    const omittedEnd = desktop.indexOf("</tr>", omittedStart);
+    const omittedRow = desktop.slice(omittedStart, omittedEnd);
+    expect(omittedRow).toContain(">—<");
+    expect(omittedRow).not.toContain("0%");
+    expect(omittedRow).toContain('data-cut="false"');
+
+    const t71Start = desktop.lastIndexOf("<tr", desktop.indexOf("Below Projected T71"));
+    const t71End = desktop.indexOf("</tr>", t71Start);
+    const t71Row = desktop.slice(t71Start, t71End);
+    expect(t71Row).toContain(">T71<");
+    expect(t71Row).toContain('data-cut="false"');
+    expect(t71Row).not.toContain("opacity-65");
+    expect(desktop.indexOf("Below Projected T71")).toBeLessThan(
+      desktop.indexOf("golf-cut-line-divider"),
+    );
+
+    const cutStart = desktop.lastIndexOf("<tr", desktop.indexOf("Confirmed Cut Zero"));
+    const cutEnd = desktop.indexOf("</tr>", cutStart);
+    const cutRow = desktop.slice(cutStart, cutEnd);
+    expect(cutRow).toContain(">0%<");
+    expect(cutRow).toContain('data-cut="true"');
+    expect(desktop.indexOf("golf-cut-line-divider")).toBeLessThan(
+      desktop.indexOf("Confirmed Cut Zero"),
+    );
+
+    // Mobile assertions: omitted leader renders "—" (never "0%" or "-") and T71 stays active
+    const mobile = html.slice(0, html.indexOf('data-testid="golf-live-leaderboard-table"'));
+    const mOmittedIdx = mobile.indexOf("Omitted Leader");
+    const mOmittedSlice = mobile.slice(mOmittedIdx, mobile.indexOf("Below Projected T71"));
+    expect(mOmittedSlice).toContain(">—<");
+    expect(mOmittedSlice).not.toContain("0%");
+    const mT71Idx = mobile.indexOf("Below Projected T71");
+    const mT71Slice = mobile.slice(Math.max(0, mT71Idx - 420), mT71Idx);
+    expect(mT71Slice).toContain(">T71<");
+    expect(mT71Slice).toContain('data-cut="false"');
+  });
 });
