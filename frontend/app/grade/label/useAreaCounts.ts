@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { fetchEvalsLadderGrades, fetchEvalsSearch } from "@/lib/api";
-import { readCounts, readSearches, type SearchCounts } from "./towardChecks";
+import { readCounts, readSearches, type SearchCounts } from "./towardChecksModel";
 
 /** One count for one visit. `value` is null while it loads and when the read failed. */
 interface Read<Value> {

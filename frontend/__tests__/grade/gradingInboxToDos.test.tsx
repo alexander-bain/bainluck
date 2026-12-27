@@ -10,7 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { SWRConfig } from "swr";
 
 import LabelPage from "@/app/grade/label/page";
-import { areasToward, GRADES_NEEDED, HELD_BACK_NEEDED, remainingLine, waitingLine } from "@/app/grade/label/towardChecks";
+import { areasToward, GRADES_NEEDED, HELD_BACK_NEEDED, remainingLine, waitingLine } from "@/app/grade/label/towardChecksModel";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { fetchEvalsLadderGrades, fetchEvalsSearch } from "@/lib/api";
 import { LADDER_COPY } from "@/lib/evals/copy";

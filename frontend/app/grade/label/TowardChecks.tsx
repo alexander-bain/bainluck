@@ -4,7 +4,7 @@ import Link from "next/link";
 
 import {
   areasToward, GRADES_NEEDED, HELD_BACK_NEEDED, MIXED_SET, remainingLine, toGo, type Area, type OpenSet, type SearchSet,
-} from "./towardChecks";
+} from "./towardChecksModel";
 import { type AreaCounts } from "./useAreaCounts";
 
 interface Sources {

@@ -25,7 +25,7 @@ import LabelProgress, { FlagUpdates, LocalLabelProgress } from "@/components/adm
 import { useVisibleLabelTime } from "@/lib/ranking/useVisibleLabelTime";
 import GradeSwitch from "./GradeSwitch";
 import TowardChecks, { RemainingLine } from "./TowardChecks";
-import { waitingLine, type OpenSet } from "./towardChecks";
+import { waitingLine, type OpenSet } from "./towardChecksModel";
 import { useAreaCounts } from "./useAreaCounts";
 import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
 import { AdminApiError, adminFetch, adminFetchJSON, isAdminAuthError, isAdminRefusal } from "@/lib/adminFetch";
