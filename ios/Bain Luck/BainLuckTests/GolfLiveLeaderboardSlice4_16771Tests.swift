@@ -888,6 +888,175 @@ final class GolfLiveLeaderboardSlice4_16771Tests: XCTestCase {
         }
     }
 
+    func testTopLevelWinProbAlwaysConvertsPercentagePointsWithoutBranchingAtOne() throws {
+        // golf.py sends top-level win_prob in percentage points (0..100), including sub-1% values like 0.2.
+        let detailDict: [String: Any] = [
+            "tournament": [
+                "key": "pinehurst",
+                "name": "Pinehurst Valley Invitational",
+                "slug": "pinehurst-valley-invitational",
+                "tour": "pga",
+                "tour_label": "PGA Tour",
+                "schedule_status": "in_progress",
+                "live_state": "in_play",
+                "current_round": 2,
+                "start_date": "2027-01-08",
+                "end_date": "2027-01-11",
+            ],
+            "golfers": [
+                ["name": "Rowan Pike", "rank": 1, "probability": 0.0],
+                ["name": "Callum Reed", "rank": 2, "probability": 0.002],
+                ["name": "Devon Brooks", "rank": 3, "probability": 0.01],
+                ["name": "Henrik Lind", "rank": 4, "probability": 0.011],
+                ["name": "Mateo Silva", "rank": 5, "probability": 0.224],
+                ["name": "Tariq Al-Mansoor", "rank": 6, "probability": 0.004],
+            ],
+            "markets": [],
+            "round_top_groups": [],
+        ]
+        let detail = try decodeJSON(GolfTournamentDetailResponse.self, from: detailDict)
+        let presentation = GolfTournamentPresentation(response: detail)
+
+        let lbResp = try decodeJSON(GolfLeaderboardResponse.self, from: [
+            "status": "live",
+            "live_state": "in_play",
+            "event_name": "Pinehurst Valley Invitational",
+            "current_round": 2,
+            "players": [
+                ["position": "T60", "name": "Rowan Pike", "score": "E", "total_score_raw": 0, "today": "+1", "today_raw": 1, "thru": "10", "hole": "11", "win_prob": 0.0],
+                ["position": "T45", "name": "Callum Reed", "score": "-2", "total_score_raw": -2, "today": "-1", "today_raw": -1, "thru": "10", "hole": "11", "win_prob": 0.2],
+                ["position": "T28", "name": "Devon Brooks", "score": "-4", "total_score_raw": -4, "today": "-2", "today_raw": -2, "thru": "10", "hole": "11", "win_prob": 1.0],
+                ["position": "T22", "name": "Henrik Lind", "score": "-5", "total_score_raw": -5, "today": "-2", "today_raw": -2, "thru": "10", "hole": "11", "win_prob": 1.1],
+                ["position": "1", "name": "Mateo Silva", "score": "-9", "total_score_raw": -9, "today": "-4", "today_raw": -4, "thru": "10", "hole": "11", "win_prob": 22.4],
+                // Nested finish_probabilities stays a 0..1 fraction even when top-level win_prob is absent.
+                ["position": "T35", "name": "Tariq Al-Mansoor", "score": "-3", "total_score_raw": -3, "today": "-1", "today_raw": -1, "thru": "10", "hole": "11", "finish_probabilities": ["win": 0.004]],
+            ],
+        ])
+
+        let lbCard = try XCTUnwrap(
+            EventAtlasGolfTournament11666.buildLiveLeaderboardCard(
+                for: detail.tournament,
+                from: lbResp
+            )
+        )
+        let unified = try XCTUnwrap(
+            EventAtlasGolfTournament11666.buildUnifiedLiveLeaderboardCard(
+                from: presentation,
+                atlasData: .init(liveLeaderboard: lbCard),
+                resolvedState: .inPlay
+            )
+        )
+
+        let expected: [(String, Double, String)] = [
+            ("Rowan Pike", 0.0, "0%"),
+            ("Callum Reed", 0.002, "<1%"),
+            ("Devon Brooks", 0.01, "1%"),
+            ("Henrik Lind", 0.011, "1%"),
+            ("Mateo Silva", 0.224, "22%"),
+            ("Tariq Al-Mansoor", 0.004, "<1%"),
+        ]
+        for (name, fraction, formatted) in expected {
+            let lbRow = try XCTUnwrap(lbCard.rows.first { $0.golferName == name }, "Missing \(name) in lbCard")
+            let mergedRow = try XCTUnwrap(unified.rows.first { $0.golferName == name }, "Missing \(name) in unified")
+            XCTAssertEqual(try XCTUnwrap(lbRow.winProbability), fraction, accuracy: 0.00001, "\(name) lb fraction")
+            XCTAssertEqual(try XCTUnwrap(mergedRow.winProbability), fraction, accuracy: 0.00001, "\(name) merged fraction")
+            XCTAssertEqual(GolfLiveSurfacing16771.formatFinishProbability(mergedRow.winProbability), formatted, "\(name) formatted")
+        }
+    }
+
+    func testProjectedCutPreservesActivePositionWhileConfirmedCutShowsCutAcrossBothLayouts() throws {
+        let projectedCut = GolfCutLineData(
+            cutLineScore: 0,
+            cutLineDisplay: "E",
+            cutLineStatus: "projected",
+            playersMakingCut: 68,
+            playersMissedCut: 44
+        )
+        let finalCut = GolfCutLineData(
+            cutLineScore: 0,
+            cutLineDisplay: "E",
+            cutLineStatus: "final",
+            playersMakingCut: 68,
+            playersMissedCut: 44
+        )
+
+        let activeAtEven = EventAtlasGolfTournament11666.LiveLeaderboardRow(
+            golferName: "Callum Reed",
+            position: "T60",
+            parDisplay: "E",
+            totalScoreRaw: 0,
+            todayDisplay: "-1",
+            thruDisplay: "11",
+            isCut: false,
+            winProbability: 0.01
+        )
+        let activeBelowProjectedCut = EventAtlasGolfTournament11666.LiveLeaderboardRow(
+            golferName: "Devon Brooks",
+            position: "T71",
+            parDisplay: "+1",
+            totalScoreRaw: 1,
+            todayDisplay: "+1",
+            thruDisplay: "7",
+            isCut: true,
+            winProbability: 0.002
+        )
+        let explicitCutRow = EventAtlasGolfTournament11666.LiveLeaderboardRow(
+            golferName: "Henrik Lind",
+            position: "CUT",
+            parDisplay: "+5",
+            totalScoreRaw: 5,
+            todayDisplay: "+3",
+            thruDisplay: "F",
+            isCut: true,
+            winProbability: 0.0
+        )
+
+        // Projected cut: T71 still playing through 7 holes keeps T71; explicit CUT stays CUT.
+        XCTAssertFalse(GolfLiveLeaderboardCardView16771.isConfirmedCut(row: activeAtEven, cutLine: projectedCut))
+        XCTAssertEqual(GolfLiveLeaderboardCardView16771.displayPosition(for: activeAtEven, cutLine: projectedCut), "T60")
+
+        XCTAssertFalse(GolfLiveLeaderboardCardView16771.isConfirmedCut(row: activeBelowProjectedCut, cutLine: projectedCut))
+        XCTAssertEqual(GolfLiveLeaderboardCardView16771.displayPosition(for: activeBelowProjectedCut, cutLine: projectedCut), "T71")
+
+        XCTAssertTrue(GolfLiveLeaderboardCardView16771.isConfirmedCut(row: explicitCutRow, cutLine: projectedCut))
+        XCTAssertEqual(GolfLiveLeaderboardCardView16771.displayPosition(for: explicitCutRow, cutLine: projectedCut), "CUT")
+
+        // Confirmed final cut: isCut == true becomes CUT.
+        XCTAssertTrue(GolfLiveLeaderboardCardView16771.isConfirmedCut(row: activeBelowProjectedCut, cutLine: finalCut))
+        XCTAssertEqual(GolfLiveLeaderboardCardView16771.displayPosition(for: activeBelowProjectedCut, cutLine: finalCut), "CUT")
+
+        // Render both compactRow (.large) and axRow (.accessibility5) for projected vs confirmed cut.
+        let projectedCard = EventAtlasGolfTournament11666.LiveLeaderboardCard(
+            eventName: "Pinehurst Valley Invitational",
+            currentRound: 2,
+            rows: [activeAtEven, activeBelowProjectedCut],
+            liveState: .inPlay,
+            cutLine: projectedCut
+        )
+        let finalCard = EventAtlasGolfTournament11666.LiveLeaderboardCard(
+            eventName: "Pinehurst Valley Invitational",
+            currentRound: 3,
+            rows: [activeAtEven, explicitCutRow],
+            liveState: .inPlay,
+            cutLine: finalCut
+        )
+
+        for (size, height) in [(DynamicTypeSize.large, CGFloat(560)), (.accessibility5, CGFloat(1400))] {
+            let projView = GolfLiveLeaderboardCardView16771(card: projectedCard, liveState: .inPlay)
+                .padding(.horizontal, 16)
+            let projOCR = try ocrText(try renderImage(projView, height: height, dynamicTypeSize: size))
+            XCTAssertTrue(projOCR.contains("T60"), "Projected cut [\(size)] missing T60: \(projOCR)")
+            XCTAssertTrue(projOCR.contains("T71"), "Projected cut [\(size)] replaced active T71 with CUT: \(projOCR)")
+            XCTAssertTrue(projOCR.contains("Projected cut"), "Projected cut [\(size)] missing divider: \(projOCR)")
+
+            let finalView = GolfLiveLeaderboardCardView16771(card: finalCard, liveState: .inPlay)
+                .padding(.horizontal, 16)
+            let finalOCR = try ocrText(try renderImage(finalView, height: height, dynamicTypeSize: size))
+            XCTAssertTrue(finalOCR.contains("T60"), "Final cut [\(size)] missing T60: \(finalOCR)")
+            XCTAssertTrue(finalOCR.contains("CUT"), "Final cut [\(size)] missing confirmed CUT: \(finalOCR)")
+        }
+    }
+
     func testGolfCategoryViewShowsLiveHeroWithoutCurrentEvent() throws {
         let resp = try makeRound2Response(cutStatus: "projected", cutScore: -1, cutDisplay: "-1")
         let view = NavigationStack {

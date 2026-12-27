@@ -488,12 +488,39 @@ struct GolfLiveLeaderboardCardView16771: View {
         }
     }
 
+    /// Returns true only for a confirmed cut — never for an active golfer merely
+    /// sitting below a projected cut line while still playing (#16771).
+    nonisolated static func isConfirmedCut(
+        row: EventAtlasGolfTournament11666.LiveLeaderboardRow,
+        cutLine: GolfCutLineData?
+    ) -> Bool {
+        let normalizedPos = row.position
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        if normalizedPos == "CUT" || normalizedPos == "MC" {
+            return true
+        }
+        guard row.isCut == true else { return false }
+        if cutLine?.isProjected == true {
+            return false
+        }
+        return true
+    }
+
+    nonisolated static func displayPosition(
+        for row: EventAtlasGolfTournament11666.LiveLeaderboardRow,
+        cutLine: GolfCutLineData?
+    ) -> String {
+        isConfirmedCut(row: row, cutLine: cutLine) ? "CUT" : row.position
+    }
+
     private func leaderboardRow(_ row: EventAtlasGolfTournament11666.LiveLeaderboardRow) -> some View {
         let isSelected = selectedGolferName.map {
             EventAtlasGolfTournament11666.normalizeGolferName($0)
                 == EventAtlasGolfTournament11666.normalizeGolferName(row.golferName)
         } == true
-        let rowOpacity: Double = (row.isCut == true && !isSettled) ? 0.72 : 1.0
+        let confirmedCut = Self.isConfirmedCut(row: row, cutLine: card.cutLine)
+        let rowOpacity: Double = (confirmedCut && !isSettled) ? 0.72 : 1.0
 
         return Button {
             onSelectGolfer?(row.golferName)
@@ -520,7 +547,8 @@ struct GolfLiveLeaderboardCardView16771: View {
     }
 
     private func compactRow(_ row: EventAtlasGolfTournament11666.LiveLeaderboardRow) -> some View {
-        let posText = row.isCut == true ? "CUT" : row.position
+        let confirmedCut = Self.isConfirmedCut(row: row, cutLine: card.cutLine)
+        let posText = Self.displayPosition(for: row, cutLine: card.cutLine)
         let swingText = isSettled ? nil : GolfLiveSurfacing16771.formatOneHourSwing(
             delta: row.movement1h,
             points: row.movement1hPoints
@@ -539,7 +567,7 @@ struct GolfLiveLeaderboardCardView16771: View {
             HStack(spacing: 6) {
                 Text(posText)
                     .font(.caption.weight(.bold).monospacedDigit())
-                    .foregroundStyle(row.isCut == true ? Color(hex: "#B45309") : DS.textSecondaryReadable)
+                    .foregroundStyle(confirmedCut ? Color(hex: "#B45309") : DS.textSecondaryReadable)
                     .frame(width: 28, alignment: .leading)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
@@ -602,7 +630,8 @@ struct GolfLiveLeaderboardCardView16771: View {
     }
 
     private func axRow(_ row: EventAtlasGolfTournament11666.LiveLeaderboardRow) -> some View {
-        let posText = row.isCut == true ? "CUT" : row.position
+        let confirmedCut = Self.isConfirmedCut(row: row, cutLine: card.cutLine)
+        let posText = Self.displayPosition(for: row, cutLine: card.cutLine)
         let swingText = isSettled ? nil : GolfLiveSurfacing16771.formatOneHourSwing(
             delta: row.movement1h,
             points: row.movement1hPoints
@@ -613,7 +642,7 @@ struct GolfLiveLeaderboardCardView16771: View {
             HStack(spacing: 8) {
                 Text(posText)
                     .font(.caption.weight(.bold).monospacedDigit())
-                    .foregroundStyle(row.isCut == true ? Color(hex: "#B45309") : DS.textSecondaryReadable)
+                    .foregroundStyle(confirmedCut ? Color(hex: "#B45309") : DS.textSecondaryReadable)
                 GolfGolferHeadshotView16771(
                     golferName: row.golferName,
                     headshotUrl: row.headshotUrl,
@@ -674,7 +703,7 @@ struct GolfLiveLeaderboardCardView16771: View {
                 Text("Won")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(DS.emeraldDark)
-            } else if row.isCut == true {
+            } else if Self.isConfirmedCut(row: row, cutLine: card.cutLine) {
                 Text("CUT")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(DS.textSecondaryReadable)

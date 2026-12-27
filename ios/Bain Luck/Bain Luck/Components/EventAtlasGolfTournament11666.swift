@@ -307,7 +307,7 @@ enum EventAtlasGolfTournament11666 {
                     return validChance(nested.win)
                 }
                 if let pct = player.winProb, pct.isFinite {
-                    return validChance(pct > 1.0 ? pct / 100.0 : pct)
+                    return validChance(pct / 100.0)
                 }
                 return nil
             }()
