@@ -16,6 +16,8 @@ Privacy & safety invariants:
   ``_EXEMPT_PREFIXES`` so the global anonymous rate limiter applies.
 - Admin read endpoint ``GET /api/admin/analytics/daily-funnel`` requires
   ``admin_account_identity`` + ``_check_admin_secret(..., allow_readonly=True)``.
+- Conversion ratios compare aggregate step event counts rather than unique
+  visitors (a returning tab records a fresh ``landing`` event).
 """
 
 from __future__ import annotations

@@ -142,7 +142,7 @@ export default function DailyFunnelUtmCard({
             Daily Challenge Funnel (Cookieless UTM)
           </h3>
           <p className="mt-0.5 text-xs text-text-secondary-strong">
-            Aggregate counts only · No cookies, IDs, IPs, or user agents · Pacific Time
+            Aggregate event counts only · Step ratios compare event totals, not unique visitors (returning tabs add a landing) · No cookies, IDs, IPs, or user agents · Pacific Time
           </p>
         </div>
         {data && data.capped_days.length > 0 && (

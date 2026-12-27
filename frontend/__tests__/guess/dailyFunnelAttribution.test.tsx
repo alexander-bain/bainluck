@@ -17,8 +17,8 @@ import {
 
 const SAMPLE_DATA: DailyFunnelUtmData = {
   window_days: 7,
-  start_day: "2026-12-21",
-  end_day: "2026-12-27",
+  start_day: "2024-06-04",
+  end_day: "2024-06-10",
   summary_totals: {
     landing: 420,
     card_1: 298,
@@ -112,7 +112,7 @@ const SAMPLE_DATA: DailyFunnelUtmData = {
   ],
   by_day: [
     {
-      day_pt: "2026-12-27",
+      day_pt: "2024-06-10",
       counts: {
         landing: 120,
         card_1: 88,
@@ -124,7 +124,7 @@ const SAMPLE_DATA: DailyFunnelUtmData = {
       capped: false,
     },
     {
-      day_pt: "2026-12-26",
+      day_pt: "2024-06-09",
       counts: {
         landing: 300,
         card_1: 210,
@@ -194,14 +194,14 @@ describe("dailyFunnelAttribution (cookieless first-party)", () => {
     captureDailyFunnelAttribution(
       "?utm_source=reddit&utm_medium=paid_social&utm_campaign=sports_feed&utm_content=static_b",
     );
-    expect(recordDailyFunnelStep("landing", { roundKey: "2026-12-27", viewportWidth: 390 })).toBe(true);
-    expect(recordDailyFunnelStep("landing", { roundKey: "2026-12-27", viewportWidth: 390 })).toBe(false);
-    expect(recordDailyFunnelStep("card_1", { roundKey: "2026-12-27", viewportWidth: 390 })).toBe(true);
-    expect(recordDailyFunnelStep("card_5", { roundKey: "2026-12-27", viewportWidth: 390 })).toBe(true);
-    expect(recordDailyFunnelStep("card_10", { roundKey: "2026-12-27", viewportWidth: 390 })).toBe(true);
-    expect(recordDailyFunnelStep("card_15_finish", { roundKey: "2026-12-27", viewportWidth: 390 })).toBe(true);
-    expect(recordDailyFunnelStep("board_posted", { roundKey: "2026-12-27", viewportWidth: 390 })).toBe(true);
-    expect(recordDailyFunnelStep("board_posted", { roundKey: "2026-12-27", viewportWidth: 390 })).toBe(false);
+    expect(recordDailyFunnelStep("landing", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
+    expect(recordDailyFunnelStep("landing", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(false);
+    expect(recordDailyFunnelStep("card_1", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
+    expect(recordDailyFunnelStep("card_5", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
+    expect(recordDailyFunnelStep("card_10", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
+    expect(recordDailyFunnelStep("card_15_finish", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
+    expect(recordDailyFunnelStep("board_posted", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
+    expect(recordDailyFunnelStep("board_posted", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(false);
 
     expect(globalThis.fetch).toHaveBeenCalledTimes(6);
     const [url, init] = jest.mocked(globalThis.fetch).mock.calls[0];
@@ -226,7 +226,7 @@ describe("dailyFunnelAttribution (cookieless first-party)", () => {
       throw new Error("network down");
     });
     expect(() =>
-      recordDailyFunnelStep("landing", { roundKey: "2026-12-27", search: "?utm_source=meta" }),
+      recordDailyFunnelStep("landing", { roundKey: "2024-06-10", search: "?utm_source=meta" }),
     ).not.toThrow();
   });
 });
@@ -276,8 +276,27 @@ describe("DailyFunnelUtmCard", () => {
     expect(text).toContain("71.0%");
     expect(text).toContain("28.8%");
     expect(text).toContain("15.2%");
-    expect(text).toContain("2026-12-27");
+    expect(text).toContain("Step ratios compare event totals, not unique visitors");
+    expect(text).toContain("2024-06-10");
     expect(text).toContain("420");
     expect(text).toContain("64");
+  });
+});
+
+describe("board_posted restoration guard (#16804)", () => {
+  test("useDailyGame emits board_posted only on a newly successful post, never on saveStatus restoration", () => {
+    const fs = require("node:fs") as typeof import("node:fs");
+    const path = require("node:path") as typeof import("node:path");
+    const source = fs.readFileSync(
+      path.join(__dirname, "../../app/guess/useDailyGame.ts"),
+      "utf8",
+    );
+    const boardPostedCalls = source.match(/recordDailyFunnelStep\("board_posted"/g) ?? [];
+    expect(boardPostedCalls).toHaveLength(1);
+    expect(source).not.toContain("prevSaveStatusRef");
+    // Ensure the single call sits inside the submit completion path alongside setPublicRefreshTick.
+    expect(source).toMatch(
+      /setSaveStatus\("saved"\);\s+if \(!isLegacyPack && isTodayRef\.current\) \{\s+recordDailyFunnelStep\("board_posted", \{ roundKey: pack\.id \}\);\s+\}\s+setPublicRefreshTick/,
+    );
   });
 });

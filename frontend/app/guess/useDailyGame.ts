@@ -330,7 +330,6 @@ export function useDailyGame({
   const [boardLoading, setBoardLoading] = useState<boolean>(Boolean(initialGroupCode && !isLegacyPack));
   const [boardError, setBoardError] = useState<BoardErrorState | null>(() => toInitialBoardError(initialGroupError));
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "conflict" | "pack_changed" | "error">("idle");
-  const prevSaveStatusRef = useRef(saveStatus);
   const saveStatusRef = useRef(saveStatus);
   saveStatusRef.current = saveStatus;
   const [packChanged, setPackChanged] = useState(false);
@@ -2426,14 +2425,6 @@ export function useDailyGame({
   }, [total, game.index, recordAllFifteenFinished]);
 
   useEffect(() => {
-    const prev = prevSaveStatusRef.current;
-    prevSaveStatusRef.current = saveStatus;
-    if (prev !== "saved" && saveStatus === "saved" && !isLegacyPack && isToday) {
-      recordDailyFunnelStep("board_posted", { roundKey: pack.id });
-    }
-  }, [saveStatus, isLegacyPack, isToday, pack.id]);
-
-  useEffect(() => {
     if (game.phase !== "results") {
       resultsBoardTrackedRef.current = false;
       return;
@@ -3340,6 +3331,9 @@ export function useDailyGame({
         }
         setPendingJoinBoard(false);
         setSaveStatus("saved");
+        if (!isLegacyPack && isTodayRef.current) {
+          recordDailyFunnelStep("board_posted", { roundKey: pack.id });
+        }
         setPublicRefreshTick((t) => t + 1);
       } finally {
         if (reqGen === submitGenRef.current) {
