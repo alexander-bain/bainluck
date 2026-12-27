@@ -380,6 +380,9 @@ def test_every_writer_of_a_profile_gives_the_settlement_date(path):
         ("1-30 March 2032", "2032-03-30", None),
         ("2-31 March 2032", "2032-03-31", None),
         ("2–31 March 2032", "2032-03-31", None),
+        ("the first two weeks of March 2032", "2032-03-14", None),
+        ("the last two weeks of March 2032", "2032-03-31", None),
+        ("the first 14 days of March 2032", "2032-03-14", None),
         ("March 2032", "2032-03-31", "2032-03"),
     ],
 )

@@ -179,9 +179,18 @@ _DAY_BEFORE_MONTH = re.compile(
 )
 _NUMBER_BEFORE = re.compile(r"(?<![\w.,/–—-])([0-9]{1,2})(?:st|nd|rd|th)?\s+$")
 # A part of a year or of a month: "Q4 2026", "fiscal 2027", "Fall 2027", "mid-March 2027".
+_PART_COUNT = (
+    r"(?:[0-9]{1,2}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"fourteen|fifteen|twenty|thirty)"
+)
 _PART_BEFORE = re.compile(
     r"\b(?:Q[1-4]|[1-4]Q|H[12]|[12]H|FY|fiscal(?:\s+year)?"
+    r"|(?:first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|last|final|next|"
+    rf"opening|closing|remaining|past|initial|early|late)\s+(?:{_PART_COUNT}\s+)?"
+    r"(?:days?|weeks?|weekends?|fortnights?|months?)\s+of"
     r"|(?:first|second|third|fourth|1st|2nd|3rd|4th|last|final)\s+(?:quarter|half)"
+    rf"|{_PART_COUNT}\s+(?:days?|weeks?|weekends?|fortnights?)\s+of"
+    r"|weeks?\s+[0-9]{1,2}(?:\s*(?:[-–—]|to|through|thru|and)\s*[0-9]{1,2})?\s+of"
     r"|spring|summer|fall|autumn|winter|early|mid|late)[\s-]+(?:of\s+)?(?:the\s+)?$",
     re.IGNORECASE,
 )
