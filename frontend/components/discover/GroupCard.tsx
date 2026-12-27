@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { trackEvent } from "@/lib/analytics";
+import { resolveBundleBanner } from "@/lib/discover/discoverEntityVisual";
 import { getDiscoverItemAnalytics, recordDiscoverInteraction, sendDiscoverInteraction } from "@/lib/discoverInteractions";
 import type { FeedItem, FeedFuturesData } from "@/lib/types";
 import { BundleActionBar } from "./BundleActionBar";
@@ -73,9 +74,7 @@ export function GroupCard({ items, title, sharedQuestion, imageUrl, imagePresent
   const displayedQuestion = scoreComparison ? "Rotten Tomatoes score forecasts" : sharedQuestion;
   const primaryFutures = primary.type === "futures" ? (primary.data as FeedFuturesData) : null;
   const cat = primaryFutures?.llm_sport_category ?? null;
-  const resolvedImageUrl = imageUrl ?? primaryFutures?.image_url ?? null;
-  const resolvedImagePresentation =
-    imagePresentation ?? primaryFutures?.image_presentation ?? null;
+  const banner = resolveBundleBanner(title, sharedQuestion, imageUrl, imagePresentation, primaryFutures);
   const analytics = getDiscoverItemAnalytics(primary);
 
   const setExpandedWithTracking = (next: boolean) => {
@@ -99,8 +98,8 @@ export function GroupCard({ items, title, sharedQuestion, imageUrl, imagePresent
         sharedQuestion={displayedQuestion}
         fallbackCount={`${items.length} markets`}
         category={cat}
-        imageUrl={resolvedImageUrl}
-        imagePresentation={resolvedImagePresentation}
+        imageUrl={banner.imageUrl}
+        imagePresentation={banner.imagePresentation}
         expanded={expanded}
         canExpand={canExpand}
         onToggle={() => setExpandedWithTracking(!expanded)}
