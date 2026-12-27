@@ -110,6 +110,7 @@ from app.utils.search_match_class import (
 )
 from app.utils.settled_hero import is_finished_status
 from app.utils.settled_prematch_batch import attach_settled_prematch_odds
+from app.utils.search_instant_answer import instant_answer
 from app.utils.search_instant_page import (
     side_market_board_first_in_the_dropdown,
     winner_board_first_in_the_dropdown,
@@ -5028,6 +5029,16 @@ async def search_events(
                              "futures_arm_ms": _futures_arm_ms}}
            if debug_timing else {}),
     }
+
+    # #14073: the instant answer. A search that names a thing and what about it
+    # ("stanford march madness") gets that thing's own numbers from the first cards of
+    # this page, set side by side above them. Read off the cards just built: no
+    # statement, no model, nothing to wait on. Page one of a plain search only, and
+    # absent whenever there is none (`search_instant_answer`).
+    if page == 1 and not sport and not tags and _number_intent is None:
+        _instant_answer = instant_answer(formatted_futures, [t for t, _e in expanded])
+        if _instant_answer is not None:
+            _payload["instant_answer"] = _instant_answer
 
     # #14073/#1206: an empty page for a name one or two letters off. Only here, after
     # everything above came back with nothing, so a search that found anything pays

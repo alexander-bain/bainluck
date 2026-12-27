@@ -1,0 +1,300 @@
+"""#14073: the instant answer of a results page.
+
+"stanford march madness" names a thing and what about it. Each board the search reached
+states Stanford's number on its own card; the instant answer sets the first few of those
+numbers side by side above the cards. It is read off the cards and nothing else.
+"""
+
+import inspect
+
+import pytest
+
+from app.routes import search as route
+from app.utils import search_instant_answer as rules
+from app.utils.futures_liveness import SETTLEMENT_SOURCE
+from app.utils.search_instant_answer import instant_answer
+
+WORDS = ["marlow", "march", "madness"]
+
+
+def card(market_id, title, option="Marlow", probability=0.014, *, lead=None, **more):
+    """A futures card as the page serves it, leading with the option the search names."""
+    top = {
+        "id": market_id * 10,
+        "name": option,
+        "probability": probability,
+        "query_match": True,
+        "matched_rank": 31,
+        "is_winner": False,
+        "resolution_source": None,
+        **(lead or {}),
+    }
+    return {
+        "id": market_id,
+        "name": title,
+        "status": "open",
+        "top_outcomes": [top, {"id": 1, "name": "Lakeside", "probability": 0.27}],
+        "matched_outcome": {
+            "id": top["id"],
+            "name": option,
+            "probability": probability,
+            "rank": 31,
+            "entity_id": None,
+        },
+        **more,
+    }
+
+
+CHAMPION = card(1, "Men's 2030 College Basketball Champion", probability=0.014)
+FOUR = card(2, "NCAA Tournament 2030: teams to reach the Final Four", probability=0.06)
+SEED = card(3, "Men's College Basketball Tournament: Top 4 Seeds", probability=0.02)
+FIELD = card(4, "Men's College Basketball Tournament: Top 2 Seeds", probability=0.01)
+
+
+def yes_no(market_id, title, yes=0.41, **more):
+    """A yes-or-no market as the page serves it: no option of it is the search's."""
+    return {
+        "id": market_id,
+        "name": title,
+        "status": "open",
+        "outcome_count": 2,
+        "top_outcomes": [
+            {"id": market_id * 10 + 1, "name": "No", "probability": round(1 - yes, 4)},
+            {"id": market_id * 10, "name": "Yes", "probability": yes, "is_winner": False},
+        ],
+        "matched_outcome": None,
+        **more,
+    }
+
+
+MAKES_IT = yes_no(7, "Will Marlow make the NCAA Tournament?")
+WOMENS = card(5, "Women's 2030 College Basketball Champion", probability=0.03)
+
+
+# --- the answer ---------------------------------------------------------------------------------------
+
+
+def test_the_first_cards_numbers_side_by_side_in_the_pages_order():
+    assert instant_answer([CHAMPION, FOUR, SEED], WORDS) == {
+        "label": "Marlow",
+        "entity_id": None,
+        "rows": [
+            {"market_id": 1, "outcome_id": 10, "label": CHAMPION["name"], "probability": 0.014},
+            {"market_id": 2, "outcome_id": 20, "label": FOUR["name"], "probability": 0.06},
+            {"market_id": 3, "outcome_id": 30, "label": SEED["name"], "probability": 0.02},
+        ],
+    }
+
+
+def test_a_probability_and_nothing_else():
+    priced = card(1, CHAMPION["name"], lead={"american_odds": 7000})
+    answer = instant_answer([priced, FOUR], WORDS)
+    assert all(
+        set(row) == {"market_id", "outcome_id", "label", "probability"} for row in answer["rows"]
+    )
+    assert "7000" not in repr(answer) and "odds" not in repr(answer)
+    assert set(answer) == {"label", "entity_id", "rows"}
+
+
+def test_at_most_four_rows_and_at_least_two():
+    assert rules.FEWEST_ROWS == 2 and rules.MOST_ROWS == 4
+    five = [CHAMPION, FOUR, SEED, FIELD, WOMENS, MAKES_IT]
+    assert [row["market_id"] for row in instant_answer(five, WORDS)["rows"]] == [1, 2, 3, 4]
+    assert instant_answer([CHAMPION], WORDS) is None
+    assert instant_answer([], WORDS) is None and instant_answer(None, WORDS) is None
+
+
+def test_the_same_title_at_a_second_venue_is_one_row():
+    twin = card(9, CHAMPION["name"].upper(), probability=0.015)
+    assert [r["market_id"] for r in instant_answer([CHAMPION, twin, FOUR], WORDS)["rows"]] == [1, 2]
+    assert (
+        instant_answer([CHAMPION, twin], WORDS) is None
+    ), "one title is one row, and one row is no answer"
+
+
+def test_the_registrys_thing_is_carried_when_the_cards_know_it():
+    tied = [
+        {**CHAMPION, "matched_outcome": {**CHAMPION["matched_outcome"], "entity_id": 77}},
+        FOUR,  # found by its words: the registry was not asked for this card
+    ]
+    assert instant_answer(tied, WORDS)["entity_id"] == 77
+
+
+# --- a yes-or-no market about the same option ---------------------------------------------------------
+
+
+def test_a_yes_or_no_market_that_names_the_option_adds_its_yes_in_page_order():
+    answer = instant_answer([MAKES_IT, CHAMPION, FOUR], WORDS)
+    assert answer["label"] == "Marlow"
+    assert answer["rows"][0] == {
+        "market_id": 7,
+        "outcome_id": 70,
+        "label": "Will Marlow make the NCAA Tournament?",
+        "probability": 0.41,
+    }, "the Yes, whichever leg the card lists first"
+    assert [row["market_id"] for row in answer["rows"]] == [7, 1, 2]
+
+
+def test_one_board_and_one_yes_or_no_market_are_an_answer():
+    assert [r["market_id"] for r in instant_answer([CHAMPION, MAKES_IT], WORDS)["rows"]] == [1, 7]
+
+
+def test_yes_or_no_markets_alone_begin_no_answer():
+    """They do not say which option the search names; a board does."""
+    other = yes_no(8, "Will Marlow reach the NCAA Tournament Final Four?")
+    assert instant_answer([MAKES_IT, other], WORDS) is None
+
+
+@pytest.mark.parametrize(
+    "not_it",
+    [
+        yes_no(7, "Will Lakeside make the NCAA Tournament?"),  # another school
+        yes_no(7, "Will Marlowe make the NCAA Tournament?"),  # a whole word, not part of one
+        yes_no(7, "Will Marlow win the ACC regular season?"),  # not what was asked about
+        yes_no(7, MAKES_IT["name"], status="resolved"),
+        yes_no(7, MAKES_IT["name"], no_recent_probability=True),
+        yes_no(7, MAKES_IT["name"], outcome_count=3),
+        yes_no(7, MAKES_IT["name"], yes=0),
+        {**MAKES_IT, "top_outcomes": [{"id": 70, "name": "Yes", "probability": 0.4}]},
+        {
+            **MAKES_IT,
+            "top_outcomes": [
+                {"id": 70, "name": "Over", "probability": 0.4},
+                {"id": 71, "name": "Under", "probability": 0.6},
+            ],
+        },
+        {
+            **MAKES_IT,
+            "top_outcomes": [
+                {"id": 70, "name": "Yes", "probability": 0.99, "is_winner": True},
+                {"id": 71, "name": "No", "probability": 0.01},
+            ],
+        },
+    ],
+)
+def test_a_yes_or_no_market_that_is_not_about_the_option_adds_nothing(not_it):
+    assert [r["market_id"] for r in instant_answer([CHAMPION, not_it, FOUR], WORDS)["rows"]] == [
+        1,
+        2,
+    ]
+    assert instant_answer([CHAMPION, not_it], WORDS) is None
+
+
+def test_an_option_of_two_words_needs_both_in_the_title():
+    words = ["dara", "vane", "masters"]
+    board = card(1, "2030 The Masters Champion", option="Dara Vane")
+    cut = yes_no(7, "Will Dara Vane make the cut at the Masters?")
+    namesake = yes_no(8, "Will Cy Vane make the cut at the Masters?")
+    assert [r["market_id"] for r in instant_answer([board, cut, namesake], words)["rows"]] == [1, 7]
+
+
+# --- when there is none ---------------------------------------------------------------------------------
+
+
+def test_a_bare_name_has_no_instant_answer():
+    """Its page is already that thing's markets. No title answers a typed word."""
+    assert instant_answer([CHAMPION, FOUR, SEED], ["marlow"]) is None
+    # "marlow basketball" names what about it: the title answers "basketball".
+    assert instant_answer([CHAMPION, WOMENS], ["marlow", "basketball"]) is not None
+
+
+def test_a_title_answers_a_nickname_in_the_venues_wording_or_a_word_as_typed():
+    assert rules._title_answers_a_word(CHAMPION["name"], WORDS), "march madness: College Basketball"
+    assert rules._title_answers_a_word("2030 The Masters Champion", ["dara", "vane", "masters"])
+    assert not rules._title_answers_a_word("ACC Regular Season Champion", WORDS)
+    assert not rules._title_answers_a_word(CHAMPION["name"], [])
+    assert not rules._title_answers_a_word(None, WORDS)
+    acc = card(6, "ACC Regular Season Champion")
+    assert (
+        instant_answer([CHAMPION, acc], WORDS) is None
+    ), "a card that is not about what was asked is no row"
+
+
+def test_two_cards_that_lead_with_different_options_are_two_answers():
+    other = card(2, FOUR["name"], option="Marlow State")
+    assert instant_answer([CHAMPION, other, SEED], WORDS) is None
+    spelled = card(2, FOUR["name"], option="MARLOW")
+    same = instant_answer([CHAMPION, spelled], WORDS)
+    assert same is not None, "the same name, as the registry reads names"
+    assert same["label"] == "Marlow", "as the first card prints it"
+    assert instant_answer([spelled, CHAMPION], WORDS)["label"] == "MARLOW"
+
+
+def test_two_different_things_behind_one_printed_name_are_two_answers():
+    def tied(c, entity_id):
+        return {**c, "matched_outcome": {**c["matched_outcome"], "entity_id": entity_id}}
+
+    assert instant_answer([tied(CHAMPION, 77), tied(WOMENS, 78)], WORDS) is None
+    assert instant_answer([tied(CHAMPION, 77), tied(WOMENS, 77)], WORDS)["entity_id"] == 77
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {**FOUR, "status": "resolved"},
+        {**FOUR, "status": None},
+        {**FOUR, "no_recent_probability": True},
+        {**FOUR, "related_game_listing": {"event_id": 5}},
+        {**FOUR, "top_outcomes": []},
+        {**FOUR, "top_outcomes": None},
+        {**FOUR, "id": None},
+        {**FOUR, "name": ""},
+        card(2, FOUR["name"], lead={"query_match": False}),
+        card(2, FOUR["name"], lead={"query_match": None}),
+        card(2, FOUR["name"], lead={"probability": None}),
+        card(2, FOUR["name"], lead={"probability": 0}),
+        card(2, FOUR["name"], lead={"probability": 1.4}),
+        card(2, FOUR["name"], lead={"probability": True}),
+        card(2, FOUR["name"], lead={"probability": "0.2"}),
+        card(2, FOUR["name"], lead={"is_winner": True}),
+        card(2, FOUR["name"], lead={"resolution_source": SETTLEMENT_SOURCE}),
+        card(2, FOUR["name"], lead={"name": ""}),
+        card(2, FOUR["name"], lead={"id": None}),
+        "not a card",
+        None,
+    ],
+)
+def test_a_card_that_cannot_state_the_number_is_no_row(broken):
+    assert instant_answer([CHAMPION, broken], WORDS) is None
+    assert [r["market_id"] for r in instant_answer([CHAMPION, broken, SEED], WORDS)["rows"]] == [
+        1,
+        3,
+    ]
+
+
+def test_a_loss_the_venue_never_declared_is_not_a_result():
+    """The retraction badge (#7387) is on a leg that still trades. Its card keeps its row."""
+    retracted = card(2, FOUR["name"], lead={"resolution_source": "ungradeable_result"})
+    assert [r["market_id"] for r in instant_answer([CHAMPION, retracted], WORDS)["rows"]] == [1, 2]
+
+
+def test_the_cards_are_left_as_they_were():
+    cards = [CHAMPION, FOUR]
+    before = repr(cards)
+    answer = instant_answer(cards, WORDS)
+    assert repr(cards) == before
+    answer["rows"][0]["label"] = "changed"
+    assert CHAMPION["name"] != "changed"
+
+
+# --- where the route sets it ----------------------------------------------------------------------------
+
+
+def test_the_route_sets_it_on_page_one_of_a_plain_search_and_omits_it_otherwise():
+    src = inspect.getsource(route.search_events)
+    at = src.index("# #14073: the instant answer.")
+    block = src[at : src.index("# #14073/#1206: an empty page", at)]
+    assert "if page == 1 and not sport and not tags and _number_intent is None:" in block
+    assert "instant_answer(formatted_futures, [t for t, _e in expanded])" in block
+    assert (
+        'if _instant_answer is not None:\n            _payload["instant_answer"] = _instant_answer'
+        in block
+    )
+    assert src.index('"futures": formatted_futures,') < at, "after the cards are built"
+    assert at < src.index("await cache_set_json(") if "await cache_set_json(" in src else True
+
+
+def test_it_reads_no_database_and_calls_no_model():
+    src = inspect.getsource(rules)
+    for word in ("await ", "async def", "session", "execute(", "httpx", "anthropic", "openai"):
+        assert word not in src.split('"""', 2)[2], word

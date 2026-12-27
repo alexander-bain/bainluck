@@ -5201,3 +5201,58 @@ async def test_a_search_that_asks_for_no_winner_compiles_no_winner_arm():
     arms = events_route._winner_question_futures_arms([*plain, ("winner", "champion")], "super bowl winner")
     assert len(arms) == 2, "the typed name, and the nickname's other wording"
 
+
+# ---- the instant answer: the searched thing's own numbers, first (#14073) ----
+
+
+async def test_a_thing_and_what_about_it_gets_its_numbers_above_the_cards(tied_page):
+    seeds = "NCAA Tournament 2030: top seeds"
+    before, after = await tied_page(
+        "marlow march madness", _priced("hoops", _HOOPS), _priced("seeds", seeds)
+    )
+    assert before == after
+    answer = after["instant_answer"]
+    assert set(answer) == {"label", "entity_id", "rows"}
+    assert (answer["label"], answer["entity_id"]) == ("Marlow", None)
+    assert [row["label"] for row in answer["rows"]] == _titles(after)[:2], "the page's own order"
+    for row in answer["rows"]:
+        card = _card_named(after, row["label"])
+        lead = card["top_outcomes"][0]
+        assert set(row) == {"market_id", "outcome_id", "label", "probability"}
+        assert (row["market_id"], row["outcome_id"]) == (card["id"], lead["id"])
+        assert row["probability"] == lead["probability"] == card["matched_outcome"]["probability"]
+
+
+async def test_a_yes_or_no_market_about_the_same_school_is_a_row_with_its_yes(tied_page):
+    makes_it = "Will Marlow make the NCAA Tournament?"
+    _before, after = await tied_page(
+        "marlow march madness",
+        _priced("hoops", _HOOPS),
+        _board("makes", makes_it, ("Yes", "No")),
+        _board("other", "Will Lakeside make the NCAA Tournament?", ("Yes", "No")),
+    )
+    answer = after["instant_answer"]
+    assert sorted(row["label"] for row in answer["rows"]) == sorted([_HOOPS, makes_it])
+    row = next(row for row in answer["rows"] if row["label"] == makes_it)
+    card = _card_named(after, makes_it)
+    yes = next(leg for leg in card["top_outcomes"] if leg["name"] == "Yes")
+    assert (row["market_id"], row["outcome_id"], row["probability"]) == (
+        card["id"],
+        yes["id"],
+        yes["probability"],
+    )
+
+
+async def test_one_board_is_not_an_instant_answer(tied_page):
+    _before, after = await tied_page("marlow march madness", _priced("hoops", _HOOPS))
+    assert _titles(after) == [_HOOPS] and "instant_answer" not in after
+
+
+async def test_a_bare_name_has_no_instant_answer(tied_page):
+    """Its page is already that thing's markets: two boards that list Marlow, and no
+    word typed about either."""
+    seeds = "NCAA Tournament 2030: top seeds"
+    _before, after = await tied_page("marlow", _priced("hoops", _HOOPS), _priced("seeds", seeds))
+    assert {_HOOPS, seeds} <= set(_titles(after))
+    assert "instant_answer" not in after
+
