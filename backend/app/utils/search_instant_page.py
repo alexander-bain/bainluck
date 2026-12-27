@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
 from app.utils.instant_answer_ranking import _SHORT, Candidate, rank_instant_answers
 from app.utils.market_label_normalization import rewrite_venue_league_vocabulary
+from app.utils.search_side_markets import SIDE_MARKET_ALIASES, lead_rows_first, lead_wordings
 from app.utils.search_winner_first import (
     CHAMPION_BOARD_WORDINGS,
     as_shown,
@@ -88,6 +89,7 @@ _QUERY_PHRASE_ALIASES: dict[tuple[str, ...], tuple[tuple[str, ...], ...]] = {
     ("division", "series"): (("alds",), ("nlds",)),
     ("championship", "series"): (("alcs",), ("nlcs",)),
     ("nba", "finals"): (("pro", "basketball", "champion"),),
+    **SIDE_MARKET_ALIASES,  # #14073: the same entries as routes/events.py
 }
 _LEAGUE_TOKENS: frozenset[str] = frozenset({
     "nba", "wnba", "nfl", "nhl", "mlb", "mls", "epl", "ncaab", "ncaaf",
@@ -798,6 +800,25 @@ def winner_board_first_in_the_dropdown(
         is_market=lambda row: row.get("type") == "futures",
         title_of=lambda row: row.get("text"),
         is_decided=lambda row: _decided_band(row) != 0,
+    )
+
+
+def side_market_board_first_in_the_dropdown(rows: list[dict], terms: list[str]) -> list[dict]:
+    """#14073: the dropdown of "super bowl ads" or "super bowl halftime" lists the board
+    of the whole question ahead of its yes-or-no slices, as the results page does
+    (`search_side_markets`). Teams, games and tournament pages keep their places, and
+    only a board that made the list is moved. The same list for every other search."""
+    wordings = lead_wordings(terms)
+    if not wordings:
+        return rows
+    # A served title is the reader's ("NFL Championship Halftime Show"), not the
+    # venue's ("Pro Football Championship Halftime Show"): ask for both.
+    shown = [rewrite_venue_league_vocabulary(" ".join(wording)).lower().split() for wording in wordings]
+    return lead_rows_first(
+        rows,
+        [*wordings, *shown],
+        is_market=lambda row: row.get("type") == "futures",
+        title_of=lambda row: row.get("text"),
     )
 
 

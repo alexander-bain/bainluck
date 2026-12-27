@@ -301,6 +301,12 @@ from app.config.team_aliases import (
     team_nickname_search_expansions,
     team_nickname_team_rows,
 )
+from app.utils.search_side_markets import (
+    SIDE_MARKET_ALIASES,
+    WHOLE_WORD_TERMS as SIDE_MARKET_WHOLE_WORD_TERMS,
+    lead_rows_first as side_market_lead_rows_first,
+    lead_wordings as side_market_lead_wordings,
+)
 from app.utils.search_winner_first import (
     WINNER_BOARD_SQL,
     CHAMPION_BOARD_WORDINGS,
@@ -2338,6 +2344,10 @@ _QUERY_PHRASE_ALIASES: dict[tuple[str, ...], tuple[tuple[str, ...], ...]] = {
     # (`_build_round_word_ilike`), so no alternative reaches Byron Don(alds).
     ("division", "series"): (("alds",), ("nlds",)),
     ("championship", "series"): (("alcs",), ("nlcs",)),
+    # #14073: the Super Bowl's ad and halftime markets, as the venues title them
+    # ("super bowl ads" -> "... run an Ad during Super Bowl LXI?", "... advertise during
+    # the Big Game?"). The table and its two rules: `app.utils.search_side_markets`.
+    **SIDE_MARKET_ALIASES,
     # LAT-P036: `nba finals` has been carried as a sibling of #1761's stemmer bug
     # for six cycles. It is NOT the same defect and no stemmer or synonym fix can
     # reach it. Kalshi names the market **"2026 Pro Basketball Champion"**
@@ -4824,8 +4834,30 @@ def _rerank_search_futures(
     # #14073: a winner question opens with the winner board. Before the exact-title
     # rule, so a market searched by its own whole name still leads.
     ordered = _winner_boards_first(ordered, expanded, raw_query)
+    # #14073: "super bowl ads" and "super bowl halftime" open with the board of the
+    # whole question. The statement fetched it first; this keeps it there past the
+    # split above, which hands the lead to the titles that hold the typed words
+    # ("super bowl ad" is in every "... run an Ad during Super Bowl LXV?").
+    ordered = _side_market_board_first(ordered, expanded)
     ordered = _exact_name_matches_first(ordered, raw_query)
     return _live_twin_first(ordered)
+
+
+def _side_market_board_first(markets: list, expanded: list[tuple[str, str | None]]) -> list:
+    """`markets` with the board of a side-market search first (`search_side_markets`):
+    the market whose stored title holds the board's wording, which is the venue's own.
+    Every other market keeps its place. The same list for any other search."""
+    wordings = side_market_lead_wordings([term for term, _e in expanded])
+    if not wordings or len(markets) < 2:
+        return markets
+    rows = [{"market": market} for market in markets]
+    led = side_market_lead_rows_first(
+        rows,
+        wordings,
+        is_market=lambda _row: True,
+        title_of=lambda row: getattr(row["market"], "name", None),
+    )
+    return markets if led is rows else [row["market"] for row in led]
 
 
 _SEARCH_TOPIC_CATEGORY_QUERIES: dict[str, str] = {
@@ -7215,16 +7247,44 @@ def _alias_futures_arms(terms: list[str]) -> list:
 
     Compiled through `_build_round_word_ilike` (#9340): an alternative can be a
     round abbreviation (`division series` -> `alds`), and `%alds%` is inside
-    Byron Don(alds). Every other term compiles exactly as before.
+    Byron Don(alds). A word of `search_side_markets.WHOLE_WORD_TERMS` is a whole
+    word too (#14073): `%ad%` is inside "Bad". Every other term compiles exactly
+    as before.
     """
 
     arms = []
     for alternative in _phrase_alias_alternatives(terms):
         expanded = _apply_search_synonyms(expand_search_terms(alternative))
-        arms.append(
-            and_(*[_build_round_word_ilike(FuturesMarket.name, t, e) for t, e in expanded])
-        )
+        arms.append(and_(*[_alias_word_in_name(t, e) for t, e in expanded]))
     return arms + _postseason_round_futures_arms(terms)
+
+
+def _alias_lead_futures_arms(terms: list[str]) -> list:
+    """#14073: the board of the whole question, for a search about the Super Bowl's ads
+    or halftime (`search_side_markets`), as futures NAME arms. Each is one of the arms
+    `_alias_futures_arms` already recalls, so this adds no row: it says which of them
+    lead. [] for every other search, so its SQL is what it always was."""
+    return [
+        and_(
+            *[
+                _alias_word_in_name(t, e)
+                for t, e in _apply_search_synonyms(expand_search_terms(lead))
+            ]
+        )
+        for lead in side_market_lead_wordings(terms)
+    ]
+
+
+def _alias_word_in_name(term: str, expansion: str | None):
+    """One word of an alias wording, asked of a market's title."""
+    if term.lower() not in SIDE_MARKET_WHOLE_WORD_TERMS:
+        return _build_round_word_ilike(FuturesMarket.name, term, expansion)
+    return and_(
+        FuturesMarket.name.ilike(f"%{term}%"),
+        FuturesMarket.name.op("~*")(
+            f"(^|[^[:alnum:]]){_regex_escape(term)}([^[:alnum:]]|$)"
+        ),
+    )
 
 
 def _person_alias_literal_futures_arms(q: str, person_alias) -> list:

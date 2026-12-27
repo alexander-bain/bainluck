@@ -80,6 +80,16 @@ def test_the_winner_questions_ask_for_the_winner_board_first():
     assert asked["world series winner"] == ("first:mlb champion",)
 
 
+def test_the_super_bowls_ad_and_halftime_searches_are_asked():
+    """Each found nothing until its venue wordings were mapped (`search_side_markets`).
+    "shows" and a word of any halftime market, not the board's own title: which venue
+    lists the board changes from season to season, and RED means REAL."""
+    asked = dict(GOLD_FAMILY)
+    assert asked["super bowl ads"] == ("shows",)
+    assert asked["super bowl commercials"] == ("shows",)
+    assert asked["super bowl halftime"] == ("market:halftime",)
+
+
 def test_the_bare_names_of_the_marquee_championships_ask_for_it_first_too():
     """Ruled by the owner: "super bowl" alone opens with the champion's board. Asked nightly
     for the four whose board's title was read on the catalog copy."""

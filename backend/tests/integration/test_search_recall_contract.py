@@ -5041,6 +5041,103 @@ async def test_march_madness_alone_opens_with_both_champion_boards(tied_page):
     assert sorted(_titles(before)[:2]) == sorted([_HOOPS, womens]), _titles(before)
 
 
+# ---- the Super Bowl's ad and halftime markets, by what a fan types (#14073) ----
+#
+# "super bowl ads", "super bowl commercials" and "super bowl halftime" found nothing: the
+# venues title those markets "... run an Ad during Super Bowl LXV?", "... advertise during
+# the Big Game?" and "Pro Football Championship Halftime Show: Performers".
+
+_AD_BOARD = "Which brands will advertise during the Big Game?"
+_HALFTIME_BOARD = "NFL Championship Halftime Show: Performers"  # stored "Pro Football ..."
+
+
+def _super_bowl_side_markets():
+    """The ad and halftime markets the way the venues title them, each board of a whole
+    question at the bottom by tier and by volume, under more yes-or-no slices than a page
+    holds, with titles that only hold the letters beside them."""
+    ad_slices = [
+        _board(f"adslice{i}", f"Will Brand {i} run an Ad during Super Bowl LXV?", _YES_NO, tier=1, volume=900_000 - i)
+        for i in range(12)
+    ]
+    song_slices = [
+        _board(f"song{i}", f"Will Song {i} be played at the 2030 Big Game halftime show?", _YES_NO, tier=1, volume=800_000 - i)
+        for i in range(24)
+    ]
+    return (
+        *ad_slices,
+        *song_slices,
+        _board("adsboard", "Which companies will run ads during the 2030 Big Game?", tier=2, volume=700_000),
+        _board("cameo", "Who will appear in a 2030 Big Game commercial?", tier=2, volume=690_000),
+        _board("adboard", _AD_BOARD, tier=5, volume=1),
+        _board("halfboard", "Pro Football Championship Halftime Show: Performers", tier=5, volume=1),
+        # Titles that hold the letters and are about something else.
+        _board("bunny", "Will Bad Bishop attend Super Bowl LXV?", _YES_NO, tier=1, volume=999_000),
+        _board("lady", "Will Lady Marlow attend Super Bowl LXV?", _YES_NO, tier=1, volume=998_000),
+        _board("adam", "Will Adam Reed attend Super Bowl LXV?", _YES_NO, tier=1, volume=997_000),
+        _board("big12", "Big 12 Points Per Game Leader", tier=1, volume=996_000),
+        _board("toss", "Super Bowl LXV Coin Toss Winner", ("Heads", "Tails"), tier=1, volume=995_000),
+        _board("champion", "2030 Pro Football Champion", tier=5, volume=1),
+    )
+
+
+def _is_about_the_ads(title: str) -> bool:
+    import re
+
+    return re.search(r"\b(ad|ads|advertise|commercial)\b", title, re.IGNORECASE) is not None
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "super bowl ads",
+        "super bowl ad",
+        "super bowl commercial",
+        "super bowl commercials",
+        "Super Bowl Ads",
+        "superbowl ads",
+        "superbowl commercials",
+    ],
+)
+async def test_a_search_for_the_super_bowls_ads_finds_them_and_opens_with_the_board(tied_page, typed):
+    before, after = await tied_page(typed, *_super_bowl_side_markets())
+    for page in (before, after):
+        titles = _titles(page)
+        assert titles and titles[0] == _AD_BOARD, titles
+        assert len(titles) == 10 and len(set(titles)) == 10
+        assert all(_is_about_the_ads(title) for title in titles), titles
+        assert any("run an Ad during Super Bowl" in title for title in titles), titles
+
+
+@pytest.mark.parametrize(
+    "typed", ["super bowl halftime", "super bowl halftime show", "superbowl halftime", "Super Bowl Halftime"]
+)
+async def test_a_search_for_the_super_bowls_halftime_finds_it_and_opens_with_the_board(tied_page, typed):
+    before, after = await tied_page(typed, *_super_bowl_side_markets())
+    for page in (before, after):
+        titles = _titles(page)
+        assert titles and titles[0] == _HALFTIME_BOARD, titles
+        assert len(titles) == 10 and all("halftime" in title.lower() for title in titles), titles
+
+
+@pytest.mark.parametrize("typed, board", [("super bowl ads", _AD_BOARD), ("super bowl halftime", _HALFTIME_BOARD)])
+async def test_the_dropdown_lists_the_board_ahead_of_its_slices(tied_page, typeahead, typed, board):
+    await tied_page(typed, *_super_bowl_side_markets())
+    rows = (await typeahead(typed))["suggestions"]
+    markets = [row["text"] for row in rows if row["type"] == "futures"]
+    assert markets and markets[0] == board, markets
+    if "ads" in typed:
+        assert all(_is_about_the_ads(title) for title in markets), markets
+
+
+@pytest.mark.parametrize("typed", ["super bowl", "super bowl winner", "who will win the super bowl"])
+async def test_the_name_and_the_winner_question_still_open_with_the_champion_board(tied_page, typed):
+    """With every ad and halftime market on the board: the champion's board leads them."""
+    before, after = await tied_page(typed, *_super_bowl_side_markets())
+    for page in (before, after):
+        assert _titles(page)[0] == _CHAMPION, _titles(page)
+        assert _AD_BOARD not in _titles(page)[:1] and _HALFTIME_BOARD not in _titles(page)[:1]
+
+
 async def test_a_question_about_one_team_is_not_a_winner_question(tied_page):
     """"will marlow win the super bowl" asks about Marlow. The champion's board is on its
     page for Marlow's sake (one of its options), not hoisted over what the search found."""

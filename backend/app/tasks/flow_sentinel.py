@@ -268,6 +268,10 @@ GOLD_FAMILY: tuple[tuple[str, tuple[str, ...]], ...] = (
     # ad, halftime and attendance markets that only hold the event's name. The bare name
     # of a marquee championship asks for its winner too (ruled 2026-12-27).
     ("super bowl", ("first:nfl champion",)),
+    # Its ad and halftime markets, which no venue titles the way a fan types them.
+    ("super bowl ads", ("shows",)),
+    ("super bowl commercials", ("shows",)),
+    ("super bowl halftime", ("market:halftime",)),
     ("who will win the super bowl", ("first:nfl champion",)),
     ("super bowl winner", ("first:nfl champion",)),
     ("who will win march madness", ("first:college basketball champion",)),

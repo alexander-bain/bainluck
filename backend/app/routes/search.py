@@ -110,7 +110,10 @@ from app.utils.search_match_class import (
 )
 from app.utils.settled_hero import is_finished_status
 from app.utils.settled_prematch_batch import attach_settled_prematch_odds
-from app.utils.search_instant_page import winner_board_first_in_the_dropdown
+from app.utils.search_instant_page import (
+    side_market_board_first_in_the_dropdown,
+    winner_board_first_in_the_dropdown,
+)
 from app.utils.search_winner_first import WINNER_WORDS
 from app.utils.team_search_dedupe import (
     drop_generic_copies_of_college_rows,
@@ -154,6 +157,7 @@ from app.routes.events import (
     _TYPEAHEAD_OPEN_NOW_SLICE,
     _admit_search_future,
     _alias_futures_arms,
+    _alias_lead_futures_arms,
     _answers_a_served_game_card,
     _apply_search_statement_timeout,
     _apply_search_synonyms,
@@ -1651,6 +1655,10 @@ async def search_events(
     # unchanged. See `_QUERY_PHRASE_ALIASES`.
     _futures_alias_arms = _alias_futures_arms(terms)
     _futures_where_or.extend(_futures_alias_arms)
+    # #14073: for "super bowl ads" and "super bowl halftime", which of those rows is
+    # the board of the whole question. A subset of the arms above, so recall and the
+    # tier<=1 split are untouched; it only gets a tier of its own below.
+    _futures_alias_lead_arms = _alias_lead_futures_arms(terms)
 
     # #14073: "who will win <event>", "<event> winner", "<event> champion". The boards
     # that say who wins the event, by any wording of it. Three wirings like the alias
@@ -1939,6 +1947,13 @@ async def search_events(
     # above, so the LAT-P111 split's proof stands. Nothing is added for another search.
     if _futures_winner_arms:
         _futures_tier_whens.insert(0, (or_(*_futures_winner_arms), -1))
+    # #14073: the board of a side-market search ("Pro Football Championship Halftime
+    # Show: Performers" for `super bowl halftime`) leads its yes-or-no slices. Tier -1
+    # for the reason the winner boards have it: as one alias row among dozens it never
+    # reaches the window. Each arm is one of `_futures_alias_arms`, which are in the
+    # tier<=1 list, so the LAT-P111 split's proof stands.
+    if _futures_alias_lead_arms:
+        _futures_tier_whens.insert(0, (or_(*_futures_alias_lead_arms), -1))
     if league_ticker_match is not None:
         _futures_tier_whens.append((league_ticker_match, 1))
     if _futures_alias_arms:
@@ -6816,6 +6831,9 @@ async def typeahead_search(
     # "had drifted, which is how /search kept the defect for three cycles after
     # /typeahead's twin was fixed". One helper, both callers, no second copy.
     ta_futures_where.extend(_alias_futures_arms(terms))
+    # #14073: which of those rows is the board of the whole question, for "super bowl
+    # ads" and "super bowl halftime". A subset of the arms above: no row is added.
+    _ta_alias_lead_arms = _alias_lead_futures_arms(terms)
 
     # #4728: nicknames, same helper both surfaces — the drift this file's own
     # `_build_league_ticker_match` comment warns about is how /search kept a defect
@@ -7066,10 +7084,16 @@ async def typeahead_search(
         if _ta_winner_arms
         else []
     )
+    # #14073: the board of a side-market search enters the pool ahead of its dozens of
+    # yes-or-no slices, as it leads the window on /search. [] otherwise.
+    _ta_alias_lead_order = (
+        [case((or_(*_ta_alias_lead_arms), 0), else_=1).asc()] if _ta_alias_lead_arms else []
+    )
     _ta_futures_order = (
         # #9340: the same postseason-in-progress key /search orders by.
         *_ta_futures_postseason_order,
         *_ta_winner_order,
+        *_ta_alias_lead_order,
         *_ta_topic_order,
         *_ta_reader_override_order,
         *_ta_futures_relevance_order_keys,
@@ -8049,6 +8073,9 @@ async def typeahead_search(
     # #14073: a winner question's own board leads the market rows of the seven. Like
     # the promotion above: after the slice, a stable partition, a named function.
     suggestions = winner_board_first_in_the_dropdown(suggestions, q, ta_expanded)
+    # #14073: and the board of "super bowl ads" or "super bowl halftime" leads its
+    # yes-or-no slices. The same kind of step: after the slice, a stable partition.
+    suggestions = side_market_board_first_in_the_dropdown(suggestions, terms)
 
     _typeahead_stamp_related_game_listings(suggestions)  # #10298
     for _s in suggestions:
