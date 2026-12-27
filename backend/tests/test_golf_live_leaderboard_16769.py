@@ -517,8 +517,8 @@ async def test_round_2_in_play_with_projected_cut_line_and_multi_finish_marks(mo
             "cut_line_score": 1,
             "cut_line_display": "+1",
             "cut_line_status": "projected",
-            "players_making_cut": 2,
-            "players_missed_cut": 1,
+            "players_making_cut": None,
+            "players_missed_cut": None,
         }
         by_name = {g["name"]: g for g in payload["golfers"]}
         scottie = by_name["Scottie Scheffler"]
@@ -528,7 +528,7 @@ async def test_round_2_in_play_with_projected_cut_line_and_multi_finish_marks(mo
         assert scottie["today_score"] == -4
         assert scottie["today_score_display"] == "-4"
         assert scottie["thru"] == "15"
-        assert scottie["is_cut"] is False
+        assert scottie["is_cut"] is None  # projected cut never confirms cut status
         assert scottie["top_5_prob"] == 62.0
         assert scottie["top_10_prob"] == 81.0
         assert scottie["top_20_prob"] == 94.0  # backfilled from live leaderboard
@@ -540,12 +540,13 @@ async def test_round_2_in_play_with_projected_cut_line_and_multi_finish_marks(mo
         assert harman["total_score"] == 0
         assert harman["total_score_display"] == "E"
         assert harman["today_score_display"] == "E"
-        assert harman["is_cut"] is False
+        assert harman["is_cut"] is None
         assert harman["top_5_prob"] is None  # missing stays None, never 0%
         assert harman["headshot_presentation"] == "portrait"
 
         rookie = by_name["Unlisted Rookie"]
-        assert rookie["is_cut"] is True
+        assert rookie["is_cut"] is None  # projected cut never marks active T72 as cut
+        assert rookie["position"] == "T72"
         assert rookie["make_cut_prob"] == 0.0  # real 0.0 preserved
         assert rookie["headshot_url"] is None
         assert rookie["headshot_presentation"] == "monogram"
@@ -809,12 +810,12 @@ async def test_get_golf_leaderboard_exposes_cut_line_marks_headshots_and_explici
         "cut_line_score": 1,
         "cut_line_display": "+1",
         "cut_line_status": "projected",
-        "players_making_cut": 1,
-        "players_missed_cut": 1,
+        "players_making_cut": None,
+        "players_missed_cut": None,
     }
     by_name = {p["name"]: p for p in result["players"]}
     scottie = by_name["Scottie Scheffler"]
-    assert scottie["is_cut"] is False
+    assert scottie["is_cut"] is None  # projected cut never confirms cut status
     assert scottie["top_20_prob"] is None
     assert scottie["finish_probabilities"]["top_20"] is None
     assert scottie["finish_source_marks"]["top_20"]["state"] == "none"
@@ -822,7 +823,8 @@ async def test_get_golf_leaderboard_exposes_cut_line_marks_headshots_and_explici
     assert scottie["headshot_presentation"] == "portrait"
 
     unlisted = by_name["Unlisted Golfer"]
-    assert unlisted["is_cut"] is True
+    assert unlisted["is_cut"] is None  # projected cut never marks T80 as cut
+    assert unlisted["position"] == "T80"
     assert unlisted["top_10_prob"] == 0.0  # real 0.0 preserved
     assert unlisted["top_5_prob"] is None  # missing stays None
     assert unlisted["headshot_url"] is None
@@ -1872,8 +1874,15 @@ async def test_omitted_live_reading_clears_stale_price_across_card_detail_and_le
         )
         assert detail_payload["tournament"]["live_state"] == "delayed"
         assert detail_payload["tournament"]["delay_reason"] == "Thunderstorms"
-        detail_probs = {g["name"]: g["probability"] for g in detail_payload["golfers"]}
-        assert detail_probs["Rory McIlroy"] == pytest.approx(0.85)
+        detail_by_name = {g["name"]: g for g in detail_payload["golfers"]}
+        assert "Scottie Scheffler" in detail_by_name
+        assert detail_by_name["Scottie Scheffler"]["probability"] is None
+        assert detail_by_name["Scottie Scheffler"]["win_prob"] is None
+        assert detail_by_name["Scottie Scheffler"]["finish_probabilities"]["win"] is None
+        assert detail_by_name["Scottie Scheffler"]["finish_source_marks"]["win"]["state"] == "none"
+        assert detail_by_name["Scottie Scheffler"]["position"] == "1"
+        assert detail_by_name["Rory McIlroy"]["probability"] == pytest.approx(0.85)
+        assert detail_by_name["Rory McIlroy"]["win_prob"] == pytest.approx(85.0)
 
         golf_route._leaderboard_cache.clear()
         lb_payload = await golf_route.get_golf_leaderboard("pga")
@@ -1929,6 +1938,283 @@ async def test_omitted_live_reading_clears_stale_price_across_card_detail_and_le
         lb_after_probs = {p["name"]: p["win_prob"] for p in lb_after["players"]}
         assert lb_after_probs["Scottie Scheffler"] == pytest.approx(40.0)
         assert lb_after_probs["Rory McIlroy"] == pytest.approx(60.0)
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_detail_preserves_omitted_player_row_and_distinguishes_zero_from_none(monkeypatch):
+    """Coordinator 8124635623: omitted reading stays listed as None while explicit 0.0 stays 0.0."""
+    _freeze_golf_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market_row(
+            sync_db,
+            mid=501,
+            source="datagolf",
+            ext_id="datagolf:pga:14:win",
+            name="Masters Tournament - Winner",
+        )
+        sync_db.commit()
+
+        market = FuturesMarket(
+            id=501,
+            source="datagolf",
+            external_id="datagolf:pga:14:win",
+            name="Masters Tournament - Winner",
+            status="open",
+            mutually_exclusive=True,
+            commence_time=FIXED_NOW - timedelta(days=1),
+            resolution_date=FIXED_NOW + timedelta(days=2),
+            market_metadata={
+                "datagolf_event_id": "14",
+                "tour": "pga",
+                "current_round": 2,
+                "play_status": "rain_delay",
+                "delay_reason": "Lightning",
+                "leaderboard_updated_at": FIXED_NOW.isoformat(),
+                "leaderboard": [
+                    {
+                        "dg_id": 18417,
+                        "name": "Scottie Scheffler",
+                        "position": "1",
+                        "total_score": -6,
+                        "today_score": -2,
+                        "thru": "10",
+                        "current_round": 2,
+                        "win": None,
+                    },
+                    {
+                        "dg_id": 28237,
+                        "name": "Rory McIlroy",
+                        "position": "2",
+                        "total_score": -4,
+                        "today_score": -1,
+                        "thru": "9",
+                        "current_round": 2,
+                        "win": 0.85,
+                    },
+                    {
+                        "dg_id": 19895,
+                        "name": "Explicit Zero",
+                        "position": "CUT",
+                        "total_score": 6,
+                        "today_score": 4,
+                        "thru": "F",
+                        "current_round": 2,
+                        "win": 0.0,
+                    },
+                ],
+            },
+        )
+        market.outcomes = [
+            FuturesOutcome(
+                id=41,
+                market_id=501,
+                external_id="dg_18417",
+                name="Scottie Scheffler",
+                current_probability=None,
+            ),
+            FuturesOutcome(
+                id=42,
+                market_id=501,
+                external_id="dg_28237",
+                name="Rory McIlroy",
+                current_probability=0.85,
+            ),
+            FuturesOutcome(
+                id=43,
+                market_id=501,
+                external_id="dg_19895",
+                name="Explicit Zero",
+                current_probability=0.0,
+            ),
+        ]
+
+        card_entry = golf_route._build_one_tournament("masters", [market], {})
+        assert card_entry is not None
+        detail_payload = await golf_route.get_golf_tournament(
+            slug="the-masters",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={"tournaments": [card_entry], "biggest_movers": [], "pga_schedule": []},
+        )
+        by_name = {g["name"]: g for g in detail_payload["golfers"]}
+        assert set(by_name.keys()) == {"Scottie Scheffler", "Rory McIlroy", "Explicit Zero"}
+
+        # Omitted win reading stays explicit None across probability, win_prob, and finish_probabilities.
+        omitted = by_name["Scottie Scheffler"]
+        assert omitted["probability"] is None
+        assert omitted["win_prob"] is None
+        assert omitted["finish_probabilities"]["win"] is None
+        assert omitted["finish_source_marks"]["win"]["state"] == "none"
+        assert omitted["rank"] is None
+        assert omitted["position"] == "1"
+        assert omitted["total_score"] == -6
+        assert omitted["thru"] == "10"
+
+        # Explicit 0.0 stays distinct from None.
+        explicit_zero = by_name["Explicit Zero"]
+        assert explicit_zero["probability"] == 0.0
+        assert explicit_zero["win_prob"] == 0.0
+        assert explicit_zero["finish_probabilities"]["win"] == 0.0
+        assert explicit_zero["is_cut"] is True
+
+        # Active sibling retains its reading.
+        assert by_name["Rory McIlroy"]["probability"] == pytest.approx(0.85)
+        assert by_name["Rory McIlroy"]["win_prob"] == pytest.approx(85.0)
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_projected_cut_never_marks_active_player_cut_compares_even_below_and_confirmed_cut(
+    monkeypatch,
+):
+    """Checker 16800#8123985975: active T71 (+1, thru 7) below projected cut E stays not cut."""
+    _freeze_golf_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market_row(
+            sync_db,
+            mid=601,
+            source="datagolf",
+            ext_id="datagolf:pga:14:win",
+            name="Masters Tournament - Winner",
+        )
+        sync_db.commit()
+
+        base_lb = [
+            {
+                "dg_id": 1,
+                "name": "Even Active",
+                "position": "T55",
+                "total_score": 0,
+                "today_score": 0,
+                "thru": "9",
+                "current_round": 2,
+                "win": 0.02,
+            },
+            {
+                "dg_id": 2,
+                "name": "Below Projected Active",
+                "position": "T71",
+                "total_score": 1,
+                "today_score": 1,
+                "thru": "7",
+                "current_round": 2,
+                "win": 0.005,
+            },
+            {
+                "dg_id": 3,
+                "name": "Confirmed Cut",
+                "position": "CUT",
+                "total_score": 5,
+                "today_score": 3,
+                "thru": "F",
+                "current_round": 2,
+                "win": 0.0,
+            },
+        ]
+        golfers = [
+            {"name": "Even Active", "probability": 0.02, "win_prob": 2.0, "rank": 1, "sources": {"datagolf_model": 0.02}},
+            {"name": "Below Projected Active", "probability": 0.005, "win_prob": 0.5, "rank": 2, "sources": {"datagolf_model": 0.005}},
+            {"name": "Confirmed Cut", "probability": 0.0, "win_prob": 0.0, "rank": 3, "sources": {"datagolf_model": 0.0}},
+        ]
+
+        # Projected cut of E: active E and active T71 (+1, thru 7) are NOT cut; only explicit CUT is True.
+        proj_meta = {
+            "current_round": 2,
+            "cut_line_score": "E",
+            "cut_line_status": "projected",
+            "leaderboard_updated_at": FIXED_NOW.isoformat(),
+            "leaderboard": base_lb,
+        }
+        proj_payload = await golf_route.get_golf_tournament(
+            slug="the-masters",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={
+                "tournaments": [_base_tournament(schedule_status="in-progress", live_metadata=proj_meta, golfers=[dict(g) for g in golfers], market_ids=[601])],
+                "biggest_movers": [],
+                "pga_schedule": [],
+            },
+        )
+        proj_by_name = {g["name"]: g for g in proj_payload["golfers"]}
+        assert proj_payload["tournament"]["cut_line"]["cut_line_status"] == "projected"
+        assert proj_payload["tournament"]["cut_line"]["cut_line_display"] == "E"
+        assert proj_payload["tournament"]["cut_line"]["players_making_cut"] == 0
+        assert proj_payload["tournament"]["cut_line"]["players_missed_cut"] == 1
+        assert proj_by_name["Even Active"]["is_cut"] is None
+        assert proj_by_name["Even Active"]["position"] == "T55"
+        assert proj_by_name["Below Projected Active"]["is_cut"] is None
+        assert proj_by_name["Below Projected Active"]["position"] == "T71"
+        assert proj_by_name["Confirmed Cut"]["is_cut"] is True
+        assert proj_by_name["Confirmed Cut"]["position"] == "CUT"
+
+        # Confirmed/final cut of E: E makes cut (False), +1 misses cut (True).
+        final_meta = {
+            "current_round": 2,
+            "cut_line_score": "E",
+            "cut_line_status": "final",
+            "leaderboard_updated_at": FIXED_NOW.isoformat(),
+            "leaderboard": base_lb,
+        }
+        final_payload = await golf_route.get_golf_tournament(
+            slug="the-masters",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={
+                "tournaments": [_base_tournament(schedule_status="in-progress", live_metadata=final_meta, golfers=[dict(g) for g in golfers], market_ids=[601])],
+                "biggest_movers": [],
+                "pga_schedule": [],
+            },
+        )
+        final_by_name = {g["name"]: g for g in final_payload["golfers"]}
+        assert final_payload["tournament"]["cut_line"]["cut_line_status"] == "final"
+        assert final_payload["tournament"]["cut_line"]["players_making_cut"] == 1
+        assert final_payload["tournament"]["cut_line"]["players_missed_cut"] == 2
+        assert final_by_name["Even Active"]["is_cut"] is False
+        assert final_by_name["Below Projected Active"]["is_cut"] is True
+        assert final_by_name["Confirmed Cut"]["is_cut"] is True
+
+        # Leaderboard endpoint parity under projected cut.
+        lb_players = [
+            datagolf_api.DataGolfPlayer(
+                dg_id=1, player_name="Even Active", win=0.02, position="T55",
+                total_score=0, today_score=0, thru="9", current_round=2,
+            ),
+            datagolf_api.DataGolfPlayer(
+                dg_id=2, player_name="Below Projected Active", win=0.005, position="T71",
+                total_score=1, today_score=1, thru="7", current_round=2,
+            ),
+            datagolf_api.DataGolfPlayer(
+                dg_id=3, player_name="Confirmed Cut", win=0.0, position="CUT",
+                total_score=5, today_score=3, thru="F", current_round=2,
+            ),
+        ]
+
+        class _FakeDGService:
+            async def get_in_play_with_info(self, tour="pga"):
+                return lb_players, {
+                    "event_name": "Masters Tournament",
+                    "current_round": 2,
+                    "cut_line_score": "E",
+                    "cut_line_status": "projected",
+                    "last_updated": FIXED_NOW.isoformat(),
+                }
+
+            async def close(self):
+                return None
+
+        monkeypatch.setattr(datagolf_api, "DataGolfAPIService", lambda: _FakeDGService())
+        monkeypatch.setattr(golf_route, "_leaderboard_cache", {})
+        monkeypatch.setattr(database, "async_session_maker", lambda: (_ for _ in ()).throw(RuntimeError("offline")))
+        lb_result = await golf_route.get_golf_leaderboard("pga")
+        lb_by_name = {p["name"]: p for p in lb_result["players"]}
+        assert lb_by_name["Even Active"]["is_cut"] is None
+        assert lb_by_name["Below Projected Active"]["is_cut"] is None
+        assert lb_by_name["Below Projected Active"]["position"] == "T71"
+        assert lb_by_name["Confirmed Cut"]["is_cut"] is True
     finally:
         sync_db.close()
         engine.dispose()

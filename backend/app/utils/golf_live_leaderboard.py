@@ -257,10 +257,18 @@ def derive_player_is_cut(
     entry: Mapping[str, Any] | None,
     *,
     cut_line_score: int | None,
+    cut_line_status: str | None = None,
     current_round: int | None,
     live_state: str,
 ) -> bool | None:
-    """Return ``True`` (missed cut), ``False`` (made/above cut), or ``None`` (unknown)."""
+    """Return ``True`` (missed cut), ``False`` (made/above cut), or ``None`` (unknown).
+
+    A projected cut score is informational only: active Round 1-2 golfers below
+    a projected cut line are still playing and must NOT be marked ``is_cut=True``.
+    Only an explicit provider ``is_cut`` flag, a confirmed ``CUT``/``MC``
+    position, Round 3+ numeric placement, or a score worse than a confirmed
+    (``cut_line_status == "final"``) cut line determines ``is_cut``.
+    """
     if entry is None or live_state == "pre_tournament":
         return None
     raw_cut = entry.get("is_cut")
@@ -274,7 +282,8 @@ def derive_player_is_cut(
         if pos_clean.isdigit():
             return False
     if (
-        cut_line_score is not None
+        cut_line_status == "final"
+        and cut_line_score is not None
         and current_round in (1, 2)
         and entry.get("total_score") is not None
         and not isinstance(entry.get("total_score"), bool)
@@ -339,6 +348,7 @@ def extract_cut_line_state(
         is_cut = derive_player_is_cut(
             entry,
             cut_line_score=cut_score,
+            cut_line_status=cut_status,
             current_round=current_round,
             live_state=live_state,
         )
@@ -643,6 +653,40 @@ def enrich_tournament_live_payload(
     champion = tournament.get("champion")
     p_sources_map = placement_sources or {}
 
+    # Preserve live/delayed leaderboard players whose win probability was omitted
+    # in the latest poll (and therefore skipped by _build_one_tournament) as
+    # explicit unavailable (None) rows so detail matches /leaderboard without
+    # dropping players or coercing omitted readings to 0.0.
+    if not is_settled and live_state != "pre_tournament" and leaderboard:
+        seen_norms = {
+            _norm_player_name(str(g.get("name") or ""))
+            for g in golfers
+            if g.get("name")
+        }
+        for entry in leaderboard:
+            if not isinstance(entry, Mapping):
+                continue
+            entry_name = str(entry.get("name") or "").strip()
+            if not entry_name:
+                continue
+            entry_norm = _norm_player_name(entry_name)
+            if not entry_norm or entry_norm in seen_norms:
+                continue
+            seen_norms.add(entry_norm)
+            golfers.append(
+                {
+                    "name": entry_name,
+                    "probability": None,
+                    "rendered_percent": None,
+                    "american_odds": None,
+                    "opening_probability": None,
+                    "movement_24h": None,
+                    "rank": None,
+                    "sources": {},
+                    "source_mark": no_source_mark("source_evidence_incomplete"),
+                }
+            )
+
     for g in golfers:
         name = str(g.get("name") or "").strip()
         norm = _norm_player_name(name)
@@ -671,6 +715,7 @@ def enrich_tournament_live_payload(
             is_cut = derive_player_is_cut(
                 lb_entry,
                 cut_line_score=cut_line["cut_line_score"],
+                cut_line_status=cut_line["cut_line_status"],
                 current_round=current_round,
                 live_state=live_state,
             )
@@ -695,6 +740,7 @@ def enrich_tournament_live_payload(
             is_cut = derive_player_is_cut(
                 lb_entry,
                 cut_line_score=cut_line["cut_line_score"],
+                cut_line_status=cut_line["cut_line_status"],
                 current_round=player_round,
                 live_state=live_state,
             )
@@ -822,6 +868,7 @@ def enrich_leaderboard_payload(
         row["is_cut"] = derive_player_is_cut(
             raw_entry,
             cut_line_score=cut_line["cut_line_score"],
+            cut_line_status=cut_line["cut_line_status"],
             current_round=p.current_round or current_round,
             live_state=live_state,
         )
