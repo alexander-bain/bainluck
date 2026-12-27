@@ -217,7 +217,7 @@ final class GolfLiveLeaderboardSlice4_16771Tests: XCTestCase {
         var tourDict: [String: Any] = [
             "name": "Pinehurst Valley Invitational",
             "slug": "pinehurst-valley-invitational",
-            "key": "pinehurst_valley_invitational",
+            "key": "pinehurst",
             "is_major": false,
             "tour": "pga",
             "tour_label": "PGA Tour",
@@ -678,7 +678,7 @@ final class GolfLiveLeaderboardSlice4_16771Tests: XCTestCase {
         let inPlayDict: [String: Any] = [
             "type": "tournament", "score": 90,
             "data": [
-                "key": "pinehurst_2027", "name": "Pinehurst Valley Invitational",
+                "key": "pinehurst", "name": "Pinehurst Valley Invitational",
                 "slug": "pinehurst-valley-invitational", "tour": "pga", "tour_label": "PGA Tour",
                 "schedule_status": "in_progress", "live_state": "in_play", "current_round": 2,
                 "cut_line": ["cut_line_score": -1, "cut_line_display": "-1", "cut_line_status": "projected"],
@@ -692,7 +692,7 @@ final class GolfLiveLeaderboardSlice4_16771Tests: XCTestCase {
         let delayedDict: [String: Any] = [
             "type": "tournament", "score": 88,
             "data": [
-                "key": "pebble_delay_2027", "name": "Cypress Cove Classic",
+                "key": "cypress", "name": "Cypress Cove Classic",
                 "slug": "cypress-cove-classic", "tour": "pga", "tour_label": "PGA Tour",
                 "schedule_status": "in_progress", "live_state": "delayed", "current_round": 3,
                 "play_status": "rain_delay", "delay_reason": "Heavy rain on coastal holes.",
@@ -702,7 +702,7 @@ final class GolfLiveLeaderboardSlice4_16771Tests: XCTestCase {
         let preDict: [String: Any] = [
             "type": "tournament", "score": 70,
             "data": [
-                "key": "future_2027", "name": "Desert Links Open",
+                "key": "desert", "name": "Desert Links Open",
                 "slug": "desert-links-open", "tour": "pga",
                 "schedule_status": "upcoming", "live_state": "pre_tournament",
                 "golfers": [["name": "Mateo Silva", "probability": 0.15, "rank": 1]],
@@ -711,7 +711,7 @@ final class GolfLiveLeaderboardSlice4_16771Tests: XCTestCase {
         let settledDict: [String: Any] = [
             "type": "tournament", "score": 95,
             "data": [
-                "key": "done_2027", "name": "Harbor Town Cup",
+                "key": "harbor", "name": "Harbor Town Cup",
                 "slug": "harbor-town-cup", "tour": "pga",
                 "schedule_status": "completed", "live_state": "settled", "marquee_whathit": true,
                 "golfers": [["name": "Owen Gallagher", "probability": 1.0, "rank": 1]],
@@ -741,8 +741,8 @@ final class GolfLiveLeaderboardSlice4_16771Tests: XCTestCase {
             autoRefreshEnabled: false
         )
         await vm.startLoad()
-        XCTAssertEqual(vm.filteredLiveGolfTournaments(for: "all").compactMap { $0.tournament?.key }, ["pinehurst_2027", "pebble_delay_2027"])
-        XCTAssertEqual(vm.filteredLiveGolfTournaments(for: "golf").compactMap { $0.tournament?.key }, ["pinehurst_2027", "pebble_delay_2027"])
+        XCTAssertEqual(vm.filteredLiveGolfTournaments(for: "all").compactMap { $0.tournament?.key }, ["pinehurst", "cypress"])
+        XCTAssertEqual(vm.filteredLiveGolfTournaments(for: "golf").compactMap { $0.tournament?.key }, ["pinehurst", "cypress"])
         XCTAssertTrue(vm.filteredLiveGolfTournaments(for: "basketball").isEmpty)
         XCTAssertTrue(vm.showsCards(for: "golf"))
 
@@ -758,6 +758,118 @@ final class GolfLiveLeaderboardSlice4_16771Tests: XCTestCase {
         XCTAssertTrue(ocr.contains("LIVE"), ocr)
         XCTAssertTrue(ocr.contains("Pinehurst Valley Invitational"), ocr)
         XCTAssertTrue(ocr.contains("Callum Reed"), ocr)
+    }
+
+    func testUnreportedPositionStaysDashInDetailFallbackAndMatchingLeaderboard() async throws {
+        // Checker #16785#issuecomment-8109956203: an in-play favorite with no reported position
+        // must show "—" (never a fabricated duplicate "1") on both detail-only fallback and
+        // matching-leaderboard paths, at default and AX5 text sizes.
+        let detailDict: [String: Any] = [
+            "tournament": [
+                "name": "Pinehurst Valley Invitational",
+                "slug": "pinehurst-valley-invitational",
+                "key": "pinehurst",
+                "tour": "pga",
+                "tour_label": "PGA Tour",
+                "schedule_status": "in_progress",
+                "live_state": "in_play",
+                "current_round": 2,
+            ],
+            "golfers": [
+                [
+                    "name": "Callum Reed",
+                    "rank": 1,
+                    "probability": 0.65,
+                    "position": NSNull(),
+                ],
+                [
+                    "name": "Devon Brooks",
+                    "rank": 2,
+                    "probability": 0.35,
+                    "position": "1",
+                    "total_score": -8,
+                    "total_score_display": "-8",
+                ],
+            ],
+            "markets": [],
+            "round_top_groups": [],
+        ]
+        let response = try decodeJSON(GolfTournamentDetailResponse.self, from: detailDict)
+        let presentation = GolfTournamentPresentation(response: response)
+
+        // Path A: detail-only fallback (no separate /leaderboard response)
+        let detailCard = try XCTUnwrap(
+            EventAtlasGolfTournament11666.buildUnifiedLiveLeaderboardCard(
+                from: presentation,
+                atlasData: .init(),
+                resolvedState: .inPlay
+            )
+        )
+        let callumA = try XCTUnwrap(detailCard.rows.first { $0.golferName == "Callum Reed" })
+        let devonA = try XCTUnwrap(detailCard.rows.first { $0.golferName == "Devon Brooks" })
+        XCTAssertEqual(callumA.position, "—", "Unreported position in detail-only fallback must stay dash")
+        XCTAssertEqual(devonA.position, "1")
+        XCTAssertEqual(detailCard.rows.filter { $0.position == "1" }.count, 1)
+
+        // Path B: matching /leaderboard response carrying the same missing position
+        let lbResp = try decodeJSON(GolfLeaderboardResponse.self, from: [
+            "status": "live",
+            "live_state": "in_play",
+            "event_name": "Pinehurst Valley Invitational",
+            "current_round": 2,
+            "players": [
+                [
+                    "position": NSNull(),
+                    "name": "Callum Reed",
+                    "score": "",
+                    "today": "",
+                    "thru": "",
+                    "hole": "",
+                    "win_prob": 65.0,
+                ],
+                [
+                    "position": "1",
+                    "name": "Devon Brooks",
+                    "score": "-8",
+                    "total_score_raw": -8,
+                    "today": "-4",
+                    "today_raw": -4,
+                    "thru": "12",
+                    "hole": "13",
+                    "win_prob": 35.0,
+                ],
+            ],
+        ])
+        let lbCard = try XCTUnwrap(
+            EventAtlasGolfTournament11666.buildLiveLeaderboardCard(
+                for: response.tournament,
+                from: lbResp
+            )
+        )
+        let mergedCard = try XCTUnwrap(
+            EventAtlasGolfTournament11666.buildUnifiedLiveLeaderboardCard(
+                from: presentation,
+                atlasData: .init(liveLeaderboard: lbCard),
+                resolvedState: .inPlay
+            )
+        )
+        let callumB = try XCTUnwrap(mergedCard.rows.first { $0.golferName == "Callum Reed" })
+        let devonB = try XCTUnwrap(mergedCard.rows.first { $0.golferName == "Devon Brooks" })
+        XCTAssertEqual(callumB.position, "—", "Unreported position in matching leaderboard must stay dash")
+        XCTAssertEqual(devonB.position, "1")
+        XCTAssertEqual(mergedCard.rows.filter { $0.position == "1" }.count, 1)
+
+        // Render both paths cleanly at 390pt default and AX5 with zero horizontal overflow.
+        for card in [detailCard, mergedCard] {
+            for size in [DynamicTypeSize.large, .accessibility5] {
+                let view = GolfLiveLeaderboardCardView16771(card: card, liveState: .inPlay)
+                    .padding(.horizontal, 16)
+                let host = hostForMeasurement(view.frame(width: 390, alignment: .topLeading), at: size)
+                let measured = host.sizeThatFits(in: CGSize(width: 390, height: 2400))
+                XCTAssertLessThanOrEqual(measured.width, 390.5)
+                XCTAssertGreaterThan(measured.height, 120)
+            }
+        }
     }
 
     func testGolfCategoryViewShowsLiveHeroWithoutCurrentEvent() throws {

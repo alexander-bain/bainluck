@@ -374,11 +374,16 @@ enum EventAtlasGolfTournament11666 {
                 if presentation.liveState == .delayed { return nil }
                 return validChance(row.probability)
             }()
+            let resolvedPosition: String = {
+                if let reported = (row.positionDisplay?.trimmingCharacters(in: .whitespacesAndNewlines)),
+                   !reported.isEmpty {
+                    return reported
+                }
+                return presentation.liveState == .preTournament ? "\(row.position)" : "—"
+            }()
             return LiveLeaderboardRow(
                 golferName: row.name,
-                position: (row.positionDisplay?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
-                    $0.isEmpty ? nil : $0
-                } ?? "\(row.position)",
+                position: resolvedPosition,
                 parDisplay: GolfLiveSurfacing16771.formatDisplayScore(row.totalScoreDisplay, raw: row.totalScore) ?? "—",
                 totalScoreRaw: row.totalScore,
                 todayDisplay: GolfLiveSurfacing16771.formatDisplayScore(row.todayScoreDisplay, raw: row.todayScore),

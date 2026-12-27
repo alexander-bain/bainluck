@@ -332,18 +332,13 @@ enum GolfLiveSurfacing16771 {
     nonisolated static func monogramInitials(for name: String, monogram: GolfHeadshotMonogram?) -> String {
         if let raw = monogram?.initials?.trimmingCharacters(in: .whitespacesAndNewlines),
            !raw.isEmpty {
-            return String(raw.prefix(2)).uppercased()
+            let letters = Array(raw)
+            if letters.count > 2 {
+                return String([letters[0], letters[1]]).uppercased()
+            }
+            return raw.uppercased()
         }
-        let parts = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-        if parts.isEmpty { return "?" }
-        if parts.count == 1 {
-            return String(parts[0].prefix(2)).uppercased()
-        }
-        let first = parts.first?.first.map(String.init) ?? ""
-        let last = parts.last?.first.map(String.init) ?? ""
-        return (first + last).uppercased()
+        return KitInitials366B.initials(for: name, subjectKind: "person")
     }
 
     /// Preserves explicit `nil` (`"—"`) vs explicit `0.0` (`"0%"`) vs active non-zero (`"<1%"` ... `">99%"`).
