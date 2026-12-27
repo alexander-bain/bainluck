@@ -42,6 +42,10 @@ from app.models.models import (
     GuessUserGame,
 )
 from app.utils.graded_card import rendered_percent as site_rendered_percent
+from app.utils.guess_daily_templates import (
+    required_template_families,
+    template_family_key,
+)
 from app.utils.guess_sheet_v3_pairings import validate_daily_versus_reveal
 from app.utils.live_taste_model import (
     is_live_taste_scoring_enabled,
@@ -1726,8 +1730,6 @@ def build_daily_pack(
         for primary_idx, tmpl in enumerate(primaries):
             slots.append((step_idx, step_key, primary_idx, tmpl))
 
-    from app.utils.guess_day_rules import template_family_key
-
     families = {
         id(t): template_family_key(t, market_details)
         for t in chain((slot[3] for slot in slots), *spare_pools)
@@ -2094,11 +2096,6 @@ def _pick_step_primaries(
     later_steps: Sequence[Sequence[str | None]] = (),
 ) -> Optional[list[tuple[str, dict[str, Any]]]]:
     """Select 5 primaries for ``step_key``, preferring non-recent cards and balanced topics."""
-    from app.utils.guess_day_rules import (
-        required_template_families,
-        template_family_key,
-    )
-
     if used_families is None:
         used_families = set()
     if family_by_fp is None:
@@ -2252,8 +2249,6 @@ def synthesize_daily_schedule_day(
     history_fps: dict[date, set[str]] = {
         d: _scheduled_primary_fps(v) for d, v in parsed_sched.items()
     }
-
-    from app.utils.guess_day_rules import template_family_key
 
     family_by_fp = {fp: template_family_key(t) for pool in bank.values() for fp, t in pool}
     step_families = [[family_by_fp[fp] for fp, _ in bank[step]] for step in _STEP_KEYS]

@@ -57,6 +57,11 @@ from app.utils.guess_daily import (
     today_pt,
     versus_prompt_is_valid,
 )
+from app.utils.guess_daily_templates import (
+    _referenced_market_ids,
+    required_template_families,
+    template_family_key,
+)
 from app.utils.guess_rodeo_rules import (
     has_context_lean_language,
     writer_context_requirement_faults,
@@ -1559,30 +1564,6 @@ def _market_supported_dates(
         supported_years.add(prev_d.year)
         supported_month_days.add((prev_d.month, prev_d.day))
     return supported_months, supported_years, supported_month_days, end_d
-
-
-def _referenced_market_ids(template: Mapping[str, Any]) -> list[int]:
-    ids: list[int] = []
-    if isinstance(template.get("source"), Mapping) and template["source"].get("market_id") is not None:
-        ids.append(int(template["source"]["market_id"]))
-    elif template.get("kind") == "versus":
-        for opt in template.get("options") or ():
-            if isinstance(opt, Mapping) and opt.get("market_id") is not None:
-                ids.append(int(opt["market_id"]))
-    elif template.get("kind") == "leader":
-        top_mid = template.get("market_id")
-        seen_leader_ids: set[int] = set()
-        if top_mid is not None:
-            mid_int = int(top_mid)
-            seen_leader_ids.add(mid_int)
-            ids.append(mid_int)
-        for opt in template.get("options") or ():
-            if isinstance(opt, Mapping) and opt.get("market_id") is not None:
-                opt_mid = int(opt["market_id"])
-                if opt_mid not in seen_leader_ids:
-                    seen_leader_ids.add(opt_mid)
-                    ids.append(opt_mid)
-    return ids
 
 
 def _market_end_date(detail: Mapping[str, Any]) -> Optional[date]:
@@ -4358,11 +4339,6 @@ def _assemble_day_entry(
     max_daily_pairs: Optional[int] = None,
 ) -> Optional[dict[str, Any]]:
     """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants."""
-    from app.utils.guess_day_rules import (
-        required_template_families,
-        template_family_key,
-    )
-
     day_str = day_pt.isoformat()
     avoid_main_set = avoid_main_market_ids or set()
     pools: dict[str, list[dict[str, Any]]] = {
