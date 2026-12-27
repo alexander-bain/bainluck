@@ -164,3 +164,7 @@ frontend/components/FeedCard.tsx
 frontend/components/discover/EventCard.tsx
 frontend/lib/eventKeyStats.ts
 frontend/lib/servedDuelPercents.ts
+
+# #16771. `test_pga_golfer_portraits_16771.py` reads the web mirror to enforce
+# byte-for-byte parity with `backend/data/discover/verified_discover_art.json`.
+frontend/lib/discover/verifiedDiscoverArt.json
