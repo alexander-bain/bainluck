@@ -177,6 +177,21 @@ def decode_week_leader_card(raw: str | bytes | None, now: float) -> dict | None:
 
 
 def filter_week_leader_cards(payload: dict, now: float) -> dict:
+    """Last public feed check, after projection and before trade refresh.
+
+    Check the actual opening after any expiry, including cache hits. Internal
+    leader-card batches have no page envelope and use only the licence check.
+    """
+    available = _unexpired_leader_cards(payload, now)
+    if "offset" not in available or not isinstance(available.get("items"), list):
+        return available
+    from app.utils.feed_opening_explanations import explain_feed_opening
+
+    items = explain_feed_opening(available["items"], offset=available["offset"])
+    return available if items is available["items"] else {**available, "items": items}
+
+
+def _unexpired_leader_cards(payload: dict, now: float) -> dict:
     """Apply licence and price expiry even when Discover serves a cached page."""
     items = payload.get("items")
     if not isinstance(items, list) or not any(map(is_week_leader_card, items)):
