@@ -422,11 +422,16 @@ struct GolfFinishExpectationPresentation10868: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             // All bars in one row, then fewer per row — the plot never shrinks.
+            // Pin vertical sizing so `ViewThatFits(in: .horizontal)` reports the full
+            // column height (bar plot + x-axis label + optional baseline/result rows)
+            // instead of collapsing to the `axis` height and overlapping the footnote (#10868).
             ViewThatFits(in: .horizontal) {
                 ForEach(GolfFinishGeometry10868.columnCandidates(slotCount: input.slots.count, isAccessibilitySize: typeSize.isAccessibilitySize), id: \.self) { count in
                     plotRows(count)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
