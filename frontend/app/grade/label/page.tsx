@@ -23,6 +23,10 @@ import { sanitizeSearchEvalItems, type SearchEvalBatchResponse } from "@/lib/sea
 import { EarningsStrip, useCardEarnings, validEarning, type EarningsView } from "@/components/admin/LabelEarnings";
 import LabelProgress, { FlagUpdates, LocalLabelProgress } from "@/components/admin/LabelProgress";
 import { useVisibleLabelTime } from "@/lib/ranking/useVisibleLabelTime";
+import GradeSwitch from "./GradeSwitch";
+import TowardChecks, { RemainingLine } from "./TowardChecks";
+import { waitingLine, type OpenSet } from "./towardChecksModel";
+import { useAreaCounts } from "./useAreaCounts";
 import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
 import { AdminApiError, adminFetch, adminFetchJSON, isAdminAuthError, isAdminRefusal } from "@/lib/adminFetch";
 import { describeLoadFailure } from "@/lib/loadFailure";
@@ -151,6 +155,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const heldComparison = listedBatches.find(b => b.batch_id === FUN_CHOICE && b.unavailable_reason);
   const batches = listedBatches.filter(b => b !== heldComparison);
   const [inboxOrder, setInboxOrder] = useState<InboxSlot[]>();
+  // The address this list came from. It names the other screens that have work, so when a second
+  // try finds more of it, the list in hand is out of date until the next one is here.
+  const [listedFrom, setListedFrom] = useState<string>();
   // These still feed review and historical reports. Keep them available
   // without asking the owner to clear them to finish today's work.
   const secondary = (id: string) => canCompare && !!inboxOrder && (
@@ -351,6 +358,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           (b.batch_id === FUN_CHOICE ? canCompare && b.surface === FUN_SURFACE : b.surface !== FUN_SURFACE),
         );
         setInboxOrder(res.inbox_order);
+        setListedFrom(listPath);
         setBatches(listed);
         const available = listed.filter(b => !(b.batch_id === FUN_CHOICE && b.unavailable_reason));
         setChanges(res.flagged_changes ?? []);
@@ -428,6 +436,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const timer = setTimeout(() => {
       if (cancelled || settled) return;
       settled = true;
+      // The count from before a "Try again" may be done by now.
+      setSearchEvalCounts(null);
       setSearchEvalFailed(true);
       setSearchEvalSettled(true);
     }, OTHER_GRADING_PROBE_TIMEOUT_MS);
@@ -756,6 +766,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     [isAccountLabeler, accountDisplayName, nameInput, selectedBatchId, secret, clearSecret, guideSeenMap, loadSummary, read, local, canCompare],
   );
 
+  /** Straight into a set, by way of its examples the first time. */
+  const openNow = (set: UnifiedBatchSummaryOption) => {
+    const needsPractice = set.example_count > 0 && !examplesDoneMap[set.batch_id] && set.completed_count === 0;
+    void startBatch(needsPractice ? "examples" : "batch", set.batch_id);
+  };
+
   const finishExamples = () => {
     if (!batchDetail || !grader) return;
     markExamplesCompleted(batchDetail.batch_id);
@@ -1052,18 +1068,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
         else if (!isRevision) setSessionSaved((s) => s + 1);
         const nextIdx = itemIdx + 1;
-        if (nextIdx >= batchDetail.items.length) {
+        const ends = nextIdx >= batchDetail.items.length;
+        // The inbox counts what is saved, without waiting for its next list. After a step back
+        // this card may have been counted already.
+        const savedByNow = (batchDetail.already_completed ?? 0) + nextIdx;
+        setBatches((prev) =>
+          prev.map((b) =>
+            b.batch_id === batchDetail.batch_id
+              ? { ...b, completed_count: ends ? b.total_items : Math.min(b.total_items, Math.max(b.completed_count, savedByNow)) }
+              : b,
+          ),
+        );
+        if (ends) {
           setNote("");
           setFixNote("");
           setPendingFixTag(null);
           setNoteOpen(false);
-          setBatches((prev) =>
-            prev.map((b) =>
-              b.batch_id === batchDetail.batch_id
-                ? { ...b, completed_count: b.total_items }
-                : b,
-            ),
-          );
           setStage("summary");
           const savedInSet = batchDetail.items.reduce(
             (count, it) => count + (nextAnswers[it.item_key] ? 1 : 0),
@@ -1230,6 +1250,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     : normalizeLabelerName(nameInput);
   const showOwnerResultsLink = accessLevel === "owner";
   const isOwner = !local && isAccountLabeler && accessLevel === "owner";
+  const areaCounts = useAreaCounts(isOwner && stage === "intro", Boolean(searchEvalCounts?.graded));
   const handleArchiveDraftBatch = useCallback(
     async (batchId: string) => {
       if (!isOwner || archivingBatchId) return;
@@ -1332,27 +1353,30 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   // Background set probes can temporarily replace the list on token renewal.
   // Keep the active round outside the list, scoped to this owner session.
   const canReviewDiscover = !local && isAccountLabeler && accessLevel === "owner" && Boolean(secret);
-  const discover = canReviewDiscover && discoverOpen && <DiscoverRound skips={discoverSkips} close={() => {
+  const discover = canReviewDiscover && discoverOpen && <DiscoverRound skips={discoverSkips} close={(saved) => {
     setDiscoverOpen(false);
+    // One saved grade finishes it for the day, so the inbox can say so before its next list is here.
+    if (saved) setInboxOrder((order) => order?.map((slot) => slot.id === "discover" ? { ...slot, finished: true } : slot));
     void loadBatches(listGrader);
   }} />;
   // A token refresh briefly replaces the list. Keep these siblings mounted
   // in the same order until the signed-in account or its role changes.
+  // The key holds their place while what is above them comes and goes.
   const inboxTools = (
-    <>
+    <Fragment key="tools">
       {progress}
       {!local && isAccountLabeler && accessLevel === "owner" && <FunProgressPanel />}
       {discover}
-    </>
+    </Fragment>
   );
   if (
     stage === "intro" &&
-    (!initialBatchesLoaded || !otherGradingSettled || !searchEvalSettled)
+    (!initialBatchesLoaded || !otherGradingSettled || !searchEvalSettled || (listedFrom !== listPath && !batchesError))
   ) {
     return (
-      <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink}>
+      <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink} showSwitch={isOwner}>
+        <p className="mb-4 text-sm text-text-secondary-strong">Loading labeling set…</p>
         {inboxTools}
-        <p className="text-sm text-text-secondary-strong">Loading labeling set…</p>
       </Shell>
     );
   }
@@ -1395,6 +1419,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const startMark = (
       <span className="mb-1 block text-xs font-bold text-accent-brand">Start here</span>
     );
+
+    const someUnchecked = batchesError || otherGradingFailedCount > 0 || searchEvalFailed;
+    // After a failed read the sets below are the last ones that loaded, so they are not added up.
+    const total = batchesError ? null : waitingLine(
+      waitingRows.filter(({ id }) => id !== "discover").map(({ id }) => remaining.get(id)),
+      { discover: waitingRows.some(({ id }) => id === "discover"), someUnchecked: someUnchecked || Boolean(heldComparison) },
+    );
+    const toward = {
+      counts: areaCounts,
+      searches: searchEvalCounts && { ...searchEvalCounts, left: searchRemaining ?? 0 },
+      unchecked: someUnchecked,
+      sets: batchesError ? [] : [...waitingRows, ...optionalRows].flatMap(({ id }): OpenSet[] => {
+        const set = byId.get(id);
+        return set ? [{ id, title: formatLabelCardEyebrowDate(set.title), left: remaining.get(id) ?? 0 }] : [];
+      }),
+    };
 
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
       const active = !linkedStart && !optionalSelection && b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
@@ -1561,30 +1601,21 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     };
 
     return (
-      <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink}>
-        {inboxTools}
-        <div className="rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
+      <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink} showSwitch={isOwner}>
+        <div className="mb-4 rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
             Labeling
           </p>
-          <h1 className="mt-1 text-xl font-semibold text-text-primary">
-            {!linkedStart && batchHasPractice
-              ? `One card at a time. ${selectedBatchMeta!.example_count === 5 ? "Five" : selectedBatchMeta!.example_count} examples first.`
-              : "One card at a time."}
-          </h1>
-          <p className="mt-2 text-sm leading-relaxed text-text-secondary-strong">
-            {linkedStart ? "Open the suggested set or choose another below." : directStart ? selectedBatchMeta.intro : batchHasPractice
-              ? `Each card has everything you need. Start with ${selectedBatchMeta!.example_count} quick practice examples that explain the rules as you tap.`
-              : "Each card has everything you need."}
-          </p>
-
+          <h1 className="mt-1 text-xl font-semibold text-text-primary">What’s waiting for you</h1>
+          {total && <p data-testid="label-inbox-total" className="mt-1 text-sm text-text-secondary-strong">{total}</p>}
+          {isOwner && <RemainingLine {...toward} />}
           {isAccountLabeler ? (
             !local && (
-              <div className="mt-4 rounded-lg border border-surface-border bg-surface-elevated px-3 py-2.5 text-xs text-text-secondary-strong">
+              <p className="mt-1.5 text-xs text-text-secondary-strong">
                 Signed in as{" "}
                 <strong className="font-semibold text-text-primary">{accountDisplayName}</strong>
-                . We save your answers automatically.
-              </div>
+                . Answers save automatically.
+              </p>
             )
           ) : (
             <>
@@ -1624,27 +1655,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             </div>
           )}
 
-          {dailyStreak > 0 && (
-            <div className="mt-3 rounded-lg border border-surface-border bg-surface-deep px-3 py-2 text-xs text-text-primary">
-              Daily streak:{" "}
-              <strong className="font-semibold">
-                {dailyStreak} {dailyStreak === 1 ? "day" : "days"} in a row
-              </strong>
-            </div>
-          )}
-
-          {updates ?? (flaggedResolvedMessage && (
-            <div
-              data-testid="flagged-resolved-banner"
-              className="mt-3 rounded-lg border border-accent-success/40 bg-accent-success/10 px-3 py-2 text-xs font-medium text-text-primary"
-            >
-              {flaggedResolvedMessage}
-            </div>
-          ))}
-
-          <p className="mt-4 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-            Waiting for you
-          </p>
           {archiveNotice && (
             <p
               role="status"
@@ -1654,7 +1664,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               {archiveNotice}
             </p>
           )}
-          <div className="mt-2 space-y-2" data-testid="label-inbox-waiting">
+          <div className="mt-4 space-y-2" data-testid="label-inbox-waiting">
             {waitingRows.map(renderSlot)}
             {heldComparison && (
               <div role="status" data-testid="comparison-unavailable"
@@ -1747,9 +1757,19 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               Searches · {searchHeld} on hold because wording is missing.
             </p>
           )}
-          {(() => {
+          <p className="mt-5 text-sm leading-relaxed text-text-secondary-strong">
+            <strong className="font-semibold text-text-primary">
+              {!linkedStart && batchHasPractice
+                ? `One card at a time. ${selectedBatchMeta!.example_count === 5 ? "Five" : selectedBatchMeta!.example_count} examples first.`
+                : "One card at a time."}
+            </strong>{" "}
+            {linkedStart ? "Open the suggested set or choose another above." : directStart ? selectedBatchMeta.intro : batchHasPractice
+              ? `Each card has everything you need. Start with ${selectedBatchMeta!.example_count} quick practice examples that explain the rules as you tap.`
+              : "Each card has everything you need."}
+          </p>
+          <InReach>{(() => {
             if (linkedStart) {
-              const style = "mt-5 flex min-h-[52px] w-full items-center justify-center rounded-xl bg-kit-accent px-4 py-3 font-semibold text-text-inverse";
+              const style = "flex min-h-[52px] w-full items-center justify-center rounded-xl bg-kit-accent px-4 py-3 font-semibold text-text-inverse";
               if (linkedStart === "discover" && discoverSlot) return (
                 <button type="button" data-testid="label-linked-start" className={style}
                   onClick={() => setDiscoverOpen(true)}>Start {discoverSlot.title}</button>
@@ -1790,9 +1810,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     ref={primaryAction}
                     data-summary-for={batchIsDone ? selectedBatchMeta.batch_id : undefined}
                     onClick={() => void startBatch("batch", selectedBatchMeta.batch_id)}
-                    className="mt-5 w-full min-h-[52px] rounded-xl bg-kit-accent px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
+                    className="w-full min-h-[52px] rounded-xl bg-kit-accent px-4 py-2 text-base font-semibold text-text-inverse disabled:opacity-50"
                   >
                     {primaryLabel}
+                    <span className="block text-sm font-medium">{formatLabelCardEyebrowDate(selectedBatchMeta.title)}</span>
                   </button>
                   {batchHasPractice && (
                     <button
@@ -1812,12 +1833,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 type="button"
                 disabled={!cleanName || loading}
                 onClick={() => void startBatch("examples", selectedBatchMeta.batch_id)}
-                className="mt-5 w-full min-h-[52px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
+                className="w-full min-h-[52px] rounded-xl bg-kit-accent px-4 py-2 text-base font-semibold text-text-inverse disabled:opacity-50"
               >
                 Start {selectedBatchMeta?.example_count ?? 5} practice examples
+                <span className="block text-sm font-medium">{formatLabelCardEyebrowDate(selectedBatchMeta.title)}</span>
               </button>
             );
-          })()}
+          })()}</InReach>
 
           {(recordRows.length > 0 || finishedRows.length > 0) && (
             <details className="mt-4 border-t border-surface-border" data-testid="label-inbox-archive">
@@ -1849,7 +1871,27 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           )}
 
           {error && !batchesError && <p className="mt-3 text-sm text-accent-danger">{error}</p>}
+
+          {dailyStreak > 0 && (
+            <div className="mt-3 rounded-lg border border-surface-border bg-surface-deep px-3 py-2 text-xs text-text-primary">
+              Daily streak:{" "}
+              <strong className="font-semibold">
+                {dailyStreak} {dailyStreak === 1 ? "day" : "days"} in a row
+              </strong>
+            </div>
+          )}
+
+          {updates ?? (flaggedResolvedMessage && (
+            <div
+              data-testid="flagged-resolved-banner"
+              className="mt-3 rounded-lg border border-accent-success/40 bg-accent-success/10 px-3 py-2 text-xs font-medium text-text-primary"
+            >
+              {flaggedResolvedMessage}
+            </div>
+          ))}
         </div>
+        {isOwner && <TowardChecks {...toward} busy={loading} open={(id) => openNow(byId.get(id)!)} />}
+        {inboxTools}
       </Shell>
     );
   }
@@ -2576,13 +2618,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 type="button"
                 data-testid="label-summary-next-waiting"
                 disabled={loading}
-                onClick={() => {
-                  const needsPractice =
-                    nextWaitingBatch.example_count > 0 &&
-                    !examplesDoneMap[nextWaitingBatch.batch_id] &&
-                    nextWaitingBatch.completed_count === 0;
-                  void startBatch(needsPractice ? "examples" : "batch", nextWaitingBatch.batch_id);
-                }}
+                onClick={() => openNow(nextWaitingBatch)}
                 className="w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-60"
               >
                 {loading ? "Opening next set…" : `Next set: ${formatLabelCardEyebrowDate(nextWaitingBatch.title)}`}
@@ -2634,6 +2670,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         {error && <p className="mt-3 text-sm text-accent-danger">{error}</p>}
       </div>
     </Shell>
+  );
+}
+
+/** The main button, in reach at the bottom of the screen while the list above it scrolls. */
+function InReach({ children }: { children: React.ReactNode }) {
+  if (!children) return null;
+  return (
+    <div
+      // The inline bottom adds the cookie banner's height to the class offsets (#12593).
+      style={{ bottom: "calc(var(--label-bar-base) + var(--consent-banner-height, 0px))" }}
+      className="sticky bottom-14 md:bottom-0 [--label-bar-base:calc(3.5rem+env(safe-area-inset-bottom))] md:[--label-bar-base:0px] z-10 -mx-4 mt-3 border-t border-surface-border bg-surface-card px-4 py-3"
+    >
+      {children}
+    </div>
   );
 }
 
@@ -2711,15 +2761,18 @@ function Shell({
   children,
   balance,
   showOwnerResultsLink = false,
+  showSwitch = false,
 }: {
   children: React.ReactNode;
   balance?: React.ReactNode;
   showOwnerResultsLink?: boolean;
+  showSwitch?: boolean;
 }) {
   return (
     <div className="min-h-screen bg-surface-deep px-4 pt-5 pb-24">
       <div className="mx-auto max-w-md">
         {balance}
+        {showSwitch && <GradeSwitch here="inbox" />}
         {showOwnerResultsLink && (
           <div className="mb-3 flex justify-end">
             <Link

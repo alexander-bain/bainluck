@@ -1,0 +1,620 @@
+/** @jest-environment jsdom */
+
+/**
+ * Back in the Discover round: look at the last card again, see what you chose, and change
+ * it. The server below keeps the first grade a card gets and refuses a second, as the real
+ * one does. So the page sends a grade only when the owner goes on, finishes or leaves, and
+ * a test can look at what is stored after every tap. Every card is made up.
+ */
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+import DiscoverRound from "@/components/admin/DiscoverRound";
+import { adminFetch } from "@/lib/adminFetch";
+
+const mockSession = { mode: "account", accessLevel: "owner", secret: "made-up" };
+jest.mock("@/components/admin/AdminAuthProvider", () => ({ useAdminAuth: () => mockSession }));
+jest.mock("@/lib/adminFetch", () => ({ adminFetch: jest.fn() }));
+
+const ROUND = "/api/admin/ranking-judgments/discover-round";
+const names = ["Inlet City opens the harbor by spring", "A second ferry comes to Port Lark", "Moonberry wins best short film"];
+const cards = names.map((name, i) => ({
+  name, market_id: i + 1, id: i + 1, card_fingerprint: `stamp-${i + 1}`, selection_reason: "random", rank: i + 30,
+  type: "futures", item_type: "futures", category: "News", source: "Archive", hook_description: null, image_url: null,
+  rendered_probability: 0.62, top_outcomes: [{ name: "Yes", probability: 0.62, rendered_percent: 62 }, { name: "No", probability: 0.38, rendered_percent: 38 }],
+}));
+const choices = ["Great", "Keep", "Fix", "Dull", "Drop"].map((label) => ({ label, value: label.toLowerCase(), hint: "A hint" }));
+
+/** What the server has stored: the first grade of each card. */
+let stored: Map<number, string>;
+/** Cards that look different now, so a grade for one is refused. */
+let changed: Set<number>;
+let sent: string[];
+/** What happens to the next save: lost before the server sees it, or only its reply is. */
+let trouble: "lost" | "reply lost" | null;
+let hold: (() => void) | null;
+let clock = 0;
+let host: HTMLElement;
+let root: Root;
+let skips: { current: Set<number> };
+let closed: boolean[];
+
+const reply = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body }) as Response;
+const counts = () => ({ total: 12 + stored.size, held_back: 3 });
+const labels = () => [...stored].sort(([a], [b]) => a - b).map(([card, label]) => `${card} ${label}`);
+
+function server(init: RequestInit = {}): Response {
+  if (init.method !== "POST") return reply({ choices, items: cards.filter((c) => !stored.has(c.market_id)), ...counts() });
+  const { market_id, label } = JSON.parse(String(init.body));
+  if (stored.has(market_id) || changed.has(market_id)) return reply({ detail: "no" }, 409);
+  stored.set(market_id, label);
+  return reply({ status: "ok", id: 40 + market_id, label, ...counts() });
+}
+
+const text = () => host.querySelector("dialog")?.textContent ?? "";
+const buttons = () => Array.from(host.querySelectorAll<HTMLButtonElement>("dialog button"));
+const has = (words: string) => buttons().some((b) => b.firstChild?.textContent === words);
+const button = (words: string) => {
+  const found = buttons().find((b) => b.firstChild?.textContent === words);
+  if (!found) throw new Error(`No button says ${words}`);
+  return found;
+};
+/** One tap, a second after the last one. */
+const press = (words: string) => {
+  clock += 1000;
+  return act(async () => button(words).click());
+};
+const chosen = () => buttons().filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.firstChild?.textContent);
+const line = () => host.querySelector('[data-testid="discover-last-grade"]')?.textContent ?? null;
+const alert = () => host.querySelector('[role="alert"]')?.textContent ?? null;
+const putAway = async (hidden: boolean) => {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: hidden ? "hidden" : "visible" });
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+};
+const mount = () => act(async () => root.render(<DiscoverRound close={(saved) => closed.push(saved)} skips={skips} />));
+
+beforeAll(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+});
+beforeEach(async () => {
+  jest.spyOn(Date, "now").mockImplementation(() => clock);
+  stored = new Map();
+  changed = new Set();
+  sent = [];
+  closed = [];
+  trouble = null;
+  hold = null;
+  skips = { current: new Set() };
+  jest.mocked(adminFetch).mockReset().mockImplementation(async (path, _secret, init = {}) => {
+    expect(path).toBe(ROUND);
+    const save = init.method === "POST";
+    // Only a save may outlive the page.
+    expect(Boolean(init.keepalive)).toBe(save);
+    if (save) {
+      const { market_id, label } = JSON.parse(String(init.body));
+      sent.push(`${market_id} ${label}`);
+    }
+    const plan = save ? trouble : null;
+    if (save) trouble = null;
+    if (plan === "lost") throw new TypeError("Failed to fetch");
+    const answer = server(init);
+    if (plan === "reply lost") throw new TypeError("Failed to fetch");
+    if (hold) await new Promise<void>((go) => { hold = go; });
+    return answer;
+  });
+  host = document.body.appendChild(document.createElement("main"));
+  root = createRoot(host);
+  await mount();
+  await press("Start round");
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  await putAway(false);
+  jest.restoreAllMocks();
+});
+
+const AGAIN = "Could not confirm your last grade. Try again.";
+
+test("goes back one card, shows what was chosen, and changes it before anything is stored", async () => {
+  expect(button("← Back").disabled).toBe(true);
+  await press("Keep");
+  expect(text()).toContain("2 of 3");
+  expect(text()).toContain("You chose Keep. Tap Back to change it.");
+  await press("← Back");
+  expect(text()).toContain(names[0]);
+  expect(text()).toContain("1 of 3");
+  expect(line()).toBe("You chose Keep. Tap another to change it.");
+  expect(chosen()).toEqual(["Keep"]);
+  await press("Great");
+  expect(text()).toContain("Changed to Great.");
+  expect(text()).toContain("2 of 3");
+  expect(line()).toBeNull();
+  expect(sent).toEqual([]);
+
+  // The next grade sends it, once, as it was last.
+  await press("Dull");
+  expect(sent).toEqual(["1 great"]);
+  await press("Finish now");
+  expect(sent).toEqual(["1 great", "2 dull"]);
+  expect(labels()).toEqual(["1 great", "2 dull"]);
+  expect(text()).toContain("Answered this round2");
+  expect(text()).toContain("Discover judgments stored14");
+});
+
+test("the same grade again, or Next, changes nothing", async () => {
+  await press("Keep");
+  await press("← Back");
+  await press("Keep");
+  expect(text()).toContain("2 of 3");
+  expect(text()).not.toContain("Changed");
+  await press("← Back");
+  await press("Next →");
+  expect(text()).toContain("2 of 3");
+  expect(chosen()).toEqual([]);
+  expect(sent).toEqual([]);
+  await press("Finish now");
+  expect(labels()).toEqual(["1 keep"]);
+});
+
+test("goes back one card and no further, because the one before it is stored", async () => {
+  await press("Keep");
+  await press("Dull");
+  await press("← Back");
+  expect(text()).toContain("2 of 3");
+  expect(button("← Back").disabled).toBe(true);
+  await press("Fix");
+  await press("Finish now");
+  expect(labels()).toEqual(["1 keep", "2 fix"]);
+});
+
+test("a skipped card can be graded after all, and is then no longer skipped", async () => {
+  await press("Skip");
+  expect(skips.current).toEqual(new Set([1]));
+  await press("← Back");
+  expect(line()).toBe("You skipped this card.");
+  expect(has("Skip")).toBe(false);
+  await press("Keep");
+  expect(skips.current).toEqual(new Set());
+  await press("Finish now");
+  expect(labels()).toEqual(["1 keep"]);
+  expect(text()).toContain("Answered this round1");
+  expect(text()).toContain("Skipped this round0");
+});
+
+test("the last card stays with its grade until it is saved, so it can change too", async () => {
+  for (const label of ["Keep", "Keep", "Keep"]) await press(label);
+  expect(text()).toContain("3 of 3");
+  expect(line()).toBe("You chose Keep. Tap another to change it.");
+  expect(text()).not.toContain("Tap Back");
+  expect(has("Next →")).toBe(false);
+  await press("Drop");
+  expect(chosen()).toEqual(["Drop"]);
+  expect(sent).toEqual(["1 keep", "2 keep"]);
+  await press("Save and finish");
+  expect(text()).toContain("Round complete");
+  expect(labels()).toEqual(["1 keep", "2 keep", "3 drop"]);
+  expect(text()).toContain("Answered this round3");
+  expect(text()).toContain("Discover judgments stored15");
+  expect(has("Back to last card")).toBe(false);
+});
+
+test("a skip at the end can be graded after all", async () => {
+  for (const label of ["Keep", "Keep", "Skip"]) await press(label);
+  expect(text()).toContain("Round complete");
+  await press("Back to last card");
+  expect(line()).toBe("You skipped this card.");
+  expect(has("Finish")).toBe(true);
+  await press("Great");
+  await press("Save and finish");
+  expect(labels()).toEqual(["1 keep", "2 keep", "3 great"]);
+  expect(text()).toContain("Skipped this round0");
+});
+
+test.each(["Dull", "Skip"])("when the last grade gets no reply, %s waits, and the next tap tries again", async (tap) => {
+  await press("Keep");
+  trouble = "lost";
+  await press(tap);
+  expect(text()).toContain("2 of 3");
+  expect(alert()).toBe(AGAIN);
+  expect(skips.current).toEqual(new Set());
+  await press(tap);
+  expect(alert()).toBeNull();
+  expect(text()).toContain("3 of 3");
+  expect(sent).toEqual(["1 keep", "1 keep"]);
+  expect(labels()).toEqual(["1 keep"]);
+});
+
+test("a grade that never arrived can still change, and is sent at once", async () => {
+  await press("Keep");
+  trouble = "lost";
+  await press("Dull");
+  await press("← Back");
+  expect(line()).toBe("Could not confirm your grade on this card. Choose again.");
+  expect(chosen()).toEqual([]);
+  await press("Great");
+  expect(labels()).toEqual(["1 great"]);
+  expect(text()).toContain("2 of 3");
+  expect(alert()).toBeNull();
+  await press("Finish now");
+  expect(text()).toContain("Answered this round1");
+  expect(text()).not.toContain("Not confirmed");
+});
+
+test.each([["the same grade", "Keep"], ["another grade", "Great"]])(
+  "when only the reply was lost, %s is refused and the page does not say which one is stored", async (_, choice) => {
+    await press("Keep");
+    trouble = "reply lost";
+    await press("Dull");
+    expect(labels()).toEqual(["1 keep"]);
+    await press("← Back");
+    await press(choice);
+    expect(alert()).toBe("Could not confirm your last grade. It may be saved.");
+    expect(text()).not.toContain("Changed to");
+    expect(text()).toContain("2 of 3");
+    // Moving away and coming back does not make it more certain, and there is nothing left to try.
+    await press("← Back");
+    expect(line()).toBe("Could not confirm your grade on this card. It may be saved.");
+    expect(has("Great")).toBe(false);
+    await press("Next →");
+    await press("Finish now");
+    expect(sent).toHaveLength(2);
+    expect(labels()).toEqual(["1 keep"]);
+    expect(text()).toContain("Answered this round0");
+    expect(text()).toContain("Skipped this round0");
+    expect(text()).toContain("Not confirmed1");
+    expect(text()).toContain("Discover judgments storedAt least 12");
+    expect(text()).toContain("Held back for testingAt least 3");
+  },
+);
+
+test("without a connection at the end it says so, and the last card can be tried again from there", async () => {
+  await press("Keep");
+  trouble = "lost";
+  await press("Finish now");
+  expect(text()).toContain("Round complete");
+  expect(alert()).toBe(AGAIN);
+  expect(text()).toContain("Not confirmed1");
+  await press("Back to last card");
+  await press("Keep");
+  expect(labels()).toEqual(["1 keep"]);
+  await press("Finish now");
+  expect(text()).toContain("Answered this round1");
+  expect(text()).not.toContain("Not confirmed");
+  expect(text()).toContain("Discover judgments stored13");
+});
+
+test("a refused grade is not an answer and not a skip", async () => {
+  await press("Keep");
+  changed.add(1);
+  await press("Dull");
+  expect(alert()).toBe("Your last grade was not saved. The card changed or is unavailable, or you already reviewed this story.");
+  expect(text()).toContain("3 of 3");
+  await press("Finish now");
+  expect(labels()).toEqual(["2 dull"]);
+  expect(text()).toContain("Answered this round1");
+  expect(text()).toContain("Skipped this round0");
+  expect(text()).toContain("Not saved1");
+});
+
+test("when the page is put away the last grade goes out, once, and then it cannot change", async () => {
+  await press("Keep");
+  await putAway(false);
+  expect(sent).toEqual([]);
+  await putAway(true);
+  expect(labels()).toEqual(["1 keep"]);
+  await putAway(false);
+  await putAway(true);
+  await press("← Back");
+  expect(line()).toBe("Keep is saved, so it can’t change here any more.");
+  expect(has("Great")).toBe(false);
+  await press("Next →");
+  await press("Dull");
+  expect(sent).toEqual(["1 keep"]);
+});
+
+test("a round that is closed from outside still sends the last grade, and never a second time", async () => {
+  await press("Keep");
+  await act(async () => root.unmount());
+  expect(labels()).toEqual(["1 keep"]);
+  root = createRoot(host);
+  await mount();
+  await press("Start round");
+  expect(text()).toContain("1 of 2");
+  await press("Keep");
+  await press("Finish now");
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  expect(sent).toEqual(["1 keep", "2 keep"]);
+});
+
+test("while a grade is on its way nothing else can be tapped, and it is sent once", async () => {
+  await press("Keep");
+  hold = () => {};
+  await press("Dull");
+  expect(buttons().every((b) => b.disabled)).toBe(true);
+  for (const words of ["Dull", "← Back", "Finish now"]) await press(words);
+  await putAway(true);
+  await act(async () => root.unmount());
+  expect(sent).toEqual(["1 keep"]);
+  const go = hold as () => void;
+  hold = null;
+  await act(async () => go());
+  expect(sent).toEqual(["1 keep"]);
+  root = createRoot(host);
+});
+
+test("the second tap of a double tap does not grade the next card", async () => {
+  await press("Keep");
+  clock += 150;
+  await act(async () => button("Keep").click());
+  await act(async () => button("Skip").click());
+  expect(text()).toContain("2 of 3");
+  expect(sent).toEqual([]);
+  await press("← Back");
+  await press("Great");
+  clock += 150;
+  await act(async () => button("Great").click());
+  expect(text()).toContain("2 of 3");
+  await press("Finish now");
+  expect(labels()).toEqual(["1 great"]);
+});
+
+test("a fresh round starts at its first card with nothing to go back to", async () => {
+  await press("Keep");
+  trouble = "reply lost";
+  await press("Finish now");
+  await press("Start a fresh round");
+  expect(text()).toContain("1 of 2");
+  expect(button("← Back").disabled).toBe(true);
+  await press("Keep");
+  await press("Finish now");
+  expect(text()).not.toContain("Not confirmed");
+});
+
+test("the inbox hears whether a grade was saved", async () => {
+  await press("Skip");
+  await press("Finish now");
+  await press("Back to inbox");
+  await press("Start a fresh round");
+  await press("Keep");
+  await press("Finish now");
+  await press("Start a fresh round");
+  await press("Back to inbox");
+  expect(closed).toEqual([false, true]);
+});
+
+test("hiding the page while the first save is in flight sends the second choice once when it lands", async () => {
+  await press("Keep");
+  hold = () => {};
+  await press("Dull");
+  expect(sent).toEqual(["1 keep"]);
+  await putAway(true);
+  const go = hold as () => void;
+  hold = null;
+  await act(async () => go());
+  expect(sent).toEqual(["1 keep", "2 dull"]);
+  expect(labels()).toEqual(["1 keep", "2 dull"]);
+  expect(text()).toContain("3 of 3");
+  await putAway(false);
+  await putAway(true);
+  expect(sent).toEqual(["1 keep", "2 dull"]);
+  await press("← Back");
+  expect(line()).toBe("Dull is saved, so it can’t change here any more.");
+  expect(has("Great")).toBe(false);
+});
+
+test("hiding the page while the first save is in flight preserves uncertainty if the second reply is lost", async () => {
+  await press("Keep");
+  hold = () => {};
+  await press("Dull");
+  await putAway(true);
+  trouble = "lost";
+  const go = hold as () => void;
+  hold = null;
+  await act(async () => go());
+  expect(sent).toEqual(["1 keep", "2 dull"]);
+  expect(labels()).toEqual(["1 keep"]);
+  expect(alert()).toBe(AGAIN);
+  await putAway(false);
+  await press("← Back");
+  expect(line()).toBe("Could not confirm your grade on this card. Choose again.");
+  expect(has("Dull")).toBe(true);
+});
+
+test("hiding the page while the first save is in flight never sends the second choice if the first save fails", async () => {
+  await press("Keep");
+  let rejectFirst!: () => void;
+  jest.mocked(adminFetch).mockImplementationOnce(
+    (_path, _secret, init = {}) => {
+      const { market_id, label } = JSON.parse(String(init.body));
+      sent.push(`${market_id} ${label}`);
+      return new Promise<Response>((_res, rej) => {
+        rejectFirst = () => rej(new TypeError("Failed to fetch"));
+      });
+    },
+  );
+  await press("Dull");
+  expect(sent).toEqual(["1 keep"]);
+  await putAway(true);
+  await act(async () => rejectFirst());
+  expect(sent).toEqual(["1 keep"]);
+  expect(labels()).toEqual([]);
+  expect(alert()).toBe(AGAIN);
+});
+
+test("when the page stays visible the second choice remains held so Back can change it", async () => {
+  await press("Keep");
+  hold = () => {};
+  await press("Dull");
+  const go = hold as () => void;
+  hold = null;
+  await act(async () => go());
+  expect(sent).toEqual(["1 keep"]);
+  expect(labels()).toEqual(["1 keep"]);
+  await press("← Back");
+  expect(line()).toBe("You chose Dull. Tap another to change it.");
+  await press("Great");
+  await press("Finish now");
+  expect(labels()).toEqual(["1 keep", "2 great"]);
+});
+
+const hiddenMatrix: Array<{
+  targetCard: 2 | 3;
+  preceding: "ordinary" | "back-change" | "skip-then-back";
+}> = [
+  { targetCard: 2, preceding: "ordinary" },
+  { targetCard: 2, preceding: "back-change" },
+  { targetCard: 2, preceding: "skip-then-back" },
+  { targetCard: 3, preceding: "ordinary" },
+  { targetCard: 3, preceding: "back-change" },
+  { targetCard: 3, preceding: "skip-then-back" },
+];
+
+test.each(hiddenMatrix)(
+  "hiding while the preceding save is in flight sends card $targetCard once after $preceding, omits it from next draw, and sends no duplicates on return",
+  async ({ targetCard, preceding }) => {
+    const expectedPrior: string[] = [];
+    if (targetCard === 3) {
+      await press("Keep");
+      expectedPrior.push("1 keep");
+    }
+    const priorCard = targetCard - 1;
+    if (preceding === "ordinary") {
+      await press("Keep");
+      expectedPrior.push(`${priorCard} keep`);
+    } else if (preceding === "back-change") {
+      await press("Keep");
+      await press("← Back");
+      await press("Great");
+      expectedPrior.push(`${priorCard} great`);
+    } else {
+      await press("Skip");
+      await press("← Back");
+      await press("Great");
+      expectedPrior.push(`${priorCard} great`);
+    }
+
+    hold = () => {};
+    await press("Dull");
+    expect(sent).toEqual(expectedPrior);
+    await putAway(true);
+    const go = hold as () => void;
+    hold = null;
+    await act(async () => go());
+
+    const expectedAll = [...expectedPrior, `${targetCard} dull`];
+    expect(sent).toEqual(expectedAll);
+    expect(labels()).toEqual(expectedAll);
+
+    const draw = await (await server()).json();
+    expect(draw.items.map((c: { market_id: number }) => c.market_id)).toEqual(
+      targetCard === 2 ? [3] : [],
+    );
+    if (targetCard === 3) {
+      expect(text()).toContain("Round complete");
+      expect(text()).toContain("Answered this round3");
+    } else {
+      expect(text()).toContain("3 of 3");
+    }
+
+    await putAway(false);
+    await putAway(true);
+    expect(sent).toEqual(expectedAll);
+  },
+);
+
+test("hiding while card 2 save is in flight preserves uncertainty if final card 3 reply is lost and allows retry", async () => {
+  await press("Keep");
+  await press("Keep");
+  hold = () => {};
+  await press("Dull");
+  expect(sent).toEqual(["1 keep", "2 keep"]);
+  await putAway(true);
+  trouble = "lost";
+  const go = hold as () => void;
+  hold = null;
+  await act(async () => go());
+
+  expect(sent).toEqual(["1 keep", "2 keep", "3 dull"]);
+  expect(labels()).toEqual(["1 keep", "2 keep"]);
+  expect(alert()).toBe(AGAIN);
+  expect(text()).toContain("3 of 3");
+
+  await putAway(false);
+  await press("Dull");
+  expect(alert()).toBeNull();
+  expect(labels()).toEqual(["1 keep", "2 keep", "3 dull"]);
+  await press("Finish now");
+  expect(text()).toContain("Round complete");
+  expect(text()).toContain("Answered this round3");
+  expect(sent).toEqual(["1 keep", "2 keep", "3 dull", "3 dull"]);
+});
+
+test.each([2, 3] as const)(
+  "hiding while a refused prior save (409) is in flight still sends card %i once, omits it from next draw, and sends no duplicates on return",
+  async (targetCard) => {
+    if (targetCard === 3) await press("Keep");
+    await press("Keep");
+    const priorCard = targetCard - 1;
+    changed.add(priorCard);
+
+    hold = () => {};
+    await press("Dull");
+    await putAway(true);
+    const go = hold as () => void;
+    hold = null;
+    await act(async () => go());
+
+    const expectedSent =
+      targetCard === 2
+        ? ["1 keep", "2 dull"]
+        : ["1 keep", "2 keep", "3 dull"];
+    const expectedStored =
+      targetCard === 2 ? ["2 dull"] : ["1 keep", "3 dull"];
+    expect(alert()).toBe(
+      "Your last grade was not saved. The card changed or is unavailable, or you already reviewed this story.",
+    );
+    expect(sent).toEqual(expectedSent);
+    expect(labels()).toEqual(expectedStored);
+
+    const draw = await (await server()).json();
+    expect(draw.items.map((c: { market_id: number }) => c.market_id)).toEqual(
+      targetCard === 2 ? [1, 3] : [2],
+    );
+
+    await putAway(false);
+    await putAway(true);
+    expect(sent).toEqual(expectedSent);
+  },
+);
+
+test.each([2, 3] as const)(
+  "returning to visible before the preceding reply resolves keeps card %i held and editable with Back",
+  async (targetCard) => {
+    if (targetCard === 3) await press("Keep");
+    await press("Keep");
+    hold = () => {};
+    await press("Dull");
+    await putAway(true);
+    await putAway(false);
+    const go = hold as () => void;
+    hold = null;
+    await act(async () => go());
+
+    const expectedPrior =
+      targetCard === 2 ? ["1 keep"] : ["1 keep", "2 keep"];
+    expect(sent).toEqual(expectedPrior);
+    expect(labels()).toEqual(expectedPrior);
+
+    if (targetCard === 2) {
+      await press("← Back");
+    }
+    expect(line()).toBe("You chose Dull. Tap another to change it.");
+    await press("Great");
+    await press(targetCard === 2 ? "Finish now" : "Save and finish");
+    expect(labels()).toEqual([...expectedPrior, `${targetCard} great`]);
+  },
+);

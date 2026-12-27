@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import {
@@ -47,6 +47,9 @@ export type Step = { warmUp: true } | { warmUp: false; index: number; total: num
 /** Whose other page this is a way to: the owner's private sets, or a helper's paid pairs. */
 export type OtherPage = "owner" | "helper" | null;
 
+/** Tells the page around a round whose it is, in the server's own words, so nothing has to ask again. */
+export const WhoseRound = createContext<(whose: OtherPage) => void>(() => {});
+
 export type Provider = "google" | "apple";
 export type Picks = Partial<Record<Side, string>>;
 
@@ -89,7 +92,12 @@ export function useFriendsRound(leave: (href: string) => void = goTo): FriendsRo
 
   const [screen, setScreen] = useState<Screen>({ at: "loading" });
   const [streak, setStreak] = useState(0);
-  const [otherPage, setOtherPage] = useState<OtherPage>(null);
+  const [otherPage, keepOtherPage] = useState<OtherPage>(null);
+  const tell = useContext(WhoseRound);
+  const setOtherPage = useCallback((whose: OtherPage) => {
+    keepOtherPage(whose);
+    tell(whose);
+  }, [tell]);
   const [picks, setPicks] = useState<Picks>({});
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -144,7 +152,7 @@ export function useFriendsRound(leave: (href: string) => void = goTo): FriendsRo
       else if (page.round.result) show({ at: "done", result: page.round.result });
       else show({ at: "trouble" });
     },
-    [leave, show, showPair],
+    [leave, setOtherPage, show, showPair],
   );
 
   const dropLink = useCallback(() => {
@@ -228,7 +236,7 @@ export function useFriendsRound(leave: (href: string) => void = goTo): FriendsRo
     if (before === account) return;
     setOtherPage(null);
     void start();
-  }, [account, accountKnown, start]);
+  }, [account, accountKnown, setOtherPage, start]);
   useEffect(() => {
     const opened = () => {
       if (window.location.hash.includes("invite=")) void start();
