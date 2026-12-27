@@ -162,6 +162,7 @@ def test_legitimate_non_date_numbers_are_preserved():
     for qty_title in (
         "Will Lakehaven finish in 2032 — 33+ points?",
         "Will Lakehaven finish in 2032 - 33 wins?",
+        "Will Lakehaven reach 33 points in 2032 - 33?",
     ):
         q_frame, q_drop = _check(qty_title, "33")
         assert q_drop is None and q_frame["value"] == "33"
@@ -292,6 +293,9 @@ def test_build_cu_comparisons_rejects_date_day_threshold_and_accepts_real_ladder
         ("2032/2033", "2033", {DROP_VALUE_IS_DATE}, "2032-33", "annual"),
         ("2032—33", "33", {DROP_VALUE_IS_DATE, DROP_VALUE_NOT_IN_TITLE}, "2032-33", "annual"),
         ("2032 / 33", "33", {DROP_VALUE_IS_DATE}, None, None),
+        ("2032 - 33", "33", {DROP_VALUE_IS_DATE}, None, None),
+        ("2032 / 2033", "2033", {DROP_VALUE_IS_DATE}, None, None),
+        ("2032 - 2033", "2033", {DROP_VALUE_IS_DATE}, None, None),
     ],
 )
 async def test_slash_season_before_unit_rejects_suffix_across_writers_and_reader(
@@ -398,6 +402,10 @@ async def test_slash_season_before_unit_rejects_suffix_across_writers_and_reader
             if expect_drops is not None:
                 assert profile["frame"] is None, label
                 assert profile["frame_drop_reason"] in expect_drops, label
+                # Reread of the same raw frame must also reject the false value.
+                reread_frame, reread_drop = sanitize_cu_frame(raw_frame, title=title)
+                assert reread_frame is None, label
+                assert reread_drop in expect_drops, label
             else:
                 assert profile["frame_drop_reason"] is None, label
                 assert profile["frame"]["value"] == "75", label

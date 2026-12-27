@@ -507,7 +507,15 @@ _NUMERIC_DATE_EXTRA = re.compile(
     r")(?![\w/])"
 )
 _SPACED_SEASON = re.compile(
-    r"(?<![\w/.])((?:19|20|21)[0-9]{2})\s*[-–—/]\s*['’‘ʼ]?([0-9]{2})\b(?!\+)"
+    r"(?<![\w/.])((?:19|20|21)[0-9]{2})\s*[-–—/]\s*"
+    r"(?:((?:19|20|21)[0-9]{2})|['’‘ʼ]?([0-9]{2}))\b(?!\+)"
+)
+_POSSESSIVE_OR_THE_BEFORE = re.compile(r"(?:['’]s|\bthe)\s+$", re.IGNORECASE)
+_SEASON_UNIT_TAIL = re.compile(
+    r"\s+(?:total|totals|average|avg|leader|leaders|race|title|record|pace|"
+    r"scoring|stats|standings|season|campaign|playoffs|finals|championship|"
+    r"cup|league|series|tour)\b",
+    re.IGNORECASE,
 )
 
 
@@ -521,10 +529,20 @@ def _strip_slash_season(match: re.Match) -> str:
 
 
 def _strip_spaced_season(match: re.Match) -> str:
-    start_year, end_short = int(match[1]), int(match[2])
+    start_year = int(match[1])
+    if match[2] is not None:
+        return " " if int(match[2]) == start_year + 1 else match[0]
+    end_short = int(match[3])
     if end_short != (start_year + 1) % 100:
         return match[0]
-    if "/" not in match[0] and _AFTER_YEAR_UNIT.match(match.string, match.end()):
+    if "/" in match[0]:
+        return " "
+    unit_match = _AFTER_YEAR_UNIT.match(match.string, match.end())
+    if unit_match:
+        if _POSSESSIVE_OR_THE_BEFORE.search(match.string, 0, match.start()):
+            return " "
+        if _SEASON_UNIT_TAIL.match(match.string, unit_match.end()):
+            return " "
         return match[0]
     return " "
 
