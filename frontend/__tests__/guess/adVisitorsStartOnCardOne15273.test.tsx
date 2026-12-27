@@ -1,0 +1,177 @@
+/** @jest-environment jsdom */
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+import GuessPageClient from "@/app/guess/GuessPageClient";
+import { isPaidAdLink } from "@/lib/guess/adLink";
+import { emptyEntry } from "@/lib/guess/engine";
+import { GUESS_PACK } from "@/lib/guess/pack";
+import { hasAnsweredBetCheck, saveGame } from "@/lib/guess/storage";
+import type { GamePack } from "@/lib/guess/types";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const DAY = "2025-11-18";
+const PACK: GamePack = { ...GUESS_PACK, id: DAY, code: "p15273ad" };
+const META_AD = "?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=card_1";
+const OLD_META_AD = "?utm_source=meta&utm_medium=paid&utm_campaign=made_up";
+
+function reply(status: number, body: unknown): Response {
+  return { ok: status >= 200 && status < 300, status, json: async () => body } as unknown as Response;
+}
+
+describe("#15273: an ad opens on card 1, and the bet check waits for card 2", () => {
+  const realFetch = globalThis.fetch;
+  const realScrollTo = window.scrollTo;
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot> | null = null;
+
+  const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+
+  async function settle(done: () => boolean): Promise<void> {
+    for (let i = 0; i < 35 && !done(); i++) {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    }
+  }
+
+  async function click(el: HTMLElement | null): Promise<void> {
+    if (!el) throw new Error("Nothing to click");
+    await act(async () => el.click());
+  }
+
+  async function open(address: string): Promise<void> {
+    window.history.replaceState(null, "", address);
+    root = createRoot(host);
+    await act(async () => root?.render(<GuessPageClient />));
+    await settle(() => ["card", "bet-check-gate", "guess-home-container"].some((id) => find(id) !== null));
+  }
+
+  async function close(): Promise<void> {
+    await act(async () => root?.unmount());
+    root = null;
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers({
+      doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setTimeout", "clearTimeout", "queueMicrotask"],
+      now: new Date("2025-11-18T19:00:00Z"),
+    });
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.scrollTo = jest.fn();
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/guess/today")) {
+        return reply(200, { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack: PACK });
+      }
+      return reply(200, { entries: [] });
+    }) as typeof fetch;
+    host = document.body.appendChild(document.createElement("div"));
+  });
+
+  afterEach(async () => {
+    if (root) await close();
+    host.remove();
+    globalThis.fetch = realFetch;
+    window.scrollTo = realScrollTo;
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    jest.useRealTimers();
+  });
+
+  test.each([
+    [META_AD, true],
+    [OLD_META_AD, true],
+    ["?utm_medium=PAID_SOCIAL", true],
+    ["?utm_medium=social", false],
+    ["?utm_medium=unpaid", false],
+    ["?utm_medium=paidish", false],
+    ["?from=start", false],
+    ["", false],
+  ])("%s is a paid ad link: %s", (search, expected) => {
+    expect(isPaidAdLink(new URLSearchParams(search))).toBe(expected);
+  });
+
+  test.each([META_AD, OLD_META_AD])("%s opens on card 1, then asks before card 2", async (search) => {
+    await open(`/guess${search}`);
+    expect(find("prompt")?.textContent).toBe(PACK.cards[0].prompt);
+    expect(find("guess-home-container")).toBeNull();
+    expect(find("bet-check-gate")).toBeNull();
+
+    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
+    await click(find("lock-button"));
+    expect(find("reveal")).not.toBeNull();
+    expect(find("bet-check-gate")).toBeNull();
+
+    await click(find("next-button"));
+    expect(find("card")).toBeNull();
+    expect(find("bet-check-gate")?.textContent).toContain(
+      "Quick one before the next card: can you bet on anything here?",
+    );
+
+    await click(find("bet-check-no"));
+    expect(hasAnsweredBetCheck()).toBe(true);
+    expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
+    expect(find("bet-check-reply")?.textContent).toBe("Right: nothing to bet, nothing to buy. You just guess.");
+    expect(find("pure-luck-intro")).toBeNull();
+  });
+
+  it("asks an ad visitor who left after card 1 and carried on", async () => {
+    await open(`/guess${META_AD}`);
+    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
+    await click(find("lock-button"));
+    await close();
+
+    await open(`/guess${META_AD}`);
+    await click(find("carry-on"));
+    expect(find("reveal")).not.toBeNull();
+    await click(find("next-button"));
+    expect(find("bet-check-gate")).not.toBeNull();
+  });
+
+  it("never asks twice", async () => {
+    window.localStorage.setItem("bainluck_guess_bet_check_v1", "yes");
+    await open(`/guess${META_AD}`);
+    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
+    await click(find("lock-button"));
+    await click(find("next-button"));
+    expect(find("bet-check-gate")).toBeNull();
+    expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
+  });
+
+  it("keeps the bet check before card 1 for everyone who presses Play", async () => {
+    await open("/guess?from=start");
+    expect(find("card")).toBeNull();
+    expect(find("bet-check-gate")?.textContent).toContain(
+      "Quick one before you start: can you bet on anything here?",
+    );
+  });
+
+  test.each(["/guess?utm_source=friend&utm_medium=social", `/guess${META_AD}&group=grpmadeup1`])(
+    "keeps the first screen for %s",
+    async (address) => {
+      await open(address);
+      expect(find("guess-home-container")).not.toBeNull();
+      expect(find("card")).toBeNull();
+    },
+  );
+
+  it("keeps a started game: an ad link offers to carry on", async () => {
+    const you = emptyEntry(PACK, "You", "here");
+    you.guesses[0] = 50;
+    saveGame({ packId: DAY, phase: "play", index: 3, turn: 0, here: [you], link: [] });
+    await open(`/guess${META_AD}`);
+    expect(find("carry-on")).not.toBeNull();
+    expect(find("card")).toBeNull();
+  });
+});
