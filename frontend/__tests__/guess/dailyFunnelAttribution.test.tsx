@@ -281,6 +281,31 @@ describe("DailyFunnelUtmCard", () => {
     expect(text).toContain("420");
     expect(text).toContain("64");
   });
+
+  test("renders honest error state without showing stale or zero counts on non-200 failure", async () => {
+    await act(async () => {
+      root.render(
+        <DailyFunnelUtmCard
+          data={SAMPLE_DATA}
+          loading={false}
+          error={new Error("HTTP 503: Daily funnel storage is temporarily unavailable.")}
+          days={7}
+          onDaysChange={jest.fn()}
+          utmSource=""
+          onUtmSourceChange={jest.fn()}
+          utmCampaign=""
+          onUtmCampaignChange={jest.fn()}
+          deviceClass=""
+          onDeviceClassChange={jest.fn()}
+        />,
+      );
+    });
+
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("Could not load cookieless Daily funnel");
+    expect(alert?.textContent).toContain("503");
+    expect(host.querySelector('[data-testid="daily-funnel-step-landing"]')).toBeNull();
+  });
 });
 
 describe("board_posted restoration guard (#16804)", () => {

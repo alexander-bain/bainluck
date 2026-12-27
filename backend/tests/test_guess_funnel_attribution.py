@@ -299,3 +299,76 @@ def test_admin_read_requires_auth_refuses_query_secret_and_filters_correctly():
         assert filtered["conversion_rates"]["finish_to_board"] == 100.0
         assert len(filtered["rows"]) == 1
         assert filtered["rows"][0]["utm_source"] == "meta"
+
+
+def test_admin_read_returns_zeros_for_missing_and_503_for_unavailable_or_malformed(caplog):
+    app = _build_app(admin_ok=True)
+    client = TestClient(app)
+
+    async def read_missing(*args, **kwargs):
+        return EnvelopeRead(status="missing", tier="durable")
+
+    async def read_unavailable(*args, **kwargs):
+        return EnvelopeRead(status="unavailable", tier="durable")
+
+    async def read_malformed(*args, **kwargs):
+        return EnvelopeRead(status="malformed", tier="durable")
+
+    with patch.object(guess_funnel, "_now_utc", return_value=FIXED_UTC), \
+         patch.object(guess_funnel, "_check_admin_secret", return_value=None):
+        with patch.object(guess_funnel, "read_snapshot", side_effect=read_missing):
+            res = client.get("/api/admin/analytics/daily-funnel?days=2")
+        assert res.status_code == 200
+        body = res.json()
+        assert all(v == 0 for v in body["summary_totals"].values())
+        assert len(body["by_day"]) == 2
+
+        with caplog.at_level("WARNING", logger=guess_funnel.logger.name):
+            with patch.object(guess_funnel, "read_snapshot", side_effect=read_unavailable):
+                res_unavail = client.get("/api/admin/analytics/daily-funnel?days=1")
+            assert res_unavail.status_code == 503
+            assert "unavailable" in res_unavail.json()["detail"].lower()
+
+            with patch.object(guess_funnel, "read_snapshot", side_effect=read_malformed):
+                res_malformed = client.get("/api/admin/analytics/daily-funnel?days=1")
+            assert res_malformed.status_code == 503
+            assert "could not be read" in res_malformed.json()["detail"].lower()
+
+    assert any("unavailable" in rec.message for rec in caplog.records)
+    assert any("status=malformed" in rec.message for rec in caplog.records)
+
+
+def test_write_path_logs_malformed_snapshot_status_and_preserves_generation(caplog):
+    captured: dict[str, int | None] = {}
+
+    async def read_malformed_with_env(*args, **kwargs):
+        env = DurableEnvelope.build(
+            identity=guess_funnel.snapshot_identity_for_day(FIXED_PT_DAY),
+            schema_version="999",
+            payload={"corrupt": True},
+            generated_at=FIXED_UTC,
+            generation=42,
+            complete=True,
+            source="guess_funnel",
+        )
+        return EnvelopeRead(status="malformed", tier="durable", envelope=env)
+
+    async def fake_publish(db, envelope, *, expected_generation=None):
+        captured["expected_generation"] = expected_generation
+        captured["generation"] = envelope.generation
+        return {"status": "ok"}
+
+    app = _build_app()
+    with caplog.at_level("WARNING", logger=guess_funnel.logger.name), \
+         patch.object(guess_funnel, "_now_utc", return_value=FIXED_UTC), \
+         patch.object(guess_funnel, "read_snapshot", side_effect=read_malformed_with_env), \
+         patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish):
+        res = TestClient(app).post(
+            "/api/guess/funnel/event",
+            json={"step": "landing", "utm_source": "meta"},
+        )
+
+    assert res.status_code == 202
+    assert captured["expected_generation"] == 42
+    assert captured["generation"] > 42
+    assert any("write read returned status=malformed" in rec.message for rec in caplog.records)

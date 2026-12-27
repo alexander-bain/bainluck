@@ -258,8 +258,14 @@ async def record_daily_funnel_event(
             existing_payload = read.envelope.payload
             expected_gen = read.envelope.generation
         elif read.status not in ("missing",):
-            # Corrupt/version-mismatched envelope: still respect expected_gen if present
-            # so we never silently stomp a concurrent valid write.
+            # Corrupt/version-mismatched envelope: log distinctly and still respect
+            # expected_gen if present so we never silently stomp a concurrent valid write.
+            logger.warning(
+                "daily_funnel_utm write read returned status=%s for %s (generation=%s)",
+                read.status,
+                identity,
+                read.envelope.generation if read.envelope is not None else None,
+            )
             if read.envelope is not None:
                 expected_gen = read.envelope.generation
 
@@ -356,46 +362,75 @@ async def get_daily_funnel_summary(
     by_day_rows: List[Dict[str, Any]] = []
 
     for day in reversed(ordered_days):
+        identity = snapshot_identity_for_day(day)
         read = await read_snapshot(
             db,
-            snapshot_identity_for_day(day),
+            identity,
             expected_version=DAILY_FUNNEL_SCHEMA_VERSION,
             max_age_s=float("inf"),
         )
         day_counts = _empty_step_counts()
         day_capped = False
-        if read.ok and read.envelope is not None and isinstance(read.envelope.payload, dict):
-            payload = read.envelope.payload
-            day_capped = bool(payload.get("capped", False))
-            if day_capped:
-                capped_days.append(day.isoformat())
-            raw_rows = payload.get("rows")
-            if isinstance(raw_rows, dict):
-                for dim_key, step_map in raw_rows.items():
-                    parsed = _parse_dim_key(dim_key)
-                    if parsed is None or not isinstance(step_map, dict):
-                        continue
-                    src, med, camp, content, dev = parsed
-                    available_sources.add(src)
-                    if camp != DEFAULT_TAG:
-                        available_campaigns.add(camp)
-                    available_devices.add(dev)
+        if read.status == "unavailable":
+            logger.warning(
+                "daily_funnel_utm read unavailable for %s",
+                identity,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Daily funnel storage is temporarily unavailable.",
+            )
+        if read.status == "missing":
+            by_day_rows.append(
+                {
+                    "day_pt": day.isoformat(),
+                    "counts": day_counts,
+                    "capped": day_capped,
+                }
+            )
+            continue
+        if not read.ok or read.envelope is None or not isinstance(read.envelope.payload, dict):
+            logger.warning(
+                "daily_funnel_utm read returned unreadable status=%s for %s",
+                read.status,
+                identity,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Daily funnel snapshot could not be read.",
+            )
 
-                    if src_filter and src != src_filter:
-                        continue
-                    if camp_filter and camp != camp_filter:
-                        continue
-                    if dev_filter and dev != dev_filter:
-                        continue
+        payload = read.envelope.payload
+        day_capped = bool(payload.get("capped", False))
+        if day_capped:
+            capped_days.append(day.isoformat())
+        raw_rows = payload.get("rows")
+        if isinstance(raw_rows, dict):
+            for dim_key, step_map in raw_rows.items():
+                parsed = _parse_dim_key(dim_key)
+                if parsed is None or not isinstance(step_map, dict):
+                    continue
+                src, med, camp, content, dev = parsed
+                available_sources.add(src)
+                if camp != DEFAULT_TAG:
+                    available_campaigns.add(camp)
+                available_devices.add(dev)
 
-                    agg_bucket = grouped_rows[parsed]
-                    for step in DAILY_FUNNEL_STEPS:
-                        val = max(0, int(step_map.get(step, 0) or 0))
-                        if val == 0:
-                            continue
-                        agg_bucket[step] += val
-                        day_counts[step] += val
-                        summary_totals[step] += val
+                if src_filter and src != src_filter:
+                    continue
+                if camp_filter and camp != camp_filter:
+                    continue
+                if dev_filter and dev != dev_filter:
+                    continue
+
+                agg_bucket = grouped_rows[parsed]
+                for step in DAILY_FUNNEL_STEPS:
+                    val = max(0, int(step_map.get(step, 0) or 0))
+                    if val == 0:
+                        continue
+                    agg_bucket[step] += val
+                    day_counts[step] += val
+                    summary_totals[step] += val
 
         by_day_rows.append(
             {

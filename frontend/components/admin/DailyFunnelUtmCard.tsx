@@ -231,7 +231,7 @@ export default function DailyFunnelUtmCard({
         </div>
       )}
 
-      {data && (
+      {!error && data && (
         <>
           {/* Summary 6-step funnel strip */}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
