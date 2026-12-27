@@ -155,6 +155,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const heldComparison = listedBatches.find(b => b.batch_id === FUN_CHOICE && b.unavailable_reason);
   const batches = listedBatches.filter(b => b !== heldComparison);
   const [inboxOrder, setInboxOrder] = useState<InboxSlot[]>();
+  // The address this list came from. It names the other screens that have work, so when a second
+  // try finds more of it, the list in hand is out of date until the next one is here.
+  const [listedFrom, setListedFrom] = useState<string>();
   // These still feed review and historical reports. Keep them available
   // without asking the owner to clear them to finish today's work.
   const secondary = (id: string) => canCompare && !!inboxOrder && (
@@ -355,6 +358,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           (b.batch_id === FUN_CHOICE ? canCompare && b.surface === FUN_SURFACE : b.surface !== FUN_SURFACE),
         );
         setInboxOrder(res.inbox_order);
+        setListedFrom(listPath);
         setBatches(listed);
         const available = listed.filter(b => !(b.batch_id === FUN_CHOICE && b.unavailable_reason));
         setChanges(res.flagged_changes ?? []);
@@ -1361,7 +1365,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   );
   if (
     stage === "intro" &&
-    (!initialBatchesLoaded || !otherGradingSettled || !searchEvalSettled)
+    (!initialBatchesLoaded || !otherGradingSettled || !searchEvalSettled || (listedFrom !== listPath && !batchesError))
   ) {
     return (
       <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink} showSwitch={isOwner}>
@@ -1414,7 +1418,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     // After a failed read the sets below are the last ones that loaded, so they are not added up.
     const total = batchesError ? null : waitingLine(
       waitingRows.filter(({ id }) => id !== "discover").map(({ id }) => remaining.get(id)),
-      { discover: waitingRows.some(({ id }) => id === "discover"), someUnchecked },
+      { discover: waitingRows.some(({ id }) => id === "discover"), someUnchecked: someUnchecked || Boolean(heldComparison) },
     );
     const toward = {
       counts: areaCounts,

@@ -155,6 +155,13 @@ test("says at least when a list could not be checked, and gives no total when th
   expect(waitingLine([1200, null], { discover: false, someUnchecked: false })).toBe("At least 1,200 to grade in 2 sets.");
 });
 
+test("says at least when the comparisons could not be restored", async () => {
+  sets = [DRAFTS, set("label-fun-choice-v1", "Which would you guess?", 0, 0, { surface: "label_fun_choice", unavailable_reason: "held" })];
+  await open();
+  expect(part("comparison-unavailable")).not.toBeNull();
+  expect(part("label-inbox-total")?.textContent).toBe("At least 158 to grade in 2 sets, plus a Discover round.");
+});
+
 test("a finished inbox says so and does not make up a total", async () => {
   sets = [{ ...DRAFTS, completed_count: 50 }, DONE, GAME];
   discover = false;
@@ -243,7 +250,7 @@ test("with 200 in every area and 48 searches held back, it gives the 48 and the 
   scored.mockResolvedValue(searchGrades(152, 48));
   counts.mockResolvedValue(grades(200, 200));
   await open();
-  expect(line()).toBe("Every area has its 200 grades");
+  expect(line()).toBe("Daily, Rodeo and searches all have 200 grades");
   expect(row("searches")).toBe("Searches200 gradedHas its 200 grades48 of them are held back, and a judge needs 50.");
   expect(`${line()} ${part("label-toward-checks")!.textContent}`).not.toMatch(READY);
 });
@@ -260,7 +267,59 @@ test("a finished set of searches is enough only when every one of them can be sc
   counts.mockResolvedValue(grades(200, 200));
   await open();
   expect(row("searches")).toBe("Searches200 gradedHas its 200 grades50 of them are held back.");
-  expect(line()).toBe("Every area has its 200 grades");
+  expect(line()).toBe("Daily, Rodeo and searches all have 200 grades");
+});
+
+test.each([
+  ["one held-back search", searchGrades(150, 50)],
+  ["one of them, with three more that can’t be scored", searchGrades(147, 50, 3)],
+])("while the set wants %s graded again, its count gives no number, and a new grade settles it", async (_, count) => {
+  sets = [DONE];
+  discover = null;
+  counts.mockResolvedValue(grades(200, 200));
+  searches = { total: 200, graded: 199 };
+  scored.mockResolvedValue(count);
+  await open();
+  expect(part("label-inbox-total")?.textContent).toBe("1 to grade in 1 set.");
+  expect(row("searches")).toBe("Searches1 left to gradeGrade searches");
+  expect(part("label-toward-searches")?.querySelector('[role="progressbar"]')).toBeNull();
+  expect(row("rodeo")).toContain("Has its 200 grades");
+  expect(line()).toBe(NEUTRAL);
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  searches = { total: 200, graded: 200 };
+  scored.mockResolvedValue(searchGrades(150, 50));
+  await open();
+  expect(line()).toBe("Daily, Rodeo and searches all have 200 grades");
+});
+
+test("with nothing left to open in such a set it says that there is no count, and offers nothing", async () => {
+  searches = { total: 200, graded: 199 };
+  const answer = read.getMockImplementation()!;
+  // The one that is due has no wording, so it cannot be graded yet.
+  read.mockImplementation(async (...ask) => !ask[0].includes("search-eval") ? answer(...ask)
+    : { ...(await answer(...ask) as object), items: [{ item_key: "s1", query: " ", cards: [] }] });
+  scored.mockResolvedValue(searchGrades(150, 50));
+  await open();
+  expect(row("searches")).toBe("SearchesNo count right now");
+  expect(part("label-toward-searches")?.querySelector("a, button")).toBeNull();
+  expect(line()).toBe(NEUTRAL);
+});
+
+test("a count that is a few minutes behind the set still gives its own number", async () => {
+  searches = { total: 200, graded: 200 };
+  scored.mockResolvedValue(searchGrades(146, 50, 1));
+  await open();
+  expect(row("searches")).toContain("196 of 2004 more to go");
+});
+
+test("without a set of searches the top line does not speak for every area", async () => {
+  searches = { total: 0, graded: 0 };
+  counts.mockResolvedValue(grades(200, 200));
+  await open();
+  expect(row("searches")).toBeUndefined();
+  expect(failure()).toBeNull();
+  expect(line()).toBe(NEUTRAL);
 });
 
 test("before the first search is graded there is nothing to read", async () => {
@@ -308,6 +367,43 @@ test.each(["never answers", "fails"])("when the list of searches %s on a second 
   expect(row("searches")).toBeUndefined();
   expect(text()).not.toContain("Grade searches");
   expect(line()).toBe(NEUTRAL);
+});
+
+test("after a second try finds more work, it waits for the list that has it before it says what is waiting", async () => {
+  sets = [DONE];
+  discover = null;
+  searches = null;
+  await open();
+  expect(part("label-inbox-probe-error")).not.toBeNull();
+  searches = { total: 200, graded: 199 };
+  const answer = read.getMockImplementation()!;
+  let arrive = () => {};
+  read.mockImplementation(async (...ask) => {
+    if (ask[0].includes("/label/batches")) await new Promise<void>((done) => { arrive = done; });
+    return answer(...ask);
+  });
+  await press("Try again");
+  await act(async () => { jest.advanceTimersByTime(4_000); });
+  expect(text()).toContain("Loading labeling set…");
+  expect(text()).not.toContain("Nothing waiting right now");
+  expect(part("label-toward-checks")).toBeNull();
+  await act(async () => arrive());
+  expect(part("label-inbox-total")?.textContent).toBe("1 to grade in 1 set.");
+  expect(part("label-inbox-empty")).toBeNull();
+  expect(row("searches")).toContain("Grade searches");
+});
+
+test("if that list fails, it says so instead of loading for ever", async () => {
+  searches = null;
+  await open();
+  searches = { total: 200, graded: 199 };
+  const answer = read.getMockImplementation()!;
+  read.mockImplementation((...ask) => ask[0].includes("/label/batches") ? Promise.reject(new Error("down")) : answer(...ask));
+  await press("Try again");
+  await act(async () => { await Promise.resolve(); });
+  expect(part("label-inbox-error")).not.toBeNull();
+  expect(part("label-inbox-waiting")?.textContent).toContain("Harbor cards");
+  expect(part("label-inbox-total")).toBeNull();
 });
 
 test("when the sets fail to load again, the last ones stay in the list but are not added up", async () => {
@@ -476,6 +572,8 @@ test("the bars and the sets are the ones /evals and the server use", () => {
   expect(ladder).not.toContain("RankingGrade.grader");
   // With nothing known there is nothing to draw.
   expect(areasToward(null, null, [])).toEqual([]);
-  expect(remainingLine(areasToward({ daily: 88, rodeo: 1431 }, null, []))).toBe("For automatic checks: 112 more Daily cards");
-  expect(remainingLine(areasToward({ daily: 200, rodeo: 150 }, null, []))).toBe("For automatic checks: 50 more Rodeo cards");
+  const all = { count: { graded: 200, heldBack: 50, unscored: 0 }, set: { graded: 200, left: 0 } };
+  expect(remainingLine(areasToward({ daily: 88, rodeo: 1431 }, all, []))).toBe("For automatic checks: 112 more Daily cards");
+  expect(remainingLine(areasToward({ daily: 200, rodeo: 150 }, all, []))).toBe("For automatic checks: 50 more Rodeo cards");
+  expect(remainingLine(areasToward({ daily: 200, rodeo: 200 }, null, []))).toBeNull();
 });

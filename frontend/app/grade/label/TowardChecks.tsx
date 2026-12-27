@@ -3,14 +3,14 @@
 import Link from "next/link";
 
 import {
-  areasToward, GRADES_NEEDED, HELD_BACK_NEEDED, MIXED_SET, remainingLine, toGo, type Area, type OpenSet,
+  areasToward, GRADES_NEEDED, HELD_BACK_NEEDED, MIXED_SET, remainingLine, toGo, type Area, type OpenSet, type SearchSet,
 } from "./towardChecks";
 import { type AreaCounts } from "./useAreaCounts";
 
 interface Sources {
   counts: AreaCounts;
   /** The owner's searches set, which this page has already read. It cannot tell which of them can be scored. */
-  searches: { graded: number; left: number } | null;
+  searches: SearchSet | null;
   /** A list on this page did not load, so an area may be missing. */
   unchecked: boolean;
   /** Sets with cards left, in the order of the inbox. */
@@ -28,14 +28,14 @@ function whatWeKnow({ counts: { cards, search }, searches, unchecked, sets }: So
   return {
     loading,
     // Drawn together, so no row jumps down when another arrives.
-    areas: loading ? [] : areasToward(cards.value, searches && found && { ...found, left: searches.left }, sets),
+    areas: loading ? [] : areasToward(cards.value, searches && found && { count: found, set: searches }, sets),
     failed: !missing.length ? null : missing.length === 1 ? missing[0].name : "the counts",
-    whole: !loading && !missing.length && !unchecked,
+    whole: !unchecked,
     again: () => missing.forEach(({ again }) => again()),
   };
 }
 
-/** The one line for the top of the inbox. It gives numbers only when every area is in. */
+/** The one line for the top of the inbox. It gives numbers only when every area is in and every list loaded. */
 export function RemainingLine(props: Sources) {
   const { areas, whole } = whatWeKnow(props);
   return (
@@ -45,12 +45,12 @@ export function RemainingLine(props: Sources) {
       // Two lines tall from the start, so the list does not move under a finger when the counts arrive.
       className="flex min-h-11 items-center text-sm font-semibold text-kit-accent underline-offset-4 hover:underline"
     >
-      {whole ? remainingLine(areas) : "How close we are to automatic checks"}
+      {(whole && remainingLine(areas)) || "How close we are to automatic checks"}
     </a>
   );
 }
 
-const action = "inline-flex min-h-11 shrink-0 items-center font-semibold text-kit-accent disabled:opacity-50";
+const ACTION = "inline-flex min-h-11 shrink-0 items-center font-semibold text-kit-accent disabled:opacity-50";
 
 export default function TowardChecks({ open, busy, ...sources }: Sources & {
   open: (id: string) => void;
@@ -77,7 +77,7 @@ export default function TowardChecks({ open, busy, ...sources }: Sources & {
         {mixed && !loading && (
           <li data-testid="label-toward-mixed" className="flex min-h-11 items-center justify-between gap-x-3">
             <span>{mixed.left} left in {mixed.title}, Daily or Rodeo</span>
-            <button type="button" disabled={busy} onClick={() => open(mixed.id)} aria-label={`Open ${mixed.title}`} className={action}>
+            <button type="button" disabled={busy} onClick={() => open(mixed.id)} aria-label={`Open ${mixed.title}`} className={ACTION}>
               Open
             </button>
           </li>
@@ -87,15 +87,15 @@ export default function TowardChecks({ open, busy, ...sources }: Sources & {
       {failed && (
         <div role="alert" data-testid="label-toward-checks-error" className="flex flex-wrap items-center justify-between gap-2 py-2 text-text-primary">
           <span>Couldn’t load {failed}.</span>
-          <button type="button" onClick={again} className={action}>Load counts again</button>
+          <button type="button" onClick={again} className={ACTION}>Load counts again</button>
         </div>
       )}
       <p className="mt-2 text-xs leading-relaxed">
         These are the counts on the evals page. Each card counts once, graded by you or another admin. Helpers’ grades
         do not count. The card counts do not show how many are held back. New grades can take a few minutes to show.
       </p>
-      <Link href="/evals#ladder" className={`${action} underline-offset-4 hover:underline`}>
-        See all four steps
+      <Link href="/evals#ladder" className={`${ACTION} underline-offset-4 hover:underline`}>
+        See every area and all four steps
       </Link>
     </section>
   );
@@ -103,7 +103,19 @@ export default function TowardChecks({ open, busy, ...sources }: Sources & {
 
 function AreaRow({ area, open, busy }: { area: Area; open: (id: string) => void; busy: boolean }) {
   const { name, graded, next, note } = area;
-  const left = toGo(area);
+  const action = next && (next === "searches"
+    ? <Link href="/grade/search" className={ACTION}>Grade searches</Link>
+    : <button type="button" disabled={busy} onClick={() => open(next.id)} className={ACTION}>Grade {next.title}</button>);
+  if (graded === null) return (
+    <li data-testid={`label-toward-${area.key}`} className="pt-3">
+      <span className="font-semibold text-text-primary">{name}</span>
+      <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-3">
+        <span>{area.left ? `${area.left} left to grade` : "No count right now"}</span>
+        {action}
+      </div>
+    </li>
+  );
+  const left = toGo(graded);
   return (
     <li data-testid={`label-toward-${area.key}`} className="pt-3">
       <div className="flex items-baseline justify-between gap-3">
@@ -126,11 +138,7 @@ function AreaRow({ area, open, busy }: { area: Area; open: (id: string) => void;
       </div>
       <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-3">
         <span>{left ? `${left} more to go` : `Has its ${GRADES_NEEDED} grades`}</span>
-        {!left || !next ? null : next === "searches" ? (
-          <Link href="/grade/search" className={action}>Grade searches</Link>
-        ) : (
-          <button type="button" disabled={busy} onClick={() => open(next.id)} className={action}>Grade {next.title}</button>
-        )}
+        {left > 0 && action}
       </div>
       {note && <p className="pb-3 text-xs leading-relaxed">{note}</p>}
     </li>

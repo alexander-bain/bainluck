@@ -26,13 +26,16 @@ export interface Area {
   name: string;
   /** For the line at the top, with the number of grades to go. */
   short: string;
-  graded: number;
+  /** Null while the count has more answers than its set does, so it cannot be trusted. */
+  graded: number | null;
+  /** With no number to give: how many are left in the set. */
+  left?: number;
   /** A set where everything left is of this kind. */
   next: OpenSet | "searches" | null;
   note?: string;
 }
 
-export const toGo = ({ graded }: { graded: number }) => Math.max(0, GRADES_NEEDED - graded);
+export const toGo = (graded: number) => Math.max(0, GRADES_NEEDED - graded);
 
 const isCount = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
 
@@ -49,6 +52,12 @@ export interface SearchCounts {
   heldBack: number;
   /** Graded, but not counted. */
   unscored: number;
+}
+
+/** What the inbox itself knows about the set of searches: how many have an answer that still stands. */
+export interface SearchSet {
+  graded: number;
+  left: number;
 }
 
 /**
@@ -68,7 +77,7 @@ function searchNote({ graded, heldBack, unscored }: SearchCounts): string | unde
   const notes = [];
   if (unscored === 1) notes.push("1 graded search can’t be scored, so it doesn’t count.");
   if (unscored > 1) notes.push(`${unscored} graded searches can’t be scored, so they don’t count.`);
-  if (!toGo({ graded })) {
+  if (!toGo(graded)) {
     notes.push(`${heldBack} of them are held back${heldBack < HELD_BACK_NEEDED ? `, and a judge needs ${HELD_BACK_NEEDED}` : ""}.`);
   }
   return notes.join(" ") || undefined;
@@ -76,7 +85,7 @@ function searchNote({ graded, heldBack, unscored }: SearchCounts): string | unde
 
 export function areasToward(
   counts: { daily: number; rodeo: number } | null,
-  searches: (SearchCounts & { left: number }) | null,
+  searches: { count: SearchCounts; set: SearchSet } | null,
   sets: OpenSet[],
 ): Area[] {
   const areas: Area[] = [];
@@ -88,22 +97,32 @@ export function areasToward(
     );
   }
   if (searches) {
+    const { count, set } = searches;
+    // The count keeps an answer after the set asks for it again, and does not say which ones.
+    const stands = count.graded + count.unscored <= set.graded;
     areas.push({
-      key: "searches", name: "Searches", short: toGo(searches) === 1 ? "search" : "searches", graded: searches.graded,
-      next: searches.left > 0 ? "searches" : null, note: searchNote(searches),
+      key: "searches", name: "Searches", short: toGo(count.graded) === 1 ? "search" : "searches",
+      graded: stands ? count.graded : null, left: set.left, next: set.left > 0 ? "searches" : null,
+      note: stands ? searchNote(count) : undefined,
     });
   }
   return areas;
 }
 
-/** "For automatic checks: 36 more Daily, 142 Rodeo, 128 searches". Every unfinished area, so it recommends none. */
-export function remainingLine(areas: Area[]): string {
-  const short = areas.filter((area) => toGo(area) > 0);
-  if (!short.length) return `Every area has its ${GRADES_NEEDED} grades`;
+/**
+ * "For automatic checks: 36 more Daily, 142 Rodeo, 128 searches". It gives every unfinished one, so
+ * it recommends none. Null unless all three are here with a number. /evals has more areas than
+ * these, so it never says "every area".
+ */
+export function remainingLine(areas: Area[]): string | null {
+  const counted = areas.flatMap((area) => (area.graded === null ? [] : [{ ...area, left: toGo(area.graded) }]));
+  if (counted.length < 3) return null;
+  const short = counted.filter(({ left }) => left > 0);
+  if (!short.length) return `Daily, Rodeo and searches all have ${GRADES_NEEDED} grades`;
   // On its own there is room for all of its name.
   const called = (area: Area) => (short.length === 1 && area.key !== "searches" ? area.name : area.short);
   return `For automatic checks: ${short
-    .map((area, i) => `${toGo(area).toLocaleString("en-US")} ${i ? "" : "more "}${called(area)}`)
+    .map((area, i) => `${area.left.toLocaleString("en-US")} ${i ? "" : "more "}${called(area)}`)
     .join(", ")}`;
 }
 
