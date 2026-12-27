@@ -1,0 +1,25 @@
+{
+ "controls": 15,
+ "files": {
+  "wave1b/join_pairs_wave1c.jsonl": {
+   "sha256": "9f0eb86865ca362a1e69bf2919902a5fd0a73275a2cd9bd8443a4805cf395408"
+  },
+  "wave1b/track_c_left_alone.jsonl": {
+   "sha256": "885db7037ea169b944326fcd620e28b3be8a4ee7419bd107e79942a43f5fb67c"
+  },
+  "wave1b/wave_1_entities_beside_an_older_row.jsonl": {
+   "sha256": "06f24dddb9693166775eab9dce86fac6643892f66c9f795f9127c50d7b2fa98c"
+  },
+  "wave1c/grade_sheet_join_pairs.jsonl": {
+   "rows": 127,
+   "sha256": "109e50c91e8c29589322254712aae21fcb48d80543f7a7f3e3262cb9aeff97aa"
+  },
+  "wave1c/grade_sheet_join_pairs_key.jsonl": {
+   "rows": 127,
+   "sha256": "92417da6e7f934db65003d35b79a9677b10176a6ea4deb0559f3bd859c9a870d"
+  }
+ },
+ "pairs": 112,
+ "rows": 127,
+ "seed": 13903112
+}
