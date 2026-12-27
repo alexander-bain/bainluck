@@ -2218,3 +2218,235 @@ async def test_projected_cut_never_marks_active_player_cut_compares_even_below_a
     finally:
         sync_db.close()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_leader_name", ["Harbor Jr., Cam", "Harbor III, Cam"])
+async def test_suffixed_leader_stays_single_row_across_normal_delay_and_resume(
+    monkeypatch, raw_leader_name
+):
+    """Checker 8127630268: Jr. / III leader stays 2 -> 2 -> 2 rows across 3 polls."""
+    import contextlib
+    import app.tasks.datagolf as datagolf_task
+    import app.tasks.redis_state as redis_state
+
+    class _FakeRedis:
+        def __init__(self):
+            self.store = {}
+
+        def get(self, k):
+            return self.store.get(k)
+
+        def set(self, k, v, ex=None):
+            self.store[k] = v
+
+        def setex(self, k, ttl, v):
+            self.store[k] = v
+
+        def delete(self, *keys):
+            for k in keys:
+                self.store.pop(k, None)
+
+        def sadd(self, k, *vals):
+            self.store.setdefault(k, set()).update(vals)
+
+        def expire(self, k, ttl):
+            return True
+
+    class _PollResult:
+        def __init__(self, rows):
+            self._rows = list(rows)
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return list(self._rows)
+
+        def scalar_one_or_none(self):
+            return self._rows[0] if self._rows else None
+
+        @property
+        def rowcount(self):
+            return 0
+
+    normalized_leader = datagolf_api.normalize_player_name(raw_leader_name)
+    market = FuturesMarket(
+        id=701,
+        source="datagolf",
+        external_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        status="open",
+        mutually_exclusive=True,
+        commence_time=FIXED_NOW - timedelta(days=1),
+        resolution_date=FIXED_NOW + timedelta(days=2),
+        market_metadata={"datagolf_event_id": "14", "tour": "pga"},
+    )
+    outcomes = [
+        FuturesOutcome(
+            id=71, market_id=701, external_id="dg_7001",
+            name=normalized_leader, current_probability=0.65,
+        ),
+        FuturesOutcome(
+            id=72, market_id=701, external_id="dg_7002",
+            name="Rory McIlroy", current_probability=0.35,
+        ),
+    ]
+    market.outcomes = outcomes
+
+    class _PollSession:
+        async def execute(self, stmt):
+            sql = str(stmt)
+            if "FROM futures_markets" in sql:
+                return _PollResult([market])
+            if "FROM futures_outcomes" in sql:
+                params = stmt.compile().params
+                if "NOT IN" in sql:
+                    fresh = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set, frozenset)):
+                            fresh.update(v)
+                    return _PollResult(
+                        [o for o in outcomes if o.external_id not in fresh and o.current_probability is not None]
+                    )
+                for v in params.values():
+                    if isinstance(v, str) and v.startswith("dg_"):
+                        return _PollResult([o for o in outcomes if o.external_id == v])
+                return _PollResult(outcomes)
+            return _PollResult([])
+
+        def add(self, obj):
+            return None
+
+        async def flush(self):
+            return None
+
+        async def commit(self):
+            return None
+
+    @contextlib.asynccontextmanager
+    async def _fake_session_ctx():
+        yield _PollSession()
+
+    _freeze_golf_clock(monkeypatch)
+    monkeypatch.setattr(datagolf_task, "datetime", _FrozenDatetime)
+    monkeypatch.setattr(datagolf_task, "POLL_TOURS", ["pga"])
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: fake_redis)
+    monkeypatch.setattr(datagolf_task, "get_task_session", _fake_session_ctx)
+
+    poll_state = {"players": [], "info": {}}
+
+    class _FakeDGService:
+        async def get_in_play_with_info(self, tour="pga"):
+            return poll_state["players"], dict(poll_state["info"])
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(datagolf_api, "DataGolfAPIService", lambda: _FakeDGService())
+    monkeypatch.setattr(golf_route, "_leaderboard_cache", {})
+    monkeypatch.setattr(database, "async_session_maker", lambda: (_ for _ in ()).throw(RuntimeError("offline")))
+
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market_row(
+            sync_db, mid=701, source="datagolf",
+            ext_id="datagolf:pga:14:win", name="Masters Tournament - Winner",
+        )
+        sync_db.commit()
+
+        async def _run_poll(leader_win, chaser_win, info):
+            poll_state["players"] = [
+                datagolf_api.DataGolfPlayer(
+                    dg_id=7001, player_name=normalized_leader, win=leader_win,
+                    position="1", total_score=-7, today_score=-3, thru="10", current_round=2,
+                ),
+                datagolf_api.DataGolfPlayer(
+                    dg_id=7002, player_name="Rory McIlroy", win=chaser_win,
+                    position="2", total_score=-6, today_score=-2, thru="9", current_round=2,
+                ),
+            ]
+            poll_state["info"] = {
+                "event_name": "Masters Tournament",
+                "event_id": "14",
+                "current_round": 2,
+                **info,
+            }
+            await datagolf_task._poll_datagolf_live()
+            card_entry = golf_route._build_one_tournament("masters", [market], {})
+            assert card_entry is not None
+            return await golf_route.get_golf_tournament(
+                slug="the-masters",
+                db=_AsyncSessionShim(sync_db),
+                golf_data={"tournaments": [card_entry], "biggest_movers": [], "pga_schedule": []},
+            )
+
+        # Poll 1: 65% / 35% -> 2 rows, leader has place 1, -7, and 65% on ONE row.
+        d1 = await _run_poll(0.65, 0.35, {"play_status": "in-play"})
+        assert len(d1["golfers"]) == 2
+        leader1 = next(g for g in d1["golfers"] if "harbor" in g["name"].lower())
+        assert leader1["position"] == "1"
+        assert leader1["total_score"] == -7
+        assert leader1["probability"] == pytest.approx(0.65)
+        assert leader1["win_prob"] == pytest.approx(65.0)
+
+        # Poll 2: delay with missing / 85% -> 2 rows, leader has place 1, -7, and None win.
+        d2 = await _run_poll(None, 0.85, {"play_status": "rain_delay", "delay_reason": "Rain"})
+        assert len(d2["golfers"]) == 2
+        leader2 = next(g for g in d2["golfers"] if "harbor" in g["name"].lower())
+        assert leader2["position"] == "1"
+        assert leader2["total_score"] == -7
+        assert leader2["probability"] is None
+        assert leader2["win_prob"] is None
+
+        # Poll 3: resumed 40% / 60% -> 2 rows, leader has place 1, -7, and 40% on ONE row.
+        d3 = await _run_poll(0.40, 0.60, {"play_status": "in-play"})
+        assert len(d3["golfers"]) == 2
+        leader3 = next(g for g in d3["golfers"] if "harbor" in g["name"].lower())
+        assert leader3["position"] == "1"
+        assert leader3["total_score"] == -7
+        assert leader3["probability"] == pytest.approx(0.40)
+        assert leader3["win_prob"] == pytest.approx(40.0)
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+
+def test_distinct_father_and_son_never_merge_in_same_field():
+    """Distinct bare-name father and suffixed son stay separate rows in the same field."""
+    golfers = [
+        {"name": "Davis Harbor", "probability": 0.05, "rank": 2, "sources": {"datagolf_model": 0.05}},
+        {"name": "Davis Harbor Jr.", "probability": 0.40, "rank": 1, "sources": {"datagolf_model": 0.40}},
+    ]
+    live_meta = {
+        "current_round": 2,
+        "leaderboard_updated_at": FIXED_NOW.isoformat(),
+        "leaderboard": [
+            {"dg_id": 1, "name": "Davis Harbor Jr.", "position": "1", "total_score": -7, "today_score": -3, "thru": "12", "current_round": 2},
+            {"dg_id": 2, "name": "Davis Harbor", "position": "T12", "total_score": -2, "today_score": 0, "thru": "11", "current_round": 2},
+        ],
+    }
+    tourn = _base_tournament(schedule_status="in-progress", live_metadata=live_meta, golfers=golfers)
+    glb.enrich_tournament_live_payload(tourn, golfers, live_meta=live_meta, now=FIXED_NOW)
+    assert len(golfers) == 2
+    by_name = {g["name"]: g for g in golfers}
+    assert by_name["Davis Harbor"]["position"] == "T12"
+    assert by_name["Davis Harbor"]["total_score"] == -2
+    assert by_name["Davis Harbor"]["probability"] == pytest.approx(0.05)
+    assert by_name["Davis Harbor Jr."]["position"] == "1"
+    assert by_name["Davis Harbor Jr."]["total_score"] == -7
+    assert by_name["Davis Harbor Jr."]["probability"] == pytest.approx(0.40)
+
+    # When son is omitted from priced outcomes while father remains priced, father
+    # keeps exact match and son appends as a distinct row (never merged onto father).
+    partial_golfers = [
+        {"name": "Davis Harbor", "probability": 0.05, "rank": 1, "sources": {"datagolf_model": 0.05}},
+    ]
+    glb.enrich_tournament_live_payload(tourn, partial_golfers, live_meta=live_meta, now=FIXED_NOW)
+    assert len(partial_golfers) == 2
+    by_name_partial = {g["name"]: g for g in partial_golfers}
+    assert by_name_partial["Davis Harbor"]["position"] == "T12"
+    assert by_name_partial["Davis Harbor"]["probability"] == pytest.approx(0.05)
+    assert by_name_partial["Davis Harbor Jr."]["position"] == "1"
+    assert by_name_partial["Davis Harbor Jr."]["probability"] is None
