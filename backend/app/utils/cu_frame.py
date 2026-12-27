@@ -455,10 +455,79 @@ def _is_an_amount(match: re.Match) -> bool:
     )
 
 
+_DAY_NUM = r"(?:0?[1-9]|[12][0-9]|3[01])"
+_DAY_FIRST_TAIL = (
+    rf"(?:{_MONTH_NAME})\.?(?:,?\s+(?:19|20|21)[0-9]{{2}}\b)?(?![A-Za-z])"
+)
+_MONTH_FIRST_DAY_RANGE = re.compile(
+    rf"\b(?:{_MONTH_NAME})\.?\s+{_DAY_NUM}(?:st|nd|rd|th)?"
+    rf"(?:\s*[-–—]\s*|\s+(?:to|through|thru)\s+){_DAY_NUM}(?:st|nd|rd|th)?"
+    r"(?:\s*,?\s*(?:19|20|21)[0-9]{2}\b|(?=\s*(?:[?,.;:)]|$)))",
+    re.IGNORECASE,
+)
+_DAY_FIRST_RANGE = re.compile(
+    rf"(?<![\w.,/–—-]){_DAY_NUM}(?:st|nd|rd|th)?\s*{_SPAN}\s*"
+    rf"{_DAY_NUM}(?:st|nd|rd|th)?\s+(?:of\s+)?{_DAY_FIRST_TAIL}",
+    re.IGNORECASE,
+)
+_DAY_FIRST_CUE = re.compile(
+    r"(\b(?:on|by|before|until|till|after|since|through|thru|from|to|dated|as\s+of"
+    r"|end(?:s|ed|ing)|start(?:s|ed|ing)|begin(?:s|ning)|effective|expires?(?:\s+on)?)"
+    rf"\s+(?:the\s+)?){_DAY_NUM}(?:st|nd|rd|th)?\s+(?:of\s+)?{_DAY_FIRST_TAIL}",
+    re.IGNORECASE,
+)
+_DAY_FIRST_ORD_OR_OF = re.compile(
+    rf"(?<![\w.,/–—-])(?:{_DAY_NUM}(?:st|nd|rd|th)\s+(?:of\s+)?|{_DAY_NUM}\s+of\s+)"
+    rf"{_DAY_FIRST_TAIL}",
+    re.IGNORECASE,
+)
+_COUNTED_NOUN_AFTER = (
+    r"(?!\s+(?:games?|matches?|songs?|albums?|movies?|shows?|episodes?|tickets?"
+    r"|releases?|launches?|flights?|events?|races?|wins?|points?|goals?|runs?)\b)"
+)
+_DAY_FIRST_BOUNDARY = re.compile(
+    rf"(^|[\(\[,:;—–]\s*){_DAY_NUM}(?:st|nd|rd|th)?\s+(?:of\s+)?{_DAY_FIRST_TAIL}"
+    rf"{_COUNTED_NOUN_AFTER}",
+    re.IGNORECASE,
+)
+_NUMERIC_DATE_EXTRA = re.compile(
+    r"(?<![\w/.])(?:"
+    r"(?:19|20|21)[0-9]{2}/(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12][0-9]|3[01])"
+    r"|(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12][0-9]|3[01])-(?:19|20|21)[0-9]{2}"
+    r"|(?:0?[1-9]|1[0-2])/(?:19|20|21)[0-9]{2}"
+    r")(?![\w/])"
+)
+_SPACED_SEASON = re.compile(
+    r"(?<![\w/.])((?:19|20|21)[0-9]{2})\s*[-–—/]\s*['’‘ʼ]?([0-9]{2})\b(?!\+)"
+)
+
+
+def _strip_slash_season(match: re.Match) -> str:
+    if _stored_window(match[0]) is None:
+        return match[0]
+    if _AFTER_YEAR_UNIT.match(match.string, match.end()):
+        return match[0]
+    return " "
+
+
+def _strip_spaced_season(match: re.Match) -> str:
+    start_year, end_short = int(match[1]), int(match[2])
+    if end_short != (start_year + 1) % 100 or _AFTER_YEAR_UNIT.match(match.string, match.end()):
+        return match[0]
+    return " "
+
+
 def _title_without_dates(title: str) -> str:
-    return _BARE_YEAR.sub(
-        lambda match: match[0] if _is_an_amount(match) else " ", _TITLE_DATES.sub(" ", title)
-    )
+    out = _MONTH_FIRST_DAY_RANGE.sub(" ", title)
+    out = _DAY_FIRST_RANGE.sub(" ", out)
+    out = _DAY_FIRST_CUE.sub(lambda m: m.group(1) + " ", out)
+    out = _DAY_FIRST_ORD_OR_OF.sub(" ", out)
+    out = _DAY_FIRST_BOUNDARY.sub(lambda m: m.group(1) + " ", out)
+    out = _TITLE_DATES.sub(" ", out)
+    out = _SLASH_SEASON.sub(_strip_slash_season, out)
+    out = _NUMERIC_DATE_EXTRA.sub(" ", out)
+    out = _SPACED_SEASON.sub(_strip_spaced_season, out)
+    return _BARE_YEAR.sub(lambda match: match[0] if _is_an_amount(match) else " ", out)
 
 
 def value_appears_in_title(value: str, title: str) -> bool:
@@ -482,7 +551,7 @@ def value_appears_in_title(value: str, title: str) -> bool:
     left = r"(?<![+\-−])(?<!\d,)" if numeric else ""
     right = r"(?!,\d{3}(?:\D|$))" if numeric else ""
     pattern = re.compile(
-        r"(?<![0-9A-Za-z.])(?<!\d-)" + left + re.escape(value)
+        r"(?<![0-9A-Za-z.])(?<!\d[-–—])" + left + re.escape(value)
         + r"(?![0-9A-Za-z])(?!\.\d)" + right,
         re.IGNORECASE,
     )
