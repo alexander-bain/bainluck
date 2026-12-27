@@ -4,17 +4,17 @@ import Link from "next/link";
 
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { useProbabilityRadar, type RadarState } from "@/hooks/useProbabilityRadar";
+import { NO_EDITION_YET, takeawayOf } from "@/lib/probabilityRadar";
 
 import { EditionProgress, RADAR_PANEL, RadarMark } from "./RadarBits";
 
 /**
  * The Probability Radar's progress, on the screen after a game and after a round of
- * pairs (#16662): how far the next edition is, and what earns it.
+ * pairs (#16662): what this person is good at, and how far the next edition is.
  *
  * It draws nothing for somebody who is signed out, and nothing while the first read
- * is on its way, so it never shows a bar it has not been told. Its height is the
- * same whether an edition was just unlocked or not, so nothing under it moves when
- * that changes.
+ * is on its way, so it never shows a bar it has not been told. It keeps room for two
+ * lines of takeaway, so nothing under it moves when a game just saved changes that.
  */
 export default function RadarProgressStrip(props: StripProps) {
   // A guest on somebody else's finish screen: whatever goes wrong in it, that screen stands.
@@ -40,37 +40,34 @@ function LiveStrip({ surface, refreshKey }: StripProps) {
 export function RadarProgressStripView({ state, surface }: { state: RadarState; surface: "game" | "grade" }) {
   if (state.status !== "ready") return null;
   const { radar, unlockedNow } = state;
-  const unlocked = unlockedNow !== null;
+  const { edition, progress } = radar;
   return (
     <section
       className={`${RADAR_PANEL} text-left`}
       data-testid={`radar-strip-${surface}`}
       aria-label="Your Probability Radar"
     >
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2.5">
         <RadarMark />
-        <div className="min-w-0">
-          <h2 className="text-base font-black leading-tight text-text-primary">
-            {unlocked ? `Edition ${unlockedNow} unlocked` : "Your Probability Radar"}
-          </h2>
-          <p className="text-sm leading-snug text-text-secondary-strong" data-testid="radar-strip-status">
-            {unlocked
-              ? "Your scout report is ready."
-              : radar.edition
-                ? `You are on Edition ${radar.edition.number}.`
-                : "Your scout report is still locked."}
-          </p>
-        </div>
+        <h2 className="min-w-0 text-sm font-black leading-tight text-text-secondary-strong">
+          {unlockedNow !== null ? `New: Edition ${unlockedNow} of your Probability Radar` : "Your Probability Radar"}
+        </h2>
       </div>
-      <div className="mt-3">
-        <EditionProgress progress={radar.progress} />
+      <p
+        className="mt-1 flex min-h-[3.125rem] items-center text-balance text-xl font-black leading-tight text-text-primary"
+        data-testid="radar-strip-status"
+      >
+        {(edition ? takeawayOf(edition) : NO_EDITION_YET).title}
+      </p>
+      <div className="mt-2">
+        <EditionProgress progress={progress} />
       </div>
       <Link
         href="/my-stuff#probability-radar"
-        className="mt-2 inline-flex min-h-[44px] items-center text-sm font-black text-kit-accent underline underline-offset-4"
+        className="-mb-2 mt-1 inline-flex min-h-[44px] items-center text-sm font-black text-kit-accent underline underline-offset-4"
         data-testid="radar-strip-link"
       >
-        {unlocked ? "Read your scout report" : radar.edition ? "See your radar" : "See what is inside"}
+        {edition ? "See all my numbers" : "See your radar"}
       </Link>
     </section>
   );

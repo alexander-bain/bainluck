@@ -1021,7 +1021,12 @@ async def submit(db: AsyncSession, uid: int, body: Any) -> dict:
     _require(uid)
     if any(
         x is not None
-        for x in (body.comparison_omit, body.played_reason, body.preview_receipt)
+        for x in (
+            body.comparison_omit,
+            body.comparison_labels,
+            body.played_reason,
+            body.preview_receipt,
+        )
     ):
         raise HTTPException(422, "Unexpected answer fields.", headers=PRIVATE)
     code = labels.encode_label_grade(game.GAME_CARDS_SURFACE, body.answer)

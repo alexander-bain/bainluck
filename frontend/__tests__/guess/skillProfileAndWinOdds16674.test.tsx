@@ -47,10 +47,8 @@ import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import { placeChancesByCards, type Seat } from "@/lib/guess/showdown";
 import {
-  buildShrunkDailyPointsPool,
-  buildShrunkShowdownMissPool,
-  estimatePreAnswerReadout,
-  estimateSortProbability,
+  drawShrunkDailyPoints,
+  drawShrunkShowdownMiss,
   isValidGuessSkillProfile,
   RADAR_SUBTOPIC_KEYS,
   RADAR_TOPIC_KEYS,
@@ -60,7 +58,6 @@ import {
 } from "@/lib/guess/skillProfile";
 import type { GamePack, PackCard, PlayerEntry } from "@/lib/guess/types";
 import { winChanceHistory, winChances } from "@/lib/guess/winChance";
-import { PRIOR_SLIDER_WITHIN_10 } from "@/lib/guess/skillProfile";
 
 function makeProfile(overrides: Partial<GuessSkillProfile> = {}): GuessSkillProfile {
   return {
@@ -189,15 +186,13 @@ describe("anti-leak invariance across all 5 card families (#16674)", () => {
     answer: 80,
   };
 
-  it("produces bit-identical winChances & readouts for side, versus, four, leader, and chance answer mutations", () => {
+  it("produces bit-identical winChances for side, versus, four, leader, and chance answer mutations", () => {
     // side: 12 vs 88
-    const sideBase = estimatePreAnswerReadout({ kind: "side", topic: "Politics" }, sharpProfile);
     for (const ans of [12, 88]) {
       const card: PackCard = { ...playedCard, id: "u1", topic: "Politics", answer: ans };
       const pack = makePack([playedCard, card]);
       const pA = makeEntry("A", [1, null]);
       const pB = makeEntry("B", [0, null], "house");
-      expect(estimatePreAnswerReadout({ kind: card.kind, topic: card.topic }, sharpProfile)).toEqual(sideBase);
       if (ans === 12) {
         (globalThis as Record<string, unknown>).__sideRef = winChances(pack, [pA, pB], 1, [sharpProfile, null]);
       } else {
@@ -379,33 +374,29 @@ describe("Bayesian shrinkage and topic-aware comeback odds (#16674)", () => {
     const entries = [makeEntry("A", [1, 1, null, null]), makeEntry("B", [0, 0, null, null], "house")];
     expect(winChances(pack, entries, 2, [null, null])).toEqual(winChances(pack, entries, 2));
     expect(winChances(pack, entries, 2, [makeProfile(), null])).toEqual(winChances(pack, entries, 2));
-    expect(winChances(pack, entries, 0, [null, null])).toEqual([0.5, 0.5]);
+    expect(winChances(pack, entries, 0, [null, null])).toEqual(winChances(pack, entries, 0));
   });
 
-  it("shrinks small samples smoothly toward the crowd prior and never emits 0% or 100%", () => {
-    const tiny = makeProfile({
-      total_picks: 2,
-      overall: {
-        two: { picks: 2, hits: 2 },
-        four: { picks: 0, hits: 0 },
-        slider: { picks: 0, within_10: 0, misses: [] },
-      },
-      topics: {
-        sports: {
-          label: "Sports",
-          two: { picks: 2, hits: 2 },
-          four: { picks: 0, hits: 0 },
-          slider: { picks: 0, within_10: 0, misses: [] },
-        },
-      },
+  it("two right out of two barely moves what the live odds expect of somebody", () => {
+    const twoCards = {
+      two: { picks: 2, hits: 2 },
+      four: { picks: 0, hits: 0 },
+      slider: { picks: 2, within_10: 2, misses: [0, 0] },
+    };
+    const barelyKnown = makeProfile({
+      total_picks: 4,
+      overall: twoCards,
+      topics: { sports: { label: "Sports", ...twoCards } },
     });
-    expect(estimatePreAnswerReadout({ kind: "side", topic: "Sports" }, tiny)).toBeNull();
-    const est = estimateSortProbability(tiny, "two", "Sports");
-    // Prior is 60%; 2/2 shrinks smoothly into the 60s–70s, nowhere near 100%.
-    expect(est.percent).toBeGreaterThan(60);
-    expect(est.percent).toBeLessThan(80);
-    expect(buildShrunkDailyPointsPool(tiny, "two", "Sports", [10, 0]).length).toBeGreaterThan(10);
-    expect(buildShrunkShowdownMissPool(tiny, "Sports", [10, 15, 20]).length).toBeGreaterThan(0);
+    const average = (draw: (u: number) => number) =>
+      Array.from({ length: 1000 }, (_, i) => draw((i + 0.5) / 1000)).reduce((sum, x) => sum + x, 0) / 1000;
+    // Everybody averages 6 points on these two-way cards, and misses these sliders by 15.
+    const points = average((u) => drawShrunkDailyPoints(barelyKnown, "two", "Sports", [10, 10, 10, 0, 0], u));
+    expect(points).toBeGreaterThan(6);
+    expect(points).toBeLessThan(7.5);
+    const miss = average((u) => drawShrunkShowdownMiss(barelyKnown, "Sports", [10, 15, 20], u));
+    expect(miss).toBeLessThan(15);
+    expect(miss).toBeGreaterThan(10);
   });
 
   it("prices in a stronger comeback when remaining cards shift to a player's wheelhouse", () => {
@@ -466,8 +457,7 @@ describe("Bayesian shrinkage and topic-aware comeback odds (#16674)", () => {
     expect(politicsLeft.first[0]).toBeGreaterThan(sportsLeft.first[0]);
   });
 
-  it("keeps exact 50/50 parity when a player has tap history but zero slider history (Checker #16694)", () => {
-    expect(PRIOR_SLIDER_WITHIN_10).toBe(8 / 14);
+  it("a player with tap history but no slider history is told the same as with none (Checker #16694)", () => {
     const tapOnly = makeProfile({
       total_picks: 5,
       overall: {
@@ -529,36 +519,37 @@ describe("Bayesian shrinkage and topic-aware comeback odds (#16674)", () => {
       sumWithout += wo[0];
     }
     expect(sumWith / 30).toBeCloseTo(sumWithout / 30, 6);
-    expect(sumWith / 30).toBeGreaterThan(0.47);
-    expect(sumWith / 30).toBeLessThan(0.53);
+    // Level with Pure Luck, and five sliders to go: a person is ahead of a random guesser.
+    expect(sumWith / 30).toBeGreaterThan(0.6);
+    expect(sumWith / 30).toBeLessThan(0.85);
   });
 
-  it("never claims topic history when a player has zero picks in that sort or category (Coordinator #16694)", () => {
-    const sportsOnlyTwoWay = makeProfile({
-      total_picks: 6,
-      overall: {
-        two: { picks: 6, hits: 5 },
-        four: { picks: 0, hits: 0 },
-        slider: { picks: 0, within_10: 0, misses: [] },
-      },
-      topics: {
-        sports: {
-          label: "Sports",
-          two: { picks: 6, hits: 5 },
-          four: { picks: 0, hits: 0 },
-          slider: { picks: 0, within_10: 0, misses: [] },
+  it("somebody who guesses like the crowd is not told they will lose to Pure Luck", () => {
+    // What people get right on the public day boards: 62% of two-way taps, 35% of four-way
+    // taps, and sliders this far off. They finish above Pure Luck about 85 times in 100.
+    const likeTheCrowd = (picks: number) => {
+      const misses = Array.from({ length: picks }, (_, i) => [4, 7, 9, 11, 13, 16, 19, 23, 28, 34][i % 10]);
+      return makeProfile({
+        total_picks: picks * 3,
+        overall: {
+          two: { picks, hits: Math.round(picks * 0.62) },
+          four: { picks, hits: Math.round(picks * 0.35) },
+          slider: { picks, within_10: misses.filter((m) => m <= 10).length, misses },
         },
-      },
-    });
-    // Zero four-way or slider picks overall -> suppress readout completely.
-    expect(estimatePreAnswerReadout({ kind: "four", topic: "Sports" }, sportsOnlyTwoWay)).toBeNull();
-    expect(estimatePreAnswerReadout({ kind: "chance", topic: "Sports" }, sportsOnlyTwoWay)).toBeNull();
-    // Has two-way picks in Sports, NOT in Politics -> label fallback explicitly.
-    const sportsReadout = estimatePreAnswerReadout({ kind: "side", topic: "Sports" }, sportsOnlyTwoWay);
-    expect(sportsReadout?.line).toContain("in Sports");
-    const politicsReadout = estimatePreAnswerReadout({ kind: "side", topic: "Politics" }, sportsOnlyTwoWay);
-    expect(politicsReadout?.line).toContain("overall hit chance (no World and money picks yet)");
-    expect(politicsReadout?.line).not.toContain("in Politics");
+      });
+    };
+    const you = makeEntry("You", GUESS_PACK.cards.map(() => null));
+    const luck = makeEntry("Pure Luck", GUESS_PACK.cards.map(() => 0), "house");
+    for (const picks of [10, 20, 60]) {
+      const [mine] = winChances(GUESS_PACK, [you, luck], 0, [likeTheCrowd(picks), null]);
+      expect(mine).toBeGreaterThan(0.7);
+      expect(mine).toBeLessThan(0.9);
+    }
+    // Next to a friend with no record, a good one counts before the first card too.
+    const good = { two: { picks: 20, hits: 18 }, four: { picks: 20, hits: 15 }, slider: { picks: 20, within_10: 20, misses: Array(20).fill(3) } };
+    const friend = { ...you, name: "Sam", from: "server" as const };
+    const [sharp, sam] = winChances(GUESS_PACK, [you, friend, luck], 0, [makeProfile({ total_picks: 60, overall: good }), null, null]);
+    expect(sharp).toBeGreaterThan(sam + 0.2);
   });
 
   it("keeps live winChances and winChanceHistory identical at every card with a profile (Coordinator #16694)", () => {
@@ -675,23 +666,7 @@ describe("mounted ChanceGame board and chart agreement with skill profile (#1669
     return m ? m[1] : null;
   }
 
-  it("matches live board chip percentage to the chart's latest point and keeps tied tap-only players level", async () => {
-    const tapOnly = makeProfile({
-      total_picks: 5,
-      overall: {
-        two: { picks: 5, hits: 3 },
-        four: { picks: 0, hits: 0 },
-        slider: { picks: 0, within_10: 0, misses: [] },
-      },
-      topics: {
-        sports: {
-          label: "Sports",
-          two: { picks: 5, hits: 3 },
-          four: { picks: 0, hits: 0 },
-          slider: { picks: 0, within_10: 0, misses: [] },
-        },
-      },
-    });
+  it("matches live board chip percentage to the chart's latest point", async () => {
     const fullProf = makeProfile({
       total_picks: 15,
       overall: {
@@ -711,7 +686,7 @@ describe("mounted ChanceGame board and chart agreement with skill profile (#1669
 
     const pack: GamePack = { ...GUESS_PACK, id: "2025-11-15", code: "t1" };
 
-    // Case 1: Full 15-pick profile -> live board chip & chart must agree identically
+    // Full 15-pick profile -> live board chip & chart must agree identically
     activeProfile = fullProf;
     saveBetCheckAnswer("no");
     await act(async () => {
@@ -750,30 +725,6 @@ describe("mounted ChanceGame board and chart agreement with skill profile (#1669
     const chartPct = extractChartPercent(chanceSvg, "You");
     expect(chipPct).not.toBeNull();
     expect(chartPct).toBe(chipPct);
-
-    // Case 2: Check tap-only readout honesty on a four-way/slider card vs two-way card
-    await act(async () => {
-      root?.unmount();
-    });
-    root = null;
-    window.localStorage.clear();
-    activeProfile = tapOnly;
-    saveBetCheckAnswer("no");
-    await act(async () => {
-      root = createRoot(host);
-      root.render(<ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={true} />);
-    });
-    await flush();
-    await act(async () => {
-      (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
-    });
-    await flush();
-    const readoutEl = host.querySelector('[data-testid="personal-hit-chance"]');
-    // Card 0 is a two-way card (`side`/`versus`) -> readout renders cleanly.
-    if (pack.cards[0].kind === "side" || pack.cards[0].kind === "versus") {
-      expect(readoutEl).not.toBeNull();
-      expect(readoutEl?.textContent).not.toContain("NaN");
-    }
   });
 
   it("excludes the edition's own day via exclude_day and never refetches on post-save stats changes (Checker #16694)", async () => {
@@ -902,7 +853,6 @@ describe("mounted ChanceGame board and chart agreement with skill profile (#1669
       (host.querySelector('[data-testid="showdown-start"]') as HTMLButtonElement).click();
     });
     await flush();
-    expect(host.querySelector('[data-testid="showdown-personal-hit-chance"]')).toBeNull();
 
     // Play all 10 cards through reveal -> next -> final
     for (let i = 0; i < 10; i += 1) {
@@ -925,7 +875,6 @@ describe("mounted ChanceGame board and chart agreement with skill profile (#1669
       (host.querySelector('[data-testid="showdown-again"]') as HTMLButtonElement).click();
     });
     await flush(3);
-    expect(host.querySelector('[data-testid="showdown-personal-hit-chance"]')).toBeNull();
     const beforeRefreshPct = readBoardPlayerPct();
     expect(beforeRefreshPct).toBeGreaterThan(0);
 
@@ -935,9 +884,6 @@ describe("mounted ChanceGame board and chart agreement with skill profile (#1669
     });
     await flush(8);
 
-    const readout = host.querySelector('[data-testid="showdown-personal-hit-chance"]');
-    expect(readout).not.toBeNull();
-    expect(readout?.textContent).not.toContain("NaN");
     const afterRefreshPct = readBoardPlayerPct();
     // With sharp misses of [1..1] vs Pure Luck, "Before card 1" win chance jumps strictly above baseline!
     expect(afterRefreshPct).toBeGreaterThan(beforeRefreshPct);

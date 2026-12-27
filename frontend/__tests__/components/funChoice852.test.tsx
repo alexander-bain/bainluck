@@ -37,7 +37,7 @@ const prompt = "Which would you be more excited to guess?";
 const anchor = "Will the paper moon launch before spring?";
 const companion = "Will the lilac train reach Sky Pier?";
 const third = "Will the cloud museum open a second floor?";
-const labels = ["Left", "Right", "Both are great", "Neither"];
+const labels = ["Left", "Right", "Both are good", "Neither"];
 const values = ["left", "right", "both", "neither"];
 function side(label: string, titles: string[], prompt = "") {
   return { label, layout: "bare", titles, prompt, title: [prompt, ...titles].join("\n").trim() };
@@ -147,10 +147,11 @@ test("preserves both snapshots, all four choices, and the shared anchor even wit
   await tap("Neither");
   expect(write).toHaveBeenCalledTimes(4);
   write.mock.calls.forEach(([path, , request], i) => {
-    expect(path).toBe("/api/admin/ranking/label/answers");
+    expect(path).toBe("/api/admin/ranking/label/comparison-answers");
     expect(request.method).toBe("POST");
     expect(JSON.parse(request.body)).toEqual({
-      batch_id, position: i + 1, item_key: batch.items[i].item_key, answer: values[i], note: null, expert: true,
+      batch_id, position: i + 1, item_key: batch.items[i].item_key, answer: values[i],
+      comparison_labels: labels, note: null, expert: true,
     });
   });
   expect(read).toHaveBeenCalledWith(batchSummaryPath(batch_id), "", { cache: "no-store" });
@@ -265,14 +266,14 @@ test("marking one member is optional, reversible, and sends only its displayed p
   await press("4");
   expect(sent(1)).toEqual({
     batch_id, item_key: batch.items[1].item_key, position: 2, answer: "neither",
-    comparison_omit: 3, note: null, expert: true,
+    comparison_omit: 3, comparison_labels: labels, note: null, expert: true,
   });
   expect(host.querySelector("#compare-side-1 button")).toBeNull();
   expect(host.querySelector("[aria-pressed=true]")).toBeNull();
   await mark(1);
   await mark(1);
   expect(host.querySelector("[aria-pressed=true]")).toBeNull();
-  await tap("Both are great");
+  await tap("Both are good");
   expect(sent(2)).not.toHaveProperty("comparison_omit");
   expect(sent(2).answer).toBe("both");
   expect(members()).toHaveLength(0);
@@ -412,4 +413,36 @@ test("secondary owner work remains selectable without an automatic assignment", 
   await tap("Sample 1");
   expect(host.textContent).toContain("Continue (3 left)");
   expect(write).not.toHaveBeenCalled();
+});
+
+test("renames the both choice consistently and rejects the retired server label", async () => {
+  await render();
+  await tap("Start cards");
+  expect(host.textContent).toContain("Both are good");
+  expect(host.textContent).not.toContain("Both are great");
+
+  batch.choices = values.map((value, i) => ({
+    value,
+    label: value === "both" ? "Both are great" : labels[i],
+    hint: "",
+  }));
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await render();
+  await tap("Start cards");
+  expect(host.textContent).toContain("Could not verify this set");
+  expect(host.textContent).not.toContain("Both are great");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("rollback 404 on comparison-answers prompts refresh and stays on current card", async () => {
+  write.mockResolvedValue({ ok: false, status: 404, headers: new Headers(), text: async () => "" });
+  await render();
+  await tap("Start cards");
+  expect(host.textContent).toContain("Both are good");
+  await tap("Both are good");
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0][0]).toBe("/api/admin/ranking/label/comparison-answers");
+  expect(host.textContent).toContain("This pair changed. Return to your inbox and reopen the set.");
+  expect(host.textContent).toContain("Both are good");
 });

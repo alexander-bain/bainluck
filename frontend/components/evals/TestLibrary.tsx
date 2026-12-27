@@ -10,10 +10,12 @@ import { CHANCE_FAILURES } from "@/lib/evals/chanceFailures";
 import { LIBRARY_COPY } from "@/lib/evals/copy";
 import {
   SCOREBOARD_INVENTORY_SHA,
+  SCOREBOARD_UNREGISTERED_SHA,
   familyView,
   inventoryTruth,
   libraryTruth,
   recordedClock,
+  unregisteredTruth,
   type Scoreboard,
 } from "@/lib/evals/scoreboard";
 import { sourceLink } from "@/lib/evals/sources";
@@ -65,9 +67,11 @@ function ChanceFailures() {
 export default function TestLibrary({ board, children }: { board: Scoreboard; children?: ReactNode }) {
   const truth = libraryTruth(board);
   const inventory = inventoryTruth();
+  const unregistered = unregisteredTruth();
   const golden: MeasuredTruth = { ...truth, source: sourceLink("golden-baseline") };
   const day = pacificDayLabel(truth.asOf);
   const inventoryDay = pacificDayLabel(inventory.asOf);
+  const unregisteredDay = pacificDayLabel(unregistered.asOf);
   const clock = recordedClock(board.recordedAtPt);
   const shortSha = board.recordedSourceSha.slice(0, 10);
   const families = board.families.map(familyView);
@@ -125,7 +129,21 @@ export default function TestLibrary({ board, children }: { board: Scoreboard; ch
             {board.registry.unregistered > 0 && (
               <>
                 {" "}
-                {n(board.registry.unregistered, inventory)} {LIBRARY_COPY.unregisteredAfter}.
+                {n(board.registry.unregistered, unregistered)} {LIBRARY_COPY.unregisteredAfter} (
+                {LIBRARY_COPY.unregisteredAsOf}{" "}
+                <time dateTime={unregistered.asOf}>{unregisteredDay}</time>{" "}
+                {LIBRARY_COPY.recordedAt}{" "}
+                <a
+                  href={unregistered.source.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-evals-ref=""
+                  data-unregistered-sha={SCOREBOARD_UNREGISTERED_SHA}
+                  className="font-mono text-micro text-accent-brand hover:underline"
+                >
+                  {SCOREBOARD_UNREGISTERED_SHA}
+                </a>
+                ).
               </>
             )}
           </p>

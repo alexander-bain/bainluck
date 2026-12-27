@@ -28,6 +28,8 @@ import { codeInHash, GUESS_PACKS, LATEST_PACK, packForHash } from "@/lib/guess/p
 import { clearGame, loadGame, saveGame, type SavedGame } from "@/lib/guess/storage";
 import type { GamePack, PlayerEntry } from "@/lib/guess/types";
 
+import { playFiles } from "../helpers/playSource";
+
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
   useScrollDepth: jest.fn(),
@@ -188,7 +190,10 @@ describe("/guess — taps and drags on a phone", () => {
   });
 
   it("prints nothing smaller than 12 px in the game's own screens", () => {
-    for (const file of ["app/guess/ChanceGame.tsx", "app/guess/CardFace.tsx", "app/guess/CardReveal.tsx", "app/guess/GameCharts.tsx"]) {
+    // The signed-in stats under the result are not one of them: their labels are 11 px.
+    const files = playFiles("app/guess/DailyGame.tsx").filter((file) => file !== "app/guess/SignedInStatsPanel.tsx");
+    expect(files).toEqual(expect.arrayContaining(["app/guess/DailyCard.tsx", "app/guess/CardFace.tsx", "app/guess/CardReveal.tsx", "app/guess/GameCharts.tsx"]));
+    for (const file of files) {
       expect(read(file)).not.toMatch(/text-\[(?:[0-9]|1[01])px\]/);
     }
   });

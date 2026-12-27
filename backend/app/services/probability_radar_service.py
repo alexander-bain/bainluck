@@ -1,8 +1,8 @@
 """Your Probability Radar: one person's saved picks in, their editions out (#16662).
 
-The numbers come from ``app.utils.probability_radar``. This file reads the rows they
-are worked out from, keeps each edition once it is earned, and asks a model for the
-two or three sentences on top.
+The numbers and the first sentence come from ``app.utils.probability_radar``. This file
+reads the rows they are worked out from, keeps each edition once it is earned, and may
+ask a model for two or three more sentences.
 
 What it holds to:
 
@@ -349,13 +349,20 @@ def _latest(state: State) -> dict[str, Any] | None:
 def _edition_view(edition: Mapping[str, Any]) -> dict[str, Any]:
     summary, number = edition["summary"], int(edition["number"])
     scout = edition["scout"]
+    # Only a model's words are read back as they were saved. The plain ones are written
+    # again from the saved numbers, so an old edition reads as well as a new one.
+    text = scout["text"]
+    if scout["source"] == PLAIN:
+        text = radar.fallback_scout_report(summary, number=number)
     return {
         "number": number,
         "unlocked_at": edition["unlocked_at"],
-        "scout": {"text": scout["text"], "written_by": scout["source"]},
+        "takeaway": radar.takeaway(summary),
+        "scout": {"text": text, "written_by": scout["source"]},
         "accuracy": summary["accuracy"],
         "bias": summary["bias"],
         "taste": summary["taste"],
+        # Read only by pages opened before the takeaway led the card.
         "headline": radar.headline_facts(summary),
         "delta": summary.get("delta") or [],
         "delta_line": radar.delta_line(number, summary.get("delta") or []),

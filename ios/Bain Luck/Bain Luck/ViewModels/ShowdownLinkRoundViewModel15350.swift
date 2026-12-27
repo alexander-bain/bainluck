@@ -54,10 +54,12 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
 
     private let service: any ShowdownLinkRoundServiceProtocol15350
     private let store: ShowdownLinkStore15350
+    private let automaticNicknameProvider: @MainActor () -> String
     private var seatToken: String?
     private var createKey: String
     private var loadGeneration: UInt64 = 0
     private var activeLoadingRoundCode: String?
+    private var hasExplicitNicknameEdit: Bool = false
     var onLocalSubmissionSucceeded: ((ShowdownLinkRoundState15350) -> Void)?
 
     var finishedSeatNames: [String] {
@@ -69,18 +71,45 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         roundCode: String = "",
         preloadedCreation: ShowdownLinkRoundCreateResponse15350? = nil,
         initialNickname: String = "",
+        isExplicitInitialNickname: Bool = false,
         initialCreateKey: String = UUID().uuidString,
         service: (any ShowdownLinkRoundServiceProtocol15350)? = nil,
-        store: ShowdownLinkStore15350? = nil
+        store: ShowdownLinkStore15350? = nil,
+        automaticNicknameProvider: (@MainActor () -> String)? = nil
     ) {
+        let resolvedStore: ShowdownLinkStore15350
         #if BAINLUCK_MESSAGES_EXTENSION
         self.service = service ?? ShowdownMessagesAPIClient15351.shared
-        self.store = store ?? ShowdownLinkStore15350.messagesShared()
+        resolvedStore = store ?? ShowdownLinkStore15350.messagesShared()
         #else
         self.service = service ?? APIClient.shared
-        self.store = store ?? ShowdownLinkStore15350()
+        resolvedStore = store ?? ShowdownLinkStore15350()
         #endif
-        self.typedNickname = String(initialNickname.prefix(ShowdownRules14919.maxNameLength))
+        self.store = resolvedStore
+        let resolvedAutoProvider: @MainActor () -> String = automaticNicknameProvider ?? {
+            #if os(iOS)
+            ShowdownLinkStore15350.signedInPlayerNickname() ?? ""
+            #else
+            ""
+            #endif
+        }
+        self.automaticNicknameProvider = resolvedAutoProvider
+        let trimmedInitial = initialNickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        if preloadedCreation == nil,
+           !roundCode.isEmpty,
+           let saved = resolvedStore.round(code: roundCode),
+           !saved.nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let savedName = saved.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.typedNickname = String(savedName.prefix(ShowdownRules14919.maxNameLength))
+            self.hasExplicitNicknameEdit = Self.savedNicknameIsExplicit(saved)
+        } else if !trimmedInitial.isEmpty {
+            self.typedNickname = String(trimmedInitial.prefix(ShowdownRules14919.maxNameLength))
+            self.hasExplicitNicknameEdit = isExplicitInitialNickname
+        } else {
+            let freshAuto = resolvedAutoProvider().trimmingCharacters(in: .whitespacesAndNewlines)
+            self.typedNickname = String(freshAuto.prefix(ShowdownRules14919.maxNameLength))
+            self.hasExplicitNicknameEdit = false
+        }
         self.createKey = initialCreateKey
 
         if let created = preloadedCreation {
@@ -269,9 +298,23 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
 
     func updateNickname(_ value: String) {
         typedNickname = String(value.prefix(ShowdownRules14919.maxNameLength))
+        hasExplicitNicknameEdit = !typedNickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         submissionError = nil
         if case .playing = phase {
             persistDraft(hasSubmitted: false)
+        }
+    }
+
+    /// Updates an untouched automatic signed-in nickname when the extension reactivates
+    /// or reselects an already-open round, leaving explicit player edits untouched.
+    func refreshAutomaticNickname(_ freshAutomaticNickname: String) {
+        guard !hasExplicitNicknameEdit else { return }
+        switch phase {
+        case .inviteLanding, .playing, .loading, .failed:
+            let trimmed = freshAutomaticNickname.trimmingCharacters(in: .whitespacesAndNewlines)
+            typedNickname = String(trimmed.prefix(ShowdownRules14919.maxNameLength))
+        case .result:
+            break
         }
     }
 
@@ -341,7 +384,15 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             createKey = saved.createKey
             if !saved.nickname.isEmpty {
                 typedNickname = saved.nickname
+                hasExplicitNicknameEdit = Self.savedNicknameIsExplicit(saved)
+            } else if !hasExplicitNicknameEdit {
+                let freshAuto = automaticNicknameProvider().trimmingCharacters(in: .whitespacesAndNewlines)
+                typedNickname = String(freshAuto.prefix(ShowdownRules14919.maxNameLength))
+                hasExplicitNicknameEdit = false
             }
+        } else if !hasExplicitNicknameEdit {
+            let freshAuto = automaticNicknameProvider().trimmingCharacters(in: .whitespacesAndNewlines)
+            typedNickname = String(freshAuto.prefix(ShowdownRules14919.maxNameLength))
         }
 
         do {
@@ -453,6 +504,9 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             currentIndex = max(0, min(saved.draftIndex, max(0, validCards.count - 1)))
             if !saved.nickname.isEmpty {
                 typedNickname = saved.nickname
+                hasExplicitNicknameEdit = Self.savedNicknameIsExplicit(saved)
+            } else {
+                hasExplicitNicknameEdit = false
             }
             phase = .playing
             return
@@ -599,6 +653,25 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
 
     // MARK: - Local State
 
+    private static func isNumberedPlayerPlaceholder(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard lower.hasPrefix("player ") else { return false }
+        let suffix = lower.dropFirst("player ".count)
+        return !suffix.isEmpty && suffix.allSatisfy(\.isASCII) && suffix.allSatisfy(\.isNumber)
+    }
+
+    private static func savedNicknameIsExplicit(_ saved: ShowdownLinkSavedRound15350) -> Bool {
+        let trimmed = saved.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if let wasAuto = saved.nicknameWasAutomatic {
+            return !wasAuto
+        }
+        // Pre-upgrade records lacked `nicknameWasAutomatic` and saved `"Player N"` after a
+        // blank submission; treat legacy numbered placeholders as automatic while keeping
+        // genuine chosen names explicit.
+        return !isNumberedPlayerPlaceholder(trimmed)
+    }
+
     private func applyResultState(_ state: ShowdownLinkRoundState15350) {
         loadGeneration &+= 1
         isLoadingRound = false
@@ -629,14 +702,15 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             createKey: createKey,
             seatToken: resolvedToken,
             hasSubmitted: hasSubmitted,
-            nickname: typedNickname,
+            nickname: (hasSubmitted || hasExplicitNicknameEdit) ? typedNickname : "",
             cards: cards,
             draftGuesses: guesses,
             draftIndex: currentIndex,
             createdAt: createdAt,
             expiresAt: expiresAt,
             lastKnownSeatCount: seatCount ?? existing?.lastKnownSeatCount ?? finishedSeats.count,
-            lastKnownSeatNames: seatNames ?? existing?.lastKnownSeatNames ?? finishedSeatNames
+            lastKnownSeatNames: seatNames ?? existing?.lastKnownSeatNames ?? finishedSeatNames,
+            nicknameWasAutomatic: !hasExplicitNicknameEdit
         )
         store.save(record)
     }

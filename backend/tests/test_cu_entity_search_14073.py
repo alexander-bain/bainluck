@@ -1,0 +1,426 @@
+"""Search by the thing a market is about: what the helper promises (#14073, #13897).
+
+The promises come from the reviews on #14073. A row the page already shows never moves
+or disappears; a title match never falls behind an option-only match, blank or not;
+the full competition and the main league come before their narrower cousins; a read
+that runs past its bound costs only itself.
+
+The statement itself is run by ``scripts/evals/entity_search_replay.py`` against a real
+Postgres 17. Here its text is pinned to the index it needs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import random
+import re
+from types import SimpleNamespace
+
+import pytest
+
+from app.utils import cu_entity_search as search
+from app.utils.cu_entity_search import (
+    OPTION_ENTITY_MATCH,
+    TITLE_ENTITY_MATCH,
+    TITLE_MATCH,
+    EntityHit,
+    append_entity_rows,
+    fill_page,
+    find_entity_markets,
+    names_to_try,
+    provenance_of,
+    rank_hits,
+)
+
+
+def hit(market_id: int, title: str, provenance: str = OPTION_ENTITY_MATCH, **more) -> EntityHit:
+    return EntityHit(market_id=market_id, title=title, entity_id=7, provenance=provenance, **more)
+
+
+def ids(hits) -> list[int]:
+    return [h.market_id for h in hits]
+
+
+# --- which names are tried -------------------------------------------------------------
+
+
+def tried(query: str) -> dict[str, tuple[str, ...]]:
+    return {t.name: t.rest for t in names_to_try(query)}
+
+
+def test_every_run_of_words_is_tried_longest_first_with_the_others_asked_of_the_title():
+    tries = names_to_try("Avery Stone Harbor Cup")
+    assert tries[0].name == "avery stone harbor cup" and tries[0].rest == ()
+    sizes = [t.name.count(" ") + 1 for t in tries]
+    assert sizes == sorted(sizes, reverse=True)
+    assert tried("Avery Stone Harbor Cup")["avery stone"] == (r"\m(harbor)", r"\m(cup)")
+    spans = {t.name: (t.starts, t.ends) for t in tries}
+    assert spans["avery stone"] == (0, 1) and spans["harbor cup"] == (2, 3)
+    assert "avery harbor" not in tried("Avery Stone Harbor Cup"), "only words that stand together"
+
+
+@pytest.mark.parametrize(
+    "typed",
+    ["Peñarol", "penarol", "  PEÑAROL?! ", "'Peñarol'"],
+    ids=["accent", "plain", "noise", "quoted"],
+)
+def test_a_name_is_keyed_the_way_the_registry_keys_it(typed):
+    assert list(tried(typed)) == ["penarol"]
+
+
+def test_filler_is_not_a_name_and_not_asked_of_the_title():
+    names = tried("who will Avery Stone vs the odds")
+    assert names["avery stone"] == ()
+    assert not {"who", "will", "the", "vs", "odds", "who will"} & set(names)
+    assert names_to_try("who will the") == ()
+
+
+def test_filler_inside_a_name_stays_in_it():
+    tries = {t.name: t for t in names_to_try("isle of the north")}
+    assert tries["isle of the north"].shown == "Isle of the North"
+
+
+def test_the_letter_a_possessive_leaves_is_not_asked_of_the_title():
+    assert tried("Acme's merger")["acme"] == (r"\m(merger)",)
+
+
+def test_a_topic_word_also_accepts_the_word_search_already_treats_as_the_same():
+    (pattern,) = tried("avery champion")["avery"]
+    assert pattern == r"\m(champion|winner)"
+
+
+def test_a_sentence_is_not_looked_up():
+    assert names_to_try("") == () and names_to_try("?!") == ()
+    assert names_to_try(" ".join(f"word{i}" for i in range(search.MAX_QUERY_WORDS + 1))) == ()
+    longest = names_to_try(" ".join(f"word{i}" for i in range(search.MAX_QUERY_WORDS)))
+    assert longest and all(t.name.count(" ") < search.MAX_NAME_WORDS for t in longest)
+    assert all(len(t.rest) <= search.MAX_OTHER_WORDS for t in longest)
+
+
+def test_the_patterns_hold_nothing_a_reader_could_inject():
+    for t in names_to_try(r"avery .* \m(x) %_ 'stone'; drop"):
+        assert re.fullmatch(r"[a-z0-9 ]+", t.name)
+        assert all(re.fullmatch(r"\\m\([a-z0-9 |]+\)", p) for p in t.rest)
+
+
+# --- how a market was matched ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "title,in_title,expected",
+    [
+        ("Will Ford cut prices?", True, TITLE_MATCH),
+        ("Will FORD's sales rise?", False, TITLE_MATCH),
+        ("Will Stafford retire?", False, OPTION_ENTITY_MATCH),
+        ("Will the Dearborn carmaker cut prices?", True, TITLE_ENTITY_MATCH),
+        ("Best-selling carmaker of 2027", False, OPTION_ENTITY_MATCH),
+    ],
+)
+def test_provenance_is_read_on_whole_words(title, in_title, expected):
+    assert provenance_of("ford", title, in_title=in_title) == expected
+
+
+# --- the order of the new rows ---------------------------------------------------------
+
+BLANK_TITLE = hit(1, "Will Avery Stone win above ___ games?", TITLE_MATCH, market_tier=5, volume=1)
+OTHER_NAME = hit(2, "Will the Harbor captain retire?", TITLE_ENTITY_MATCH, market_tier=5, volume=2)
+BUSY_OPTIONS = [
+    hit(10 + i, f"Harbor Cup {2030 + i} winner", market_tier=1, volume=9e6 + i) for i in range(10)
+]
+
+
+def test_a_title_match_is_never_behind_an_option_match_even_with_a_blank_in_it():
+    rows = [*BUSY_OPTIONS, OTHER_NAME, BLANK_TITLE]
+    for seed in range(40):
+        random.Random(seed).shuffle(rows)
+        order = ids(rank_hits("avery stone", rows))
+        assert order[:2] == [1, 2]
+        assert len(order) == 12
+
+
+def test_a_blank_goes_behind_a_clean_title_of_the_same_kind():
+    clean = hit(3, "Will Avery Stone win the Harbor Cup?", TITLE_MATCH, market_tier=5, volume=0)
+    assert ids(rank_hits("avery stone", [BLANK_TITLE, clean])) == [3, 1]
+
+
+@pytest.mark.parametrize(
+    "narrow", ["Eastern Conference winner", "Preseason winner", "Central Division winner"]
+)
+def test_the_whole_competition_comes_before_a_slice_nobody_asked_for(narrow):
+    whole, part = hit(4, "Harbor League winner", volume=1), hit(
+        5, f"Harbor League {narrow}", volume=9
+    )
+    assert ids(rank_hits("avery stone", [part, whole])) == [4, 5]
+    asked = narrow.split()[0].lower() if "Pre" in narrow else narrow.lower().replace(" winner", "")
+    assert ids(rank_hits(f"avery stone {asked}", [part, whole])) == [
+        5,
+        4,
+    ], "asked for, so by volume"
+
+
+@pytest.mark.parametrize(
+    "cousin",
+    [
+        hit(6, "WNBA champion", volume=9),
+        hit(6, "Women's Pro Basketball champion", volume=9),
+        hit(6, "Champion", volume=9, external_id="KXWNBA-27"),
+    ],
+    ids=["league word", "venue's wording", "ticker"],
+)
+def test_the_main_league_comes_before_its_cousin_unless_the_cousin_was_named(cousin):
+    main = hit(8, "NBA champion", volume=1, external_id="KXNBA-27")
+    assert ids(rank_hits("avery stone", [cousin, main])) == [8, 6]
+    assert ids(rank_hits("avery stone wnba", [cousin, main])) == [6, 8]
+
+
+def test_the_order_is_the_same_whatever_order_the_rows_arrive_in():
+    rows = [
+        BLANK_TITLE,
+        OTHER_NAME,
+        hit(20, "Harbor Cup winner", market_tier=None, volume=5),
+        hit(21, "Harbor Cup winner", market_tier=2, volume=5),
+        hit(22, "Harbor Cup winner", market_tier=2, volume=5),
+        hit(23, "Harbor Cup winner", market_tier=2, volume=6),
+    ]
+    orders = {tuple(ids(rank_hits("avery stone", p))) for p in itertools.permutations(rows)}
+    assert orders == {(1, 2, 23, 21, 22, 20)}
+
+
+def test_a_market_matched_twice_is_shown_once_in_its_best_role():
+    twice = [hit(1, BLANK_TITLE.title), BLANK_TITLE, hit(30, "Harbor Cup winner", volume=99)]
+    ranked = rank_hits("avery stone", twice)
+    assert ids(ranked) == [1, 30] and ranked[0].provenance == TITLE_MATCH
+
+
+# --- the page keeps what it had --------------------------------------------------------
+
+
+def rows_for(*market_ids: int) -> list[SimpleNamespace]:
+    return [SimpleNamespace(id=i) for i in market_ids]
+
+
+def test_the_old_page_is_the_front_of_the_new_one_in_every_case():
+    for seed in range(300):
+        rnd = random.Random(seed)
+        old = rnd.sample(range(1, 60), rnd.randint(0, 14))
+        found = rnd.sample(range(1, 60), rnd.randint(0, 25))
+        hits = [hit(i, "t") for i in found]
+        page = append_entity_rows(rows_for(*old), rows_for(*reversed(found)), hits, page=10)
+        shown = ids_of(page)
+        assert shown[: len(old)] == old, "nothing shown today moves or drops out"
+        assert len(shown) == len(set(shown)), "nothing is shown twice"
+        assert len(shown) <= max(10, len(old)), "only free slots are filled"
+        assert shown[len(old) :] == [i for i in found if i not in old][: max(0, 10 - len(old))]
+
+
+def ids_of(rows) -> list[int]:
+    return [r.id for r in rows]
+
+
+def test_a_refused_row_gives_its_slot_to_the_next_and_a_full_page_asks_nothing():
+    asked: list[int] = []
+
+    def admit(row) -> bool:
+        asked.append(row.id)
+        return row.id != 11
+
+    hits = [hit(i, "t") for i in (11, 12, 13)]
+    page = append_entity_rows(rows_for(1, 2), rows_for(13, 12, 11), hits, page=3, admit=admit)
+    assert ids_of(page) == [1, 2, 12]
+    assert asked == [11, 12], "13 is not judged: the page was full"
+
+
+def test_a_market_that_could_not_be_loaded_is_skipped():
+    hits = [hit(11, "t"), hit(12, "t")]
+    assert ids_of(append_entity_rows([], rows_for(12), hits, page=10)) == [12]
+
+
+# --- the read --------------------------------------------------------------------------
+
+
+class Cancelled(Exception):
+    sqlstate = "57014"
+
+
+class FakeSession:
+    """Answers the three statements in turn and records what was done around them."""
+
+    def __init__(self, rows=(), fails: BaseException | None = None, fails_on: int = 2):
+        self.rows, self.fails, self.fails_on = list(rows), fails, fails_on
+        self.calls: list[tuple[str, dict]] = []
+        self.ended: list[str] = []
+
+    async def begin_nested(self):
+        self.ended.append("open")
+        return SimpleNamespace(commit=self._end("commit"), rollback=self._end("rollback"))
+
+    def _end(self, how):
+        async def end():
+            self.ended.append(how)
+
+        return end
+
+    async def execute(self, statement, params):
+        self.calls.append((str(statement), params))
+        if self.fails and len(self.calls) == self.fails_on:
+            raise self.fails
+        first = SimpleNamespace(bound="7s", jit="on")
+        return SimpleNamespace(one=lambda: first, all=lambda: self.rows)
+
+
+def db_row(market_id, name="Harbor Cup winner", *, in_title=False, volume=1, tier=2):
+    return SimpleNamespace(
+        entity_id=7,
+        matched_name="avery stone",
+        id=market_id,
+        name=name,
+        external_id="X",
+        market_tier=tier,
+        volume=volume,
+        in_title=in_title,
+    )
+
+
+async def test_a_full_page_and_an_empty_query_read_nothing():
+    session = FakeSession()
+    assert (await find_entity_markets(session, "avery stone", room=0)).state == "no_room"
+    assert (await find_entity_markets(session, "who will", room=5)).state == "nothing_to_look_up"
+    assert session.calls == [] and session.ended == []
+
+
+async def test_what_was_found_comes_back_best_first_and_the_settings_are_put_back():
+    session = FakeSession(
+        [db_row(5, volume=9), db_row(6, "Will Avery Stone retire?", in_title=True), db_row(7)]
+    )
+    found = await find_entity_markets(session, "Avery Stone", held=[9, 4, 9], room=3)
+    assert found.state == "found" and found.market_ids == [6, 5, 7]
+    assert [h.provenance for h in found.hits] == [TITLE_MATCH] + [OPTION_ENTITY_MATCH] * 2
+    set_bound, read, put_back = session.calls
+    assert set_bound[1] == {"budget": str(search.ENTITY_SEARCH_BUDGET_MS)}
+    assert "set_config('jit', 'off', true)" in set_bound[0]
+    assert put_back[1] == {"bound": "7s", "jit": "on"}
+    assert read[1]["held"] == [4, 9]
+    assert read[1]["per_entity"] == 3 + search.SPARE_ROWS
+    assert json.loads(read[1]["wanted"])[0] == {
+        "name": "avery stone",
+        "shown": "Avery Stone",
+        "starts": 0,
+        "ends": 1,
+        "rest": [],
+    }
+    assert session.ended == ["open", "commit"]
+
+
+async def test_a_widely_listed_thing_brings_no_more_than_the_page_can_use():
+    session = FakeSession([db_row(i) for i in range(1, 80)])
+    found = await find_entity_markets(session, "avery stone", room=3)
+    assert found.market_ids == list(range(1, 3 + search.SPARE_ROWS + 1))
+
+
+@pytest.mark.parametrize(
+    "rows,state", [([], "unknown_name"), ([db_row(None)], "no_open_market")], ids=["name", "market"]
+)
+async def test_an_empty_answer_says_which_kind_of_empty_it_is(rows, state):
+    found = await find_entity_markets(FakeSession(rows), "avery stone", room=3)
+    assert found.state == state and found.hits == ()
+
+
+async def test_a_read_past_its_bound_costs_only_itself():
+    session = FakeSession(fails=Cancelled())
+    found = await find_entity_markets(session, "avery stone", room=3, budget_ms=0)
+    assert found.state == "budget_exceeded" and found.hits == ()
+    assert session.ended == ["open", "rollback"]
+    assert session.calls[0][1] == {"budget": "1"}, "0 would mean no limit at all"
+
+
+async def test_a_real_error_is_not_called_a_timeout_and_logs_no_search_text(caplog):
+    session = FakeSession(fails=RuntimeError("bad column [parameters: avery stone]"))
+    found = await find_entity_markets(session, "avery stone", room=3)
+    assert found.state == "failed" and session.ended == ["open", "rollback"]
+    assert "RuntimeError" in caplog.text and "avery" not in caplog.text
+
+
+async def test_a_reader_who_leaves_is_not_turned_into_an_answer():
+    session = FakeSession(fails=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await find_entity_markets(session, "avery stone", room=3)
+
+
+# --- the one call a route makes ----------------------------------------------------------
+
+
+class PageSession(FakeSession):
+    """The three statements of the read, then the page's own statement for the rows."""
+
+    def __init__(self, rows, loaded, **more):
+        super().__init__(rows, **more)
+        self.loaded = loaded
+
+    async def execute(self, statement, params=None):
+        if params is not None:
+            return await super().execute(statement, params)
+        self.calls.append((statement, {}))
+        if self.fails and len(self.calls) == self.fails_on:
+            raise self.fails
+        return SimpleNamespace(
+            scalars=lambda: SimpleNamespace(unique=lambda: SimpleNamespace(all=lambda: self.loaded))
+        )
+
+
+async def fill(session, *, old=(1, 2), page=4, admit=lambda row: True):
+    filled, found = await fill_page(
+        session, "avery stone", rows_for(*old), page=page, rows_by_id=tuple, admit=admit
+    )
+    return ids_of(filled), found
+
+
+async def test_the_route_makes_one_call_and_gets_its_page_back_longer():
+    read = [db_row(5, volume=9), db_row(6, "Will Avery Stone retire?"), db_row(7)]
+    session = PageSession(read, rows_for(7, 5, 6))
+    assert (await fill(session, admit=lambda row: row.id != 5))[0] == [1, 2, 6, 7]
+    assert session.calls[1][1]["held"] == [1, 2]
+    assert session.calls[-1][0] == (6, 5, 7), "the page's own statement loads them, by id"
+    assert session.ended == ["open", "commit"] * 2
+
+
+async def test_a_full_page_comes_back_as_it_was_and_nothing_is_read():
+    session = PageSession([], [])
+    page, found = await fill(session, old=(3, 2, 1), page=3)
+    assert page == [3, 2, 1] and found.state == "no_room" and session.calls == []
+
+
+@pytest.mark.parametrize("fails_on", [2, 4], ids=["the read", "loading the rows"])
+async def test_a_cut_off_on_either_statement_leaves_the_page_alone(fails_on):
+    session = PageSession([db_row(5)], rows_for(5), fails=Cancelled(), fails_on=fails_on)
+    page, found = await fill(session)
+    assert page == [1, 2] and found.state == "budget_exceeded"
+    assert session.ended[-1] == "rollback"
+
+
+# --- the statement and its index -------------------------------------------------------
+
+
+def flat(sql: str) -> str:
+    return " ".join(sql.split()).replace("m.", "")
+
+
+def test_the_statement_and_the_index_read_the_ties_the_same_way():
+    """That Postgres then uses it is checked in the Search recall gate, on a database."""
+    ties = f"(market_metadata -> '{search.ENTITY_LINKS_METADATA_KEY}')"
+    assert f"gin ({ties} jsonb_path_ops)" in search.ENTITY_LINKS_INDEX_SQL
+    assert flat(search.ENTITY_MARKETS_SQL).count(ties) == 3
+    assert "WHERE status = 'open'" in search.ENTITY_LINKS_INDEX_SQL
+    assert "WHERE status = 'open'" in flat(search.ENTITY_MARKETS_SQL)
+    assert "CONCURRENTLY IF NOT EXISTS" in search.ENTITY_LINKS_INDEX_SQL
+
+
+def test_the_statement_reads_only_names_it_can_trust_and_markets_still_open():
+    sql = flat(search.ENTITY_MARKETS_SQL)
+    assert "a.alias_type = 'canonical' OR a.source LIKE :catalog_tag" in sql
+    assert "e.external_ref IS NOT NULL" in sql
+    assert "(resolution_date IS NULL OR resolution_date >= now())" in sql
+    assert "id <> ALL (CAST(:held AS integer[]))" in sql
+    assert "name ~* ALL (c.rest)" in sql
+    assert not re.search(r"\b(insert|update|delete|create|drop)\b", sql.lower())

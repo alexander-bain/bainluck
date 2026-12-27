@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, List } from "lucide-react";
 import useSWR from "swr";
+import { useSearchParams } from "next/navigation";
 import { API_URL } from "@/lib/api";
 import { ComparisonCard, comparisonId, type Comparison } from "./ComparisonCard";
 import { useComparisonLinks } from "./ComparisonLink";
@@ -12,23 +13,24 @@ import styles from "./comparisons.module.css";
 
 const path = "/api/markets/comparisons?kit=1&extended=1&awards=1&seasons=1&football=1&college=1&ranks=1&milestones=1&fields=1&balances=1";
 
-async function readCards(preview: boolean): Promise<Comparison[]> {
+async function readCards(url: string, preview: boolean): Promise<Comparison[]> {
   if (preview) {
     const { getIdTokenAfterAuthReady } = await import("@/lib/firebase");
     const token = await getIdTokenAfterAuthReady();
     if (!token) return [];
     const { adminFetchJSON } = await import("@/lib/adminFetch");
-    const reply = await adminFetchJSON<{ cards: Comparison[] }>(path, token);
+    const reply = await adminFetchJSON<{ cards: Comparison[] }>(url, token);
     return Array.isArray(reply.cards) ? reply.cards : [];
   }
-  const reply = await fetch(API_URL + path, { credentials: "omit" });
+  const reply = await fetch(API_URL + url, { credentials: "omit" });
   if (!reply.ok) return [];
   const { cards } = await reply.json();
   return Array.isArray(cards) ? cards : [];
 }
 
 export default function ComparisonShelf({ preview }: { preview: boolean }) {
-  const { data, error } = useSWR([path, preview], () => readCards(preview), {
+  const url = useSearchParams()?.get("cu") === "1" ? path + "&cu=1" : path;
+  const { data, error } = useSWR([url, preview], () => readCards(url, preview), {
     refreshInterval: 60_000, shouldRetryOnError: false,
   });
   // SWR can reuse an unchanged response without rendering. The earliest

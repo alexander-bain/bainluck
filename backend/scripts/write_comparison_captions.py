@@ -156,6 +156,26 @@ async def _live(slugs: Collection[str], drafts: Mapping[str, str], now: datetime
         return await write_live(db, slugs, drafts, now=now)
 
 
+def publish_written_cache(
+    written: Mapping[str, Mapping[str, Any]],
+    *,
+    redis_client: Any = None,
+) -> int:
+    """Write every verified non-null comparison caption into the bounded Redis cache."""
+    from app.utils.collection_explanation_cache import (
+        store_collection_explanation_sync,
+    )
+
+    cached = 0
+    for slug, item in written.items():
+        caption = item.get("caption")
+        if isinstance(caption, Mapping) and store_collection_explanation_sync(
+            slug, caption, redis_client=redis_client
+        ):
+            cached += 1
+    return cached
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     inputs = parser.add_mutually_exclusive_group(required=True)
@@ -164,6 +184,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--slug", action="append", default=[])
     parser.add_argument("--drafts", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument(
+        "--publish-cache",
+        action="store_true",
+        help="Write verified captions to the bounded Redis explanation cache.",
+    )
     args = parser.parse_args(argv)
 
     now = datetime.now(UTC)
@@ -175,6 +200,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         # A saved file is judged at the time it was saved.
         now = datetime.fromisoformat(saved["saved_at"])
         written = write_saved(saved, drafts, now=now)
+    cached = publish_written_cache(written) if args.publish_cache else 0
     report = {
         "written_at": now.isoformat(),
         "model_cost_usd": 0,
@@ -182,6 +208,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         "failed": sorted(slug for slug, item in written.items() if "error" in item),
         "collections": written,
     }
+    if args.publish_cache:
+        report["cached"] = cached
     text = json.dumps(report, indent=1, ensure_ascii=False)
     if args.out:
         args.out.write_text(text + "\n", encoding="utf-8")

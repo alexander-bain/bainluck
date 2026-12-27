@@ -1,15 +1,13 @@
 /** @jest-environment jsdom */
 /**
  * Guard tests for follow-up fixes:
- * (a) ChanceGame.tsx applyAccountDaily uses per-group `${groupCode}:you` marker,
+ * (a) the Daily's applyAccountDaily uses per-group `${groupCode}:you` marker,
  *     never the unread plain `"you"`.
  * (b) Showdown pass-and-play clears a waiting send button (`submitting`) when
  *     the signed-in account changes mid-send.
  * (c) A reader part-way through today's Daily who taps Play lands on the Play
  *     menu (/guess/start) and can resume where they stopped via Carry on.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -60,6 +58,8 @@ import { GUESS_PACK } from "@/lib/guess/pack";
 import { pacificTodayPackId, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
+import { playSource } from "../helpers/playSource";
+
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 async function flushUi(rounds = 4): Promise<void> {
@@ -109,8 +109,8 @@ describe("Follow-up account switch, marker cleanup, and mid-game resume", () => 
     jest.useRealTimers();
   });
 
-  it("(a) ChanceGame.tsx applyAccountDaily never adds the unread plain 'you' marker", () => {
-    const src = readFileSync(join(process.cwd(), "app/guess/ChanceGame.tsx"), "utf8");
+  it("(a) the Daily's applyAccountDaily never adds the unread plain 'you' marker", () => {
+    const src = playSource("app/guess/DailyGame.tsx");
     const applyStart = src.indexOf("const applyAccountDaily =");
     expect(applyStart).toBeGreaterThan(-1);
     const applyEnd = src.indexOf("\n    };", applyStart);
@@ -224,7 +224,7 @@ describe("Follow-up account switch, marker cleanup, and mid-game resume", () => 
     }
 
     // Source guard: ShowdownGame's account-switch effect clears submitting unconditionally on change.
-    const showdownSrc = readFileSync(join(process.cwd(), "app/guess/showdown/page.tsx"), "utf8");
+    const showdownSrc = playSource("app/guess/showdown/page.tsx");
     const authEffectMatch = showdownSrc.match(/const changed = prevAuthKeyRef\.current[\s\S]*?if \(changed && finalServerRound\)/);
     expect(authEffectMatch).not.toBeNull();
     expect(authEffectMatch![0]).toContain("setSubmitting(false)");

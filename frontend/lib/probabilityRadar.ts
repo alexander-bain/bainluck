@@ -41,21 +41,30 @@ export interface RadarTasteTopic {
   enough: boolean;
 }
 
-/** The one row of each section worth saying out loud, or null. */
-export interface RadarHeadline {
-  sharpest: RadarTopicAccuracy | null;
-  lean: RadarBiasBucket | null;
-  favorite: RadarTasteTopic | null;
+/** One bar beside the takeaway: "You 75% right". Null is a number nobody has yet. */
+export interface RadarBar {
+  label: string;
+  percent: number | null;
+  word: string;
+}
+
+/** What an edition says first: one short sentence, and the bars that show it. */
+export interface RadarTakeaway {
+  title: string;
+  bars: RadarBar[];
+  /** What it rests on: "From 12 guesses." Empty when there is nothing yet. */
+  basis: string;
 }
 
 export interface RadarEdition {
   number: number;
   unlocked_at: string;
+  /** Not sent by a server from before the plain-words card. Read it with `takeawayOf`. */
+  takeaway?: RadarTakeaway;
   scout: { text: string; written_by: "model" | "plain" };
   accuracy: { overall: RadarAccuracyRow | null; topics: RadarTopicAccuracy[] };
   bias: RadarBiasBucket[];
   taste: { pairs: number; cards: number; percent: number | null; topics: RadarTasteTopic[] };
-  headline: RadarHeadline;
   delta_line: string | null;
   /** What this person had played and graded when the edition was made. */
   counts: { game_rounds: number; daily_rounds: number; game_picks: number; graded_pairs: number };
@@ -64,7 +73,8 @@ export interface RadarEdition {
 export interface RadarStep {
   kind: "grade" | "daily" | "game";
   left: number;
-  words: string;
+  /** The words on its button: "Grade 2 more pairs". An older server sends none. */
+  button?: string;
   href: string;
 }
 
@@ -73,8 +83,11 @@ export interface RadarProgress {
   edition: number;
   earned: boolean;
   percent: number;
+  /** The one to do next comes first. */
   steps: RadarStep[];
-  /** The one sentence under the bar, the same on every page that shows it. */
+  /** What is left on the bar: "2 pairs to go". An older server sends none. */
+  count?: string;
+  /** The rule behind the bar, the same on every page that shows it. */
   line: string;
 }
 
@@ -146,7 +159,7 @@ export function isRadar(body: unknown): body is ProbabilityRadar {
   if (typeof progress.line !== "string" || !Array.isArray(progress.steps)) return false;
   if (edition === null) return true;
   if (!isObject(edition) || typeof edition.number !== "number") return false;
-  const { scout, accuracy, taste, headline, counts } = edition;
+  const { scout, accuracy, taste, counts } = edition;
   return (
     isObject(scout) &&
     typeof scout.text === "string" &&
@@ -155,10 +168,29 @@ export function isRadar(body: unknown): body is ProbabilityRadar {
     Array.isArray(edition.bias) &&
     isObject(taste) &&
     Array.isArray(taste.topics) &&
-    isObject(headline) &&
     isObject(counts)
   );
 }
+
+/**
+ * The edition's takeaway. The website and the server go live minutes apart, and a server
+ * from before the plain-words card sends none: its report leads then, with no bars.
+ */
+export function takeawayOf(edition: RadarEdition): RadarTakeaway {
+  const sent: unknown = edition.takeaway;
+  if (isObject(sent) && typeof sent.title === "string" && Array.isArray(sent.bars)) return edition.takeaway!;
+  return { title: edition.scout.text, bars: [], basis: "" };
+}
+
+/** What a card says before there is an edition: the same bars, with nothing on yours yet. */
+export const NO_EDITION_YET: RadarTakeaway = {
+  title: "Can you beat a coin flip?",
+  bars: [
+    { label: "You", percent: null, word: "right" },
+    { label: "A coin flip", percent: 50, word: "right" },
+  ],
+  basis: "This card shows how often your guesses are right, and what you're best at: sports, movies, space, money or odd stuff.",
+};
 
 /** Read the radar. Changes nothing on the server. */
 export function fetchProbabilityRadar(token: string, signal?: AbortSignal): Promise<ProbabilityRadar> {
@@ -170,21 +202,18 @@ export function refreshProbabilityRadar(token: string, signal?: AbortSignal): Pr
   return ask("/api/radar/me/refresh", "POST", token, signal);
 }
 
-/** "+25" / "-2" / "0": points against pure luck, always with its sign. */
-export function signedPoints(points: number): string {
-  if (points > 0) return `+${points}`;
-  if (points < 0) return `\u2212${Math.abs(points)}`;
-  return "0";
+const points = (size: number) => `${size} ${size === 1 ? "point" : "points"}`;
+
+/** What a topic's number says beside a coin flip: "25 points ahead of a coin flip". */
+export function coinWords(vsLuck: number): string {
+  if (vsLuck === 0) return "Even with a coin flip";
+  return `${points(Math.abs(vsLuck))} ${vsLuck > 0 ? "ahead of" : "behind"} a coin flip`;
 }
 
-/** What a bias bucket says: "You guess 14 points high", "Within 2 points of the world's number". */
+/** What a lean says: "14 points too high", or "About right" when it is close. */
 export function leanWords(bucket: Pick<RadarBiasBucket, "points" | "lean">): string {
-  const size = Math.abs(bucket.points);
-  const points = `${size} ${size === 1 ? "point" : "points"}`;
-  if (bucket.lean === "close") {
-    return size === 0 ? "Right on the world's number" : `Within ${points} of the world's number`;
-  }
-  return `You guess ${points} ${bucket.lean === "high" ? "high" : "low"}`;
+  if (bucket.lean === "close") return "About right";
+  return `${points(Math.abs(bucket.points))} too ${bucket.lean}`;
 }
 
 export function countWords(count: number, one: string, many: string): string {

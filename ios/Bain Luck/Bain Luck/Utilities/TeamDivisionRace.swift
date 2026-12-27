@@ -186,6 +186,9 @@ enum TeamDivisionRace {
             key = String(key.dropLast(suffix.count))
         }
         if let mapped = gridSlugMap[key] { return mapped }
+        // Web's rule too: a tennis tour has no grid on the server. Asking for one put a
+        // failing "Division Race" section under every player's page (#11556).
+        if key.hasPrefix("tennis_") { return nil }
         let rest = key.split(separator: "_", omittingEmptySubsequences: false).dropFirst()
             .joined(separator: "_")
         return rest.isEmpty ? key : rest

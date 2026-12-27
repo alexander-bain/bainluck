@@ -22,6 +22,12 @@
 // nothing about the sliders at the end. Before the table has played a sort, the
 // draw comes from the seed below.
 //
+// PURE LUCK IS NOT A PERSON. It picks at random, so each of its cards to come pays
+// what a random pick pays. It used to draw from the table like everybody else, so
+// somebody level with it was told 50%, while on the public day boards people finish
+// above it about 85 times in 100. And its cards are not in the table, because they
+// say nothing about how people do.
+//
 // SOMEONE WHO STOPPED HAS STOPPED. A player who came in a link and has no answer
 // on a later card is not going to answer it: their game was fixed when the link
 // was made. So a person who sent just Easy is not played out through Medium and
@@ -39,7 +45,7 @@
 // the same percentages for the same guesses, and the chart at the end matches
 // what was shown along the way.
 
-import { FOUR_WAY_POINTS, isTap, optionCount, pointsFor, seeded, TWO_WAY_POINTS } from "./engine";
+import { FOUR_WAY_POINTS, FULL_POINTS, isTap, optionCount, pointsFor, seeded, TWO_WAY_POINTS } from "./engine";
 import { drawShrunkDailyPoints, type GuessSkillProfile } from "./skillProfile";
 import type { GamePack, PackCard, PlayerEntry } from "./types";
 
@@ -57,23 +63,37 @@ function sortOf(card: PackCard): Sort {
 }
 
 /**
- * What each sort of card tends to pay, used until the table has cards of its
- * own. The slider row is from real play on the live page: a wide spread, from
- * nothing to full marks. The two-way row is from the file rounds, where about
- * six guesses in ten landed on the right side of 50. The four-way row is a
- * starting guess between luck (one in four) and knowing (most of them).
+ * What each sort of card tends to pay a person, used until the table has cards of
+ * its own. The slider row is the crowd's own, the same as `CROWD_MISSES` in
+ * `backend/app/utils/play_chances.py`: people score about 6 of 20 on the public day
+ * boards of Nov 28 to Dec 24, 2026. The row before it paid 10, so it expected 52
+ * points from a Hard step where people get 30. The two-way row is from the file
+ * rounds, where about six guesses in ten landed on the right side of 50. The four-way
+ * row is a starting guess between luck (one in four) and knowing (most of them).
  */
 const SEED: Record<Sort, number[]> = {
   two: [TWO_WAY_POINTS, TWO_WAY_POINTS, TWO_WAY_POINTS, 0, 0],
   four: [FOUR_WAY_POINTS, FOUR_WAY_POINTS, 0, 0, 0],
-  slider: [0, 0, 0, 3, 8, 9, 10, 12, 13, 15, 17, 18, 20, 20],
+  slider: [0, 0, 0, 1, 4, 7, 9, 11, 13, 16],
+};
+
+/**
+ * What each sort of card pays a random pick: one right in two, one right in four, or
+ * wherever a slider lands from 0 to 100. The slider is scored from the middle. Its own
+ * answer is never read here, or the chance of winning would hint at it.
+ */
+const AT_RANDOM: Record<Sort, number[]> = {
+  two: [TWO_WAY_POINTS, 0],
+  four: [FOUR_WAY_POINTS, 0, 0, 0],
+  slider: Array.from({ length: 101 }, (_, spot) => Math.max(0, FULL_POINTS - Math.abs(spot - 50))),
 };
 
 /**
  * The chance each entry finishes first, given guesses on the first `upTo`
  * cards. The result lines up with `entries` and sums to 1. A tie for first is
- * shared equally. Before any card, everyone is exactly level; after the last,
- * whoever has the most points has all of it.
+ * shared equally. Before any card, people are exactly level with each other unless
+ * their own record says otherwise; after the last, whoever has the most points has
+ * all of it.
  */
 export function winChances(
   pack: GamePack,
@@ -91,7 +111,9 @@ export function winChances(
     entrySkills &&
       entrySkills.some((skill, idx) => skill !== null && skill.total_picks > 0 && entries[idx]?.from !== "house"),
   );
-  if (done === 0 && !hasSkills) return entries.map(() => 1 / count);
+  const isLuck = entries.map((e) => e.from === "house");
+  const level = done === 0 && !hasSkills;
+  if (level && !isLuck.includes(true)) return entries.map(() => 1 / count);
 
   // Each player's points so far, kept by sort of card.
   const own = entries.map((e) => {
@@ -102,10 +124,10 @@ export function winChances(
     return by;
   });
   const banked = own.map((by) => SORTS.reduce((sum, s) => sum + by[s].reduce((a, p) => a + p, 0), 0));
-  // The table's cards so far, topped up with the seed so a single card never stands for everyone.
+  // People's cards so far, topped up with the seed so a single card never stands for everyone.
   const table = {} as Record<Sort, number[]>;
   SORTS.forEach((s) => {
-    table[s] = [...own.flatMap((by) => by[s]), ...SEED[s]];
+    table[s] = [...own.flatMap((by, p) => (isLuck[p] ? [] : by[s])), ...SEED[s]];
   });
   const stillCards = cards.slice(done);
   const still = stillCards.map(sortOf);
@@ -126,6 +148,10 @@ export function winChances(
       for (let k = 0; k < still.length; k += 1) {
         if (!open[p][k]) continue;
         const sort = still[k];
+        if (isLuck[p]) {
+          score += AT_RANDOM[sort][Math.floor(random() * AT_RANDOM[sort].length)];
+          continue;
+        }
         const mine = own[p][sort];
         const useMine = mine.length / (mine.length + OWN_AFTER);
         const takeMine = mine.length > 0 && random() < useMine;
@@ -149,10 +175,14 @@ export function winChances(
     }
     for (const p of leaders) wins[p] += 1 / leaders.length;
   }
-  return wins.map((w) => w / RUNS);
+  const chances = wins.map((w) => w / RUNS);
+  if (!level) return chances;
+  const people = chances.filter((_, p) => !isLuck[p]);
+  const each = people.reduce((sum, c) => sum + c, 0) / people.length;
+  return chances.map((c, p) => (isLuck[p] ? c : each));
 }
 
-/** The chances after every card, for the chart at the end: `[afterCard][entry]`, starting level. */
+/** The chances before the first card and after every card, for the chart at the end: `[afterCard][entry]`. */
 export function winChanceHistory(
   pack: GamePack,
   entries: PlayerEntry[],

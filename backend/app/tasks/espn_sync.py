@@ -7800,6 +7800,12 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
         write_tags as write_twin_tags,
     )
     from app.utils.tennis_twin_pairs import TwinTag
+    from app.utils.tennis_player_identity import (
+        anchored_tennis_players,
+        bind_tennis_match_players,
+        event_sport_keys,
+        tour_player_rows,
+    )
     import asyncio as _asyncio
 
     stats: dict = {
@@ -8009,6 +8015,16 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
                     events.append(event)
             stats["generic_events_considered"] = len(generic_ids)
         stats["events_considered"] = len(events)
+        player_rows = await tour_player_rows(session, events)
+        # Which tour each match still without its two players is on (#11556).
+        sport_key_of = await event_sport_keys(
+            session,
+            [
+                e for e in events
+                if not {getattr(e, "home_team_id", None), getattr(e, "away_team_id", None)}
+                <= player_rows
+            ],
+        )
 
         # ═══ PHASE 1: RECEIPTS FOR EVERY ROW, WRITES FOR NONE ═══
         #
@@ -8327,6 +8343,25 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
                     event.commence_time, event.commence_time_source = carried[event.id]
                     stats["start_carried_from_ghost"] += 1
                 competition = by_id[comp_id]
+                if not {
+                    getattr(event, "home_team_id", None),
+                    getattr(event, "away_team_id", None),
+                } <= player_rows:
+                    players = anchored_tennis_players(
+                        ours, competition, sport_key_of.get(event.id), by_id.values()
+                    )
+                    if players is not None:
+                        event_id = event.id
+                        try:
+                            async with _step_savepoint(session):
+                                linked = await bind_tennis_match_players(
+                                    session, event_id, comp_id, players
+                                )
+                            if linked:
+                                stats["player_links_written"] = stats.get("player_links_written", 0) + 1
+                        except Exception as exc:
+                            stats["player_link_errors"] = stats.get("player_link_errors", 0) + 1
+                            logger.warning("Tennis player link refused for event %s: %s", event_id, exc)
 
                 # REPORTED BEFORE IT IS REPAIRED. The contradiction is counted
                 # against the state we found, so the needle measures the defect

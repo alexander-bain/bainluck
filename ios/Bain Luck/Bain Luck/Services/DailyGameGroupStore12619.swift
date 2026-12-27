@@ -105,11 +105,14 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
             return explicit
         }
         let trimmed = signedInGivenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let reserved: Set<String> = ["you", "pure luck", "together", "coin"]
         guard !trimmed.isEmpty,
+              !trimmed.contains("@"),
+              !reserved.contains(trimmed.lowercased()),
               let firstToken = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init),
-              DailyGameChallengeLink639A.isAllowedNicknameChars(firstToken),
+              DailyGameChallengeLink639A.isAllowedUnclippedNicknameChars(firstToken),
               let candidate = DailyGameChallengeLink639A.cleanNickname(firstToken),
-              candidate.lowercased() != "you" else {
+              !reserved.contains(candidate.lowercased()) else {
             return ""
         }
         return candidate

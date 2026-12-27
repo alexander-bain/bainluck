@@ -723,9 +723,11 @@ final class ShowdownViewModel14973: ObservableObject {
             }
             let usedCreateKey = pendingLinkCreateKey
             pendingLinkCreateKey = UUID().uuidString
+            let setupName = (typedNames.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let linkVM = ShowdownLinkRoundViewModel15350(
                 preloadedCreation: created,
-                initialNickname: typedNames.first ?? "",
+                initialNickname: setupName,
+                isExplicitInitialNickname: !setupName.isEmpty,
                 initialCreateKey: usedCreateKey,
                 service: linkService,
                 store: linkStore
@@ -751,9 +753,11 @@ final class ShowdownViewModel14973: ObservableObject {
 
     @MainActor
     func openSavedLinkRound(roundCode: String) {
+        let setupName = (typedNames.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         activeLinkRoundVM = ShowdownLinkRoundViewModel15350(
             roundCode: roundCode,
-            initialNickname: typedNames.first ?? "",
+            initialNickname: setupName,
+            isExplicitInitialNickname: !setupName.isEmpty,
             service: linkService,
             store: linkStore
         )

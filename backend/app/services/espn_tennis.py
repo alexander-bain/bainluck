@@ -611,7 +611,9 @@ def sets_with_play(competition: dict[str, Any]) -> int:
     return played
 
 
-def competition_sides(competition: dict[str, Any]) -> list[dict[str, Any]]:
+def competition_sides(
+    competition: dict[str, Any], *, include_athlete_ids: bool = False,
+) -> list[dict[str, Any]]:
     """Each side of a competition as ``{name, sets_won, games, winner}``.
 
     ═══ ``sets_won`` IS COUNTED OFF ESPN'S OWN PER-SET WINNER FLAG ═══
@@ -658,12 +660,23 @@ def competition_sides(competition: dict[str, Any]) -> list[dict[str, Any]]:
             except (TypeError, ValueError):
                 continue
         won = competitor.get("winner")
-        sides.append({
+        side = {
             "name": name,
             "sets_won": sets_won,
             "games": games,
             "winner": None if won is None else bool(won),
-        })
+        }
+        # The match anchor asks for ESPN's athlete ids, to link a singles player
+        # to their page (#11556). A pair is two people and has none.
+        if (
+            include_athlete_ids
+            and competitor.get("athlete")
+            and competitor.get("type") != PAIR_COMPETITOR_TYPE
+        ):
+            identity = _competitor_view(competitor).get("espn_athlete_id")
+            if identity is not None:
+                side["espn_athlete_id"] = identity
+        sides.append(side)
     return sides
 
 
@@ -1331,7 +1344,7 @@ def scoreboard_competitions(
                         # state: a score fetched separately could describe a
                         # different moment of the same match than the status
                         # that authorises writing it.
-                        "sides": competition_sides(competition),
+                        "sides": competition_sides(competition, include_athlete_ids=True),
                     })
 
     return competitions

@@ -136,6 +136,26 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
         }
     }
 
+    func testPeopleStartLevelWithEachOtherAndAheadOfPureLuck() throws {
+        let pack = try loadServerBuiltEdition().pack
+        let blank: [Int?] = Array(repeating: nil, count: pack.cards.count)
+        let you = DailyGameWinChanceA9.PlayerEntry(name: "You", guesses: blank)
+        let friend = DailyGameWinChanceA9.PlayerEntry(name: "Sam", guesses: blank, from: .server)
+        let coin = DailyGameWinChanceA9.coinEntry(for: pack)
+
+        XCTAssertEqual(DailyGameWinChanceA9.winChances(pack: pack, entries: [you, friend], upTo: 0), [0.5, 0.5])
+
+        // The same range as the website's own test: people really finish above Pure Luck about 85 times in 100.
+        let alone = DailyGameWinChanceA9.winChances(pack: pack, entries: [you, coin], upTo: 0)
+        XCTAssertGreaterThan(alone[0], 0.75)
+        XCTAssertLessThan(alone[0], 0.9)
+
+        let three = DailyGameWinChanceA9.winChances(pack: pack, entries: [you, friend, coin], upTo: 0)
+        XCTAssertEqual(three[0], three[1])
+        XCTAssertLessThan(three[2], three[0])
+        XCTAssertEqual(three.reduce(0, +), 1.0, accuracy: 1e-9)
+    }
+
     func testChanceWordingClampsExtremeProbabilitiesAndFormatsExactPercents() {
         XCTAssertEqual(DailyGameWinChanceA9.coinName, "Pure Luck")
         XCTAssertEqual(DailyGameWinChanceA9.formatChance(0.74), "74% chance to win")
@@ -572,7 +592,7 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
         let expectedPlayStrings = [
             "You 50",
             "Pure Luck 20",
-            "84% chance to win",
+            "96% chance to win",
         ]
         try captureAndVerify390(
             playView,
@@ -620,7 +640,7 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
         let expectedRevealStrings = [
             "You 35",
             "Pure Luck 20",
-            "71% chance to win",
+            "93% chance to win",
             "+15 pts",
         ]
         try captureAndVerify390(

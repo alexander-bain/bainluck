@@ -23,6 +23,8 @@ import { PURE_LUCK, type Seat, SHOWDOWN_CARDS } from "@/lib/guess/showdown";
 import type { ShowdownSubmittedRoundView } from "@/lib/guess/showdownApi";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 
+import { playFiles } from "../helpers/playSource";
+
 // On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
 jest.setTimeout(30_000);
 
@@ -148,16 +150,13 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
 
   it("has no coin/flip wording or gambling emoji in website guess game UI files", () => {
     const rootDir = path.join(__dirname, "../..");
-    const files = [
-      "app/guess/ChanceGame.tsx",
-      "app/guess/CardFace.tsx",
-      "app/guess/CardReveal.tsx",
-      "app/guess/PureLuckFace.tsx",
-      "app/guess/rodeo/page.tsx",
-      "app/guess/showdown/page.tsx",
-      "app/guess/FirstScreenHero.tsx",
+    const files = new Set([
+      ...playFiles("app/guess/DailyGame.tsx"),
+      ...playFiles("app/guess/rodeo/page.tsx"),
+      ...playFiles("app/guess/showdown/page.tsx"),
       "lib/guess/roast.ts",
-    ];
+    ]);
+    expect([...files]).toEqual(expect.arrayContaining(["app/guess/CardFace.tsx", "app/guess/PureLuckFace.tsx", "app/guess/RodeoGame.tsx", "app/guess/ShowdownGame.tsx"]));
     for (const rel of files) {
       const raw = fs.readFileSync(path.join(rootDir, rel), "utf8");
       const codeOnly = raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");

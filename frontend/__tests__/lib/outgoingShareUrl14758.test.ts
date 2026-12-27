@@ -28,6 +28,8 @@ import { join, relative } from "path";
 import { buildOutgoingShareUrl } from "@/lib/share";
 import type { OutgoingShareSurface } from "@/lib/types";
 
+import { playFiles } from "../helpers/playSource";
+
 const FRONTEND_ROOT = join(__dirname, "../..");
 const SCAN_DIRS = ["app", "components", "lib"].map((d) => join(FRONTEND_ROOT, d));
 
@@ -256,8 +258,13 @@ describe("#14758 — source-scan guards", () => {
       })
       .map(({ rel }) => rel);
 
+    // The Daily is one screen in many files: one builds its links, others share them. So it is read as one.
+    const daily = playFiles("app/guess/DailyGame.tsx");
     const unmigratedWithoutBuilder = outgoingShareSites
-      .filter((rel) => !sources.find((s) => s.rel === rel && /\bbuildOutgoingShareUrl\s*\(/.test(s.code)))
+      .filter((rel) => {
+        const screen = daily.includes(rel) ? daily : [rel];
+        return !sources.some((s) => screen.includes(s.rel) && /\bbuildOutgoingShareUrl\s*\(/.test(s.code));
+      })
       .sort();
 
     expect(unmigratedWithoutBuilder).toEqual(PENDING_OUTGOING_SHARE_SITES);

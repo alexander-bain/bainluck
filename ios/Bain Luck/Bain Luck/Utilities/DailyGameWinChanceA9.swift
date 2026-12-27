@@ -38,7 +38,12 @@ nonisolated enum DailyGameWinChanceA9 {
         0,
         0,
     ]
-    private static let sliderSeed = [0, 0, 0, 3, 8, 9, 10, 12, 13, 15, 17, 18, 20, 20]
+    private static let sliderSeed = [0, 0, 0, 1, 4, 7, 9, 11, 13, 16]
+
+    /// Mirrors `AT_RANDOM`: what each sort of card pays Pure Luck, which picks at random.
+    private static let twoAtRandom = [DailyGameScoring12619.twoWayTapPoints, 0]
+    private static let fourAtRandom = [DailyGameScoring12619.fourWayTapPoints, 0, 0, 0]
+    private static let sliderAtRandom = (0...100).map { max(0, DailyGameScoring12619.fullSliderPoints - abs($0 - 50)) }
 
     enum CardSort: Equatable, Sendable, CaseIterable {
         case two
@@ -151,7 +156,7 @@ nonisolated enum DailyGameWinChanceA9 {
         return total
     }
 
-    /// Mirrors `winChances` in `frontend/lib/guess/winChance.ts:77-129`.
+    /// Mirrors `winChances` in `frontend/lib/guess/winChance.ts`.
     static func winChances(pack: DailyGamePack12619, entries: [PlayerEntry], upTo: Int) -> [Double] {
         let count = entries.count
         if count == 0 { return [] }
@@ -160,7 +165,8 @@ nonisolated enum DailyGameWinChanceA9 {
         let cards = pack.cards
         let total = cards.count
         let done = max(0, min(upTo, total))
-        if done == 0 {
+        let isLuck = entries.map { $0.from == .house }
+        if done == 0, !isLuck.contains(true) {
             return Array(repeating: 1.0 / Double(count), count: count)
         }
 
@@ -205,7 +211,7 @@ nonisolated enum DailyGameWinChanceA9 {
         var tableTwo: [Int] = []
         var tableFour: [Int] = []
         var tableSlider: [Int] = []
-        for by in own {
+        for (p, by) in own.enumerated() where !isLuck[p] {
             tableTwo.append(contentsOf: by.two)
             tableFour.append(contentsOf: by.four)
             tableSlider.append(contentsOf: by.slider)
@@ -219,6 +225,14 @@ nonisolated enum DailyGameWinChanceA9 {
             case .two: return tableTwo
             case .four: return tableFour
             case .slider: return tableSlider
+            }
+        }
+
+        func atRandom(for sort: CardSort) -> [Int] {
+            switch sort {
+            case .two: return twoAtRandom
+            case .four: return fourAtRandom
+            case .slider: return sliderAtRandom
             }
         }
 
@@ -245,7 +259,9 @@ nonisolated enum DailyGameWinChanceA9 {
                     let sort = still[k]
                     let mine = own[p][sort]
                     let from: [Int]
-                    if !mine.isEmpty {
+                    if isLuck[p] {
+                        from = atRandom(for: sort)
+                    } else if !mine.isEmpty {
                         let useMine = Double(mine.count) / Double(mine.count + ownAfter)
                         from = random() < useMine ? mine : tablePool(for: sort)
                     } else {
@@ -269,7 +285,12 @@ nonisolated enum DailyGameWinChanceA9 {
             }
         }
 
-        return wins.map { $0 / Double(runs) }
+        let chances = wins.map { $0 / Double(runs) }
+        guard done == 0 else { return chances }
+        // Before any card, people are exactly level with each other. Pure Luck is not.
+        let people = chances.indices.filter { !isLuck[$0] }
+        let each = people.reduce(0.0) { $0 + chances[$1] } / Double(people.count)
+        return chances.indices.map { isLuck[$0] ? chances[$0] : each }
     }
 
     /// Formats a winning probability for display while cards remain (`<1% chance to win` .. `99%+ chance to win`).

@@ -1,4 +1,5 @@
 import { minimalDom } from "../helpers/minimalDom";
+import { playFiles } from "../helpers/playSource";
 import fs from "fs";
 import path from "path";
 import React, { act } from "react";
@@ -233,7 +234,7 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
       "That beats Pure Luck by 20.",
     );
 
-    for (const rel of ["app/guess/ChanceGame.tsx", "lib/guess/engine.ts", "lib/guess/roast.ts", "lib/guess/link.ts"]) {
+    for (const rel of [...playFiles("app/guess/DailyGame.tsx"), "lib/guess/engine.ts", "lib/guess/roast.ts", "lib/guess/link.ts"]) {
       const raw = fs.readFileSync(path.join(__dirname, "../..", rel), "utf8");
       const code = raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
       expect({ rel, hasOldName: code.includes("The Coin") }).toEqual({ rel, hasOldName: false });

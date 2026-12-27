@@ -144,6 +144,7 @@ export interface ESPNData {
 }
 
 export interface TeamData {
+  slug?: string | null;
   primary_color: string | null;    // Hex e.g. "#552583"
   secondary_color: string | null;
   logo_small: string | null;       // Small logo URL
@@ -2433,6 +2434,7 @@ export interface FeedRoundupContract {
   machinery_card?: import("@/components/collections/MachinerySectionRenderer").MachineryCardContract | null;
   rows: FeedRoundupRow[];
   unpriced_outcomes?: import("@/lib/collections").MachineryOutcomeVisual[];
+  caption?: import("@/lib/discover/collectionExplanation").FeedCollectionExplanation | null;
 }
 
 // #9925: where a theme card's "View collection" goes. `name` is the

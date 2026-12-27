@@ -33,6 +33,11 @@ import { useDiscoverPriceStream } from "@/hooks/useDiscoverPriceStream";
 import { usePairedMetricSetStream } from "@/hooks/usePairedMetricSetStream";
 import { usePriceVisibility } from "@/hooks/usePriceVisibility";
 import { patchMachineryVisualBlock } from "@/lib/machineryVisualBlockPatch";
+import {
+  explanationRepeatsCardNumbers,
+  isComparisonOrderStillTrue,
+  isDiscoverCollectionExplanationsEnabled,
+} from "@/lib/discover/collectionExplanation";
 import { priceKey } from "@/lib/discover/priceRefresh";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import {
@@ -542,30 +547,82 @@ export default function CollectionHub({
       <div className="min-h-4">
         {fetching && (shown || shownLive) && <p role="status" className="text-xs leading-4 text-text-muted">Updating…</p>}
       </div>
-      {/* #12233: zero-number model commentary with set-read figures labelled with when true and linked to source */}
-      {shown?.caption && (
-        <div data-collection-caption className="rounded-card border border-surface-border bg-surface-card p-3.5 space-y-2">
-          <p data-collection-caption-commentary className="text-sm text-text-primary">
-            {shown.caption.commentary}
-          </p>
-          {shown.caption.figures.length > 0 && (
-            <div data-collection-caption-figures className="flex flex-wrap gap-2 pt-0.5">
-              {shown.caption.figures.map((fig, idx) => (
-                <Link
-                  key={`${fig.sourceHref}-${idx}`}
-                  href={fig.sourceHref}
-                  data-collection-caption-figure={fig.memberId || String(idx)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-surface-border bg-surface-elevated px-2.5 py-1 text-xs text-text-secondary hover:text-text-primary"
-                >
-                  <span className="font-medium text-text-primary">{fig.label}</span>
-                  <span className="font-semibold text-accent-brand">{fig.value}</span>
-                  <span className="text-text-muted">({fig.source} · {fig.asOfLabel})</span>
-                </Link>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      {/* #12233 / #16555: zero-number commentary with live-order freshness check */}
+      {(() => {
+        const cap = shown?.caption;
+        if (!cap) return null;
+        if (isDiscoverCollectionExplanationsEnabled() && cap.order) {
+          if (explanationRepeatsCardNumbers(cap.commentary)) return null;
+          const liveRows = (shown?.members ?? []).flatMap((member): Record<string, unknown>[] => {
+            const live = priced(member);
+            const data = live.item.data as Record<string, unknown> | undefined;
+            if (!data) return [];
+            const outcomes = Array.isArray(data.top_outcomes) ? data.top_outcomes : null;
+            if (outcomes && outcomes.length > 0) {
+              return outcomes.map((o): Record<string, unknown> => {
+                const row = o as Record<string, unknown>;
+                const parentMark =
+                  data.source_mark && typeof data.source_mark === "object"
+                    ? (data.source_mark as Record<string, unknown>)
+                    : null;
+                return {
+                  outcome_id: row.id ?? row.outcome_id,
+                  market_id: member.id,
+                  rendered_percent: row.rendered_percent,
+                  probability: row.probability,
+                  status: row.status ?? data.status,
+                  is_winner: row.is_winner,
+                  resolution_source: row.resolution_source ?? data.resolution_source,
+                  is_settled: row.is_settled ?? data.is_settled,
+                  settled: row.settled ?? data.settled,
+                  source_mark:
+                    parentMark?.state === "settled"
+                      ? data.source_mark
+                      : (row.source_mark ?? data.source_mark),
+                };
+              });
+            }
+            return [{
+              market_id: member.type === "market" ? member.id : undefined,
+              event_id: member.type === "event" ? member.id : undefined,
+              id: member.id,
+              rendered_percent: data.rendered_percent,
+              probability: data.probability ?? data.home_probability,
+              status: data.status,
+              is_settled: data.is_settled,
+              settled: data.settled,
+              resolution_source: data.resolution_source,
+              source_mark: data.source_mark,
+            }];
+          });
+          if (!isComparisonOrderStillTrue(cap.order, liveRows, Date.now(), cap.factsAsOf)) {
+            return null;
+          }
+        }
+        return (
+          <div data-collection-caption className="rounded-card border border-surface-border bg-surface-card p-3.5 space-y-2">
+            <p data-collection-caption-commentary className="text-sm text-text-primary">
+              {cap.commentary}
+            </p>
+            {cap.figures.length > 0 && (
+              <div data-collection-caption-figures className="flex flex-wrap gap-2 pt-0.5">
+                {cap.figures.map((fig, idx) => (
+                  <Link
+                    key={`${fig.sourceHref}-${idx}`}
+                    href={fig.sourceHref}
+                    data-collection-caption-figure={fig.memberId || String(idx)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-surface-border bg-surface-elevated px-2.5 py-1 text-xs text-text-secondary hover:text-text-primary"
+                  >
+                    <span className="font-medium text-text-primary">{fig.label}</span>
+                    <span className="font-semibold text-accent-brand">{fig.value}</span>
+                    <span className="text-text-muted">({fig.source} · {fig.asOfLabel})</span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </header>
     {fetching && !shown && !shownLive && !error && <p role="status" className="min-h-[85vh] py-8 text-text-secondary">Loading collection…</p>}
     {error && (shown || shownLive) && !machineryReadIncomplete && <div role="status" className="sticky top-16 z-40 flex items-center justify-between gap-3 rounded-card border border-surface-border bg-surface-card px-4 py-2 text-sm shadow-sm">

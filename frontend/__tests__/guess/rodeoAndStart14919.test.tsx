@@ -83,11 +83,13 @@ function stripComments(source: string): string {
 const NEW_PAGE_FILES = [
   "app/guess/rodeo/layout.tsx",
   "app/guess/rodeo/page.tsx",
+  "app/guess/RodeoGame.tsx",
   "app/guess/start/layout.tsx",
   "app/guess/start/KnownForRodeoEntrance.tsx",
   "app/guess/start/StartPageClient.tsx",
   "app/guess/showdown/layout.tsx",
   "app/guess/showdown/page.tsx",
+  "app/guess/ShowdownGame.tsx",
   "app/guess/known-for-rodeo/page.tsx",
   "app/guess/known-for-rodeo/KnownForRodeo.tsx",
 ];
@@ -205,7 +207,7 @@ describe("the Rodeo's rules", () => {
   });
 
   it("the page picks a game back up through that one function, so a reload cannot drop the run", () => {
-    const page = stripComments(read("app/guess/rodeo/page.tsx"));
+    const page = stripComments(read("app/guess/RodeoGame.tsx"));
     const effect = page.slice(page.indexOf("loadRodeo()"), page.indexOf("}, []);"));
     expect(effect).toContain("resumeRodeo(");
     expect(effect).toContain("setRun(resumed.run)");
@@ -467,7 +469,7 @@ describe("Showdown, the ten-slider version", () => {
     expect(text).toContain("Opening.");
     expect(html).not.toContain('data-testid="showdown-start"');
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
-    const code = stripComments(read("app/guess/showdown/page.tsx"));
+    const code = stripComments(read("app/guess/ShowdownGame.tsx"));
     expect(/setInterval|setTimeout|countdown|secondsRemaining/i.test(code)).toBe(false);
   });
 });
