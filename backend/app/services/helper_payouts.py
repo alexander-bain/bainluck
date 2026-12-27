@@ -445,6 +445,77 @@ def _label_cid_to_grade_key(payload: Mapping[str, Any]) -> dict[str, str]:
     return mapping
 
 
+def _legacy_book_covered_cents(
+    payload: Mapping[str, Any], p_closed: str, p_through: int
+) -> Optional[int]:
+    """Return cents already explained by ``credits`` and ``work`` on/before ``p_closed``."""
+    from fractions import Fraction
+
+    from app.utils import label_ledger as ledger
+
+    credits = [r for r in (payload.get("credits") or ()) if isinstance(r, Mapping)]
+    credits_total = 0
+    for r in credits:
+        try:
+            credits_total += max(0, int(r.get("cents", 0) or 0))
+        except (TypeError, ValueError):
+            continue
+    covered = min(credits_total, max(0, int(p_through)))
+    work_rows = [r for r in (payload.get("work") or ()) if isinstance(r, Mapping)]
+    if not work_rows:
+        return covered
+    try:
+        work_frac = Fraction()
+        schedules = payload.get("schedules") if isinstance(payload.get("schedules"), Mapping) else {}
+        for row, amount, _, _ in ledger._days(dict(payload)):
+            if str(row.get("day") or "") <= p_closed:
+                work_frac += amount
+            confirmed = row.get("confirmed")
+            if confirmed and str(confirmed) <= p_closed:
+                term = schedules.get(row.get("plan"))
+                if isinstance(term, Mapping):
+                    work_frac += Fraction(term.get("catch_bonus", 0))
+        return covered + ledger._money(work_frac)["cents"]
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
+def _schedule_kind_rates_cents(sched: Any) -> dict[str, int]:
+    """Map ledger kind -> rate in integer cents from a stored schedule."""
+    from decimal import Decimal, InvalidOperation
+
+    if not isinstance(sched, Mapping):
+        return {}
+    raw_rates = sched.get("rates")
+    if not isinstance(raw_rates, Mapping):
+        return {}
+    out: dict[str, int] = {}
+    for kind, val in raw_rates.items():
+        try:
+            out[str(kind)] = max(0, int((Decimal(str(val)) * 100).to_integral_value()))
+        except (InvalidOperation, TypeError, ValueError):
+            continue
+    return out
+
+
+def _legacy_entry_debit_cents(
+    entry: Mapping[str, Any], window: Mapping[str, Any], fallback_cents: int
+) -> int:
+    """Rate charged against a legacy receipt's residual budget for one hydrated item."""
+    from app.services import cu_label_inbox
+
+    kind_rates = window.get("kind_rates")
+    if isinstance(kind_rates, Mapping) and kind_rates:
+        surf = str(entry.get("surface") or "").strip().lower()
+        kind = cu_label_inbox._SURFACE_TO_LEDGER_KIND.get(surf)
+        if kind and kind in kind_rates:
+            try:
+                return max(0, int(kind_rates[kind]))
+            except (TypeError, ValueError):
+                pass
+    return max(0, int(fallback_cents))
+
+
 def extract_label_settlement_state(payload: Any) -> dict[str, Any]:
     """Extract exact item-level payment settlement metadata from ``label-inbox:<uid>``."""
     if not isinstance(payload, Mapping):
@@ -515,35 +586,47 @@ def extract_label_settlement_state(payload: Any) -> dict[str, Any]:
     schedules = payload.get("schedules") if isinstance(payload.get("schedules"), Mapping) else {}
     work_rows = [r for r in (payload.get("work") or ()) if isinstance(r, Mapping)]
     legacy_hydrated_windows: list[dict[str, Any]] = []
+    cumulative_legacy_residual = 0
     for payment in payments:
         if not isinstance(payment, Mapping):
             continue
         p_closed = str(payment.get("closed_day") or "")
         # New receipts from record_paid always carry the "settled_grade_fps" key
         # (even when empty). Older receipts created before this key existed may
-        # cover both work-book items and hydrated items across a role change.
+        # cover hydrated items whose residual cents are not in ``work`` or
+        # ``credits`` (including when the plan start date changed before the
+        # legacy confirmation).
         if not p_closed or "settled_grade_fps" in payment:
             continue
         p_start = str(payment.get("legacy_plan_start_day") or "")
+        sched: Optional[Mapping[str, Any]] = None
         if not p_start:
             sched_id = str(payment.get("schedule") or "")
-            sched = schedules.get(sched_id) if sched_id else None
-            if isinstance(sched, Mapping):
-                p_start = str(sched.get("start_day") or "")
+            raw_sched = schedules.get(sched_id) if sched_id else None
+            if isinstance(raw_sched, Mapping):
+                sched = raw_sched
+                p_start = str(raw_sched.get("start_day") or "")
         if not p_start and schedules:
-            candidate_starts = sorted(
-                str(s.get("start_day") or "")
-                for s in schedules.values()
-                if isinstance(s, Mapping)
-                and s.get("start_day")
-                and str(s.get("start_day") or "") <= p_closed
+            candidates = sorted(
+                (
+                    (str(s.get("start_day") or ""), s)
+                    for s in schedules.values()
+                    if isinstance(s, Mapping)
+                    and s.get("start_day")
+                    and str(s.get("start_day") or "") <= p_closed
+                ),
+                key=lambda pair: pair[0],
             )
-            if candidate_starts:
-                p_start = candidate_starts[0]
+            if candidates:
+                p_start, sched = candidates[0]
         try:
             p_rec = int(payment.get("recorded_cents", 0) or 0)
         except (TypeError, ValueError):
             p_rec = 0
+        try:
+            p_through = int(payment.get("through_cents", 0) or 0)
+        except (TypeError, ValueError):
+            p_through = 0
         p_amt_raw = payment.get("amount")
         try:
             p_amt = int(p_amt_raw.get("cents", 0) or 0) if isinstance(p_amt_raw, Mapping) else 0
@@ -557,11 +640,20 @@ def extract_label_settlement_state(payload: Any) -> dict[str, Any]:
                     for r in work_rows
                 )
             )
+            effective_recorded = p_rec if "recorded_cents" in payment else p_amt
+            book_covered = _legacy_book_covered_cents(payload, p_closed, p_through)
+            win_residual: Optional[int] = None
+            if book_covered is not None:
+                total_residual = max(0, effective_recorded - book_covered)
+                win_residual = max(0, total_residual - cumulative_legacy_residual)
+                cumulative_legacy_residual = max(cumulative_legacy_residual, total_residual)
             legacy_hydrated_windows.append(
                 {
                     "closed_day": p_closed,
                     "start_day": p_start,
                     "has_work_on_or_before": has_work_on_or_before,
+                    "residual_cents": win_residual,
+                    "kind_rates": _schedule_kind_rates_cents(sched),
                 }
             )
     return {
@@ -676,13 +768,97 @@ def compute_unified_balance(
             {"label_triage", "label_compare", "label_claim", "label_outside_100", "discover", "discover_groupings"}
             | LABEL_CU_SURFACES
         )
+
+        # Pre-pass: match legacy pre-upgrade receipts (without settled_grade_fps)
+        # against eligible hydrated items using the receipt's residual cents
+        # (recorded_cents minus work/credits covered on/before closed_day).
+        # Pass 1 covers in-window items oldest-first; Pass 2 only covers items
+        # earlier than win_start (newest-first) when residual cents still remain
+        # (plan start moved backward before the legacy confirmation).
+        def _entry_rate(entry_obj: Mapping[str, Any], gkey_val: str) -> int:
+            if gkey_val in booked_rates:
+                try:
+                    return max(0, int(booked_rates[gkey_val]))
+                except (TypeError, ValueError):
+                    return default_extra_rate
+            return default_extra_rate
+
+        eligible_candidates: list[tuple[Mapping[str, Any], str, str, str, int]] = []
         for entry in entries:
             gkey = str(entry.get("key") or "")
             if not gkey or gkey in settled_keys:
                 continue
             is_label = bool(entry.get("is_label", False))
+            if not is_label:
+                continue
+            fp = _fingerprint_grade(
+                str(entry.get("surface") or ""),
+                str(entry.get("slate_id") or ""),
+                str(entry.get("item_key") or ""),
+            )
+            if fp in label_settled_work_ids or gkey in label_settled_grade_keys:
+                continue
             surf = str(entry.get("surface") or "").strip().lower()
             pt_day = str(entry.get("pt_day") or "")
+            if pt_day and surf in hydratable_surfaces:
+                eligible_candidates.append((entry, gkey, pt_day, fp, _entry_rate(entry, gkey)))
+
+        legacy_covered_gkeys: set[str] = set()
+        if legacy_windows and eligible_candidates:
+            for w in legacy_windows:
+                if not isinstance(w, Mapping):
+                    continue
+                win_closed = str(w.get("closed_day") or "")
+                win_start = str(w.get("start_day") or "") or legacy_default_start_day
+                if not win_closed:
+                    continue
+                if "residual_cents" in w and w.get("residual_cents") is not None:
+                    try:
+                        remaining = max(0, int(w["residual_cents"]))
+                    except (TypeError, ValueError):
+                        remaining = 0
+                    if remaining <= 0:
+                        continue
+                    in_window = [
+                        c for c in eligible_candidates
+                        if c[1] not in legacy_covered_gkeys
+                        and c[2] <= win_closed
+                        and (not win_start or c[2] >= win_start)
+                    ]
+                    for entry, gkey, _pt_day, _fp, item_rate in in_window:
+                        debit = _legacy_entry_debit_cents(entry, w, item_rate)
+                        if debit > 0 and debit <= remaining:
+                            legacy_covered_gkeys.add(gkey)
+                            remaining -= debit
+                    if win_start and remaining > 0:
+                        before_window = sorted(
+                            (
+                                c for c in eligible_candidates
+                                if c[1] not in legacy_covered_gkeys and c[2] < win_start
+                            ),
+                            key=lambda c: c[2],
+                            reverse=True,
+                        )
+                        for entry, gkey, _pt_day, _fp, item_rate in before_window:
+                            debit = _legacy_entry_debit_cents(entry, w, item_rate)
+                            if debit > 0 and debit <= remaining:
+                                legacy_covered_gkeys.add(gkey)
+                                remaining -= debit
+                else:
+                    for _entry, gkey, pt_day, _fp, _item_rate in eligible_candidates:
+                        if gkey in legacy_covered_gkeys or pt_day > win_closed:
+                            continue
+                        if win_start:
+                            if pt_day >= win_start:
+                                legacy_covered_gkeys.add(gkey)
+                        elif not w.get("has_work_on_or_before"):
+                            legacy_covered_gkeys.add(gkey)
+
+        for entry in entries:
+            gkey = str(entry.get("key") or "")
+            if not gkey or gkey in settled_keys:
+                continue
+            is_label = bool(entry.get("is_label", False))
             fp = (
                 _fingerprint_grade(
                     str(entry.get("surface") or ""),
@@ -692,32 +868,13 @@ def compute_unified_balance(
                 if is_label
                 else ""
             )
-            if is_label and (fp in label_settled_work_ids or gkey in label_settled_grade_keys):
+            if is_label and (
+                fp in label_settled_work_ids
+                or gkey in label_settled_grade_keys
+                or gkey in legacy_covered_gkeys
+            ):
                 continue
-            if is_label and legacy_windows and pt_day and surf in hydratable_surfaces:
-                covered = False
-                for w in legacy_windows:
-                    if not isinstance(w, Mapping):
-                        continue
-                    win_closed = str(w.get("closed_day") or "")
-                    win_start = str(w.get("start_day") or "") or legacy_default_start_day
-                    if not win_closed or pt_day > win_closed:
-                        continue
-                    if win_start:
-                        if pt_day >= win_start:
-                            covered = True
-                            break
-                    elif not w.get("has_work_on_or_before"):
-                        covered = True
-                        break
-                if covered:
-                    continue
-            item_rate = default_extra_rate
-            if gkey in booked_rates:
-                try:
-                    item_rate = max(0, int(booked_rates[gkey]))
-                except (TypeError, ValueError):
-                    item_rate = default_extra_rate
+            item_rate = _entry_rate(entry, gkey)
             unsettled_extra_keys.append(gkey)
             unsettled_extra_cents += item_rate
             matching_work_ids = (
