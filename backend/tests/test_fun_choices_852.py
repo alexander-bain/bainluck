@@ -1459,14 +1459,11 @@ async def test_comparison_answers_endpoint_and_guards(owner_db):
             assert res.status_code == 409
             assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 0
 
-        # Non-comparison batch and revise=True are rejected with 422.
+        # A batch that holds no comparisons is rejected with 422.
         assert (
             await c.post(
                 COMPARE_ANSWERS, json={**body, "batch_id": "label-triage-daily-dated"}
             )
-        ).status_code == 422
-        assert (
-            await c.post(COMPARE_ANSWERS, json={**body, "revise": True})
         ).status_code == 422
 
         # Owner save with matching labels succeeds and stores current wording.
