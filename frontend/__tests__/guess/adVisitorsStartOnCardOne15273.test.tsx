@@ -19,6 +19,8 @@ import type { GamePack } from "@/lib/guess/types";
 
 const DAY = "2025-11-18";
 const PACK: GamePack = { ...GUESS_PACK, id: DAY, code: "p15273ad" };
+const EARLIER_DAY = "2025-11-15";
+const EARLIER_PACK: GamePack = { ...GUESS_PACK, id: EARLIER_DAY, code: "p15273old" };
 const META_AD = "?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=card_1";
 const OLD_META_AD = "?utm_source=meta&utm_medium=paid&utm_campaign=made_up";
 
@@ -71,6 +73,11 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
     window.scrollTo = jest.fn();
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/guess/today") && url.includes(EARLIER_DAY)) {
+        return reply(200, {
+          day: EARLIER_DAY, today_day: DAY, is_today: false, edition_code: EARLIER_PACK.code, pack: EARLIER_PACK,
+        });
+      }
       if (url.includes("/api/guess/today")) {
         return reply(200, { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack: PACK });
       }
@@ -156,12 +163,35 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
     expect(hasAnsweredBetCheck()).toBe(true);
   });
 
-  it("asks before card 1 again when the next game is started by Play", async () => {
-    window.localStorage.setItem("bainluck_guess_bet_check_v1", "owed");
-    await open("/guess?from=start");
-    expect(find("bet-check-gate")).not.toBeNull();
+  // Each saved game keeps its own place for the check, so starting another day leaves it alone.
+  test.each([
+    ["the first answer", `/guess${META_AD}`],
+    ["the first answer", "/guess"],
+    ["the check", `/guess${META_AD}`],
+    ["the check", "/guess"],
+  ])("still asks after leaving at %s, starting an earlier day, and coming back by %s", async (leftAt, address) => {
+    await open(`/guess${META_AD}`);
+    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
+    await click(find("lock-button"));
+    if (leftAt === "the check") await click(find("next-button"));
     await close();
-    await open("/guess");
+
+    await open(`/guess?day=${EARLIER_DAY}`);
+    await click(find("start-button"));
+    expect(find("bet-check-gate")?.textContent).toContain("Quick one before you start");
+    await close();
+
+    await open(address);
+    await click(find("carry-on"));
+    if (leftAt === "the first answer") await click(find("next-button"));
+    expect(find("card")).toBeNull();
+    expect(find("bet-check-gate")?.textContent).toContain("Quick one before the next card");
+  });
+
+  it("does not move the check in a game that was started from Play", async () => {
+    await open("/guess?from=start");
+    await close();
+    await open(`/guess${META_AD}`);
     await click(find("carry-on"));
     expect(find("card")).toBeNull();
     expect(find("bet-check-gate")?.textContent).toContain("Quick one before you start");

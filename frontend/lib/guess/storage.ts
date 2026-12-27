@@ -45,6 +45,8 @@ export interface SavedGame {
   packId: string;
   packVersion?: string | null;
   packChanged?: boolean;
+  /** Started from an ad: the bet check stands before card 2 of this game, not card 1 (#15273). */
+  betCheckBeforeCardTwo?: boolean;
   groupCode?: string | null;
   joinedGroups?: string[];
   groupEntries?: Record<string, SavedGroupBoardEntry>;
@@ -203,29 +205,6 @@ export function hasAnsweredBetCheck(): boolean {
   try {
     const raw = window.localStorage.getItem(BET_CHECK_SLOT);
     return raw === "yes" || raw === "no";
-  } catch {
-    return false;
-  }
-}
-
-/**
- * An ad visitor plays card 1 first, so the bet check is still owed to them (#15273). It
- * is kept in the answer's own slot: the answer replaces it, and until then a game carried
- * on from any link still asks. A game started any other way clears it.
- */
-export function saveBetCheckOwed(owed: boolean): void {
-  if (hasAnsweredBetCheck()) return;
-  try {
-    if (owed) window.localStorage.setItem(BET_CHECK_SLOT, "owed");
-    else window.localStorage.removeItem(BET_CHECK_SLOT);
-  } catch {
-    // Storage is a convenience. A phone that refuses it still plays.
-  }
-}
-
-export function isBetCheckOwed(): boolean {
-  try {
-    return window.localStorage.getItem(BET_CHECK_SLOT) === "owed";
   } catch {
     return false;
   }
@@ -647,6 +626,7 @@ export function loadGame(pack: GamePack): SavedGame | null {
       packId: pack.id,
       ...(packVersion ? { packVersion } : {}),
       ...(packChanged ? { packChanged: true } : {}),
+      ...(raw.betCheckBeforeCardTwo === true ? { betCheckBeforeCardTwo: true } : {}),
       groupCode,
       joinedGroups,
       ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),
