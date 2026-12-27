@@ -255,10 +255,11 @@ describe("/evals S1 renders the shell", () => {
     expect(speedRow?.textContent).toContain("22.6%");
     expect(speedRow?.textContent).toContain("still misses the five-percent bar");
     expect(speedRow?.querySelector('[data-truth-chip][data-truth="last_run"]')).not.toBeNull();
-    const mixObs = programTop?.querySelector('[data-evals-observation="discover-mix"]');
+    const record = page.querySelector('details[data-evals-fold="record"]');
+    const mixObs = record?.querySelector('[data-evals-observation="discover-mix"]');
     expect(mixObs?.textContent).toContain("separate from blind grading");
     expect(mixObs?.textContent).toContain("5 of 10");
-    const ageObs = programTop?.querySelector('[data-evals-observation="stored-age"]');
+    const ageObs = record?.querySelector('[data-evals-observation="stored-age"]');
     expect(ageObs?.textContent).toContain("stored clock, separate from source lag");
     expect(ageObs?.textContent).toContain("2.0h");
     expect(ageObs?.textContent).toContain("6.8d");

@@ -20,6 +20,12 @@ import {
   waveSixStudyTruth,
   type CombinationsStudy,
 } from "@/lib/evals/combinationsStudy";
+import {
+  cuCoverageTruth,
+  cuFaultLibraryTruth,
+  cuRepeatabilityTruth,
+  type CuScorecard,
+} from "@/lib/evals/contentUnderstanding";
 import { FORWARD_COPY, STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
 import { EXAMPLE_AMERICAN_ODDS, EXAMPLE_CONTRACT_CENTS, americanOddsText, americanToPercent } from "@/lib/evals/example";
 import { UNGRADED_OUTCOMES_ISSUE, barPointsText } from "@/lib/evals/forwardRecord";
@@ -672,6 +678,88 @@ export function ReviewerPicture({ results, study }: { results: ReviewerResults; 
           </>
         )}
       </p>
+    </PictureCard>
+  );
+}
+
+/** Market Understanding chapter picture: committed checkpoints and zero-AI permanent checks. */
+export function UnderstandingPicture({ scorecard }: { scorecard: CuScorecard }) {
+  const C = TOPIC_COPY.understanding;
+  const cov = scorecard.coverage;
+  const rep = scorecard.repeatability;
+  const lib = scorecard.faultLibrary;
+  const truth = cov
+    ? cuCoverageTruth(cov)
+    : lib
+      ? cuFaultLibraryTruth(lib)
+      : rep
+        ? cuRepeatabilityTruth(rep)
+        : null;
+  if (!truth) return null;
+  const covTruth = cov ? cuCoverageTruth(cov) : truth;
+  const repTruth = rep ? cuRepeatabilityTruth(rep) : truth;
+  const libTruth = lib ? cuFaultLibraryTruth(lib) : truth;
+  return (
+    <PictureCard name="understanding" scope={truth.kind} footer={<TruthChip truth={truth} />}>
+      <p className="text-caption-strong text-text-primary">{C.heading}</p>
+      <div className="grid gap-2.5 sm:grid-cols-3">
+        {cov && (
+          <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1">
+            <p className="text-micro text-text-secondary">{C.coverageLabel}</p>
+            <p className="text-body text-text-primary">
+              <Figure truth={covTruth} value={String(cov.profiledMarkets)} className="text-title-3 font-semibold text-accent-brand">
+                {cov.profiledMarkets.toLocaleString("en-US")}
+              </Figure>{" "}
+              <span className="text-caption text-text-secondary">
+                {C.coverageOf}{" "}
+                <Figure truth={covTruth} value={String(cov.checkedMarkets)}>
+                  {cov.checkedMarkets.toLocaleString("en-US")}
+                </Figure>{" "}
+                {C.coverageChecked}
+              </span>
+            </p>
+          </div>
+        )}
+        {rep && (
+          <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1">
+            <p className="text-micro text-text-secondary">{C.repeatLabel}</p>
+            <p className="text-body text-text-primary">
+              <Figure truth={repTruth} value={String(rep.changedMarkets)} className="text-title-3 font-semibold text-text-primary">
+                {rep.changedMarkets.toLocaleString("en-US")}
+              </Figure>{" "}
+              <span className="text-caption text-text-secondary">
+                {C.repeatOf}{" "}
+                <Figure truth={repTruth} value={String(rep.totalMarkets)}>
+                  {rep.totalMarkets.toLocaleString("en-US")}
+                </Figure>{" "}
+                {C.repeatMarkets}
+              </span>
+            </p>
+          </div>
+        )}
+        {lib && (
+          <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1">
+            <p className="text-micro text-text-secondary">{C.faultLabel}</p>
+            <p className="text-body text-text-primary">
+              <Figure truth={libTruth} value={String(lib.totalCases)} className="text-title-3 font-semibold text-accent-brand">
+                {lib.totalCases.toLocaleString("en-US")}
+              </Figure>{" "}
+              <span className="text-caption text-text-secondary">
+                {C.faultExamples}{" "}
+                <Figure truth={libTruth} value={String(lib.groupCount)}>
+                  {String(lib.groupCount)}
+                </Figure>{" "}
+                {C.faultGroups} (
+                <Figure truth={libTruth} value={String(lib.modelCalls)}>
+                  {String(lib.modelCalls)}
+                </Figure>{" "}
+                {C.faultAiCalls})
+              </span>
+            </p>
+          </div>
+        )}
+      </div>
+      <p className="text-micro text-text-secondary">{C.detailsNote}</p>
     </PictureCard>
   );
 }

@@ -130,16 +130,17 @@ describe("the page says what Decide 43 ruled", () => {
     expect(gap?.text).toMatch(/combined probability/);
   });
 
-  it("splits probability merging (Step three) from card picking and pairing (Step four) through Step seven", () => {
+  it("splits probability merging (Step four) from card picking and pairing (Step five) through Step eight", () => {
     expect([
       copy.STORY_COPY.sources.step,
+      copy.STORY_COPY.understanding.step,
       copy.STORY_COPY.matching.step,
       copy.STORY_COPY.combining.step,
       copy.STORY_COPY.curating.step,
       copy.STORY_COPY.comingTrue.step,
       copy.STORY_COPY.code.step,
       copy.STORY_COPY.liveChecks.step,
-    ]).toEqual(["Step one", "Step two", "Step three", "Step four", "Step five", "Step six", "Step seven"]);
+    ]).toEqual(["Step one", "Step two", "Step three", "Step four", "Step five", "Step six", "Step seven", "Step eight"]);
     expect(copy.STORY_COPY.combining.paragraphs.join(" ")).not.toMatch(/grouped cards/i);
     expect(copy.STORY_COPY.curating.title).toBe("Finding and pairing markets worth playing");
     const curatingText = copy.STORY_COPY.curating.paragraphs.join(" ");
