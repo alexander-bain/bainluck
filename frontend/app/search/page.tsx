@@ -22,6 +22,7 @@ import { patchSearchFamilies, searchAnswerMarkets } from "@/lib/searchFuturesStr
 import EventCard from "@/components/EventCard";
 import FuturesCard from "@/components/FuturesCard";
 import SearchFamilyCard from "@/components/SearchFamilyCard";
+import SearchInstantAnswerStrip from "@/components/SearchInstantAnswerStrip";
 import SearchMatchedOutcomeLine from "@/components/SearchMatchedOutcomeLine";
 import SearchTeamCard from "@/components/SearchTeamCard";
 import DiscoverCollectionCard from "@/components/discover/DiscoverCollectionCard";
@@ -416,6 +417,11 @@ function SearchContent() {
   const liveFamilies = useMemo(
     () => patchSearchFamilies(results?.futures_families ?? NO_FAMILIES, patchLive),
     [results, patchLive],
+  );
+  // #14073: the strip prints each row's number off its own card, re-priced live.
+  const instantAnswerMarkets = useMemo(
+    () => searchAnswerMarkets(liveFutures, liveFamilies),
+    [liveFutures, liveFamilies],
   );
 
   useEffect(() => {
@@ -1039,6 +1045,18 @@ function SearchContent() {
         <div className="mb-4 text-sm text-text-secondary">
           Showing results for <span className="font-medium text-text-primary">{results.did_you_mean}</span>
         </div>
+      )}
+
+      {/* #14073: the searched thing's own numbers, before anything is scrolled. */}
+      {currentPage === 1 && !sportFilter && !numberSearchSummary && (
+        <SearchInstantAnswerStrip
+          answer={results.instant_answer}
+          markets={instantAnswerMarkets}
+          onRowClick={(result_id, position) => {
+            track("search_result_click", { query, result_type: "instant_answer", result_id, position, surface: "search" });
+            markSearchDestination({ query, result_type: "instant_answer", result_id, rank: position });
+          }}
+        />
       )}
 
       {/* Sport filters */}
