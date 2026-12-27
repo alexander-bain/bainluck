@@ -1700,9 +1700,19 @@ async def _poll_datagolf_live() -> dict:
                                 tour, market_type, players_written, players_skipped_none,
                             )
 
-                        # Null out stale outcomes not in the current in-play
-                        # field. See pre-tournament poll above for rationale.
-                        fresh_ext_ids = {f"dg_{p.dg_id}" for p in players}
+                        # Null out stale outcomes missing a live price on this tick so
+                        # card/detail views never mix an earlier reading with a current one
+                        # (#16769). Keep the full field list when players_written == 0 so
+                        # secondary markets absent from this payload are not wiped.
+                        fresh_ext_ids = (
+                            {
+                                f"dg_{p.dg_id}"
+                                for p in players
+                                if _get_prob(p, market_type) is not None
+                            }
+                            if players_written > 0
+                            else {f"dg_{p.dg_id}" for p in players}
+                        )
                         stale_result = await session.execute(
                             select(FuturesOutcome).where(
                                 FuturesOutcome.market_id == market.id,
