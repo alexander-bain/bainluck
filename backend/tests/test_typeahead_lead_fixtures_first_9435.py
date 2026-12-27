@@ -11,6 +11,7 @@ same minute). The route wiring is proven against real Postgres in
 `tests/integration/test_typeahead_lead_fixture_survives_the_cut_pg_9435.py`.
 """
 
+from tests.events_search_patches import events_and_search_source
 import ast
 import pathlib
 from datetime import datetime, timedelta, timezone
@@ -76,10 +77,7 @@ def test_a_pool_already_led_by_the_team_is_unchanged():
 
 
 def _typeahead_ast():
-    source = pathlib.Path("app/routes/events.py")
-    if not source.exists():  # pytest may run from the repo root
-        source = pathlib.Path("backend/app/routes/events.py")
-    for node in ast.parse(source.read_text()).body:
+    for node in ast.parse(events_and_search_source()).body:
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "typeahead_search":
             return node
     raise AssertionError("typeahead_search is gone from routes/events.py")

@@ -27,6 +27,7 @@ lost the game. A gate that cannot tell those apart erases 318 true results to
 fix 14. Every one of those shapes has a test below that asserts it SURVIVES.
 """
 
+from tests.events_search_patches import events_and_search_source
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -429,7 +430,7 @@ def test_the_two_unconverted_call_sites_are_inert_for_a_stated_reason():
 
     from app.routes import events as events_module
 
-    src = inspect.getsource(events_module)
+    src = events_and_search_source()
     for call, guard, why in (
         (
             "grade = _settled_grade_fields(market, outcome)",

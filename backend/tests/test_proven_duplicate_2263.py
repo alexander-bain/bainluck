@@ -41,6 +41,7 @@ WHAT THIS SUITE PINS, in the order the fix runs:
   Part E  the reader of the id columns cannot drift from their writer.
 """
 
+from tests.events_search_patches import events_and_search_source
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -554,7 +555,7 @@ class TestEverySurfaceThatPrintsOneCardPerGame:
 
         from app.routes import events
 
-        source = inspect.getsource(events)
+        source = events_and_search_source()
         assert source.count("not_a_proven_duplicate()") == 12, (
             "one of the twelve call sites in this module is gone — see CERT-439 "
             "(#5918 for the eleventh, `list_events`; #9211 for the twelfth)"

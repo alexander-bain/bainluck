@@ -45,6 +45,7 @@ empty — it would pass with the feature deleted. These walk the AST instead, so
 reformatting the condition cannot silently disarm them.
 """
 
+from tests.events_search_patches import events_and_search_source
 import ast
 import asyncio
 import inspect
@@ -331,7 +332,7 @@ class TestTheRouteHonoursTheFlagOnExactlyOneSide:
 
     def test_the_route_never_sets_the_flag(self):
         """Read-only in the route. A route that sets it can force its own misses."""
-        src = inspect.getsource(events_route)
+        src = events_and_search_source()
         sets = [
             line.strip()
             for line in src.splitlines()

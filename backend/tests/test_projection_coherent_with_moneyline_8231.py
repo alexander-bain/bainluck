@@ -25,6 +25,8 @@ row like it read correctly on the next page load with no backfill.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -186,7 +188,7 @@ def test_every_served_per_book_site_calls_the_refusal():
     import inspect
     import re
 
-    src = inspect.getsource(events_module)
+    src = events_and_search_source()
     bookmaker_calls = re.findall(
         r'response\["bookmaker_odds"\]\s*=\s*refuse_incoherent_projections\(\s*bookmaker_odds_list\b[^)]*\)',
         src,

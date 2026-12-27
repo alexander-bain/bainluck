@@ -6,8 +6,9 @@ the people, teams, companies, places, competitions and works they name (#13903).
 This module turns those ties into Search rows: "rory mcilroy masters" reaches the
 Masters board that lists him, and "fda" reaches a title that spells the agency out.
 
-NOTHING CALLS THIS YET. The route joins it with one call to :func:`fill_page`, in its
-own change. Until then no reader sees a difference.
+ONE CALLER. ``routes/search.py`` calls :func:`fill_page` once, after the page is
+finished, and then :func:`fill_page_by_words` if a slot is still free. Both seat rows
+through :func:`offer_rows`, so a row the page sends away gives its slot to the next.
 
 THE READ (:func:`find_entity_markets`). One statement, four steps:
 
@@ -22,7 +23,9 @@ THE READ (:func:`find_entity_markets`). One statement, four steps:
    never the city and a word. Names side by side ("rory mcilroy us open") both count.
 4. Their open markets come from ``market_metadata -> 'cu_entity_links'``. Every typed
    word is answered for: the tie answers for the name, and each of the other words
-   must start a word of the market's title.
+   must start a word of the market's title. A phrase people use for a competition
+   ("march madness") is answered by the title's own wording for it ("College
+   Basketball", "NCAA Tournament"): :data:`TOPIC_WORDINGS`.
 
 THE BOUND. The statement runs in its own savepoint under its own
 ``statement_timeout`` (:data:`ENTITY_SEARCH_BUDGET_MS`), with the database's
@@ -44,6 +47,11 @@ THE ORDER, from #14073's reviews, and what each function promises:
   slice of it, a main league before its cousin (NBA, then WNBA), a clean title
   before one with a blank, then market tier, volume and id. The order is total, so
   the same rows always come out the same way.
+* When the search also names a topic by its nickname ("march madness"), the topic's own
+  boards come before the rest of the sport, and one day's slice of it comes last
+  (:func:`_topic_order`). A search with no such phrase is ordered as it was.
+* A route may also hand in markets it found by words alone, for a name the registry does
+  not hold (:func:`fill_page_by_words`). They rank after every tied market.
 """
 
 from __future__ import annotations
@@ -67,6 +75,7 @@ from app.utils.search_instant_page import (
     _LEAGUE_FULL_PHRASES,
     _LEAGUE_SUPERSETS,
     _MATCHUP_CONNECTORS,
+    _QUERY_PHRASE_ALIASES,
     _SCOPE_QUALIFIERS,
     _SEARCH_SCAFFOLDING,
     _SEARCH_TERM_SYNONYMS,
@@ -89,7 +98,13 @@ SPARE_ROWS = 10  # rows read past the free slots, for the ones the page refuses
 TITLE_MATCH = "title_match"  # the title holds the words that were typed
 TITLE_ENTITY_MATCH = "title_entity_match"  # the title names the same thing another way
 OPTION_ENTITY_MATCH = "option_entity_match"  # only one of the options names it
-_PROVENANCE_ORDER = {TITLE_MATCH: 0, TITLE_ENTITY_MATCH: 1, OPTION_ENTITY_MATCH: 2}
+OPTION_WORD_MATCH = "option_word_match"  # an option holds the typed words; no tie was read
+_PROVENANCE_ORDER = {
+    TITLE_MATCH: 0,
+    TITLE_ENTITY_MATCH: 1,
+    OPTION_ENTITY_MATCH: 2,
+    OPTION_WORD_MATCH: 3,
+}
 
 # What the read did. An empty answer says which kind of empty it is (gotcha #53).
 STATE_FOUND = "found"
@@ -157,6 +172,38 @@ FROM meant c LEFT JOIN LATERAL (
 ) k ON true
 """
 
+#: What a venue calls a competition that people call something else, for the words of a
+#: search that stand OUTSIDE a name: "stanford march madness" asks for Stanford in a
+#: market titled "College Basketball Champion". Search's own phrase table, and three
+#: wordings it leaves out because a search for the phrase alone finds its market another
+#: way. Used only where a search also names a thing, so no search for a phrase alone
+#: changes.
+TOPIC_WORDINGS: dict[tuple[str, ...], tuple[tuple[str, ...], ...]] = {
+    **_QUERY_PHRASE_ALIASES,
+    ("super", "bowl"): (("pro", "football", "champion"),),
+    ("world", "series"): (("pro", "baseball", "champion"),),
+    ("oscars",): (("academy", "awards"),),
+}
+_LONGEST_TOPIC = max(map(len, TOPIC_WORDINGS))
+
+#: "College basketball" is every market of the sport, and a search for March Madness means
+#: the tournament: its champion, its field, its Final Four. A title that holds one of these
+#: comes first, in this order. Whole words, so "ACC Championship" is not "champion".
+_THE_TOURNAMENT = (("champion",), ("tournament",), ("final", "four"))
+TOPIC_LEADS: dict[tuple[str, ...], tuple[tuple[str, ...], ...]] = {
+    ("march", "madness"): _THE_TOURNAMENT,
+    ("big", "dance"): _THE_TOURNAMENT,
+    ("ncaa", "tournament"): _THE_TOURNAMENT,
+    ("final", "four"): (("final", "four"), ("tournament",), ("champion",)),
+}
+_MONTHS = frozenset(
+    "jan january feb february mar march apr april may jun june jul july aug august "
+    "sep sept september oct october nov november dec december".split()
+)
+_ONE_DAY = re.compile(
+    r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b", re.I
+)
+
 _SET_BOUND = text(
     "WITH before AS MATERIALIZED ("
     "SELECT current_setting('statement_timeout') AS bound, current_setting('jit') AS jit) "
@@ -220,6 +267,58 @@ def _title_pattern(word: str) -> str:
     return r"\m(" + "|".join(forms) + ")"
 
 
+def topic_at(words: Sequence[str], at: int) -> tuple[int, tuple[tuple[str, ...], ...]] | None:
+    """The topic phrase that starts at ``words[at]``: how many words, and its wordings."""
+    for width in range(min(_LONGEST_TOPIC, len(words) - at), 0, -1):
+        phrase = tuple(words[at : at + width])
+        if phrase in TOPIC_WORDINGS:
+            return width, (phrase, *TOPIC_WORDINGS[phrase])
+    return None
+
+
+def topic_alternatives(terms: Sequence[str]) -> list[tuple[list[str], int, int]]:
+    """``terms`` with one topic phrase put in a venue's words: (terms, where it starts, ends).
+
+    "stanford march madness" -> (["stanford", "college", "basketball"], 1, 3) and the
+    same with "ncaa tournament". Empty for a search that holds no such phrase.
+    """
+    words = [term.lower() for term in terms]
+    out: list[tuple[list[str], int, int]] = []
+    for at in range(len(words)):
+        found = topic_at(words, at)
+        if found is None:
+            continue
+        width, wordings = found
+        for wording in wordings[1:]:
+            swapped = [*terms[:at], *wording, *terms[at + width :]]
+            if all(swapped != other for other, _start, _end in out):
+                out.append((swapped, at, at + len(wording)))
+    return out
+
+
+def _rest_patterns(others: Sequence[str]) -> tuple[str, ...]:
+    """What a title must hold for the words outside the name, one pattern per word.
+
+    A topic phrase is one pattern for all its words: the title holds the phrase, or all
+    the words of one of the venue's wordings for it. ``~* ALL`` still reads "every one".
+    """
+    patterns: list[str] = []
+    at = 0
+    while at < len(others):
+        found = topic_at(others, at)
+        if found is None:
+            patterns.append(_title_pattern(others[at]))
+            at += 1
+            continue
+        width, wordings = found
+        held = (
+            "".join(f"(?=.*{_title_pattern(word)})" for word in wording) for wording in wordings
+        )
+        patterns.append("^(?:" + "|".join(held) + ")")
+        at += width
+    return tuple(patterns)
+
+
 def _shown_form(words: Sequence[str]) -> str:
     return " ".join(
         word if i and word in ("and", "of", "the") else word[:1].upper() + word[1:]
@@ -251,7 +350,7 @@ def names_to_try(query: str) -> tuple[NameTry, ...]:
                     shown=_shown_form(name),
                     starts=start,
                     ends=start + size - 1,
-                    rest=tuple(_title_pattern(word) for word in others),
+                    rest=_rest_patterns(others),
                 )
             )
     return tuple(tries)
@@ -265,6 +364,39 @@ def provenance_of(name: str, title: str, *, in_title: bool) -> str:
     if f" {name} " in f" {normalize_alias(title)} ":
         return TITLE_MATCH
     return TITLE_ENTITY_MATCH if in_title else OPTION_ENTITY_MATCH
+
+
+def _topic_order(title: str, query: str) -> tuple[bool, int]:
+    """Where a title stands for a search that names a topic: (one day's slice, how far from the topic).
+
+    "College Basketball (M): Top 5 Ranked Teams on Jan 11 AP Poll" is college basketball and
+    is one week of it; forty such weeks would fill the page before the champion's board.
+    (False, 0) for every title when the search names no topic, so those order as before.
+
+    The words are read as the name read reads them (``normalize_alias``), so the same
+    search ending in a question mark, a comma or a period is the same search here too.
+    """
+    words = normalize_alias(query).split()
+    for at in range(len(words)):
+        found = topic_at(words, at)
+        if found is not None:
+            break
+    else:
+        return False, 0
+    leads = TOPIC_LEADS.get(tuple(words[at : at + found[0]]), ())
+    beside = [*words[:at], *words[at + found[0] :]]
+    low = title.lower()
+    one_day = _ONE_DAY.search(low)
+    # A month typed as a month. "Marlow" and "Maryland" begin with one and are not one.
+    asked_for = one_day is not None and any(
+        word in _MONTHS and word.startswith(one_day.group(1)) for word in beside
+    )
+    held = (
+        rank
+        for rank, lead in enumerate(leads)
+        if all(re.search(rf"\b{re.escape(word)}\b", low) for word in lead)
+    )
+    return one_day is not None and not asked_for, next(held, len(leads))
 
 
 def _narrower_scope(title: str, query: str) -> bool:
@@ -301,6 +433,7 @@ def rank_hits(query: str, hits: Iterable[EntityHit]) -> list[EntityHit]:
     def key(hit: EntityHit) -> tuple:
         return (
             _PROVENANCE_ORDER[hit.provenance],
+            *_topic_order(hit.title, low),
             _narrower_scope(hit.title, low),
             _cousin_league(hit, low),
             _is_template_fragment(hit.title),
@@ -439,6 +572,67 @@ async def find_entity_markets(
     return EntitySearch(STATE_FOUND, tuple(hits[: room + SPARE_ROWS]), spent())
 
 
+async def offer_rows(
+    existing: Sequence[T],
+    found: Iterable[T],
+    hits: Sequence[EntityHit],
+    *,
+    page: int,
+    admit: Callable[[T], bool],
+    settle: Callable[[list[T], list[T]], Awaitable[list[T]]] | None = None,
+) -> list[T]:
+    """:func:`append_entity_rows`, and a slot the page takes back goes to the next row.
+
+    Some of a page's refusals can only be decided for rows it has agreed to seat: which
+    prices are withheld, whether a row is a container's parent. ``settle(page so far,
+    rows just offered)`` is that later say. It returns the offered rows it keeps: those
+    before the first one it sends away, and it takes back whatever ``admit`` recorded
+    for the rest.
+
+    THE ROW SENT AWAY CHANGES WHAT CAME AFTER IT. While it was provisionally seated,
+    ``admit`` judged every later row against it: its counterpart in a reviewed pair was
+    turned down for it, and a row behind that one was let in on the strength of a page
+    that no longer exists. So once ``settle`` sends a row away, every row that ranks
+    after it is asked again, in rank order, as if it had never been asked. The rows
+    before it stand: nothing they were judged against has changed. The page that
+    results is the one reading the rows one at a time would give, in one round of the
+    late checks more for each row sent away and not one per row.
+
+    ``admit`` is how the page stops this early: a page out of time admits nobody.
+    Nothing already on the page moves.
+    """
+    if settle is None:
+        return append_entity_rows(existing, found, hits, page=page, admit=admit)
+    out = list(existing)
+    by_id = {row.id: row for row in found}  # type: ignore[attr-defined]
+    listed = {row.id for row in out}  # type: ignore[attr-defined]
+    waiting: list[T] = []
+    for hit in hits:
+        row = by_id.get(hit.market_id)
+        if row is not None and row.id not in listed:  # type: ignore[attr-defined]
+            listed.add(row.id)  # type: ignore[attr-defined]
+            waiting.append(row)
+    while len(out) < page and waiting:
+        places: list[int] = []  # where in ``waiting`` each row offered this round stands
+        read = 0
+        while read < len(waiting) and len(out) + len(places) < page:
+            if admit(waiting[read]):
+                places.append(read)
+            read += 1
+        if not places:
+            break
+        offered = [waiting[at] for at in places]
+        kept = await settle(list(out), offered)
+        out.extend(kept)
+        seated = {id(row) for row in kept}
+        gone = next((at for at, row in zip(places, offered) if id(row) not in seated), None)
+        if gone is None:
+            waiting = waiting[read:]
+        else:
+            waiting = [row for row in waiting[gone + 1 :] if id(row) not in seated]
+    return out
+
+
 async def fill_page(
     session: AsyncSession,
     query: str,
@@ -447,12 +641,14 @@ async def fill_page(
     page: int,
     rows_by_id: Callable[[list[int]], Any],
     admit: Callable[[T], bool],
+    settle: Callable[[list[T], list[T]], Awaitable[list[T]]] | None = None,
 ) -> tuple[list[T], EntitySearch]:
     """The page with its free slots filled, and what the read did. The one call a route makes.
 
     ``rows_by_id`` is the page's own statement for a list of market ids, so its rules on
     which markets may be shown still decide. Loading runs under the caller's own bound; if
-    it is cut off, the page is what it was.
+    it is cut off, the page is what it was. ``settle`` is the page's later say on rows it
+    seated (:func:`offer_rows`): a slot it takes back goes to the next row read.
     """
     found = await find_entity_markets(
         session, query, held=[row.id for row in existing], room=page - len(existing)  # type: ignore[attr-defined]
@@ -467,4 +663,42 @@ async def fill_page(
     rows, stopped = await _aside(session, load)
     if stopped:
         return list(existing), EntitySearch(stopped, elapsed_ms=found.elapsed_ms)
-    return append_entity_rows(existing, rows or (), found.hits, page=page, admit=admit), found
+    filled = await offer_rows(
+        existing, rows or (), found.hits, page=page, admit=admit, settle=settle
+    )
+    return filled, found
+
+
+async def fill_page_by_words(
+    session: AsyncSession,
+    query: str,
+    existing: Sequence[T],
+    hits: Iterable[EntityHit],
+    *,
+    page: int,
+    rows_by_id: Callable[[list[int]], Any],
+    admit: Callable[[T], bool],
+    settle: Callable[[list[T], list[T]], Awaitable[list[T]]] | None = None,
+) -> list[T]:
+    """The page, then markets a route found by words alone, in the slots still free.
+
+    For a thing the registry does not know by the name typed: the route reads the markets
+    whose title says the topic and one of whose options holds the other words, and hands
+    them here as ``hits``. The same promises as :func:`fill_page`: nothing the page holds
+    moves, the order is :func:`rank_hits`, and a loading that is cut off leaves the page.
+    """
+    held = {row.id for row in existing}  # type: ignore[attr-defined]
+    room = page - len(existing)
+    ranked = [hit for hit in rank_hits(query, hits) if hit.market_id not in held]
+    ranked = ranked[: max(room, 0) + SPARE_ROWS]
+    if room <= 0 or not ranked:
+        return list(existing)
+
+    async def load() -> Sequence[T]:
+        result = await session.execute(rows_by_id([hit.market_id for hit in ranked]))
+        return result.scalars().unique().all()
+
+    rows, stopped = await _aside(session, load)
+    if stopped:
+        return list(existing)
+    return await offer_rows(existing, rows or (), ranked, page=page, admit=admit, settle=settle)

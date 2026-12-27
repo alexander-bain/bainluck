@@ -66,6 +66,7 @@ source strings through THESE functions, so the battery exercises the real guard
 logic instead of a second copy of it that can drift, and it never touches disk.
 """
 
+from tests.events_search_patches import events_and_search_source
 import inspect
 import re
 
@@ -271,7 +272,7 @@ def test_no_fuzzy_surface_is_left_on_the_function_form():
     module so a THIRD surface cannot be added on the slow form — the parameterised
     matrix above can only check the surfaces someone remembered to list.
     """
-    module_src = strip_comments(inspect.getsource(events_route))
+    module_src = strip_comments(events_and_search_source())
     offenders = re.findall(
         r"\.where\(\s*func\.similarity\(Team\.name, q\) > [0-9.]+\s*\)", module_src
     )

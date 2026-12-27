@@ -19,6 +19,7 @@ settled field with an unpriced loser, a two-leg market, a merged row, and an
 overrounded "one-winner" field past `_FIELD_SUM_MAX`.
 """
 
+from tests.events_search_patches import events_and_search_source
 from types import SimpleNamespace
 
 import pytest
@@ -153,7 +154,7 @@ class TestTheRouteAppliesIt:
     def test_the_squeeze_runs_on_the_served_other_rows_after_the_partial_field_withhold(self):
         import inspect
 
-        src = inspect.getsource(events_route)
+        src = events_and_search_source()
         withhold = src.index("other_markets = _withhold_partial_field_markets(other_markets, markets)")
         squeeze = src.index("other_markets = _squeeze_exclusive_field_markets(other_markets, markets)")
         literal = src.index('"other": sorted(other_markets')

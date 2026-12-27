@@ -37,7 +37,8 @@ from _mutation_guard import guarded_targets  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[2]
 
-ROUTE = BACKEND / "app" / "routes" / "events.py"
+# #14073: the Search routes moved to routes/search.py, and this code went with them.
+ROUTE = BACKEND / "app" / "routes" / "search.py"
 SCORER = BACKEND / "app" / "utils" / "search_match_class.py"
 RERANK = BACKEND / "scripts" / "evals" / "search_offline_rerank.py"
 PRODUCER = BACKEND / "scripts" / "evals" / "search_results_producer.py"

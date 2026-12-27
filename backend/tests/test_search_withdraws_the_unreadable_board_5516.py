@@ -125,6 +125,7 @@ reasoning — it is the class that fails first if anyone "simplifies" the
 predicate back onto `market.outcomes`.
 """
 
+from tests.events_search_patches import events_and_search_source
 import ast
 import inspect
 
@@ -494,10 +495,16 @@ class TestTheWithdrawalReachesThePage:
         compose from — and a card withdrawn from only the first walks straight
         back onto the page inside a family card.
         """
-        tree = ast.parse(inspect.getsource(_events_module))
-        calls = [
+        tree = ast.parse(events_and_search_source())
+        # Inside the handler. #14073's helper asks too, for the rows it adds to the page.
+        handler = next(
             n
             for n in ast.walk(tree)
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "search_events"
+        )
+        calls = [
+            n
+            for n in ast.walk(handler)
             if isinstance(n, ast.Call)
             and isinstance(n.func, ast.Name)
             and n.func.id == "_futures_card_has_no_answer"

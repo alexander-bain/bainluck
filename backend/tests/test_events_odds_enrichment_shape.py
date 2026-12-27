@@ -36,6 +36,8 @@ No database: source-shape assertions only, following the sibling contract file.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import inspect
 import re
 
@@ -64,7 +66,7 @@ def _code(fn) -> str:
 LIST_CODE = _code(events_route.list_events)
 DETAIL_CODE = _code(events_route.get_event)
 SEARCH_CODE = _code(events_route.search_events)
-MODULE_CODE = _strip_comments(inspect.getsource(events_route))
+MODULE_CODE = _strip_comments(events_and_search_source())
 UNIFIED_READ_CODE = _code(unified_game_read.load_unified_game_reads)
 UNIFIED_FETCH_CODE = _code(unified_game_read._fetch_odds_snapshots)
 

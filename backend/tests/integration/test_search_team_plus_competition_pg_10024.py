@@ -251,7 +251,7 @@ async def test_without_the_split_arms_the_page_is_empty_again(search, monkeypatc
     """The strawman: no split arms, and production's empty page comes back."""
     from app.routes import events as ev
 
-    monkeypatch.setattr(ev, "_split_futures_arms", lambda expanded: [])
+    monkeypatch.setattr(ev, "_split_futures_arms", lambda expanded, **how: [])
     payload = await search("dodgers world series")
     assert WORLD_SERIES not in _futures(payload), _futures(payload)
     assert _split_state(payload) == "absent", payload["debug_timing"]
@@ -301,7 +301,7 @@ async def test_a_dropdown_with_futures_never_reads_the_split_arms(search, monkey
 async def test_without_the_split_arms_the_dropdown_has_no_board(search, monkeypatch):
     from app.routes import events as ev
 
-    monkeypatch.setattr(ev, "_split_futures_arms", lambda expanded: [])
+    monkeypatch.setattr(ev, "_split_futures_arms", lambda expanded, **how: [])
     names = _dropdown_futures(await search("dodgers world series", "typeahead"))
     assert WORLD_SERIES not in names, names
 
