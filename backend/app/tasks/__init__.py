@@ -364,8 +364,9 @@ celery_config = {
         # consumes more than one queue BRPOPs them in its `--queues` order
         # every time, instead of rotating the queue that just delivered to the
         # back (kombu's default `round_robin`). Only `worker-background`
-        # consumes two (`discover_base,background`); every other worker reads
-        # one queue, so this changes nothing for them.
+        # consumes multiple queues
+        # (`discover_base,scout_nightly,freshness_warmers,background`); every
+        # other worker reads one queue, so this changes nothing for them.
         "queue_order_strategy": "priority",
     },
     "result_backend_transport_options": {
@@ -751,6 +752,22 @@ from kombu import Queue
 #: searches in 60 minutes. Revert = route it back to `background`.
 DISCOVER_BASE_QUEUE = "discover_base"
 SCOUT_NIGHTLY_QUEUE = "scout_nightly"
+#: Priority lane for short-cadence user-facing Search & Related-Markets
+#: freshness warmers, served on `worker-background` after `discover_base` and
+#: `scout_nightly` and ahead of the general FIFO `background` backfill queue.
+#: Measured live on 2026-12-25: `background` held 2,820 queued tasks while
+#: `heavy` held 0, and 161/300 (54%) of `background`'s head were these warmers
+#: queueing behind slow backfills and expiring before executing.
+FRESHNESS_WARMERS_QUEUE = "freshness_warmers"
+FRESHNESS_WARMERS_TASKS = frozenset(
+    {
+        "app.tasks.warm_typeahead",
+        "app.tasks.warm_typeahead_gold_set",
+        "app.tasks.warm_search_head",
+        "app.tasks.flush_search_gin_pending_lists",
+        "app.tasks.warm_related_futures",
+    }
+)
 
 celery_app.conf.task_queues = [
     Queue("realtime", routing_key="realtime"),
@@ -763,6 +780,9 @@ celery_app.conf.task_queues = [
     # and before the general `background` FIFO backlog so 1:00 AM PT runs are
     # never starved for hours by overnight maintenance jobs.
     Queue(SCOUT_NIGHTLY_QUEUE, routing_key=SCOUT_NIGHTLY_QUEUE),
+    # Short-cadence user-facing Search & Related-Markets freshness warmers,
+    # served after `discover_base` and `scout_nightly` and before `background`.
+    Queue(FRESHNESS_WARMERS_QUEUE, routing_key=FRESHNESS_WARMERS_QUEUE),
 ]
 
 celery_app.conf.task_default_queue = "background"
@@ -772,6 +792,13 @@ celery_app.conf.task_routes = {
     "app.tasks.precompute_discover_candidate_base": {"queue": DISCOVER_BASE_QUEUE},
     # #13102: Nightly Fun Scout runs on its dedicated priority lane.
     "app.tasks.discover_fun_scout": {"queue": SCOUT_NIGHTLY_QUEUE},
+    # Short-cadence Search & Related-Markets freshness warmers run ahead of
+    # general `background` backfills on `worker-background`.
+    "app.tasks.warm_typeahead": {"queue": FRESHNESS_WARMERS_QUEUE},
+    "app.tasks.warm_typeahead_gold_set": {"queue": FRESHNESS_WARMERS_QUEUE},
+    "app.tasks.warm_search_head": {"queue": FRESHNESS_WARMERS_QUEUE},
+    "app.tasks.flush_search_gin_pending_lists": {"queue": FRESHNESS_WARMERS_QUEUE},
+    "app.tasks.warm_related_futures": {"queue": FRESHNESS_WARMERS_QUEUE},
     # --- Realtime: live game data (30s-120s cycle) ---
     "app.tasks.poll_all_odds": {"queue": "realtime"},
     "app.tasks.poll_datagolf_inplay": {"queue": "realtime"},
@@ -822,8 +849,9 @@ celery_app.conf.task_routes = {
     # which is hours-scale, and it does a join plus a per-row twin screen that
     # has no business on a 60s beat. Idle cost is two indexed reads per 10 min.
     "app.tasks.revive_retired_future_starts": {"queue": "background"},
-    # #14074 — pre-warm live and near-upcoming `/related-futures` slots cleanly on `background`.
-    "app.tasks.warm_related_futures": {"queue": "background"},
+    # #14074 — pre-warm live and near-upcoming `/related-futures` slots on
+    # `freshness_warmers` ahead of bulk `background` backfills.
+    # (Explicitly routed in `FRESHNESS_WARMERS_TASKS` block above.)
     # #3765 (LAT-P179, Fable D51). BACK ON `realtime`, where #2236 (LAT-P101) put
     # it. D68-next (#3060, L1B-050) moved it to `heavy` on a real measurement;
     # this moves it back on another one, and the honest summary is that NEITHER
@@ -10211,7 +10239,7 @@ celery_app.conf.beat_schedule = {
         # above. Revert = this number, `DEFAULT_HEAD_SIZE` and
         # `typeahead_beat_budget.CURRENT_BEAT_INTERVAL_S`.
         "schedule": 15.0,
-        "options": {"queue": "background"},
+        "options": {"queue": FRESHNESS_WARMERS_QUEUE},
     },
     "warm-typeahead-gold-set": {
         "task": "app.tasks.warm_typeahead_gold_set",
@@ -10220,7 +10248,7 @@ celery_app.conf.beat_schedule = {
         # route. With the residency pass down to 8 terms, this keeps the pages the
         # sentinel's searches read resident at the one moment it reads them.
         "schedule": crontab(hour=7, minute=5),
-        "options": {"queue": "background"},
+        "options": {"queue": FRESHNESS_WARMERS_QUEUE},
     },
     "rebuild-typeahead-index": {
         "task": "app.tasks.rebuild_typeahead_index",
@@ -10318,7 +10346,7 @@ celery_app.conf.beat_schedule = {
         # costs `background` one pass per 5 minutes, and a reader's head answer
         # is up to ~10 minutes old instead of ~3. Revert = these four numbers.
         "schedule": 60.0,
-        "options": {"queue": "background"},
+        "options": {"queue": FRESHNESS_WARMERS_QUEUE},
     },
     "warm-container-hubs": {
         "task": "app.tasks.warm_container_hubs",
@@ -10368,7 +10396,7 @@ celery_app.conf.beat_schedule = {
         # than running a pile of them back to back — a flush that is two
         # minutes late has been superseded by the next one.
         "schedule": 120.0,
-        "options": {"queue": "background", "expires": 110},
+        "options": {"queue": FRESHNESS_WARMERS_QUEUE, "expires": 110},
     },
     "flush-events-gin-pending-lists": {
         "task": "app.tasks.flush_events_gin_pending_lists",
@@ -11828,7 +11856,7 @@ celery_app.conf.beat_schedule = {
     "warm-related-futures": {
         "task": "app.tasks.warm_related_futures",
         "schedule": crontab(minute="*/2", hour="0-9,11-23"),
-        "options": {"queue": "background", "expires": 110},
+        "options": {"queue": FRESHNESS_WARMERS_QUEUE, "expires": 110},
     },
     "warm-related-futures-hour-10": {
         "task": "app.tasks.warm_related_futures",
@@ -11836,7 +11864,7 @@ celery_app.conf.beat_schedule = {
             minute="0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,46,48,50,52,54,56,58",
             hour="10",
         ),
-        "options": {"queue": "background", "expires": 110},
+        "options": {"queue": FRESHNESS_WARMERS_QUEUE, "expires": 110},
     },
 }
 
