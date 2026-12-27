@@ -105,6 +105,24 @@ def _schedule_tour(tour: str) -> str:
     return _SCHEDULE_TOUR_ALIASES.get(tour, tour)
 
 
+def _normalize_event_name(name: str | None) -> str:
+    """Lowercase and collapse internal whitespace without stripping qualifiers (#16615)."""
+    return " ".join((name or "").lower().split())
+
+
+def _market_event_name(market_name: str | None) -> str:
+    """Extract a market's event name, stripping only a known market-type suffix (#16615).
+
+    Preserves qualifiers such as ``"Aster Cup - Coast - Winner"`` ->
+    ``"aster cup - coast"`` while collapsing internal whitespace.
+    """
+    normalized = _normalize_event_name(market_name)
+    for suffix in _MARKET_LABEL_SUFFIXES:
+        if normalized.endswith(suffix):
+            return normalized[: -len(suffix)].rstrip()
+    return normalized
+
+
 def _match_opp_schedule_event(
     schedule,
     *,
@@ -112,15 +130,18 @@ def _match_opp_schedule_event(
     event_name: str,
     now_str: str | None = None,
 ):
-    """Match an ``opp`` prediction payload to its row on the ``pga`` schedule (#16615).
+    """Match an ``opp`` prediction payload to its unique row on the ``pga`` schedule (#16615).
 
-    Matches strictly by valid ``event_id`` or exact normalized ``event_name``.
-    Never falls back to the first open PGA event (which is the marquee event).
+    Matches strictly by valid ``event_id`` or exact normalized ``event_name``
+    (preserving qualifiers such as ``" - Coast"``). Returns ``None`` when no row
+    matches OR when more than one row matches. Never falls back to the first
+    open PGA event (which is the marquee event).
     """
     has_id = _has_valid_event_id(event_id)
-    target_name = _normalize_event_label(event_name)
+    target_name = _normalize_event_name(event_name)
     if not has_id and not target_name:
         return None
+    matches = []
     for cand in schedule or ():
         if not _has_valid_event_id(cand.event_id):
             continue
@@ -130,10 +151,12 @@ def _match_opp_schedule_event(
             continue
         if has_id and str(cand.event_id) != event_id:
             continue
-        if target_name and _normalize_event_label(cand.event_name) != target_name:
+        if target_name and _normalize_event_name(cand.event_name) != target_name:
             continue
-        return cand
-    return None
+        matches.append(cand)
+    if len(matches) != 1:
+        return None
+    return matches[0]
 
 #: Placeholder event IDs returned by upstream schedules must never mint or alias
 #: a reusable `datagolf:{tour}:TBD:...` market across unrelated weeks.
@@ -349,8 +372,7 @@ async def _find_edition_market(session, tour: str, event, market_type: str):
 
 
 def _normalize_event_label(name: str | None) -> str:
-    base = (name or "").lower().rsplit(" - ", 1)[0]
-    return " ".join(base.split())
+    return _market_event_name(name)
 
 
 def _event_names_match_strict(name_a: str | None, name_b: str | None) -> bool:
@@ -408,10 +430,10 @@ def _in_play_event_matches(market_name: str | None, in_play_event_name: str | No
     in-play event name is unknown, do not block on identity (the future-date
     guard still applies at the call site).
     """
-    ip = (in_play_event_name or "").lower().strip()
+    ip = _normalize_event_name(in_play_event_name)
     if not ip:
         return True
-    mkt_event = (market_name or "").lower().rsplit(" - ", 1)[0].strip()
+    mkt_event = _market_event_name(market_name)
     if not mkt_event:
         return True
     return ip in mkt_event or mkt_event in ip
@@ -1321,10 +1343,16 @@ async def _poll_datagolf_live() -> dict:
                         from app.utils.golf_first_play import note_first_play
 
                         _event_name = (in_play_info or {}).get("event_name") or ""
+                        _event_name_norm = _normalize_event_name(_event_name)
                         _first_play_ids = {
                             _event_id_of(m.external_id)
                             for m in markets
-                            if _event_name and (m.name or "").startswith(f"{_event_name} - ")
+                            if _event_name_norm
+                            and (
+                                _market_event_name(m.name) == _event_name_norm
+                                if tour == "opp"
+                                else (m.name or "").startswith(f"{_event_name} - ")
+                            )
                         }
                         _noted = note_first_play(
                             r, tour=tour, event_ids=_first_play_ids, players=players
@@ -1532,6 +1560,19 @@ async def _poll_datagolf_live() -> dict:
                         for m in markets
                         if _normalize_event_label(m.name)
                     }
+                    ip_event_name_norm = _normalize_event_name(ip_event_name)
+                    ip_has_valid_id = _has_valid_event_id(ip_event_id)
+                    opp_name_event_ids: set[str] = set()
+                    if tour == "opp" and ip_event_name_norm and not ip_has_valid_id:
+                        for m in markets:
+                            if m.commence_time and m.commence_time > now:
+                                continue
+                            if _is_market_past_end_window(m, now):
+                                continue
+                            if _market_event_name(m.name) == ip_event_name_norm:
+                                eid = _event_id_of(m.external_id)
+                                if eid:
+                                    opp_name_event_ids.add(str(eid))
                     written_markets: list = []
                     tour_skipped_mismatch = 0
                     tour_skipped_ambiguous = 0
@@ -1550,35 +1591,71 @@ async def _poll_datagolf_live() -> dict:
                             stats["skipped_past_end"] = stats.get("skipped_past_end", 0) + 1
                             continue
 
-                        # When the in-play feed omits event_name while multiple open
-                        # events share this tour, fail closed instead of guessing.
-                        if not ip_event_name and len(open_event_names) > 1:
-                            stats["skipped_ambiguous_event"] = (
-                                stats.get("skipped_ambiguous_event", 0) + 1
-                            )
-                            tour_skipped_ambiguous += 1
-                            continue
-
-                        # Match explicit payload event_id when supplied upstream.
                         mkt_event_id = _event_id_of(market.external_id)
-                        if (
-                            _has_valid_event_id(ip_event_id)
-                            and mkt_event_id
-                            and str(ip_event_id) != str(mkt_event_id)
-                        ):
-                            stats["skipped_event_mismatch"] = (
-                                stats.get("skipped_event_mismatch", 0) + 1
-                            )
-                            tour_skipped_mismatch += 1
-                            continue
+                        if tour == "opp":
+                            # #16615: refuse unidentified or ambiguous `opp` live boards,
+                            # and match strictly by event_id and/or exact normalized name
+                            # (preserving qualifiers and collapsing internal whitespace).
+                            if not ip_has_valid_id and not ip_event_name_norm:
+                                stats["skipped_ambiguous_event"] = (
+                                    stats.get("skipped_ambiguous_event", 0) + 1
+                                )
+                                tour_skipped_ambiguous += 1
+                                continue
+                            if not ip_has_valid_id and len(opp_name_event_ids) > 1:
+                                stats["skipped_ambiguous_event"] = (
+                                    stats.get("skipped_ambiguous_event", 0) + 1
+                                )
+                                tour_skipped_ambiguous += 1
+                                continue
+                            if (
+                                ip_has_valid_id
+                                and mkt_event_id
+                                and str(ip_event_id) != str(mkt_event_id)
+                            ):
+                                stats["skipped_event_mismatch"] = (
+                                    stats.get("skipped_event_mismatch", 0) + 1
+                                )
+                                tour_skipped_mismatch += 1
+                                continue
+                            if (
+                                ip_event_name_norm
+                                and _market_event_name(market.name) != ip_event_name_norm
+                            ):
+                                stats["skipped_event_mismatch"] = (
+                                    stats.get("skipped_event_mismatch", 0) + 1
+                                )
+                                tour_skipped_mismatch += 1
+                                continue
+                        else:
+                            # When the in-play feed omits event_name while multiple open
+                            # events share this tour, fail closed instead of guessing.
+                            if not ip_event_name and len(open_event_names) > 1:
+                                stats["skipped_ambiguous_event"] = (
+                                    stats.get("skipped_ambiguous_event", 0) + 1
+                                )
+                                tour_skipped_ambiguous += 1
+                                continue
 
-                        # Only write to markets belonging to the in-play event.
-                        if not _in_play_event_matches(market.name, ip_event_name):
-                            stats["skipped_event_mismatch"] = (
-                                stats.get("skipped_event_mismatch", 0) + 1
-                            )
-                            tour_skipped_mismatch += 1
-                            continue
+                            # Match explicit payload event_id when supplied upstream.
+                            if (
+                                ip_has_valid_id
+                                and mkt_event_id
+                                and str(ip_event_id) != str(mkt_event_id)
+                            ):
+                                stats["skipped_event_mismatch"] = (
+                                    stats.get("skipped_event_mismatch", 0) + 1
+                                )
+                                tour_skipped_mismatch += 1
+                                continue
+
+                            # Only write to markets belonging to the in-play event.
+                            if not _in_play_event_matches(market.name, ip_event_name):
+                                stats["skipped_event_mismatch"] = (
+                                    stats.get("skipped_event_mismatch", 0) + 1
+                                )
+                                tour_skipped_mismatch += 1
+                                continue
 
                         written_markets.append(market)
 
@@ -1969,6 +2046,11 @@ def _market_label(market_type: str) -> str:
         "make_cut": "Make the Cut",
     }
     return labels.get(market_type, market_type.title())
+
+
+_MARKET_LABEL_SUFFIXES: tuple[str, ...] = tuple(
+    f" - {_market_label(mt).lower()}" for mt, _ in MARKET_TYPES
+)
 
 
 def _get_prob(player, market_type: str) -> Optional[float]:
