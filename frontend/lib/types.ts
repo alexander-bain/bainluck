@@ -1041,9 +1041,11 @@ export interface SearchMatchedOutcome {
   id: number;
   name: string;
   /** 0 to 1, the number that row printed when the answer was built. A
-   *  probability and nothing else: the field carries no betting price. */
+   *  probability and nothing else: the field carries no betting price. A live
+   *  price patch keeps it equal to the row's (`matchedOutcomeRepriced`). */
   probability: number | null;
-  /** Its place on the board by price; 1 is the leader. */
+  /** Its place on the board by price; 1 is the leader. Null when not known,
+   *  which a live price patch on part of a board can make it. */
   rank: number | null;
   /** The registry's thing it was matched through, or null for a match by words. */
   entity_id: number | null;

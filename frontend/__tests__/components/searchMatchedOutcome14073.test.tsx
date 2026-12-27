@@ -99,6 +99,10 @@ describe("#14073 — what the card says for the option the search names", () => 
   test.each([
     ["no price to print", { ...MARLOW, probability: null }, row(7, "Marlow", null)],
     ["a zero", { ...MARLOW, probability: 0 }, row(7, "Marlow", 0)],
+    // The row is on the card and has gone quiet: the first answer's number is an
+    // earlier reading of the same option, and is not put back in its place.
+    ["a row whose price is now withheld", MARLOW, row(7, "Marlow", null, { query_match: true })],
+    ["a row now at zero", MARLOW, row(7, "Marlow", 0, { query_match: true })],
     ["a graded result", MARLOW, row(7, "Marlow", 1, { is_winner: true, resolution_source: "api_settlement" })],
     ["a graded loss", MARLOW, row(7, "Marlow", 0.014, { resolution_source: "api_settlement" })],
   ])("%s says nothing", (_why, matched, first) => {
@@ -119,6 +123,28 @@ describe("#14073 — what the card says for the option the search names", () => 
     expect(place(2.5)).toBeNull();
     expect(place(80)).toBeNull(); // past the count the card prints
     expect(place(2)).toBe("#2 of 74");
+  });
+
+  test("with the whole board on the card the place is counted from its rows, not read from the answer", () => {
+    const whole = (own: number) =>
+      matchedOutcomeDisplay(
+        board({
+          outcome_count: 3,
+          top_outcomes: [row(7, "Marlow", own, { query_match: true }), row(1, "Lakeside", 0.45), row(2, "Hillside", 0.25)],
+          matched_outcome: { ...MARLOW, probability: 0.3, rank: 2 },
+        }),
+      )?.placeText;
+    expect(whole(0.3)).toBe("#2 of 3");
+    expect(whole(0.5)).toBeNull(); // first: the card leads with it
+    expect(whole(0.1)).toBe("#3 of 3");
+    expect(whole(0.25)).toBe("#2 of 3"); // tied with the row below: only higher prices are ahead
+  });
+
+  test("with part of the board the answer's place is all there is", () => {
+    const moved = board();
+    moved.top_outcomes![0] = row(7, "Marlow", 0.3, { query_match: true });
+    expect(matchedOutcomeDisplay(moved)?.placeText).toBe("#31 of 74");
+    // The live patch is what corrects or drops it: `searchMatchedOutcomeLive14073`.
   });
 
   test("the leader is the highest price among the other rows, whatever their order", () => {

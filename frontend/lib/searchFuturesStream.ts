@@ -26,12 +26,21 @@
  *   `settlement_display`) that a price card does not carry.
  * * `prices_updated_at` is left alone. It is a FLOOR over the drawn rows
  *   (#6018), and a floor stays true when some of those rows get newer.
+ * * **What the server stamped from the old price goes with it** (#14073). A
+ *   search row carries `rendered_percent`, the whole number the server rounded
+ *   its price to, and the card may carry `matched_outcome` with the named
+ *   option's number and place. Each was true of the served price. A re-priced
+ *   card drops every row's `rendered_percent`, so each row prints from the price
+ *   it now holds (all of them: a card never prints a derived number beside a
+ *   served one, #2279), and `matchedOutcomeRepriced` brings the named option's
+ *   number and place in step.
  *
  * Provisional `market_preview` moves are not shown here yet.
  */
 import type { FeedFuturesData, FuturesFamily, FuturesMarket } from '@/lib/types';
 import { marketResolved, type DiscoverPriceCards } from '@/lib/discover/priceRefresh';
 import type { MarketPreviews } from '@/lib/discover/marketPreview';
+import { matchedOutcomeRepriced } from '@/lib/searchMatchedOutcome';
 
 /** One adopted leg: its price (null = withheld by the server) and revision. */
 export interface HeldLeg {
@@ -92,6 +101,23 @@ export function adoptSearchPriceCards(
   return next;
 }
 
+type Rows = FuturesMarket['outcomes'];
+
+/** Rows without the whole numbers the server rounded from prices since replaced. */
+function withoutServedPercents(rows: Rows): Rows {
+  if (!rows || !rows.some((row) => row.rendered_percent != null)) return rows;
+  return rows.map((row) => (row.rendered_percent != null ? { ...row, rendered_percent: null } : row));
+}
+
+/** `market` with re-priced rows, and nothing left on it that describes the old prices. */
+function repricedCard(market: FuturesMarket, top: Rows, all: Rows): FuturesMarket {
+  return matchedOutcomeRepriced(market, {
+    ...market,
+    top_outcomes: withoutServedPercents(top),
+    outcomes: withoutServedPercents(all),
+  });
+}
+
 /**
  * The search card with its shown rows re-priced from the book. Returns
  * `market` itself when nothing changed, so memoised children do not re-render.
@@ -113,7 +139,7 @@ export function patchSearchFutures(market: FuturesMarket, book: SearchPriceBook)
   const top = patchRows(market.top_outcomes);
   const all = patchRows(market.outcomes);
   if (top === market.top_outcomes && all === market.outcomes) return market;
-  return { ...market, top_outcomes: top, outcomes: all };
+  return repricedCard(market, top, all);
 }
 
 /**
@@ -154,7 +180,7 @@ export function overlaySearchMarketPreview(
   const top = patchRows(market.top_outcomes);
   const all = patchRows(market.outcomes);
   if (top === market.top_outcomes && all === market.outcomes) return market;
-  return { ...market, top_outcomes: top, outcomes: all };
+  return repricedCard(market, top, all);
 }
 
 /** Every market a search answer draws: the flat cards and each family's rows. */

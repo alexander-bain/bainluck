@@ -38,22 +38,144 @@ function graded(row: FuturesOutcome): boolean {
   return row.is_winner === true || (row.resolution_source ?? null) !== null;
 }
 
+/**
+ * Every option of the board, when the card holds them all; null when it holds
+ * only some. Only then can the option's place be counted here.
+ */
+function wholeBoard(market: FuturesMarket): FuturesOutcome[] | null {
+  const total = market.outcome_count;
+  if (typeof total !== "number" || !Number.isInteger(total) || total < 1) return null;
+  for (const rows of [market.outcomes, market.top_outcomes]) {
+    if (rows && new Set(rows.map((o) => o.id)).size === total) return rows;
+  }
+  return null;
+}
+
+/** The server's rule for `matched_rank`: one more than the options priced
+ *  strictly above it. An option with no price is above nothing. */
+function placeAmong(rows: FuturesOutcome[], probability: number): number {
+  let ahead = 0;
+  for (const o of rows) {
+    if (printable(o.probability) && o.probability > probability) ahead += 1;
+  }
+  return 1 + ahead;
+}
+
+/** The card's row for an option, wherever the card holds it. */
+function rowOf(market: FuturesMarket, id: number): FuturesOutcome | undefined {
+  return (market.top_outcomes ?? []).find((o) => o.id === id) ??
+    (market.outcomes ?? []).find((o) => o.id === id);
+}
+
+function pricesById(market: FuturesMarket): Map<number, number | null> {
+  const prices = new Map<number, number | null>();
+  for (const rows of [market.outcomes, market.top_outcomes]) {
+    for (const o of rows ?? []) prices.set(o.id, o.probability ?? null);
+  }
+  return prices;
+}
+
+/**
+ * The option's place after a live re-price turned `before` into `after` (the same
+ * card, some rows at newer prices), or null when it can no longer be known.
+ *
+ * With the whole board on the card it is counted afresh. With part of it, the
+ * served place is corrected by the rows seen to cross the option's price, which is
+ * exact while the option's own price stands: a row the card does not hold has not
+ * moved. Once the option's own price moves, rows the card does not hold may lie
+ * between the old price and the new, so the place is not known.
+ */
+function placeAfterReprice(before: FuturesMarket, after: FuturesMarket, id: number): number | null {
+  const now = pricesById(after);
+  const served = after.matched_outcome;
+  const own = now.has(id) ? now.get(id) : served?.probability;
+  if (!printable(own)) return null;
+  const whole = wholeBoard(after);
+  if (whole) return whole.some((o) => o.id === id) ? placeAmong(whole, own) : null;
+  const rank = before.matched_outcome?.rank;
+  if (typeof rank !== "number" || !Number.isInteger(rank) || rank < 1) return null;
+  const was = pricesById(before);
+  const ownBefore = was.has(id) ? was.get(id) : before.matched_outcome?.probability;
+  if (ownBefore !== own) return null;
+  let place = rank;
+  for (const [other, price] of now) {
+    if (other === id) continue;
+    const priceBefore = was.get(other);
+    if (priceBefore === price) continue;
+    const aheadBefore = printable(priceBefore) && priceBefore > own;
+    const aheadNow = printable(price) && price > own;
+    if (aheadNow && !aheadBefore) place += 1;
+    if (aheadBefore && !aheadNow) place -= 1;
+  }
+  return place >= 1 ? place : null;
+}
+
+/**
+ * `after` with what the server stamped for the named option brought in step with
+ * its re-priced rows: `matched_outcome.probability` is its row's number,
+ * `matched_outcome.rank` its place now (null when that cannot be known), and the
+ * row's own `matched_rank` follows a place that is known. Returns `after` itself
+ * when the card names no option. Called by every live patch of a Search card
+ * (`lib/searchFuturesStream`), which is where those stamps would go stale.
+ */
+export function matchedOutcomeRepriced(before: FuturesMarket, after: FuturesMarket): FuturesMarket {
+  const matched = after.matched_outcome;
+  if (!matched || typeof matched.id !== "number") return after;
+  const id = matched.id;
+  const row = rowOf(after, id);
+  const probability = row ? row.probability ?? null : matched.probability;
+  const rank = placeAfterReprice(before, after, id);
+  const stamp = (rows: FuturesMarket["outcomes"]) => {
+    if (!rows || rank === null) return rows;
+    let changed = false;
+    const next = rows.map((o) => {
+      if (o.id !== id || !o.query_match || o.matched_rank === rank) return o;
+      changed = true;
+      return { ...o, matched_rank: rank };
+    });
+    return changed ? next : rows;
+  };
+  const top = stamp(after.top_outcomes);
+  const all = stamp(after.outcomes);
+  if (
+    matched.probability === probability && matched.rank === rank &&
+    top === after.top_outcomes && all === after.outcomes
+  ) {
+    return after;
+  }
+  return {
+    ...after,
+    top_outcomes: top,
+    outcomes: all,
+    matched_outcome: { ...matched, probability, rank },
+  };
+}
+
 export function matchedOutcomeDisplay(market: FuturesMarket): MatchedOutcomeDisplay | null {
   const matched = market.matched_outcome;
   if (!matched || typeof matched.id !== "number" || !matched.name) return null;
   if (market.status === "resolved") return null;
   const rows = market.top_outcomes ?? [];
-  // The row is what a live price stream patches, so its number wins; the field's
-  // own number stands in for a payload whose rows do not hold the option.
-  const row = rows.find((o) => o.id === matched.id);
+  // The row is what a live price stream patches, so the row speaks for the option
+  // whenever the card holds it: its number is the one printed, and a row with no
+  // number to print (withheld, or a zero) means the line says nothing. The field's
+  // own number is an earlier reading of the same option. It stands in only for a
+  // card whose rows do not hold the option at all, never for a row that is there
+  // and has gone quiet.
+  const row = rowOf(market, matched.id);
   if (row && graded(row)) return null;
-  const priced = row && printable(row.probability)
-    ? row
-    : { probability: matched.probability, rendered_percent: undefined };
-  if (!printable(priced.probability)) return null;
+  const priced = row ?? { probability: matched.probability, rendered_percent: undefined };
+  const probability = priced.probability;
+  if (!printable(probability)) return null;
 
+  // Its place is counted from the rows when they are the whole board, so it moves
+  // with them. With part of the board the served place is all there is: the live
+  // patch (`matchedOutcomeRepriced`) keeps it true or nulls it.
   const total = market.outcome_count;
-  const rank = matched.rank;
+  const whole = wholeBoard(market);
+  const rank = whole
+    ? (row && whole.some((o) => o.id === matched.id) ? placeAmong(whole, probability) : null)
+    : matched.rank;
   const placed =
     typeof rank === "number" && Number.isInteger(rank) && rank >= 2 &&
     typeof total === "number" && total >= rank;
@@ -65,7 +187,7 @@ export function matchedOutcomeDisplay(market: FuturesMarket): MatchedOutcomeDisp
   }
   // Named only when it really is ahead: beside an option tied with it, "leads"
   // would be untrue. (So the option's own row can never be the one named.)
-  const ahead = leader !== null && (leader.probability as number) > priced.probability;
+  const ahead = leader !== null && (leader.probability as number) > probability;
 
   return {
     id: matched.id,
