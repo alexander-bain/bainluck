@@ -165,6 +165,35 @@ def test_subject_checks_on_both_paths_and_source_title(blocked, allowed):
     assert _check(card, details) == (False, ["disallowed_subject"])
 
 
+@pytest.mark.parametrize(
+    "category",
+    [
+        "ncaa",
+        "ncaaf",
+        "ncaab",
+        "NCAAF",
+        "wncaab",
+        "ncaam",
+        "ncaaw",
+        "ncaamb",
+        "wncaa",
+        "wncaaf",
+    ],
+)
+@pytest.mark.parametrize(
+    "check", [daily.is_disallowed_daily_subject, rodeo.is_disallowed_rodeo_subject]
+)
+def test_college_sports_categories_allow_mascots(check, category):
+    assert not check("Hurricanes vs Duke", category=category)
+    assert check("Hurricanes vs Duke", "Wildfires spread.", category=category)
+
+
+@pytest.mark.parametrize("category", ["weather", "esports", "noncollege", "sportsbook"])
+def test_non_sports_categories_do_not_exempt_hurricanes(category):
+    for check in (daily.is_disallowed_daily_subject, rodeo.is_disallowed_rodeo_subject):
+        assert check("Hurricanes make landfall.", category=category)
+
+
 def test_a_sports_exception_cannot_hide_a_second_subject():
     for check in (daily.is_disallowed_daily_subject, rodeo.is_disallowed_rodeo_subject):
         assert not check("The Hurricanes play tonight.", category="hockey")

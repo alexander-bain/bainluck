@@ -552,6 +552,9 @@ _HANDED_DISALLOWED_SOURCE_TOKENS: frozenset[str] = frozenset(
     {"memory", "prior", "prior_knowledge", "background", "general_knowledge", "assumed", "none", "unknown"}
 )
 
+_NCAA_LEAGUES = frozenset(
+    {"ncaab", "ncaaf", "ncaam", "ncaamb", "ncaaw", "wncaa", "wncaab", "wncaaf"}
+)
 _SPORTS_CATEGORY_TOKENS = (
     "nhl",
     "hockey",
@@ -639,12 +642,18 @@ def has_disallowed_event_subject(text: str, *, sports_category: bool) -> bool:
     return bool(_RODEO_DISALLOWED_DEATH_DISASTER_RE.search(text))
 
 
+def subject_category_tokens(category: str) -> set[str]:
+    """Fold college league codes into NCAA without matching sports inside esports."""
+    tokens = re.findall(r"[a-z]+", str(category or "").casefold())
+    return {"ncaa" if token in _NCAA_LEAGUES else token for token in tokens}
+
+
 def is_disallowed_rodeo_subject(*texts: str, category: str = "") -> bool:
     """Screen Rodeo source text while allowing sports team names."""
     combined = " ".join(str(t or "").strip() for t in texts if str(t or "").strip())
     if not combined:
         return False
-    categories = re.findall(r"[a-z]+", str(category or "").casefold())
+    categories = subject_category_tokens(category)
     is_sports_category = any(tok in _SPORTS_CATEGORY_TOKENS for tok in categories)
     scrubbed = _EXEMPT_SPORTS_MASCOT_RE.sub(" ", combined)
     if not is_sports_category and _RODEO_AMBIGUOUS_OFFICEHOLDER_RE.search(scrubbed):

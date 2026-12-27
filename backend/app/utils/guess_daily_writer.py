@@ -61,6 +61,7 @@ from app.utils.guess_rodeo_rules import (
     has_banned_market_language,
     has_context_lean_language,
     has_disallowed_event_subject,
+    subject_category_tokens,
     writer_context_requirement_faults,
 )
 from app.utils.guess_sheet_v3_pairings import (
@@ -657,11 +658,10 @@ def is_disallowed_daily_subject(
 ) -> bool:
     """Return True when card or market subject is off-limits under Call 179 (#14989)."""
     combined = " ".join(str(t or "").strip() for t in texts if str(t or "").strip())
-    cat_low = str(category or "").casefold()
     label_cat_low = str(category if label_category is None else label_category).casefold()
     if not combined:
         return False
-    category_tokens = set(re.findall(r"[a-z]+", cat_low))
+    category_tokens = subject_category_tokens(category)
     sports_category = bool(category_tokens & {"nhl", "hockey", "ncaa", "college", "football", "basketball", "sports"})
     if has_disallowed_event_subject(combined, sports_category=sports_category):
         return True
