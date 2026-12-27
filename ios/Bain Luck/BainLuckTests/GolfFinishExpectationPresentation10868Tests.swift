@@ -480,6 +480,7 @@ final class GolfFinishExpectationPresentation10868Tests: XCTestCase {
             let req = VNRecognizeTextRequest()
             req.recognitionLevel = .accurate
             req.recognitionLanguages = ["en-US"]
+            req.automaticallyDetectsLanguage = false
             req.usesLanguageCorrection = false
             try VNImageRequestHandler(cgImage: XCTUnwrap(img.cgImage), options: [:]).perform([req])
             let observations = (req.results ?? []).compactMap { obs -> (text: String, minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat)? in
@@ -497,11 +498,23 @@ final class GolfFinishExpectationPresentation10868Tests: XCTestCase {
 
             let expectedLabels = ["Win", "Top 5", "Top 10", "Top 20"]
             let labelTokens = Set(expectedLabels)
+            let cyrillicHomoglyphs: [Character: Character] = [
+                "\u{0410}": "A", "\u{0430}": "a",
+                "\u{0412}": "B",
+                "\u{0421}": "C", "\u{0441}": "c",
+                "\u{0415}": "E", "\u{0435}": "e",
+                "\u{041D}": "H",
+                "\u{041A}": "K",
+                "\u{041C}": "M",
+                "\u{041E}": "O", "\u{043E}": "o",
+                "\u{0420}": "P", "\u{0440}": "p",
+                "\u{0422}": "T",
+                "\u{0425}": "X", "\u{0445}": "x",
+                "\u{0443}": "y",
+            ]
             let normalizeLabelText: (String) -> String = { raw in
-                // Vision with usesLanguageCorrection=false occasionally emits Cyrillic homoglyphs ('р'/'о').
-                raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .replacingOccurrences(of: "\u{0440}", with: "p")
-                    .replacingOccurrences(of: "\u{043E}", with: "o")
+                // Vision with usesLanguageCorrection=false occasionally emits Cyrillic homoglyphs (e.g. 'Т'/'р'/'о').
+                String(raw.trimmingCharacters(in: .whitespacesAndNewlines).map { cyrillicHomoglyphs[$0] ?? $0 })
             }
             let labelObs = observations.filter { obs in
                 labelTokens.contains(normalizeLabelText(obs.text))
