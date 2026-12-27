@@ -226,6 +226,7 @@ async def test_the_evening_check_counts_the_set_that_will_be_served(
         "app.tasks.sentinel_filing.reconcile_issue", lambda **kw: filed.append(kw) or {}
     )
     monkeypatch.setattr(precheck, "build_daily_pack", lambda *a, **k: {"cards": []})
+    monkeypatch.setattr(precheck, "_build_stock_pack", AsyncMock(return_value=({"cards": []}, [])))
     monkeypatch.setattr(precheck, "_step_summary", lambda *a, **k: {})
     monkeypatch.setattr(
         precheck, "synthesize_daily_schedule_day", lambda *a, **k: broken
@@ -291,10 +292,7 @@ async def test_behind_a_day_that_fails_the_set_midnight_takes_is_counted(
     monkeypatch.setattr(
         precheck, "_recent_frozen_bank_fps", AsyncMock(return_value=set())
     )
-    if hasattr(
-        precheck, "_repair_auto_bank_entry"
-    ):  # #16579 repairs before it gives up
-        monkeypatch.setattr(precheck, "_repair_auto_bank_entry", lambda *a, **k: None)
+    monkeypatch.setattr(precheck, "_build_stock_pack", AsyncMock(return_value=({"cards": []}, [])))
     draft = MagicMock(pack_json={"status": "draft", "draft_day_entry": by_the_writer})
     result = await precheck.precheck_tomorrow_daily_pack(
         MagicMock(scalar=AsyncMock(return_value=draft)),

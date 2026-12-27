@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Mapping
-from typing import Any, Optional
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
 
 from app.utils.guess_daily_templates import _referenced_market_ids, template_family_key
 from app.utils.guess_rodeo_rules import has_context_lean_language
@@ -443,7 +444,7 @@ def _option_mention_text(value: str) -> str:
 def _context_names_partial_options(
     template: Mapping[str, Any],
     line: str,
-    market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
+    market_details: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> bool:
     """Return True on leader/versus when `line` names one/some options and omits others."""
     kind = str(template.get("kind") or "").strip()
@@ -509,7 +510,7 @@ def _context_names_partial_options(
 
 def _card_subject_keys(
     template: Mapping[str, Any],
-    market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
+    market_details: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> set[str]:
     """Extract exact >=2-word proper-name subject keys for code-level dedup (8:00 AM PT).
 
@@ -559,54 +560,89 @@ def _card_subject_keys(
     return keys
 
 
+@dataclass(frozen=True)
+class CardRules:
+    """Countable facts about one template, reusable while trying different sets."""
+
+    slot: str
+    groups: set[str]
+    markets: list[int]
+    subjects: set[str]
+    faults: list[str]
+    family: str | None
+
+    @property
+    def awards(self) -> bool:
+        return bool(self.groups & _SHOW_WORDS.keys())
+
+
+def card_rules(
+    card: Mapping[str, Any],
+    market_details: Mapping[int, Mapping[str, Any]] | None = None,
+) -> CardRules:
+    slot = str(card.get("id") or "?")
+    faults: list[str] = []
+    if card.get("kind") == "leader" and not leader_prompt_is_valid(
+        str(card.get("prompt") or "")
+    ):
+        faults.append(f"leader_question_in_the_wrong_form:{slot}")
+    for line in _context_lines(card):
+        if has_context_lean_language(line):
+            faults.append(f"line_tells_what_people_expect:{slot}")
+        if _context_names_partial_options(card, line, market_details):
+            faults.append(f"line_names_some_choices_only:{slot}")
+    return CardRules(
+        slot,
+        _leagues_and_shows(card),
+        _referenced_market_ids(card),
+        _card_subject_keys(card, market_details),
+        faults,
+        template_family_key(card, market_details),
+    )
+
+
 def day_rule_faults(
     day_entry: Mapping[str, Any],
     market_details: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> list[str]:
     """Every countable rule the day's fifteen scheduled cards break, as ``rule:slots``."""
     scheduled = day_entry.get("step_cards") or {}
-    cards = [
-        card
+    return selection_faults(
+        card_rules(card, market_details)
         for step in STEPS
         for card in scheduled.get(step) or ()
         if isinstance(card, Mapping)
-    ]
+    )
+
+
+def selection_faults(cards: Iterable[CardRules]) -> list[str]:
+    """Apply the same limits to a complete day or a growing selection."""
     faults: list[str] = []
     slots_by_group: dict[str, list[str]] = defaultdict(list)
     slots_by_family: dict[str, list[str]] = defaultdict(list)
     slot_by_market: dict[int, str] = {}
     slot_by_subject: dict[str, str] = {}
-
+    awards: list[str] = []
     for card in cards:
-        slot = str(card.get("id") or "?")
-        if family := template_family_key(card, market_details):
-            slots_by_family[family].append(slot)
-        for group in _leagues_and_shows(card):
+        slot = card.slot
+        if card.family:
+            slots_by_family[card.family].append(slot)
+        for group in card.groups:
             slots_by_group[group].append(slot)
-        if card.get("kind") == "leader" and not leader_prompt_is_valid(
-            str(card.get("prompt") or "")
-        ):
-            faults.append(f"leader_question_in_the_wrong_form:{slot}")
-        for line in _context_lines(card):
-            if has_context_lean_language(line):
-                faults.append(f"line_tells_what_people_expect:{slot}")
-            if _context_names_partial_options(card, line, market_details):
-                faults.append(f"line_names_some_choices_only:{slot}")
+        if card.awards:
+            awards.append(slot)
+        faults.extend(card.faults)
         twins = {
-            slot_by_market[mid]
-            for mid in _referenced_market_ids(card)
-            if mid in slot_by_market
+            slot_by_market[mid] for mid in card.markets if mid in slot_by_market
         } | {
-            slot_by_subject[key]
-            for key in _card_subject_keys(card, market_details)
-            if key in slot_by_subject
+            slot_by_subject[key] for key in card.subjects if key in slot_by_subject
         }
         faults += [
             f"same_subject_twice:{twin},{slot}" for twin in sorted(twins - {slot})
         ]
-        for mid in _referenced_market_ids(card):
+        for mid in card.markets:
             slot_by_market.setdefault(mid, slot)
-        for key in _card_subject_keys(card, market_details):
+        for key in card.subjects:
             slot_by_subject.setdefault(key, slot)
 
     # The evening check files these in public. Never emit keys or card text.
@@ -616,11 +652,6 @@ def day_rule_faults(
     for _group, slots in sorted(slots_by_group.items()):
         if len(slots) > MAX_FROM_ONE_LEAGUE_OR_SHOW:
             faults.append(f"more_than_two_from_one_league_or_show:{','.join(slots)}")
-    awards = [
-        str(card.get("id") or "?")
-        for card in cards
-        if _leagues_and_shows(card) & _SHOW_WORDS.keys()
-    ]
     if len(awards) > MAX_AWARDS_SHOW_CARDS:
         faults.append(f"more_than_three_of_one_kind:{','.join(awards)}")
     return faults
