@@ -11,6 +11,7 @@ from unicodedata import category
 
 from app.utils.cu_frame import (
     _NUMBER,
+    _is_season,
     _normalize_window_date,
     _title_without_dates,
     normalize_comparator,
@@ -324,6 +325,9 @@ def _validated_frame(raw, title):
     _require(frame["window_date"] and not frame["window_date"].startswith("--"), "missing_window")
     _require(frame["horizon_kind"], "missing_horizon")
     _require(not drops, "invalid_slots")
+    # YYYY-YY is as long as YYYY-MM, but cannot prove a month or quarter.
+    if _is_season(frame["window_date"]):
+        _require(frame["horizon_kind"] == "annual", "ambiguous_window")
     minimum = _MIN_WINDOW_LENGTH.get(frame["horizon_kind"])
     _require(minimum and len(frame["window_date"]) >= minimum, "ambiguous_window")
     return frame

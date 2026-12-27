@@ -11,10 +11,18 @@ from datetime import datetime
 from pathlib import Path
 from zipfile import ZipFile
 
+from app.utils.cu_frame import sanitize_cu_frame
 from app.utils.discover_award_counts import build_award_counts
 from app.utils.discover_budget_balances import build_budget_balances
 from app.utils.discover_college_wins import build_college_wins
-from app.utils.discover_cu_machinery import Rejected, _book, build_cu_comparisons
+from app.utils.discover_cu_catalog import refresh_cu_window
+from app.utils.discover_cu_machinery import (
+    Rejected,
+    _bind,
+    _book,
+    _validated_frame,
+    build_cu_comparisons,
+)
 from app.utils.discover_football_wins import build_football_wins
 from app.utils.discover_joint_fields import build_field_comparisons
 from app.utils.discover_kalshi_ranks import build_kalshi_ranks
@@ -98,7 +106,50 @@ def wave1(links, holders):
     return bound, entities, {}
 
 
-def replay(catalog, profiles, bindings):
+def _window_counts(market, fresh, entities, book_ok, counts):
+    """Count successive gates on unreserved, linked, windowless frames only."""
+    old = market["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"]
+    if old.get("window_date"):
+        return
+    counts["windowless"] += 1
+    frame = fresh["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"]
+    if not frame.get("window_date"):
+        # The writer also finds yearless dates. Keep them separate from
+        # usable windows, and never give them a year from the settlement.
+        candidate, _ = sanitize_cu_frame(
+            old,
+            title=market["name"],
+            settles_on=datetime.fromisoformat(market["resolution_date"]).date()
+            if market.get("resolution_date")
+            else None,
+        )
+        if candidate and (candidate.get("window_date") or "").startswith("--"):
+            counts["yearless"] += 1
+        return
+    counts["dated"] += 1
+    try:
+        _validated_frame(frame, market["name"])
+        counts["valid_period"] += 1
+        counts["valid_period_and_book"] += int(book_ok)
+        key, level, subjects = _bind(fresh, entities)
+    except Rejected:
+        return
+    counts["bound"] += 1
+    counts["bound_and_book"] += int(book_ok)
+    # Audit the historical 80-point cohort separately. This never selects
+    # rows for the builder or limits the wider sibling check.
+    if key[4:7] == ("points", "points", "gte") and level == 80 and len(subjects) == 1:
+        counts["points_bound"] += 1
+        exact = entities[subjects[0]]["canonical_name"] in market["name"]
+        counts["points_exact"] += int(exact)
+        counts["points_book"] += int(book_ok)
+        counts["points_exact_and_book"] += int(exact and book_ok)
+        if book_ok and old.get("horizon_kind") == "annual":
+            counts["points_original_valid_period"] += 1
+            counts["points_original_exact"] += int(exact)
+
+
+def replay(catalog, profiles, bindings, *, refresh_windows=False):
     with ZipFile(io.BytesIO(checked(catalog, CATALOG))) as z:
         now = datetime.fromisoformat(json.loads(z.read("manifest.json"))["exported_at_utc"])
         markets = {m["id"]: m for m in map(json.loads, z.open("markets.jsonl"))}
@@ -108,6 +159,7 @@ def replay(catalog, profiles, bindings):
     for mid, m in markets.items():
         m["market_metadata"] = {ENTITY_LINKS_METADATA_KEY: linked.get(mid)}
     books = Counter()
+    windows = Counter()
     seen = set()
     frame_entities = set()
     dated = 0
@@ -137,9 +189,13 @@ def replay(catalog, profiles, bindings):
                 frame_entities.update(linked[mid].get(slot, []))
             try:
                 _book(m, now)
-                books["ok"] += 1
+                book = "ok"
             except Rejected as exc:
-                books[str(exc)] += 1
+                book = str(exc)
+            books[book] += 1
+            if refresh_windows:
+                markets[mid] = refresh_cu_window(m)
+                _window_counts(m, markets[mid], entities, book == "ok", windows)
     report = build_cu_comparisons(
         markets.values(), entities, teams, as_of=now, reserved_market_ids=reserved
     )
@@ -147,6 +203,7 @@ def replay(catalog, profiles, bindings):
     if len(set(added + reserved)) != len(added) + len(reserved):
         raise ValueError("Repeated market")
     return dict(
+        **({"window_replay": windows} if refresh_windows else {}),
         markets=len(markets),
         profiles=len(seen),
         linked=len(set(markets) & set(linked)),
@@ -181,6 +238,11 @@ if __name__ == "__main__":
         type=Path,
         help="JSON with markets (market_id, cu_entity_links), entities and teams arrays",
     )
+    parser.add_argument(
+        "--refresh-windows",
+        action="store_true",
+        help="Apply the opt-in reader to blank v2 windows",
+    )
     args = parser.parse_args()
     if args.wave1:
         bindings = wave1(*args.wave1)
@@ -191,4 +253,7 @@ if __name__ == "__main__":
             {e["id"]: e for e in data["entities"]},
             {t["id"]: t for t in data["teams"]},
         )
-    print(json.dumps(replay(args.catalog, args.profiles, bindings), sort_keys=True, indent=2))
+    result = replay(
+        args.catalog, args.profiles, bindings, refresh_windows=args.refresh_windows
+    )
+    print(json.dumps(result, sort_keys=True, indent=2))

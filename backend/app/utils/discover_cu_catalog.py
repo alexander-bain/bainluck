@@ -3,6 +3,8 @@
 from sqlalchemy import or_, select
 
 from app.models.models import Entity, FuturesMarket, FuturesOutcome, Team
+from app.utils.cu_frame import sanitize_cu_frame
+from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_cu_machinery import build_cu_comparisons
 from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
 from app.utils.futures_liveness import (
@@ -23,6 +25,40 @@ def _shape_columns(meta):
     # SQLite's JSON_EXTRACT turns true into 1, which cannot prove exclusivity.
     shape = meta[MARKET_SHAPE_METADATA_KEY]
     return [shape.op("->")(k).label("shape_" + k) for k in _FIELD_SHAPE]
+
+
+def refresh_cu_window(market):
+    """Re-read an explicitly blank v2 window on a copy, before sibling discovery.
+
+    A settlement can disambiguate a literal in the title. It cannot supply a
+    missing date, clear a different refusal, or replace an existing window.
+    """
+    meta = market["market_metadata"]
+    profile = meta.get(DISCOVER_LLM_METADATA_KEY)
+    if (
+        not isinstance(profile, dict)
+        or profile.get("schema_version") != 2
+        or profile.get("frame_drop_reason")
+        or profile.get("frame_slot_drops") not in (None, {}, {"window_date": "invalid_window_date"})
+    ):
+        return market
+    old = profile.get("frame")
+    if not isinstance(old, dict) or "window_date" not in old or old["window_date"] is not None:
+        return market
+    stamp = instant(market.get("resolution_date"))
+    if not stamp or not isinstance(market.get("name"), str):
+        return market
+    drops = {}
+    frame, reason = sanitize_cu_frame(
+        old, title=market["name"], settles_on=stamp.date(), slot_drops=drops
+    )
+    if not frame or reason or drops:
+        return market
+    window = frame["window_date"]
+    if not window or window.startswith("--"):
+        return market
+    updated = {**profile, "frame": frame, "frame_slot_drops": {}}
+    return {**market, "market_metadata": {**meta, DISCOVER_LLM_METADATA_KEY: updated}}
 
 
 async def read_cu_catalog(db, now):
@@ -80,7 +116,7 @@ async def read_cu_catalog(db, now):
             MARKET_SHAPE_METADATA_KEY: {k: m.pop("shape_" + k, None) for k in _FIELD_SHAPE},
         }
         m["outcomes"] = []
-        parents[m["id"]] = m
+        parents[m["id"]] = refresh_cu_window(m)
         if isinstance(links, dict):
             for slot in ("title", "options"):
                 if isinstance(links.get(slot), list):
