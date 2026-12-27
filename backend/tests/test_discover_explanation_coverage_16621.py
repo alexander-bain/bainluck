@@ -95,9 +95,9 @@ def test_no_explanation_yields_the_slot_without_reordering_good_cards(kind):
     assert served[:20] == cards
     assert served[20:] == [item]
     assert measured(served)["explanation_ok_count"] == 20
-    # No substitute available. No filler, phantom twentieth card, or false pass.
+    # No substitute available. Preserve the card with no invented caption and report 19/20 honestly.
     short = serve([*cards[:19], item])
-    assert short == cards[:19]
+    assert short == [*cards[:19], item]
     assert measured(short)["explanation_ok_count"] == 19
 
 
@@ -145,8 +145,10 @@ def test_context_and_score_survive_without_turning_a_status_or_title_into_copy()
         {**future(4), "reason": "", "headline": "60% chance"},
     ]
     served = serve(cards)
-    assert [c["reason"] for c in served] == [context, "Vale 2, Birch 4"]
-    assert measured(served)["explanation_ok_count"] == 1
+    assert [c["reason"] for c in served[:2]] == [context, "Vale 2, Birch 4"]
+    assert served[2:] == cards[2:]
+    assert [c["reason"] for c in served[2:]] == ["Birch 2 result?", "", ""]
+    assert measured(served[:2])["explanation_ok_count"] == 1
 
 
 @pytest.mark.parametrize("size, blank", [(19, False), (20, True), (22, False)])
@@ -191,7 +193,8 @@ def test_context_only_and_missing_keys_cannot_bypass_either_window():
     ]
     served = serve(rows)
     assert served[0]["reason"] == "Compare Coast and Valley."
-    assert served[1:] == cards
+    assert served[1:20] == cards
+    assert served[20:] == [rows[-1]]
     assert measured(served)["explanation_ok_count"] == 19
     assert serve(rows, offset=20) is rows
     assert serve([rows[-1], *cards], offset=19) == [cards[0], rows[-1], *cards[1:]]
@@ -225,16 +228,19 @@ def test_only_explain_a_supported_gap_in_the_visible_order(second, expected, mon
         ],
     )
     served = serve([card])
-    assert [row["reason"] for row in served] == ([expected] if expected else [])
+    assert len(served) == 1
+    assert served[0]["reason"] == (expected if expected else "")
     card["data"]["outcome_prices_are_independent"] = True
-    assert serve([card]) == []
+    independent_served = serve([card])
+    assert len(independent_served) == 1
+    assert independent_served[0]["reason"] == ""
 
 
 def test_unnamed_future_cannot_hide_in_a_real_deck():
     cards = [future(i) for i in range(20)]
     blank = {"type": "futures", "data": {"id": 901}}
     assert serve([blank, *cards]) == [*cards, blank]
-    assert serve([blank, *cards[:19]]) == cards[:19]
+    assert serve([blank, *cards[:19]]) == [*cards[:19], blank]
 
 
 @pytest.mark.parametrize("movement", [None, 0.0])
@@ -279,10 +285,14 @@ def test_missing_or_partial_quotes_supply_no_price_context():
     data["top_outcomes"].append({"name": "No", "probability": 0.4})
     for stamp in (None, "invalid", datetime(2032, 1, 2).isoformat()):
         data["price_observed_at"] = stamp
-        assert serve([card]) == []
+        served = serve([card])
+        assert len(served) == 1 and served[0]["reason"] == ""
+        assert measured(served)["explanation_ok_count"] == 0
     data["price_observed_at"] = datetime(2032, 1, 2, tzinfo=UTC).isoformat()
     data["top_outcomes"][0]["probability"] = None
-    assert serve([card]) == []
+    served = serve([card])
+    assert len(served) == 1 and served[0]["reason"] == ""
+    assert measured(served)["explanation_ok_count"] == 0
 
 
 def test_scheduled_game_keeps_its_rank_without_records_or_a_movement():

@@ -6,9 +6,15 @@ replace its rows. Check the resulting cards, including cache hits. The first
 Neither is the ten-seat why-now rule.
 """
 
+from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
 
+from app.utils.discover_odd_filter import is_odd_discover_card
+from app.utils.discover_opening_mix import (
+    OPENING_MIX_MAX_PER_FORM,
+    card_visual_form_id,
+)
 from app.utils.feed_market_quality import (
     has_specific_explanation,
     has_strong_hook,
@@ -210,35 +216,157 @@ def explain_feed_opening(items: Sequence[dict], *, offset: int = 0) -> Sequence[
         return items
     seats = OPENING_SIZE - offset
     singles = OPENING_SIZE if offset == 0 else 0
-    kept, deferred = [], []
+    protect_first_three = offset == 0 and not any(
+        isinstance(it, dict) and is_odd_discover_card(it) for it in items[:3]
+    )
+    input_top10_forms = Counter(
+        fid
+        for it in items[:10]
+        if isinstance(it, dict) and (fid := card_visual_form_id(it)) is not None
+    )
+    protect_top10_forms = offset == 0 and (
+        bool(input_top10_forms)
+        and max(input_top10_forms.values()) <= OPENING_MIX_MAX_PER_FORM
+    )
+    kept, deferred, held_odd, held_form = [], [], [], []
+    kept_top10_forms: Counter[str] = Counter()
     futures = 0
     changed = False
+
+    def _record_kept(card: dict, *, count_future: bool) -> None:
+        nonlocal futures
+        pos_before = len(kept)
+        kept.append(card)
+        if pos_before < 10 and isinstance(card, dict):
+            fid = card_visual_form_id(card)
+            if fid is not None:
+                kept_top10_forms[fid] += 1
+        if count_future and isinstance(card, dict) and card.get("type") == "futures":
+            futures += 1
+
+    def _flush_held() -> None:
+        if len(kept) >= 3 and held_odd:
+            for odd_card in held_odd:
+                if (
+                    protect_top10_forms
+                    and len(kept) < 10
+                    and (fid := card_visual_form_id(odd_card)) is not None
+                    and kept_top10_forms[fid] >= OPENING_MIX_MAX_PER_FORM
+                ):
+                    held_form.append(odd_card)
+                else:
+                    _record_kept(odd_card, count_future=True)
+            held_odd.clear()
+        if len(kept) >= 10 and held_form:
+            for form_card in held_form:
+                _record_kept(form_card, count_future=True)
+            held_form.clear()
+
     for pos, item in enumerate(items):
+        _flush_held()
         if len(kept) >= seats and futures >= singles:
             if not changed:
                 return items
-            return kept + deferred + list(items[pos:])
+            return kept + held_form + deferred + list(items[pos:])
         standalone = isinstance(item, dict) and item.get("type") == "futures"
         if len(kept) >= seats and not standalone:
-            kept.append(item)
+            _record_kept(item, count_future=False)
             continue
         checked = _explained(item) if isinstance(item, dict) else None
         if checked is None:
             deferred.append(item)
             changed = True
+        elif (
+            protect_first_three
+            and len(kept) < 3
+            and is_odd_discover_card(checked)
+        ):
+            # Keep seats 1..3 free of Odd cards when the ranked opening already
+            # cleared them (#14204); emit right at seat 4+ once 3 non-Odd land.
+            held_odd.append(checked)
+            changed = True
+        elif (
+            protect_top10_forms
+            and len(kept) < 10
+            and (fid := card_visual_form_id(checked)) is not None
+            and kept_top10_forms[fid] >= OPENING_MIX_MAX_PER_FORM
+        ):
+            # Keep seats 1..10 within OPENING_MIX_MAX_PER_FORM when the ranked
+            # opening already obeyed the cap (#13510); emit right at seat 11+.
+            held_form.append(checked)
+            changed = True
         else:
-            kept.append(checked)
-            futures += int(standalone)
+            _record_kept(checked, count_future=standalone)
             changed |= checked is not item
+            _flush_held()
     if not changed:
         return items
-    # On thin pages a deferred future may still be in the sentinel's window
-    # even after the twentieth physical card.
-    if len(kept) >= seats:
-        kept.extend(
-            card
-            for card in deferred
-            if isinstance(card, dict)
-            and (card.get("type") != "futures" or futures >= singles)
-        )
-    return kept
+    # Never drop eligible cards on thin pages or when fewer than 20 standalone
+    # futures exist (#16621, #4079, #1927). Deferred cards stay behind explained
+    # ones so replacement windows stay full while preserving every row and its
+    # honest explanation gap for downstream counters.
+    if held_odd or held_form:
+        # Fill seats 0..2 with non-Odd deferred cards before emitting held_odd,
+        # and fill remaining seats 0..9 with form-eligible deferred cards before
+        # emitting held_form so neither #14204 nor #13510 is ever broken on thin decks.
+        remaining_def = list(deferred)
+        result = list(kept)
+        form_counts = Counter(kept_top10_forms)
+
+        def _take_deferred(predicate) -> None:
+            idx = 0
+            while idx < len(remaining_def) and len(result) < 10:
+                cand = remaining_def[idx]
+                if predicate(cand):
+                    remaining_def.pop(idx)
+                    result.append(cand)
+                    if isinstance(cand, dict):
+                        fid = card_visual_form_id(cand)
+                        if fid is not None:
+                            form_counts[fid] += 1
+                    continue
+                idx += 1
+
+        def _fits_form(cand) -> bool:
+            if not protect_top10_forms or not isinstance(cand, dict):
+                return True
+            fid = card_visual_form_id(cand)
+            return fid is None or form_counts[fid] < OPENING_MIX_MAX_PER_FORM
+
+        while len(result) < 3 and protect_first_three:
+            picked = False
+            for idx, cand in enumerate(remaining_def):
+                if (
+                    not (isinstance(cand, dict) and is_odd_discover_card(cand))
+                    and _fits_form(cand)
+                ):
+                    remaining_def.pop(idx)
+                    result.append(cand)
+                    if isinstance(cand, dict):
+                        fid = card_visual_form_id(cand)
+                        if fid is not None:
+                            form_counts[fid] += 1
+                    picked = True
+                    break
+            if not picked:
+                break
+
+        if len(result) >= 3:
+            pending_odd: list[dict] = []
+            for odd_card in held_odd:
+                if len(result) < 10 and not _fits_form(odd_card):
+                    pending_odd.append(odd_card)
+                else:
+                    result.append(odd_card)
+                    if len(result) <= 10:
+                        fid = card_visual_form_id(odd_card)
+                        if fid is not None:
+                            form_counts[fid] += 1
+            held_form = pending_odd + held_form
+            held_odd = []
+
+        if protect_top10_forms and len(result) < 10:
+            _take_deferred(_fits_form)
+
+        return result + held_odd + held_form + remaining_def
+    return kept + deferred
