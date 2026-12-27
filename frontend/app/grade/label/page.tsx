@@ -229,17 +229,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         note: string;
         fixNote: string;
         fixTag: string | null;
+        /** The member marked in a group comparison. */
+        omit?: number | null;
         lockedCheck?: boolean;
         unconfirmedRevision?: {
           attemptedAnswer: string;
           note: string;
           fixNote: string;
           fixTag: string | null;
+          omit?: number | null;
         };
       }
     >
   >({});
-  const canUseBack = !inInbox && !comparing && !searchTask && !played;
+  const canUseBack = !inInbox && !searchTask && !played;
+  // The pair whose first save got no reply. It may be stored, so the next choice may have to replace it.
+  const pairInDoubt = useRef<string | null>(null);
   const sessionTally = `${sessionSaved} saved${sessionSkipped ? ` · ${sessionSkipped} skipped` : ""}`;
   const sessionOwnerKey = isAccountLabeler
     ? `acct:${accessLevel ?? ""}:${email ?? ""}:${displayName ?? ""}`
@@ -697,6 +702,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSessionAnswers({});
         setPendingFixTag(null);
         setComparisonOmit(null);
+        pairInDoubt.current = null;
         summaryRequest.current += 1;
         setSummary(null);
         setLastCheckFeedback(null);
@@ -817,6 +823,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const rawOptionalNote = note.trim();
       const rawFixNote = fixNote.trim();
       const markUnconfirmedRevision = () => {
+        if (comparing && !sessionAnswers[item.item_key]) pairInDoubt.current = item.item_key;
         if (!canUseBack || !sessionAnswers[item.item_key] || sessionAnswers[item.item_key]?.lockedCheck) return;
         const attemptedFixNote = answer === "fix" ? rawFixNote : "";
         const attemptedFixTag = answer === "fix" ? (fixTag ?? null) : null;
@@ -835,6 +842,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 note: rawOptionalNote,
                 fixNote: attemptedFixNote,
                 fixTag: attemptedFixTag,
+                omit: comparisonOmit,
               },
             },
           };
@@ -860,7 +868,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           item_key: item.item_key,
           answer,
           note: inInbox || comparing || answer === "skip" ? null : outgoingNote || null,
-          ...(isRevision ? { revise: true } : {}),
+          ...(isRevision || (comparing && pairInDoubt.current === item.item_key) ? { revise: true } : {}),
           ...(comparing && comparisonOmit !== null ? { comparison_omit: comparisonOmit } : {}),
           ...(comparing && Array.isArray(batchDetail.choices)
             ? { comparison_labels: batchDetail.choices.map((choice) => choice.label) }
@@ -1048,6 +1056,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 note: savedNote,
                 fixNote: savedFixNote,
                 fixTag: savedFixTag,
+                omit: comparisonOmit,
                 lockedCheck: isLockedCheck || Boolean(sessionAnswers[item.item_key]?.lockedCheck),
               },
             }
@@ -1103,6 +1112,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setNoteOpen(nextNote.length > 0);
           setFixNote(nextDraft?.fixNote ?? "");
           setPendingFixTag(nextDraft?.fixTag ?? null);
+          setComparisonOmit(nextDraft?.omit ?? null);
           setItemIdx(nextIdx);
         }
       } catch (e: unknown) {
@@ -1137,6 +1147,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     setNoteOpen(restoredNote.length > 0);
     setFixNote(restoredDraft?.fixNote ?? "");
     setPendingFixTag(restoredDraft?.fixTag ?? null);
+    setComparisonOmit(restoredDraft?.omit ?? null);
     setPendingFix(false);
     setError(null);
     setLastCheckFeedback(null);
@@ -1193,6 +1204,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setNoteOpen(nextNote.length > 0);
       setFixNote(nextDraft?.fixNote ?? "");
       setPendingFixTag(nextDraft?.fixTag ?? null);
+      setComparisonOmit(nextDraft?.omit ?? null);
       setItemIdx(nextIdx);
     }
   }, [canUseBack, saving, batchDetail, itemIdx, sessionAnswers, grader, loadSummary]);
@@ -2109,10 +2121,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     }
 
     if (comparing) {
+      const given = sessionAnswers[item.item_key];
+      const remarked = given && !given.unconfirmedRevision && (given.omit ?? null) !== comparisonOmit;
       return (
         <Shell>
-          <FunChoice item={item} completed={batchDetail.already_completed + itemIdx}
+          <FunChoice item={item} completed={batchDetail.already_completed + sessionSaved}
             total={batchDetail.total_items} submit={handleChoiceTrigger}
+            back={canStepBack ? handleStepBack : undefined}
+            // A new mark on a pair that has its answer is saved by going on, too.
+            next={given && (remarked ? () => handleChoiceTrigger(given.answer) : handleStepForward)}
+            chosen={given && !given.unconfirmedRevision ? given.answer : null}
+            unsure={Boolean(given?.unconfirmedRevision)}
             omitted={comparisonOmit} chooseOmission={setComparisonOmit}
             saving={saving} notice={notice} error={error}
             close={() => {
@@ -2609,7 +2628,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               onClick={handleStepBack}
               className="w-full min-h-[44px] rounded-xl border border-surface-border bg-surface-card px-4 py-2.5 text-sm font-semibold text-text-primary transition-colors [@media(hover:hover)]:hover:bg-surface-elevated"
             >
-              Back to last card
+              {comparing ? "Back to last pair" : "Back to last card"}
             </button>
           )}
           {nextWaitingBatch && (
