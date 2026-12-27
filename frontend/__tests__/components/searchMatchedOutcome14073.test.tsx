@@ -14,6 +14,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "fs";
 import { join } from "path";
+import FuturesCard from "@/components/FuturesCard";
 import SearchFamilyCard from "@/components/SearchFamilyCard";
 import SearchMatchedOutcomeLine from "@/components/SearchMatchedOutcomeLine";
 import { matchedOutcomeDisplay } from "@/lib/searchMatchedOutcome";
@@ -90,10 +91,13 @@ describe("#14073 — what the card says for the option the search names", () => 
     expect(matchedOutcomeDisplay(market)?.percentText).toBe("<1%");
   });
 
-  test("a served whole percent is printed as served", () => {
+  test("the number is rounded the way the card below rounds it, not read from a served whole percent", () => {
+    // The card rounds a field's rows from their prices and does not read the
+    // row's `rendered_percent`. The line read it, so this fixture printed 2% above
+    // a card whose own row said 1%.
     const market = board();
     market.top_outcomes![0] = row(7, "Marlow", 0.0149, { rendered_percent: 2 });
-    expect(matchedOutcomeDisplay(market)?.percentText).toBe("2%");
+    expect(matchedOutcomeDisplay(market)?.percentText).toBe("1%");
   });
 
   test.each([
@@ -225,6 +229,106 @@ describe("#14073 — the line above a market card", () => {
     expect(line).toBeGreaterThan(0);
     expect(page.indexOf("<FuturesCard", line)).toBeGreaterThan(line);
     expect(page.indexOf("<FuturesCard", line) - line).toBeLessThan(120);
+  });
+});
+
+/** What the Search page draws for one flat market: the line, then the card. */
+const together = (market: FuturesMarket) => {
+  const html = renderToStaticMarkup(
+    <div>
+      <SearchMatchedOutcomeLine market={market} />
+      <FuturesCard market={market} showSport />
+    </div>,
+  );
+  const line = html.match(/data-testid="search-matched-outcome-\d+"[\s\S]*?tabular-nums[^>]*>([^<]+)<\/span>/);
+  const inside = (name: string) =>
+    html.match(new RegExp(`data-outcome-label="true"[^>]*>${name}</span>[\\s\\S]*?tabular-nums[^>]*>([^<]+)</span>`));
+  return {
+    line: line ? text(line[1]) : null,
+    card: (name: string) => {
+      const hit = inside(name);
+      return hit ? text(hit[1]) : null;
+    },
+  };
+};
+
+describe("#14073 — the line and the card under it print one number for the option", () => {
+  test("the reviewers' fixture: a served whole percent the card does not read", () => {
+    const market = board();
+    market.top_outcomes![0] = row(7, "Marlow", 0.0149, { rendered_percent: 2 });
+    const drawn = together(market);
+    expect(drawn.line).toBe("1%");
+    expect(drawn.card("Marlow")).toBe("1%");
+  });
+
+  test("a card as the server builds it: the price and its whole percent agree, and so do the two", () => {
+    const market = board();
+    market.top_outcomes = [
+      row(7, "Marlow", 0.02173913, { query_match: true, matched_rank: 31, rendered_percent: 2 }),
+      row(1, "Lakeside", 0.32608696, { rendered_percent: 33 }),
+      row(2, "Hillside", 0.2173913, { rendered_percent: 22 }),
+    ];
+    const drawn = together(market);
+    expect(drawn.line).toBe("2%");
+    expect(drawn.card("Marlow")).toBe("2%");
+  });
+
+  test.each([0.002, 0.004, 0.005, 0.0149, 0.015, 0.0249, 0.025, 0.145, 0.155, 0.2449, 0.245])(
+    "at a price of %s, with a served whole percent a point off either way or none",
+    (price) => {
+      const near = Math.round(price * 100);
+      for (const served of [undefined, null, near, near + 1, Math.max(0, near - 1)]) {
+        const market = board();
+        market.top_outcomes![0] = row(7, "Marlow", price, { query_match: true, matched_rank: 31, rendered_percent: served });
+        const drawn = together(market);
+        expect(drawn.line).not.toBeNull();
+        expect(drawn.line).toBe(drawn.card("Marlow"));
+      }
+    },
+  );
+
+  test.each([
+    [0.075, 0.925],
+    [0.495, 0.505],
+    [0.455, 0.545],
+    [0.004, 0.996],
+  ])("a market of two rows (%s against %s): the pair the card decides is the pair the line reads", (own, other) => {
+    const market = board({
+      outcome_count: 2,
+      top_outcomes: [
+        row(7, "Marlow", own, { query_match: true, matched_rank: 2, rendered_percent: 50 }),
+        row(1, "Lakeside", other, { rendered_percent: 50 }),
+      ],
+      matched_outcome: { ...MARLOW, probability: own, rank: 2 },
+    });
+    const drawn = together(market);
+    expect(drawn.line).not.toBeNull();
+    expect(drawn.line).toBe(drawn.card("Marlow"));
+  });
+
+  test("the pair is decided over the rows the card draws, not a longer list the payload also holds", () => {
+    const market = board({
+      outcome_count: 5,
+      top_outcomes: [row(7, "Marlow", 0.075, { query_match: true, matched_rank: 2 }), row(1, "Lakeside", 0.925)],
+      outcomes: [
+        row(7, "Marlow", 0.075),
+        row(1, "Lakeside", 0.925),
+        row(2, "Hillside", null),
+        row(3, "Eastmere", null),
+        row(4, "Northgate", null),
+      ],
+      matched_outcome: { ...MARLOW, probability: 0.075, rank: 2 },
+    });
+    const drawn = together(market);
+    expect(drawn.line).toBe("7%");
+    expect(drawn.card("Marlow")).toBe("7%");
+  });
+
+  test("the leader named beside the option on a family row is rounded from its price too", () => {
+    const market = board();
+    market.top_outcomes![1] = row(1, "Lakeside", 0.2649, { rendered_percent: 27 });
+    expect(matchedOutcomeDisplay(market)?.leader).toEqual({ name: "Lakeside", percentText: "26%" });
+    expect(together(market).card("Lakeside")).toBe("26%");
   });
 });
 

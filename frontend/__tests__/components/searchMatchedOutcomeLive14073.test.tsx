@@ -20,6 +20,7 @@
  */
 
 import { renderToStaticMarkup } from "react-dom/server";
+import FuturesCard from "@/components/FuturesCard";
 import SearchFamilyCard from "@/components/SearchFamilyCard";
 import SearchMatchedOutcomeLine from "@/components/SearchMatchedOutcomeLine";
 import { marketResults } from "@/app/search/marketResults";
@@ -152,6 +153,16 @@ function page(flat: FuturesMarket[], families: FuturesFamily[], answers: Discove
     line: (id: number) => {
       const hit = drawn.find((r) => r.market.id === id && !r.family);
       return hit ? text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={hit.market} />)) : null;
+    },
+    /** What the flat card of this market prints in the row of the named option. */
+    inside: (id: number, name: string) => {
+      const hit = drawn.find((r) => r.market.id === id && !r.family);
+      if (!hit) return null;
+      const html = renderToStaticMarkup(<FuturesCard market={hit.market} showSport />);
+      const found = html.match(
+        new RegExp(`data-outcome-label="true"[^>]*>${name}</span>[\\s\\S]*?tabular-nums[^>]*>([^<]+)</span>`),
+      );
+      return found ? text(found[1]) : null;
     },
     /** The family card whose headline is this market. */
     card: (id: number) => {
@@ -354,6 +365,33 @@ describe("#14073 — the whole percent rounded from the old price goes with the 
     expect(shown.card(903)).toContain("60%");
     expect(shown.card(903)).not.toContain("35%");
     expect(shown.card(903)).not.toContain("65%");
+  });
+
+  test.each([0.03, 0.0149, 0.025, 0.004, 0.2449])(
+    "patched to %s, the line and the card's own row print the same number",
+    (p) => {
+      const shown = page([stamped()], [], [answer(stamped(), [{ id: 7, p }])]);
+      const line = shown.line(902);
+      expect(line).toMatch(/^Marlow · /);
+      expect(line!.split(" ")[2]).toBe(shown.inside(902, "Marlow"));
+    },
+  );
+
+  test("as served, and after a patch to a pair, a market of two rows agrees above and inside", () => {
+    const duel = (): FuturesMarket =>
+      market(
+        904,
+        "Riverton Cup Final",
+        [
+          row(7, "Marlow", 0.455, { query_match: true, matched_rank: 2, rendered_percent: 45 }),
+          row(1, "Lakeside", 0.545, { rendered_percent: 55 }),
+        ],
+        { matched_outcome: { id: 7, name: "Marlow", probability: 0.455, rank: 2, entity_id: null } },
+      );
+    for (const answers of [[], [answer(duel(), [{ id: 7, p: 0.075 }, { id: 1, p: 0.925 }])]]) {
+      const shown = page([duel()], [], answers);
+      expect(shown.line(904)!.split(" ")[2]).toBe(shown.inside(904, "Marlow"));
+    }
   });
 
   test("a provisional preview drops the stamps the same way", () => {

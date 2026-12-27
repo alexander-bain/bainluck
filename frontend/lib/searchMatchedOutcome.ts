@@ -8,6 +8,7 @@
 
 import type { FuturesMarket, FuturesOutcome } from "@/lib/types";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { renderedOutcomeRowPercents } from "@/lib/renderedPercent";
 
 export interface MatchedOutcomeDisplay {
   id: number;
@@ -25,12 +26,27 @@ function printable(probability: unknown): probability is number {
   return typeof probability === "number" && Number.isFinite(probability) && probability > 0;
 }
 
-function percentOf(row: Pick<FuturesOutcome, "probability" | "rendered_percent">): string {
-  const rendered = row.rendered_percent;
-  return formatProbabilityPercent(
-    row.probability as number,
-    typeof rendered === "number" && Number.isFinite(rendered) ? { rendered } : undefined,
-  );
+/**
+ * The whole percent the market card decides for each of its rows, by option id.
+ *
+ * The line this module words is drawn directly above a `FuturesCard`, which prints
+ * the same option in one of its rows, so the two must print one number. This is
+ * the card's own rule, over the rows the card takes (`top_outcomes`, else
+ * `outcomes`): a market of exactly two rows is decided as a pair
+ * (`renderedOutcomeRowPercents`), and every other row is rounded from its price by
+ * the one formatter. The card does not read a row's served `rendered_percent` for
+ * a field, so neither does the line: a line reading "2%" over a row reading "1%"
+ * is the fault this replaced.
+ */
+function cardRowPercents(market: FuturesMarket): Map<number, number | null> {
+  const rows = market.top_outcomes || market.outcomes || [];
+  const decided = renderedOutcomeRowPercents(rows.map((o) => o.probability));
+  return new Map(rows.map((o, i) => [o.id, decided[i] ?? null]));
+}
+
+/** As `FuturesCard` prints a row: the same formatter, handed the same override. */
+function percentOf(probability: number, rendered: number | null | undefined): string {
+  return formatProbabilityPercent(probability, { rendered: rendered ?? null });
 }
 
 /** A graded row is a result, not a price to set beside another (#8640). */
@@ -164,9 +180,9 @@ export function matchedOutcomeDisplay(market: FuturesMarket): MatchedOutcomeDisp
   // and has gone quiet.
   const row = rowOf(market, matched.id);
   if (row && graded(row)) return null;
-  const priced = row ?? { probability: matched.probability, rendered_percent: undefined };
-  const probability = priced.probability;
+  const probability = row ? row.probability : matched.probability;
   if (!printable(probability)) return null;
+  const decided = cardRowPercents(market);
 
   // Its place is counted from the rows when they are the whole board, so it moves
   // with them. With part of the board the served place is all there is: the live
@@ -192,8 +208,11 @@ export function matchedOutcomeDisplay(market: FuturesMarket): MatchedOutcomeDisp
   return {
     id: matched.id,
     name: row?.name || matched.name,
-    percentText: percentOf(priced),
+    percentText: percentOf(probability, decided.get(matched.id)),
     placeText: placed ? `#${rank} of ${total}` : null,
-    leader: ahead && leader ? { name: leader.name, percentText: percentOf(leader) } : null,
+    leader:
+      ahead && leader
+        ? { name: leader.name, percentText: percentOf(leader.probability as number, decided.get(leader.id)) }
+        : null,
   };
 }
