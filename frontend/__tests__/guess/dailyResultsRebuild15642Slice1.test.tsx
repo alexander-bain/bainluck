@@ -752,14 +752,16 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
     expect(host.querySelector('[data-testid="public-board"]')).not.toBeNull();
   });
 
-  it("posts clean first name for signed-in solo player and falls back to Player NNNN when taken", async () => {
-    const pack = makeInventedPack();
-    const me = makePlayer(pack, "You", [4, 4, 4]);
-    mockAuthState.isAuthenticated = true;
-    mockAuthState.user = { uid: "u-signed-16750", displayName: "Jordan Lee" };
+  // One limit for each case. The three shared one, and together they are slow on a busy machine.
+  it.each(["open", "taken", "race409"] as const)(
+    "posts clean first name for signed-in solo player and falls back to Player NNNN when taken (%s)",
+    async (mode) => {
+      const pack = makeInventedPack();
+      const me = makePlayer(pack, "You", [4, 4, 4]);
+      mockAuthState.isAuthenticated = true;
+      mockAuthState.user = { uid: "u-signed-16750", displayName: "Jordan Lee" };
 
-    try {
-      for (const mode of ["open", "taken", "race409"] as const) {
+      try {
         const code = mode === "open" ? "grpOpen1" : mode === "taken" ? "grpTaken1" : "grpRace1";
         const boardHasJordan = mode === "taken";
         const rejectJordan409 = mode === "taken" || mode === "race409";
@@ -872,12 +874,13 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
           });
           iterHost.remove();
         }
+      } finally {
+        mockAuthState.isAuthenticated = false;
+        mockAuthState.user = null;
       }
-    } finally {
-      mockAuthState.isAuthenticated = false;
-      mockAuthState.user = null;
-    }
-  }, 20000);
+    },
+    15000,
+  );
 
   it.each([
     { label: "curly apostrophe", displayName: "O\u2019Connor Lee", expected: "O'Connor" },
