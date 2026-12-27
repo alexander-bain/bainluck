@@ -2297,7 +2297,7 @@ export function useDailyGame({
         is_legacy_pack: isLegacyPack,
       });
     }
-    if (game.index === betCheckIndex && game.turn >= game.here.length - 1) {
+    if (game.turn >= game.here.length - 1) {
       setBetCheckAnswer(null);
     }
     setGame((g) => {
@@ -2314,7 +2314,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [draft, card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack, betCheckIndex]);
+  }, [draft, card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack]);
 
   const voteKey = useCallback((cardId: string, target: CardRatingTarget) => `${pack.id}:${cardId}:${target}`, [pack.id]);
 

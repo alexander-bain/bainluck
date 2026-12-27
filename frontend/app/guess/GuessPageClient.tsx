@@ -12,7 +12,6 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { fetchTodayPack, formatDayLabel, GuessApiError, isValidGroupCode } from "@/lib/guess/api";
-import { isPaidAdLink } from "@/lib/guess/adLink";
 import type { GuessFirstScreenExample } from "@/lib/guess/examples";
 import { LATEST_PACK, packForHash } from "@/lib/guess/packs";
 import {
@@ -22,6 +21,7 @@ import {
   savePendingGroup,
 } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
+import { isPaidAdLink } from "@/lib/guess/adLink";
 
 import DailyGame from "./DailyGame";
 import GameLoading from "./GameLoading";
