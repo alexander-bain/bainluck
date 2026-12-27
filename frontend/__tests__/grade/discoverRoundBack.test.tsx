@@ -385,3 +385,78 @@ test("the inbox hears whether a grade was saved", async () => {
   await press("Back to inbox");
   expect(closed).toEqual([false, true]);
 });
+
+test("hiding the page while the first save is in flight sends the second choice once when it lands", async () => {
+  await press("Keep");
+  hold = () => {};
+  await press("Dull");
+  expect(sent).toEqual(["1 keep"]);
+  await putAway(true);
+  const go = hold as () => void;
+  hold = null;
+  await act(async () => go());
+  expect(sent).toEqual(["1 keep", "2 dull"]);
+  expect(labels()).toEqual(["1 keep", "2 dull"]);
+  expect(text()).toContain("3 of 3");
+  await putAway(false);
+  await putAway(true);
+  expect(sent).toEqual(["1 keep", "2 dull"]);
+  await press("← Back");
+  expect(line()).toBe("Dull is saved, so it can’t change here any more.");
+  expect(has("Great")).toBe(false);
+});
+
+test("hiding the page while the first save is in flight preserves uncertainty if the second reply is lost", async () => {
+  await press("Keep");
+  hold = () => {};
+  await press("Dull");
+  await putAway(true);
+  trouble = "lost";
+  const go = hold as () => void;
+  hold = null;
+  await act(async () => go());
+  expect(sent).toEqual(["1 keep", "2 dull"]);
+  expect(labels()).toEqual(["1 keep"]);
+  expect(alert()).toBe(AGAIN);
+  await putAway(false);
+  await press("← Back");
+  expect(line()).toBe("Could not confirm your grade on this card. Choose again.");
+  expect(has("Dull")).toBe(true);
+});
+
+test("hiding the page while the first save is in flight never sends the second choice if the first save fails", async () => {
+  await press("Keep");
+  let rejectFirst!: () => void;
+  jest.mocked(adminFetch).mockImplementationOnce(
+    (_path, _secret, init = {}) => {
+      const { market_id, label } = JSON.parse(String(init.body));
+      sent.push(`${market_id} ${label}`);
+      return new Promise<Response>((_res, rej) => {
+        rejectFirst = () => rej(new TypeError("Failed to fetch"));
+      });
+    },
+  );
+  await press("Dull");
+  expect(sent).toEqual(["1 keep"]);
+  await putAway(true);
+  await act(async () => rejectFirst());
+  expect(sent).toEqual(["1 keep"]);
+  expect(labels()).toEqual([]);
+  expect(alert()).toBe(AGAIN);
+});
+
+test("when the page stays visible the second choice remains held so Back can change it", async () => {
+  await press("Keep");
+  hold = () => {};
+  await press("Dull");
+  const go = hold as () => void;
+  hold = null;
+  await act(async () => go());
+  expect(sent).toEqual(["1 keep"]);
+  expect(labels()).toEqual(["1 keep"]);
+  await press("← Back");
+  expect(line()).toBe("You chose Dull. Tap another to change it.");
+  await press("Great");
+  await press("Finish now");
+  expect(labels()).toEqual(["1 keep", "2 great"]);
+});

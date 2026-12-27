@@ -64,6 +64,8 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const drawing = useRef<AbortController | null>(null);
   const working = useRef(false);
+  const hideWhileWorking = useRef(false);
+  const unmounted = useRef(false);
   const anySaved = useRef(false);
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState<Round>();
@@ -96,12 +98,19 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     },
   };
   useEffect(() => {
+    unmounted.current = false;
     const node = dialog.current!;
     node.showModal();
     // A phone may drop a page once it is put away, and says nothing more.
-    const away = () => { if (document.visibilityState === "hidden") goes.current.away(); };
+    const away = () => {
+      if (document.visibilityState === "hidden") {
+        if (working.current) hideWhileWorking.current = true;
+        else goes.current.away();
+      }
+    };
     document.addEventListener("visibilitychange", away);
     return () => {
+      unmounted.current = true;
       document.removeEventListener("visibilitychange", away);
       drawing.current?.abort();
       goes.current.gone();
@@ -121,6 +130,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     try {
       await task();
     } finally {
+      hideWhileWorking.current = false;
       working.current = false;
       setBusy(false);
     }
@@ -147,11 +157,11 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
   }
 
   /** Send the last grade if it is still here. `sure` is false when no reply came, so it needs another try. */
-  async function sendLast(entry = last): Promise<{ past: Past[]; sure: boolean }> {
-    if (entry?.is !== "held" && entry?.is !== "unsure") return { past, sure: true };
-    const now = (is: Past["is"]) => [...past.slice(0, -1), { ...entry, is }];
+  async function sendLast(entry = last, basePast = past): Promise<{ past: Past[]; sure: boolean }> {
+    if (entry?.is !== "held" && entry?.is !== "unsure") return { past: basePast, sure: true };
+    const now = (is: Past["is"]) => [...basePast.slice(0, -1), { ...entry, is }];
     try {
-      const receipt = await judge(secret, new AbortController().signal, round!.items[past.length - 1], entry.label!);
+      const receipt = await judge(secret, new AbortController().signal, round!.items[basePast.length - 1], entry.label!);
       if (receipt !== "stale") {
         anySaved.current = true;
         setCounts(receipt);
@@ -172,8 +182,23 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
       const { past: sent, sure } = await sendLast();
       if (!sure) return setPast(sent);
       const ends = sent.length + 1 === round!.items.length;
-      setPast([...sent, { label, is: label ? "held" : "skipped" }]);
+      const entry: Past = { label, is: label ? "held" : "skipped" };
+      let nextPast: Past[] = [...sent, entry];
       if (!label) skips.current.add(next.market_id);
+      const flushNow = Boolean(label) && hideWhileWorking.current && !unmounted.current;
+      hideWhileWorking.current = false;
+      if (flushNow) {
+        // The page was put away while the previous save was in flight, so the
+        // visibility handler saw `working.current` and returned early. Flush
+        // this newly held choice once before releasing the lock.
+        const hiddenSend = await sendLast(entry, nextPast);
+        nextPast = hiddenSend.past;
+        setPast(nextPast);
+        setBack(ends && !hiddenSend.sure);
+        quietUntil.current = Date.now() + DOUBLE_TAP_MS;
+        return;
+      }
+      setPast(nextPast);
       // No card comes after the last one to go back from, so its grade stays in sight until it is saved.
       setBack(ends && Boolean(label));
       if (!label) setNotice("Skipped");
