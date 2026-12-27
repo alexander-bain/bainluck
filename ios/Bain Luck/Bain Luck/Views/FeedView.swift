@@ -382,6 +382,15 @@ struct FeedView: View {
                     feedSection(title: "Pinned", systemImage: "bookmark.fill", imageColor: .orange, items: pinnedItems)
                 }
 
+                // Auto-surface active (`in_play` / `delayed`) golf tournaments near the top
+                // of Sports during Thursday–Sunday play (#16771).
+                let pinnedKeys = Set(pinnedItems.map(\.id))
+                let liveGolfTournaments = vm.filteredLiveGolfTournaments(for: selectedCategory)
+                    .filter { !pinnedKeys.contains($0.id) }
+                if !liveGolfTournaments.isEmpty {
+                    liveGolfSection16771(liveGolfTournaments)
+                }
+
                 let live = vm.filteredLiveNow(for: selectedCategory)
                 let up = vm.filteredUpcoming(for: selectedCategory)
                 let happened = vm.filteredJustHappened(for: selectedCategory)
@@ -1223,6 +1232,39 @@ struct FeedView: View {
         #else
         return Color.cardBackgroundDark
         #endif
+    }
+
+    private func liveGolfSection16771(_ items: [FeedItem]) -> some View {
+        let hasDelay = items.contains { item in
+            guard let t = item.tournament else { return false }
+            return t.liveState == .delayed
+                || GolfLiveSurfacing16771.isDelayStatus(t.playStatus)
+                || GolfLiveSurfacing16771.isDelayStatus(t.scheduleStatus)
+        }
+        return Section {
+            ForEach(items) { item in
+                if let tournament = item.tournament {
+                    Button {
+                        if let slug = tournament.slug, !slug.isEmpty {
+                            path.append(Route.golfTournament(slug: slug, name: tournament.name))
+                        } else {
+                            path.append(Route.golfCategory)
+                        }
+                    } label: {
+                        SportsLiveGolfTournamentCard16771(tournament: tournament)
+                    }
+                    .buttonStyle(.plain)
+                    .contentShape(Rectangle())
+                    .onAppear { emitSportsFirstRenderIfNeeded() }
+                }
+            }
+        } header: {
+            Label(hasDelay ? "Golf · Delayed" : "Live Golf", systemImage: "figure.golf")
+                .foregroundStyle(hasDelay ? Color(hex: "#B45309") : DS.emeraldDark)
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .textCase(nil)
+        }
     }
 
     private func futuresShelfSection(cards: [SportsFuturesShelf13013.ShelfCard]) -> some View {

@@ -125,7 +125,32 @@ struct GolfTournamentView: View {
                         .padding(.top, 8)
                 } else {
                     header(presentation)
-                    fieldSection(presentation)
+                    let liveState = presentation.resolvedLiveState(
+                        winnerMarket: vm.atlasData.winnerMarket,
+                        leaderboard: vm.atlasData.liveLeaderboard
+                    )
+                    if liveState == .delayed {
+                        GolfRainDelayBannerView16771(
+                            currentRound: presentation.currentRound ?? vm.atlasData.liveLeaderboard?.currentRound,
+                            delayReason: presentation.delayReason ?? vm.atlasData.liveLeaderboard?.delayReason,
+                            playStatus: presentation.playStatus ?? vm.atlasData.liveLeaderboard?.playStatus
+                        )
+                    }
+                    if liveState != .settled && !presentation.movers1h.isEmpty {
+                        GolfWhatJustMovedStrip16771(movers: presentation.movers1h)
+                    }
+                    if let unified = EventAtlasGolfTournament11666.buildUnifiedLiveLeaderboardCard(
+                        from: presentation,
+                        atlasData: vm.atlasData,
+                        resolvedState: liveState
+                    ) {
+                        GolfLiveLeaderboardCardView16771(
+                            card: unified,
+                            liveState: liveState
+                        )
+                    } else {
+                        fieldSection(presentation)
+                    }
                 }
             }
             .padding(.horizontal)
