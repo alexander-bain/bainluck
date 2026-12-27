@@ -119,4 +119,24 @@ describe("#16275 — AASA Universal Links cover /guess queries and subroutes", (
     expect(navSrc).toContain('case "showdown":');
     expect(navSrc).toContain("url.host?.lowercased()");
   });
+
+  test("iOS outgoing share URL builders emit canonical https://www.bainluck.com matching siteUrl.ts", () => {
+    const siteUrlSrc = fs.readFileSync(path.join(FRONTEND_ROOT, "lib", "siteUrl.ts"), "utf8");
+    expect(siteUrlSrc).toContain('export const SITE_URL = "https://www.bainluck.com";');
+
+    const outgoingFiles = [
+      "ios/Bain Luck/Bain Luck/Utilities/OutgoingShareURL14758.swift",
+      "ios/Bain Luck/Bain Luck/Utilities/DailyGameChallengeLink639A.swift",
+      "ios/Bain Luck/Bain Luck/Models/ShowdownSharePlayMessages15250.swift",
+      "ios/Bain Luck/Bain Luck/Utilities/ShareURLs.swift",
+    ];
+
+    for (const rel of outgoingFiles) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
+      expect(src).toContain("https://www.bainluck.com");
+      const codeLines = src.split("\n").filter((line) => !/^\s*\/\//.test(line));
+      const bareApexLines = codeLines.filter((line) => line.includes("https://bainluck.com"));
+      expect({ rel, bareApexLines }).toEqual({ rel, bareApexLines: [] });
+    }
+  });
 });

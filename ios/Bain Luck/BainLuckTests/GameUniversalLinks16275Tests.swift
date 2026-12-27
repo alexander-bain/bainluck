@@ -157,6 +157,69 @@ final class GameUniversalLinks16275Tests: XCTestCase {
         XCTAssertTrue(auth.isAuthenticated)
     }
 
+    func testOutgoingShareBuildersEmitCanonicalWwwHost() throws {
+        XCTAssertEqual(bainLuckFallbackURL.host, "www.bainluck.com")
+        XCTAssertEqual(
+            URLComponents(string: DailyGameChallengeLink639A.baseURLString)?.host,
+            "www.bainluck.com"
+        )
+
+        let built = buildOutgoingShareURL14758(
+            path: "/events/15327537",
+            surface: .card,
+            contentType: .event,
+            itemId: "15327537"
+        )
+        XCTAssertEqual(URLComponents(url: built, resolvingAgainstBaseURL: false)?.host, "www.bainluck.com")
+        XCTAssertEqual(URLComponents(string: eventShareURL(15327537, surface: .page))?.host, "www.bainluck.com")
+        XCTAssertEqual(URLComponents(string: futuresShareURL(109085, surface: .card))?.host, "www.bainluck.com")
+        XCTAssertEqual(URLComponents(string: collectionShareURL("oscars-2027", surface: .menu))?.host, "www.bainluck.com")
+        XCTAssertEqual(URLComponents(string: collectionShareURL("   "))?.host, "www.bainluck.com")
+
+        let dailyChallenge = DailyGameChallengeLink639A.buildURL(
+            score: 165,
+            maxScore: 225,
+            playerName: "Maya",
+            day: "2026-12-27",
+            groupCode: "crew8f2a99"
+        )
+        XCTAssertEqual(URLComponents(url: dailyChallenge, resolvingAgainstBaseURL: false)?.host, "www.bainluck.com")
+
+        let showdownShare = ShowdownLinkURL15350.shareURL(roundCode: "maraDevon1")
+        XCTAssertEqual(URLComponents(url: showdownShare, resolvingAgainstBaseURL: false)?.host, "www.bainluck.com")
+
+        let messagesInvite = ShowdownLinkURL15350.messagesShareURL(roundCode: "maraDevon1", phase: .invite)
+        XCTAssertEqual(URLComponents(url: messagesInvite, resolvingAgainstBaseURL: false)?.host, "www.bainluck.com")
+
+        let sharePlayFallback = try XCTUnwrap(ShowdownSharePlayActivity15250().metadata.fallbackURL)
+        XCTAssertEqual(URLComponents(url: sharePlayFallback, resolvingAgainstBaseURL: false)?.host, "www.bainluck.com")
+        XCTAssertEqual(sharePlayFallback.path, "/guess/showdown")
+    }
+
+    func testIncomingDailyScoreChallengeLinksRouteCleanlyMatchingWeb() throws {
+        for host in ["www.bainluck.com", "bainluck.com", "BainLuck.com"] {
+            let nav = makeCoordinator()
+            let standalone = "https://\(host)/guess?s=165&n=Maya&utm_source=share&utm_medium=native&utm_campaign=game&content_type=game&item_id=daily"
+            XCTAssertTrue(nav.handleWebUserActivity(try makeWebActivity(standalone)), "standalone failed for \(host)")
+            XCTAssertEqual(nav.selectedTab, .play)
+            XCTAssertEqual(nav.playDoorPath, [.daily])
+            XCTAssertNil(nav.activeDailyGameGroupCode)
+            XCTAssertNil(nav.linkedEarlierBoard)
+
+            let withGroup = "https://\(host)/guess?group=crew8f2a99&s=165&n=Maya&utm_source=share&utm_medium=native&utm_campaign=game&content_type=game&item_id=daily"
+            XCTAssertTrue(nav.handleWebUserActivity(try makeWebActivity(withGroup)), "group challenge failed for \(host)")
+            XCTAssertEqual(nav.selectedTab, .play)
+            XCTAssertEqual(nav.activeDailyGameGroupCode, "crew8f2a99")
+            XCTAssertNil(nav.linkedEarlierBoard)
+            XCTAssertTrue(nav.playDoorPath.isEmpty)
+
+            let parsed = try XCTUnwrap(DailyGameGroupBoardLogic12619.parseJoinInput(withGroup))
+            XCTAssertEqual(parsed.groupCode, "crew8f2a99")
+            XCTAssertEqual(parsed.senderNickname, "Maya")
+            XCTAssertNil(parsed.day)
+        }
+    }
+
     #if os(iOS)
     private final class FixtureShowdownLinkService16275: ShowdownLinkRoundServiceProtocol15350, @unchecked Sendable {
         let state: ShowdownLinkRoundState15350

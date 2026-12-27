@@ -11,7 +11,7 @@ nonisolated struct ShowdownSharePlayActivity15250: GroupActivity, Transferable, 
         meta.title = ShowdownCopy14973.navigationTitle
         meta.subtitle = ShowdownSharePlayCopy15250.playOnSharePlaySubtitle
         meta.type = .generic
-        meta.fallbackURL = URL(string: "https://bainluck.com/guess/showdown")
+        meta.fallbackURL = URL(string: "https://www.bainluck.com/guess/showdown")
         return meta
     }
 
