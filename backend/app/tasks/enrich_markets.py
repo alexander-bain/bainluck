@@ -667,7 +667,7 @@ async def enrich_market_images(limit: int = 50):
                 FuturesMarket.name,
                 FuturesMarket.llm_sport_category,
                 FuturesMarket.event_id,
-                FuturesMarket.market_metadata[ENTITY_LINKS_METADATA_KEY].label("cu_entity_links"),
+                FuturesMarket.market_metadata[ENTITY_LINKS_METADATA_KEY].label("entity_links"),
             )
             .where(
                 _needs_image_enrichment_clause(FuturesMarket.image_url),
@@ -687,7 +687,7 @@ async def enrich_market_images(limit: int = 50):
         while len(markets) < limit:
             rows = (await session.execute(statement.offset(offset).limit(page_size))).all()
             protected = await linked_person_market_ids(
-                session, {row[0]: getattr(row, "cu_entity_links", None) for row in rows}
+                session, {row[0]: (row[4] if len(row) > 4 else getattr(row, "entity_links", None)) for row in rows}
             )
             for row in rows:
                 market_id, name, category, event_id = row[:4]

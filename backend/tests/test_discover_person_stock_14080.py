@@ -460,3 +460,8 @@ async def test_cached_generic_photo_and_failed_lookup_do_not_leak(db):
     output = await policy.guard_feed_stock_images(Unavailable(), [cached])
     assert output[0]["data"]["image_url"] is None
     assert cached["data"]["image_url"] == STOCK
+
+
+def test_directional_prefix_allows_region_but_keeps_directional_surname_veto():
+    assert policy.person_stock_veto("Will Jordan West announce a new project?", "tech") is True
+    assert policy.person_stock_veto("Will North Example crude oil production rise YoY?", "economics") is False

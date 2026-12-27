@@ -1328,6 +1328,11 @@ _NON_NAME_WORDS = frozenset([
     "tour", "prize", "tennis", "market", "series", "league", "champion", "top", "grand", "prix", "airport", "holdings",
     "secretary", "government", "drought", "dozen", "season", "model", "flight", "technologies", "to", "reach", "searched",
     "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december",
+    "aerospace", "labs", "lab", "fest", "festival", "mining", "robotics", "airlines", "motors", "studios",
+    "industries", "ventures", "systems", "compute", "corp", "inc", "llc", "ltd",
+])
+_DIRECTION_PREFIX_WORDS = frozenset([
+    "north", "south", "east", "west", "northern", "southern", "eastern", "western",
 ])
 
 
@@ -1364,6 +1369,8 @@ def _possible_name(span: str, *, tail: str = "") -> bool:
     if any(t.isupper() and len(t) > 1 and "." not in t for t in tokens):
         return False
     if any(t.lower() in _NON_NAME_WORDS for t in tokens[:-1]):
+        return False
+    if tokens[0].lower() in _DIRECTION_PREFIX_WORDS:
         return False
     last_low = tokens[-1].lower()
     if last_low in _NON_NAME_WORDS and not has_suffix:
