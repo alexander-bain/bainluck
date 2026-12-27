@@ -413,6 +413,47 @@ async def read_older_live(
     out.instants = int(picked[0].n)
     out.thinned = out.instants > cap
     out.oldest = picked[0].captured_at
+    from app.utils.futures_single_outcome_history import session_is_postgres
+
+    if session_is_postgres(db):
+        from operator import attrgetter
+
+        from app.utils.folded_futures_snapshots import FoldedSnapshotPoint
+
+        if out.thinned:
+            sql = _OLDER_LIVE_THINNED_SQL
+            params = {
+                "ids": ids,
+                "before": before,
+                "picked": [r.captured_at for r in picked],
+            }
+        else:
+            sql = _OLDER_LIVE_ALL_SQL
+            params = {"ids": ids, "before": before}
+        res = await run_budgeted_db_call(
+            db, lambda: db.execute(sql, params)
+        )
+        _pt = FoldedSnapshotPoint
+        rows = [
+            _pt(
+                r[0],
+                r[1],
+                r[2] or "",
+                r[3],
+                r[4],
+                r[5],
+                r[6],
+                r[7],
+                r[8],
+                r[9],
+                r[10] if r[10] is not None else 1,
+            )
+            for r in res.all()
+        ]
+        rows.sort(key=attrgetter("captured_at", "id"))
+        out.rows = rows
+        return out
+
     query = select(FuturesOddsSnapshot).where(
         FuturesOddsSnapshot.outcome_id.in_(ids),
         FuturesOddsSnapshot.captured_at < before,
@@ -429,3 +470,45 @@ async def read_older_live(
         ).scalars().all()
     )
     return out
+
+
+_OLDER_LIVE_ALL_SQL = text(
+    """
+    SELECT
+        id,
+        outcome_id,
+        bookmaker,
+        probability::float8,
+        captured_at,
+        american_odds,
+        yes_bid::float8,
+        yes_ask::float8,
+        last_price::float8,
+        valid_until,
+        COALESCE(reading_count, 1)
+    FROM futures_odds_snapshots
+    WHERE outcome_id = ANY(CAST(:ids AS integer[]))
+      AND captured_at < :before
+    """
+)
+
+_OLDER_LIVE_THINNED_SQL = text(
+    """
+    SELECT
+        id,
+        outcome_id,
+        bookmaker,
+        probability::float8,
+        captured_at,
+        american_odds,
+        yes_bid::float8,
+        yes_ask::float8,
+        last_price::float8,
+        valid_until,
+        COALESCE(reading_count, 1)
+    FROM futures_odds_snapshots
+    WHERE outcome_id = ANY(CAST(:ids AS integer[]))
+      AND captured_at < :before
+      AND captured_at = ANY(CAST(:picked AS timestamptz[]))
+    """
+)
