@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useMemo, useCallback, useRef, useEffect, type ReactNode } from "react";
+import Link from "next/link";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import useSWR from "swr";
 import { motion } from "@/components/motion";
@@ -696,6 +697,20 @@ export default function SportsPage() {
               onThumbsDown={isAuthenticated ? handleThumbsDown : undefined}
               category={category}
             />
+            {item.type === "tournament" && (
+              <div className="mt-1.5 flex justify-end px-1">
+                <Link
+                  href={`/golf/${encodeURIComponent(
+                    (item.data as FeedTournamentData).slug ||
+                      (item.data as FeedTournamentData).key.replace(/_/g, "-"),
+                  )}`}
+                  data-testid="sports-golf-live-leaderboard-link"
+                  className="text-xs font-medium text-[#006747] hover:underline"
+                >
+                  Live leaderboard →
+                </Link>
+              </div>
+            )}
           </SportsCardShell>
         );
       };
