@@ -42,9 +42,10 @@ from app.utils.card_projected_pair import (
     event_live_projection,
     LIVE_PROJECTION_KEY,
 )
-from app.utils import search_matched_outcome
+from app.utils import search_matched_outcome, search_typo_fallback
 from app.utils.cu_entity_search import (
     OPTION_WORD_MATCH,
+    TOPIC_WORDINGS,
     EntityHit,
     fill_page,
     fill_page_by_words,
@@ -188,6 +189,8 @@ from app.routes.events import (
     _filter_headline_contenders_against_subject_page,
     _force_cache_rebuild,
     _force_search_cache_rebuild,
+    _SEARCH_SCAFFOLDING,
+    _suppress_search_log,
     _forced_custom_plan,
     _format_event_with_aggregated_odds,
     _format_futures_for_search,
@@ -686,6 +689,142 @@ async def _fill_search_page_by_entity(
         len(new),
     )
     return [*page, *new]
+
+
+#: True while Search is answering a corrected search for a page that came out empty
+#: (#14073, #1206). That answer is never corrected a second time.
+_search_typo_retry: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "search_typo_retry", default=False
+)
+#: A page that took longer than this to come out empty is not asked a second time.
+_TYPO_RETRY_WITHIN_S = 3.0
+
+
+async def _search_typo_names(
+    db: AsyncSession, word: str, deadline: float | None
+) -> tuple[list[str], bool] | None:
+    """Names that hold a word like this one, and whether an open market's title holds it.
+
+    One bounded statement in a savepoint that is always rolled back: the read changes
+    nothing, and rolling back takes pg_trgm's floor with it. ``None`` when the read was
+    shed, cut off or failed. A failure here is logged and costs only itself, because the
+    page it would have improved is the empty one the reader gets today.
+    """
+    left_ms = (
+        _SEARCH_DEADLINE_MS if deadline is None else int((deadline - time.monotonic()) * 1000)
+    )
+    if left_ms < _SEARCH_MIN_STAGE_TIMEOUT_MS:
+        _log_search_partial_part(part="typo_names", reason="shed", elapsed_ms=0)
+        return None
+    bound_ms = min(left_ms, search_typo_fallback.LOOKUP_BOUND_MS)
+    await _apply_search_statement_timeout(db, deadline, bound_ms=bound_ms)
+    savepoint = await db.begin_nested()
+    started = time.perf_counter()
+    rows: list | None = None
+    failure = None
+    try:
+        await db.execute(text(search_typo_fallback.WORD_FLOOR_SQL))
+        rows = (
+            await db.execute(
+                text(search_typo_fallback.NAMES_SQL),
+                {
+                    "word": word,
+                    "contains": search_typo_fallback.like_contains(word),
+                    "limit": search_typo_fallback.CANDIDATES,
+                },
+            )
+        ).all()
+    except Exception as exc:  # noqa: BLE001 - the empty page stands; said in the log
+        failure = exc
+    # Rolled back first, the timeout put back second: the savepoint was opened under the
+    # read's own bound, and rolling back to it would bring that bound back.
+    await savepoint.rollback()
+    await _apply_search_statement_timeout(db, deadline)
+    if rows is None:
+        _log_search_partial_part(
+            part="typo_names",
+            reason="budget_exceeded" if _is_query_timeout(failure) else "error",
+            elapsed_ms=round((time.perf_counter() - started) * 1000),
+        )
+        return None
+    return [row.name for row in rows if row.name], bool(rows and rows[0].in_title)
+
+
+async def _search_typo_correction(db: AsyncSession, q: str, deadline: float | None) -> str | None:
+    """The search to answer in place of ``q`` on an empty page, or None.
+
+    The rules are `search_typo_fallback`'s. This reads what they need: at most
+    ``MAX_LOOKUPS`` words, one statement each.
+    """
+    nicknames = tuple(TOPIC_WORDINGS)
+    names_for: dict[str, list[str]] = {}
+    titled: set[str] = set()
+    for word in search_typo_fallback.words_to_look_up(
+        q, nicknames=nicknames, skip=_SEARCH_SCAFFOLDING
+    ):
+        read = await _search_typo_names(db, word, deadline)
+        if read is None:
+            return None
+        names_for[word] = read[0]
+        if read[1]:
+            titled.add(word)
+    return search_typo_fallback.corrected_search(
+        q, nicknames=nicknames, names_for=names_for, in_a_title=titled
+    )
+
+
+async def _answer_corrected_search(
+    corrected: str,
+    typed: dict,
+    *,
+    request: Request,
+    db: AsyncSession,
+    current_user,
+    per_page: int,
+    days_back: int,
+    include_upcoming: bool,
+    deadline: float | None,
+) -> dict:
+    """The corrected search's page under the typed search's name, or the typed page.
+
+    Search is asked once more, for the corrected text, through the route itself: one
+    definition of what a search answers. That second answer is not logged as a search
+    (nobody typed it) and is never corrected again. An empty or failed second answer
+    leaves the first one as it was.
+    """
+    retry = _search_typo_retry.set(True)
+    quiet = _suppress_search_log.set(True)
+    try:
+        answer = await search_events(
+            request=request,
+            response=Response(),
+            q=corrected,
+            sport=None,
+            tags=None,
+            page=1,
+            per_page=per_page,
+            days_back=days_back,
+            include_upcoming=include_upcoming,
+            debug_timing=False,
+            db=db,
+            current_user=current_user,
+        )
+    except Exception as exc:  # noqa: BLE001 - the empty page stands; said in the log
+        # Never the search text.
+        logger.warning("search typo retry failed: %s", type(exc).__name__)
+        await _recover_search_session(db, deadline=deadline)
+        return typed
+    finally:
+        _suppress_search_log.reset(quiet)
+        _search_typo_retry.reset(retry)
+    shown = ("teams", "results", "futures", "futures_families", "event_concepts")
+    if not isinstance(answer, dict) or not any(answer.get(key) for key in shown):
+        return typed
+    # Collections are attached at this route's one exit, for the page as it is served.
+    merged = {key: value for key, value in answer.items() if key != "collections"}
+    merged["query"] = typed.get("query")
+    merged["did_you_mean"] = corrected
+    return merged
 
 
 @router.get("/search")
@@ -4841,6 +4980,44 @@ async def search_events(
                              "futures_arm_ms": _futures_arm_ms}}
            if debug_timing else {}),
     }
+
+    # #14073/#1206: an empty page for a name one or two letters off. Only here, after
+    # everything above came back with nothing, so a search that found anything pays
+    # nothing. Before the cache write, so the corrected page is what is kept for these
+    # words. Page one of a plain search only.
+    if (
+        page == 1
+        and not sport
+        and not tags
+        and not debug_timing
+        and _number_intent is None
+        and _explicit_search is None
+        and not _search_typo_retry.get()
+        and time.monotonic() - _search_wall_t0 < _TYPO_RETRY_WITHIN_S
+        # A search the curated maps already read ("niners", a club's own phrase) names
+        # what it names: an empty page for it is the answer, never a look-alike (#5688).
+        and not _event_nickname_arms
+        and not _event_club_phrase_arms
+        and not _resolved_teams
+    ):
+        _typo_fix = None
+        if search_typo_fallback.is_blank_page(_payload):
+            _typo_fix = await _search_typo_correction(db, _q_identity, _deadline)
+        elif search_typo_fallback.is_blank_but_for_a_correction(_payload):
+            # The older team rule found the club and had no game of it to show.
+            _typo_fix = _payload["did_you_mean"]
+        if _typo_fix:
+            _payload = await _answer_corrected_search(
+                _typo_fix,
+                _payload,
+                request=request,
+                db=db,
+                current_user=current_user,
+                per_page=per_page,
+                days_back=days_back,
+                include_upcoming=include_upcoming,
+                deadline=_deadline,
+            )
 
     # LAT-P090/#2211: publish the answer, then count it. In that order.
     #

@@ -4742,3 +4742,160 @@ async def test_the_completions_offer_one_title_that_leads_to_the_football_row(sc
     assert teams == [{"text": _GULLS, "type": "team", "sport_key": _NCAAF, "team_slug": "gulls-fb"}]
     herons = await school_routes("search/completions", "pier po")
     assert [c["text"] for c in herons["completions"]] == ["Pier Point Herons (W)"]
+
+
+# ---------------------------------------------------------------------------
+# #14073 / #1206: an empty page for a name one or two letters off
+# ---------------------------------------------------------------------------
+#
+# `stanfrd`, `march madnes`, `wembanyma` and `mahommes` each answered with an empty page.
+# Search now looks, on an EMPTY page only, for the search that was meant (a competition's
+# nickname, a word of a team's or a registry name) and answers that one, saying so in
+# `did_you_mean`. The rules are in `tests/test_search_typo_fallback_14073.py`.
+
+_TYPO_BOARDS = (
+    {"key": "hoops", "title": _HOOPS, "ties": ([], [9]), "options": _FIELD},
+    {
+        "key": "seed",
+        "title": "Men's NCAA Tournament 2030 top seed",
+        "ties": ([], [9]),
+        "options": _FIELD,
+    },
+    {
+        "key": "cup",
+        "title": "Harbor Cup 2031 winner",
+        "ties": ([2], [1]),
+        "options": ("Avery Stone", "Bo Reed"),
+    },
+)
+
+
+def _shows_nothing(answer: dict) -> bool:
+    keys = ("teams", "results", "futures", "futures_families", "event_concepts")
+    return not any(answer.get(key) for key in keys)
+
+
+@pytest.mark.parametrize(
+    "typed, meant",
+    [
+        ("marlow march madnes", "marlow march madness"),
+        ("marlow mrach madness", "marlow march madness"),
+        ("marlow final fuor", "marlow final four"),
+        ("marlw march madnes", "marlow march madness"),
+    ],
+)
+async def test_a_misspelled_nickname_is_answered_as_the_nickname(tied_page, search, typed, meant):
+    _before, right = await tied_page(meant, *_TYPO_BOARDS)
+    assert _titles(right), "the search as meant has an answer"
+
+    answer = await search(typed)
+
+    assert answer["query"] == typed and answer["did_you_mean"] == meant
+    assert _titles(answer) == _titles(right)
+    assert [f.get("matched_outcome") for f in answer["futures"]] == [
+        f.get("matched_outcome") for f in right["futures"]
+    ]
+
+
+@pytest.mark.parametrize("typed", ["avry stone", "avery stnoe", "avery stonne", "averry stone"])
+async def test_a_misspelled_name_the_registry_holds_is_answered_as_the_name(
+    tied_page, search, typed
+):
+    _before, right = await tied_page("avery stone", *_TYPO_BOARDS)
+    assert "Harbor Cup 2031 winner" in _titles(right)
+
+    answer = await search(typed)
+
+    assert answer["query"] == typed and answer["did_you_mean"] == "avery stone"
+    assert _titles(answer) == _titles(right)
+
+
+async def test_a_misspelled_school_is_answered_as_the_school(school_routes):
+    answer = await school_routes("search", "harbr state")
+    assert _team_cards(answer) == [
+        (_GULLS, _NCAAF, "gulls-fb"),
+        (_GULLS, _NCAAB, "gulls-mbb"),
+        (_GULLS, _WNCAAB, "gulls-wbb"),
+    ]
+    assert answer["query"] == "harbr state"
+    assert answer["did_you_mean"] in ("harbor state", _GULLS)
+
+
+@pytest.mark.parametrize("typed", ["zzqx quillfeather", "quillfeather", "avery quillfeather"])
+async def test_a_search_nothing_is_near_keeps_its_empty_page(tied_page, search, typed):
+    await tied_page("avery stone", *_TYPO_BOARDS)
+    answer = await search(typed)
+    assert _shows_nothing(answer) and "did_you_mean" not in answer and answer["query"] == typed
+
+
+async def test_a_corrected_search_that_finds_nothing_leaves_the_empty_page(
+    tied_page, search, monkeypatch
+):
+    """`avry quillfeather` is one letter off "avery", and "avery quillfeather" is empty too."""
+    from app.routes import search as route
+
+    await tied_page("avery stone", *_TYPO_BOARDS)
+    asked: list[str] = []
+    real = route._answer_corrected_search
+
+    async def watched(corrected, typed, **more):
+        asked.append(corrected)
+        return await real(corrected, typed, **more)
+
+    monkeypatch.setattr(route, "_answer_corrected_search", watched)
+    answer = await search("avry quillfeather")
+    assert asked == ["avery quillfeather"], "asked once, and that answer is not corrected again"
+    assert _shows_nothing(answer) and "did_you_mean" not in answer
+
+
+async def test_a_page_with_anything_on_it_is_never_looked_up(tied_page, search, monkeypatch):
+    from app.routes import search as route
+
+    async def never(*_a, **_k):
+        raise AssertionError("a search that found something was looked up for a typo")
+
+    await tied_page("avery stone", *_TYPO_BOARDS)
+    monkeypatch.setattr(route, "_search_typo_names", never)
+    for query in ("avery stone", "marlow march madness", "harbor cup"):
+        answer = await search(query)
+        assert not _shows_nothing(answer) and "did_you_mean" not in answer
+
+
+async def test_only_what_was_typed_is_logged_as_a_search(tied_page, search, monkeypatch):
+    from app.routes import events as events_route
+    from app.routes import search as route
+
+    await tied_page("avery stone", *_TYPO_BOARDS)
+    logged: list[tuple[str, bool, int]] = []
+
+    def record(payload, *, q, request, current_user):
+        logged.append((q, events_route._suppress_search_log.get(), len(payload["futures"])))
+
+    monkeypatch.setattr(route, "_record_search_query", record)
+    answer = await search("avry stone")
+    assert answer["did_you_mean"] == "avery stone"
+    counted = [(q, n) for q, quiet, n in logged if not quiet]
+    assert counted == [("avry stone", len(answer["futures"]))]
+    assert [q for q, quiet, _n in logged if quiet] == ["avery stone"]
+
+
+async def test_the_look_up_leaves_the_session_as_it_found_it(entity_board):
+    import time
+
+    from sqlalchemy import text
+
+    from app.routes import search as route
+
+    _engine, maker, _ids = entity_board
+    async with maker() as session:
+        names, in_title = await route._search_typo_names(session, "stnoe", time.monotonic() + 5)
+        assert "avery stone" in names and in_title is False
+        # pg_trgm's own default, once the first read has loaded it: the read's looser
+        # floor went back with its savepoint.
+        floor = (await session.execute(text("SHOW pg_trgm.word_similarity_threshold"))).scalar()
+        assert float(floor) == 0.6
+        assert (await route._search_typo_names(session, "stone", time.monotonic() + 5))[1] is True
+        assert await route._search_typo_names(session, "zzqxv", time.monotonic() + 5) == ([], False)
+        after = (await session.execute(text("SHOW pg_trgm.word_similarity_threshold"))).scalar()
+        assert after == floor, "the floor was set for the read only"
+        assert (await session.execute(text("SHOW statement_timeout"))).scalar() != "150ms"
