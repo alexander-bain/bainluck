@@ -187,10 +187,10 @@ _PART_BEFORE = re.compile(
     r"\b(?:Q[1-4]|[1-4]Q|H[12]|[12]H|FY|fiscal(?:\s+year)?"
     r"|(?:first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|last|final|next|"
     rf"opening|closing|remaining|past|initial|early|late)\s+(?:{_PART_COUNT}\s+)?"
-    r"(?:days?|weeks?|weekends?|fortnights?|months?)\s+of"
+    r"(?:days?|weeks?|weekends?|fortnights?|months?)\s+(?:of|in)"
     r"|(?:first|second|third|fourth|1st|2nd|3rd|4th|last|final)\s+(?:quarter|half)"
     rf"|{_PART_COUNT}\s+(?:days?|weeks?|weekends?|fortnights?)\s+of"
-    r"|weeks?\s+[0-9]{1,2}(?:\s*(?:[-–—]|to|through|thru|and)\s*[0-9]{1,2})?\s+of"
+    r"|weeks?\s+[0-9]{1,2}(?:\s*(?:[-–—]|to|through|thru|and)\s*[0-9]{1,2})?\s+(?:of|in)"
     r"|spring|summer|fall|autumn|winter|early|mid|late)[\s-]+(?:of\s+)?(?:the\s+)?$",
     re.IGNORECASE,
 )
