@@ -436,20 +436,46 @@ async def _append_roundup_matches(
         if games + markets == 0:
             continue
         cards.append(
-            {
-                "type": "collection",
-                "id": header["id"],
-                "slug": producer.slug,
-                "name": header["name"],
-                "text": header["name"],
-                "state": "published",
-                "revision": page["revision"],
-                "game_count": games,
-                "question_count": markets,
-                "destination": container_destination(producer.slug),
-            }
+            build_collection_summary(
+                card_id=header["id"],
+                slug=producer.slug,
+                name=header["name"],
+                revision=page["revision"],
+                game_count=games,
+                question_count=markets,
+            )
         )
     return failed
+
+
+def build_collection_summary(
+    *,
+    card_id: str,
+    slug: str,
+    name: str,
+    revision: Any,
+    game_count: int,
+    question_count: int,
+    edition: dict | None = None,
+) -> dict:
+    """Single approved builder for published Search collection summary cards."""
+    from app.utils.container_presentation import container_destination
+
+    card = {
+        "type": "collection",
+        "id": card_id,
+        "slug": slug,
+        "name": name,
+        "text": name,
+        "state": "published",
+        "revision": revision,
+        "game_count": game_count,
+        "question_count": question_count,
+        "destination": container_destination(slug),
+    }
+    if edition is not None:
+        card["edition"] = edition
+    return card
 
 
 async def _roundup_matches_sport(db: Any, page: dict, sport_key: str) -> bool | None:

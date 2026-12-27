@@ -22,7 +22,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models.models import FuturesMarket
 from app.utils import grouping_licence_registry, request_cache
-from app.utils.container_presentation import container_destination, market_destination
+from app.utils.container_presentation import market_destination
 from app.utils.container_proposer import (
     _passes_scout_taste_and_harm,
     normalize_market_record,
@@ -137,7 +137,7 @@ def _verified(page: dict, members: list[Market], now: datetime, feedback: Feedba
     rows = [{"label": link["name"], "market_id": link["id"]} for link in links]
     gate = evaluate_machinery_promotion_gate(
         {
-            "type": "collection",
+            **summary({**page, "revision": page.get("revision")}),
             "data": {
                 "items": [
                     {
@@ -319,18 +319,16 @@ async def published_hubs(*, slug: str | None = None, budget: float = 0.3) -> lis
 
 
 def summary(page: dict) -> dict:
-    """Both surfaces link to the same verified edition."""
+    """Both surfaces link to the same verified edition via the approved writer."""
+    from app.utils.search_collections import build_collection_summary
+
     slug = page["slug"]
-    return {
-        "type": "collection",
-        "id": roundup_container_id(slug),
-        "slug": slug,
-        "name": page["title"],
-        "text": page["title"],
-        "state": "published",
-        "revision": page["revision"],
-        "edition": {"kind": "event_hub"},
-        "game_count": 0,
-        "question_count": page["market_count"],
-        "destination": container_destination(slug),
-    }
+    return build_collection_summary(
+        card_id=roundup_container_id(slug),
+        slug=slug,
+        name=page["title"],
+        revision=page["revision"],
+        game_count=0,
+        question_count=page["market_count"],
+        edition={"kind": "event_hub"},
+    )

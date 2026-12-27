@@ -564,6 +564,9 @@ _ADDRESSES_BUT_DOES_NOT_SEND = {
     # Builds the request object it hands to the route inside this process, where
     # `_suppress_search_log` keeps the warmer's own calls out of the log.
     "search_head_warmer.py",
+    # Passive Cache-Control middleware policy that matches incoming request paths
+    # to return `private, no-store`; it opens no connection and sends no search.
+    "http_cache_policy.py",
 }
 
 #: How a script can DECLARE itself machine traffic. Any one of these reaches the

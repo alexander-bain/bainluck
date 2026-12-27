@@ -131,7 +131,7 @@ def normalize_market_record(row: Any) -> dict[str, Any]:
                 ),
                 "is_winner": getattr(o, "is_winner", None),
                 "resolution_source": getattr(o, "resolution_source", None),
-                "last_updated": getattr(o, "last_updated", None),
+                "last_updated": o.last_updated.isoformat() if hasattr(getattr(o, "last_updated", None), "isoformat") else getattr(o, "last_updated", None),
                 "probability_change_24h": getattr(o, "probability_change_24h", None),
             }
             for o in outcomes_raw
