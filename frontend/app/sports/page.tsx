@@ -39,6 +39,7 @@ import {
   leagueResultsLinks,
 } from "@/lib/sports/finishedSection";
 import { orderSportsGameSections } from "@/lib/sports/headline";
+import { groupSportsBandItems } from "@/lib/sports/bandGroups";
 import { splitTuckedGames, tuckedGamesLabel } from "@/lib/sports/tuckedGames";
 import { FinishedMoreResultsNote } from "@/components/sports/FinishedMoreResultsNote";
 import { TuckedGamesRow } from "@/components/sports/TuckedGamesRow";
@@ -661,13 +662,15 @@ export default function SportsPage() {
     (section: (typeof feedSections)[number], sectionIndex: number) => {
       // For "markets" section, group futures by canonical_market_key
       const isMarkets = section.key === "markets";
+      const isLiveSection = section.key === "live";
       const groupedMarkets = isMarkets ? groupTopMarkets(section.items) : null;
       // #14727 — the games the server folds away wait behind one row.
       const { main, tucked } = splitTuckedGames(section.key, section.items);
+      const bandBlocks = isMarkets ? [] : groupSportsBandItems(section.key, main);
       const tuckedOpen = openTucked[section.key] === true;
       const tuckedId = `sports-more-${section.key}`;
 
-      const renderCard = (item: FeedItem, itemIndex: number) => {
+      const renderCard = (item: FeedItem, itemIndex: number, hideSportLabel = false) => {
         const key = item.type === "event"
           ? `feed-event-${(item.data as FeedEventData).id}`
           : item.type === "tournament"
@@ -692,6 +695,7 @@ export default function SportsPage() {
           >
             <FeedCard
               item={item}
+              hideSportLabel={hideSportLabel}
               onThumbsUp={isAuthenticated ? handleThumbsUp : undefined}
               onThumbsDown={isAuthenticated ? handleThumbsDown : undefined}
               category={category}
@@ -701,67 +705,130 @@ export default function SportsPage() {
       };
 
       return (
-        <section key={section.key}>
-          {/* Divider between sections */}
-          {sectionIndex > 0 && (
-            <div className="border-t border-surface-border/30 -mt-1 mb-5" />
-          )}
+        <section
+          key={section.key}
+          data-section-key={section.key}
+          className={sectionIndex > 0 ? "border-t border-surface-border/60 pt-6" : undefined}
+        >
           <motion.div
             className="flex items-center gap-2 mb-3"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.3, ease: "easeOut" }}
           >
-            <span className="text-sm">{section.emoji}</span>
-            <h2 className={`text-sm font-semibold ${section.accent}`}>
+            {isLiveSection && (
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 rounded-full bg-accent-danger shrink-0"
+              />
+            )}
+            <h2 className="text-base font-bold tracking-tight text-text-primary">
               {section.title}
             </h2>
-            <span className="text-[11px] text-text-muted bg-surface-elevated px-1.5 py-0.5 rounded-full font-medium">
+            <span
+              className={`px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums ${
+                isLiveSection
+                  ? "bg-accent-danger/10 text-accent-danger"
+                  : "bg-surface-elevated text-text-secondary-strong"
+              }`}
+            >
               {section.count}
             </span>
           </motion.div>
-          <div
-            className="grid gap-3"
-            style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}
-          >
-            {isMarkets && groupedMarkets
-              ? /* Top Markets: render grouped cross-source cards + singles */
-                groupedMarkets.ordered.map((entry, itemIndex) => {
-                  if (isGroupedMarket(entry)) {
-                    return (
-                      <SportsCardShell
-                        key={`grouped-${entry.canonicalKey}`}
-                        owner={`grouped-${entry.canonicalKey}`}
-                        items={entry.items}
-                        itemIndex={itemIndex}
-                        onPriceVisibility={setPriceVisibility}
-                      >
-                        <CombinedFeedCard group={entry} />
-                      </SportsCardShell>
-                    );
-                  }
-                  const singleData = entry.data as FeedFuturesData;
-                  const category = singleData.llm_sport_category ?? "other";
+          {isMarkets && groupedMarkets ? (
+            <div
+              className="grid gap-3"
+              style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}
+            >
+              {groupedMarkets.ordered.map((entry, itemIndex) => {
+                if (isGroupedMarket(entry)) {
                   return (
                     <SportsCardShell
-                      key={`feed-futures-${singleData.id}`}
-                      owner={`feed-futures-${singleData.id}`}
-                      items={[entry]}
+                      key={`grouped-${entry.canonicalKey}`}
+                      owner={`grouped-${entry.canonicalKey}`}
+                      items={entry.items}
                       itemIndex={itemIndex}
                       onPriceVisibility={setPriceVisibility}
                     >
-                      <FeedCard
-                        item={entry}
-                        onThumbsUp={isAuthenticated ? handleThumbsUp : undefined}
-                        onThumbsDown={isAuthenticated ? handleThumbsDown : undefined}
-                        category={category}
-                      />
+                      <CombinedFeedCard group={entry} />
                     </SportsCardShell>
                   );
-                })
-              : /* Other sections: render as before */
-                main.map(renderCard)}
-          </div>
+                }
+                const singleData = entry.data as FeedFuturesData;
+                const category = singleData.llm_sport_category ?? "other";
+                return (
+                  <SportsCardShell
+                    key={`feed-futures-${singleData.id}`}
+                    owner={`feed-futures-${singleData.id}`}
+                    items={[entry]}
+                    itemIndex={itemIndex}
+                    onPriceVisibility={setPriceVisibility}
+                  >
+                    <FeedCard
+                      item={entry}
+                      onThumbsUp={isAuthenticated ? handleThumbsUp : undefined}
+                      onThumbsDown={isAuthenticated ? handleThumbsDown : undefined}
+                      category={category}
+                    />
+                  </SportsCardShell>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {bandBlocks.map((block) => {
+                if (block.kind === "league") {
+                  return (
+                    <div
+                      key={block.id}
+                      data-testid={`sports-league-group-${section.key}-${block.group.key}`}
+                    >
+                      <h3
+                        data-testid={`sports-league-heading-${section.key}-${block.group.key}`}
+                        className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-text-secondary-strong"
+                      >
+                        <span>{block.group.title}</span>
+                        <span className="font-medium tabular-nums text-text-muted">
+                          {block.group.items.length}
+                        </span>
+                      </h3>
+                      <div
+                        className="grid gap-3"
+                        style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}
+                      >
+                        {block.group.items.map((item, itemIndex) =>
+                          renderCard(item, itemIndex, true)
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div key={block.id}>
+                    {block.showHeading && (
+                      <h3
+                        data-testid={`sports-league-heading-${section.key}-more`}
+                        className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-text-secondary-strong"
+                      >
+                        <span>More leagues</span>
+                        <span className="font-medium tabular-nums text-text-muted">
+                          {block.items.length}
+                        </span>
+                      </h3>
+                    )}
+                    <div
+                      className="grid gap-3"
+                      style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}
+                    >
+                      {block.items.map((item, itemIndex) =>
+                        renderCard(item, itemIndex, false)
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {tucked.length > 0 && (
             <div className={main.length > 0 ? "mt-3" : undefined}>
               <TuckedGamesRow
@@ -778,7 +845,7 @@ export default function SportsPage() {
                   className="mt-3 grid gap-3"
                   style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}
                 >
-                  {tucked.map(renderCard)}
+                  {tucked.map((item, itemIndex) => renderCard(item, itemIndex, false))}
                 </div>
               )}
             </div>
@@ -906,19 +973,20 @@ export default function SportsPage() {
                 together once deferred finishedLookup/groupedData/hierarchy settle so
                 Finished cannot insert above Props/Top Markets/stats after first paint. */}
             {lowerSectionsSettled && finishedSection.shown.length > 0 && (
-              <section data-section-key="results">
-                {gameSections.length > 0 && (
-                  <div className="border-t border-surface-border/30 -mt-1 mb-5" />
-                )}
+              <section
+                data-section-key="results"
+                className={gameSections.length > 0 ? "border-t border-surface-border/60 pt-6" : undefined}
+              >
                 <motion.div
                   className="flex items-center gap-2 mb-3"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   transition={{ duration: 0.3, ease: "easeOut" }}
                 >
-                  <span className="text-sm">🏁</span>
-                  <h2 className="text-sm font-semibold text-text-secondary">Finished</h2>
-                  <span className="text-[11px] text-text-muted bg-surface-elevated px-1.5 py-0.5 rounded-full font-medium">
+                  <h2 className="text-base font-bold tracking-tight text-text-secondary-strong">
+                    Finished
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums bg-surface-elevated text-text-secondary-strong">
                     {finishedSection.shown.length}
                   </span>
                 </motion.div>
@@ -970,21 +1038,19 @@ export default function SportsPage() {
                 Renders the shared Quantity kernel (QuantityGroup) per question,
                 never a naked pooled strip without its context. */}
             {lowerSectionsSettled && admittedPropRows.length > 0 && (
-              <section>
-                {gameSections.length > 0 && (
-                  <div className="border-t border-surface-border/30 -mt-1 mb-5" />
-                )}
+              <section
+                className={gameSections.length > 0 ? "border-t border-surface-border/60 pt-6" : undefined}
+              >
                 <motion.div
                   className="flex items-center gap-2 mb-3"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   transition={{ duration: 0.3, ease: "easeOut" }}
                 >
-                  <span className="text-sm">🎯</span>
-                  <h2 className="text-sm font-semibold text-text-primary">
+                  <h2 className="text-base font-bold tracking-tight text-text-primary">
                     Player Props & Progressions
                   </h2>
-                  <span className="text-[11px] text-text-muted bg-surface-elevated px-1.5 py-0.5 rounded-full font-medium">
+                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums bg-surface-elevated text-text-secondary-strong">
                     {admittedPropRows.length}
                   </span>
                 </motion.div>

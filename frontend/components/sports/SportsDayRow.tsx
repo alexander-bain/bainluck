@@ -189,12 +189,11 @@ function SportsDayGames({ pill }: { pill: SportsDayPill }) {
     <div className="space-y-5" data-testid="sports-day-games">
       {count > 0 && (
         <section>
-          <div className="mb-1 flex items-center gap-2">
-            <span className="text-sm">{pill.kind === "past" ? "🏁" : "📅"}</span>
-            <h2 className="text-sm font-semibold text-text-secondary">
+          <div className="mb-3 flex items-center gap-2">
+            <h2 className="text-base font-bold tracking-tight text-text-primary">
               {pill.kind === "past" ? "Finals" : pill.name}
             </h2>
-            <span className="rounded-full bg-surface-elevated px-1.5 py-0.5 text-[11px] font-medium text-text-muted">
+            <span className="rounded-full bg-surface-elevated px-2 py-0.5 text-xs font-semibold tabular-nums text-text-secondary-strong">
               {count}
             </span>
           </div>
@@ -271,7 +270,7 @@ function SportsDayLeagueBlock({
         >
           {games.map((item) => (
             <div key={(item.data as FeedEventData).id} data-testid="sports-card">
-              <FeedCard item={item} />
+              <FeedCard item={item} hideSportLabel />
             </div>
           ))}
         </div>
