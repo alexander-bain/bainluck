@@ -222,10 +222,10 @@ test("with nothing left to grade in an area it shows the number and offers nothi
 });
 
 test("200 grades means a judge can be tested, and never that checks are on", async () => {
-  counts.mockResolvedValue(grades(200, 215));
+  counts.mockResolvedValue(grades(200, 1431));
   await open();
-  for (const [key, count] of [["daily", "200"], ["rodeo", "215"]]) {
-    expect(row(key)).toContain(`${count} of 200Enough to test a judge`);
+  for (const [key, count] of [["daily", "200"], ["rodeo", "1,431"]]) {
+    expect(row(key)).toContain(`${count} gradedEnough to test a judge`);
     expect(part(`label-toward-${key}`)?.querySelector("button, a")).toBeNull();
   }
   expect(line()).toBe("For automatic checks: 128 more searches");
@@ -243,7 +243,7 @@ test("a finished set of searches is enough only when every one of them can be sc
   scored.mockResolvedValue(searchGrades(150, 50));
   counts.mockResolvedValue(grades(200, 200));
   await open();
-  expect(row("searches")).toBe("Searches200 of 200Enough to test a judge");
+  expect(row("searches")).toBe("Searches200 gradedEnough to test a judge");
   expect(line()).toBe("Every area has enough grades to test a judge");
 });
 
@@ -343,7 +343,7 @@ test("a second visit whose reads fail does not show the first visit’s counts",
   expect(line()).toBe(NEUTRAL);
   scored.mockResolvedValue(searchGrades(150, 50));
   await again();
-  expect(row("searches")).toContain("200 of 200");
+  expect(row("searches")).toContain("200 graded");
   expect(failure()).toBeNull();
 });
 
@@ -424,5 +424,6 @@ test("the bars and the sets are the ones /evals and the server use", () => {
   expect(ladder).not.toContain("RankingGrade.grader");
   // With nothing known there is nothing to draw.
   expect(areasToward(null, null, [])).toEqual([]);
-  expect(remainingLine(areasToward({ daily: 199, rodeo: 200 }, null, []))).toBe("For automatic checks: 1 more Daily");
+  expect(remainingLine(areasToward({ daily: 88, rodeo: 1431 }, null, []))).toBe("For automatic checks: 112 more Daily cards");
+  expect(remainingLine(areasToward({ daily: 200, rodeo: 150 }, null, []))).toBe("For automatic checks: 50 more Rodeo cards");
 });

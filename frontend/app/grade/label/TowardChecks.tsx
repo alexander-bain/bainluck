@@ -109,7 +109,9 @@ function AreaRow({ area, open, busy }: { area: Area; open: (id: string) => void;
       <div className="flex items-baseline justify-between gap-3">
         <span className="font-semibold text-text-primary">{name}</span>
         <span className="shrink-0 tabular-nums">
-          <strong className="font-semibold text-text-primary">{graded.toLocaleString("en-US")}</strong> of {needed}
+          <strong className="font-semibold text-text-primary">{graded.toLocaleString("en-US")}</strong>
+          {/* An area keeps its grades past the bar, and "431 of 200" reads like a mistake. */}
+          {left ? ` of ${needed}` : " graded"}
         </span>
       </div>
       <div

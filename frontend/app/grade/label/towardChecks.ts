@@ -92,8 +92,10 @@ export function areasToward(
 export function remainingLine(areas: Area[]): string {
   const short = areas.filter((area) => toGo(area) > 0);
   if (!short.length) return "Every area has enough grades to test a judge";
+  // On its own there is room for all of its name.
+  const called = (area: Area) => (short.length === 1 && area.key !== "searches" ? area.name : area.short);
   return `For automatic checks: ${short
-    .map((area, i) => `${toGo(area).toLocaleString("en-US")} ${i ? "" : "more "}${area.short}`)
+    .map((area, i) => `${toGo(area).toLocaleString("en-US")} ${i ? "" : "more "}${called(area)}`)
     .join(", ")}`;
 }
 
