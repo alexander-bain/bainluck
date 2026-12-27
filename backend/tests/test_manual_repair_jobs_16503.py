@@ -35,6 +35,19 @@ import app.tasks.redis_state as redis_state
 import app.tasks.snapshot_sparsity as snapshot_sparsity
 from app.models.models import WinProbSnapshot
 
+_FROZEN_NOW = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+
+
+class _FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return _FROZEN_NOW if tz is not None else _FROZEN_NOW.replace(tzinfo=None)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch):
+    monkeypatch.setattr(snapshot_sparsity, "datetime", _FrozenDatetime)
+
 
 class _FakeResponse:
     def __init__(self, status_code: int, payload: dict):
