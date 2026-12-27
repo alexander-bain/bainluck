@@ -1,14 +1,17 @@
 """#16621 — the final public feed, including projected and cached cards."""
 
+import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
+from pathlib import Path
 
 import pytest
 
 from app.routes.title_feed_projection import _with_title_projection
 from app.utils.container_nfl_leaders_cache import filter_week_leader_cards
 from app.utils.feed_quality_debug import build_feed_quality_debug
+from app.utils.feed_reasons import humanize_outcome_names_for_feed
 
 flow_sentinel = import_module("app.tasks.flow_sentinel")
 
@@ -232,3 +235,105 @@ def test_unnamed_future_cannot_hide_in_a_real_deck():
     blank = {"type": "futures", "data": {"id": 901}}
     assert serve([blank, *cards]) == [*cards, blank]
     assert serve([blank, *cards[:19]]) == cards[:19]
+
+
+@pytest.mark.parametrize("movement", [None, 0.0])
+@pytest.mark.parametrize("size", [1, 20, 50])
+def test_binary_quote_survives_without_claiming_a_move(movement, size):
+    # #4079. The feed has already humanized the two Yes/No names.
+    card = future(91)
+    card.update(reason="", context_summary="")
+    data = card["data"]
+    data.update(
+        name="Will the footbridge reopen?",
+        price_observed_at=datetime(2032, 1, 2, 3, 15, tzinfo=UTC).isoformat(),
+        outcome_count=2,
+        top_outcomes=humanize_outcome_names_for_feed(
+            [
+                {"name": side, "probability": 0.5, "movement": movement}
+                for side in ("Yes", "No")
+            ],
+            "Will the footbridge reopen?",
+        ),
+    )
+    rows = [card, *(future(i) for i in range(size - 1))]
+    before = deepcopy(rows)
+    result = serve(rows)
+    assert len(result) == size
+    assert result[0]["reason"] == (
+        "The oldest dated price shown is from Jan 1, 2032 at 7:15 PM PST."
+    )
+    assert result[0]["context_summary"] == result[0]["reason"]
+    assert result[0]["data"] == before[0]["data"]
+    assert result[0]["data"]["top_outcomes"][0]["movement"] == movement
+    assert rows == before
+    assert measured(result)["explanation_ok_count"] == min(size, 20)
+    assert serve(result) == result
+
+
+def test_missing_or_partial_quotes_supply_no_price_context():
+    card = future(91)
+    card["reason"] = ""
+    data = card["data"]
+    data["outcome_count"] = 2
+    data["top_outcomes"].append({"name": "No", "probability": 0.4})
+    for stamp in (None, "invalid", datetime(2032, 1, 2).isoformat()):
+        data["price_observed_at"] = stamp
+        assert serve([card]) == []
+    data["price_observed_at"] = datetime(2032, 1, 2, tzinfo=UTC).isoformat()
+    data["top_outcomes"][0]["probability"] = None
+    assert serve([card]) == []
+
+
+def test_scheduled_game_keeps_its_rank_without_records_or_a_movement():
+    # #1927. A low score can affect this game's position, never its admission.
+    game = {
+        "type": "event",
+        "score": 8,
+        "reason": "",
+        "headline": None,
+        "data": {
+            "id": 44,
+            "away_team": "Vale",
+            "home_team": "Birch",
+            "status": "scheduled",
+            "commence_time": datetime(2032, 7, 2, 19, 5, tzinfo=UTC).isoformat(),
+            "away_team_data": {"record": "0-0"},
+            "home_team_data": None,
+        },
+    }
+    cards = [future(i) for i in range(19)]
+    before = deepcopy(game)
+    for rows in ([game], [*cards, game], [*cards, game, future(92)]):
+        served = serve(rows)
+        assert [row["data"] for row in served] == [row["data"] for row in rows]
+        scheduled = served[rows.index(game)]
+        assert scheduled["score"] == 8
+        assert scheduled["reason"] == (
+            "Scheduled for Jul 2, 2032 at 12:05 PM PDT."
+        )
+        assert game == before
+
+    game["data"]["start_is_tbd"] = True
+    assert serve([game])[0]["reason"] == "The start time has yet to be confirmed."
+    game["data"].update(
+        away_team_data={"record": "12-7"}, home_team_data={"record": "8-11"}
+    )
+    assert serve([game])[0]["reason"] == "Vale 12-7 · Birch 8-11"
+
+
+@pytest.mark.parametrize(
+    "archive, before",
+    [
+        ("d388-7844b/aftercheck-7844a-feed-200.json", 19),
+        ("d392-6985/aftercheck-7844b-feed-2225Z.json", 18),
+        ("d393-7872/feed-2315Z.json", 18),
+    ],
+)
+def test_sentinel_archives_keep_all_fifty_and_explain_twenty(archive, before):
+    path = Path(__file__).resolve().parents[2] / "artifacts" / archive
+    items = json.loads(path.read_text(encoding="utf-8"))["items"][:50]
+    assert measured(items)["explanation_ok_count"] == before
+    served = serve(items)
+    assert len(served) == len(items) == 50
+    assert measured(served)["explanation_ok_count"] == 20

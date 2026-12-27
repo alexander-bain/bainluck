@@ -7,6 +7,7 @@ Neither is the ten-seat why-now rule.
 """
 
 from collections.abc import Sequence
+from datetime import datetime
 
 from app.utils.feed_market_quality import (
     has_specific_explanation,
@@ -14,6 +15,7 @@ from app.utils.feed_market_quality import (
     is_wholly_silent_card,
 )
 from app.utils.feed_reasons import (
+    BASELINE_DATE_ZONE,
     claims_undated_baseline,
     contains_diagnostic_phrase,
     displayed_field_reason,
@@ -40,21 +42,74 @@ def _specific(line: str, title: str) -> bool:
     )
 
 
+def _when(value: object) -> str:
+    """Use the card's absolute instant. Never infer a zone or a relative time."""
+    if not isinstance(value, str):
+        return ""
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None:
+            return ""
+        local = stamp.astimezone(BASELINE_DATE_ZONE)
+    except (ValueError, OverflowError):
+        return ""
+    hour = local.hour % 12 or 12
+    return f"{local:%b} {local.day}, {local.year} at {hour}:{local:%M %p %Z}"
+
+
+def _price_context(data: dict) -> str:
+    # A binary has no field margin. The oldest printed quote (#5809) can
+    # date the prices even when there is no basis for a daily move (#4079).
+    rows = data.get("top_outcomes")
+    if (
+        data.get("status") != "open"
+        or data.get("outcome_count") != 2
+        or not isinstance(rows, list)
+        or len(rows) != 2
+    ):
+        return ""
+    for row in rows:
+        if not isinstance(row, dict):
+            return ""
+        probability = row.get("probability")
+        if type(probability) not in (float, int) or not 0 < probability < 1:
+            return ""
+    observed = _when(data.get("price_observed_at"))
+    return f"The oldest dated price shown is from {observed}." if observed else ""
+
+
+def _pregame_context(data: dict, away: str, home: str) -> str:
+    if not away or not home:
+        return ""
+
+    def record(side: str) -> str:
+        team = data.get(f"{side}_team_data")
+        nested = _text(team.get("record")) if isinstance(team, dict) else ""
+        return nested or _text(data.get(f"{side}_record"))
+
+    records = pregame_records_caption(
+        away_label=away,
+        away_record=record("away"),
+        home_label=home,
+        home_record=record("home"),
+    )
+    if records:
+        return records
+    # A scheduled game with no record still belongs on the ranked slate
+    # (#1927). Never turn a provider's placeholder hour into a real start.
+    if data.get("start_is_tbd") is True:
+        return "The start time has yet to be confirmed."
+    start = _when(data.get("commence_time"))
+    return f"Scheduled for {start}." if start else ""
+
+
 def _from_card(kind: str, data: dict) -> str:
     if kind == "futures":
-        return displayed_field_reason(data)
+        return displayed_field_reason(data) or _price_context(data)
     if kind == "event":
         away, home = _text(data.get("away_team")), _text(data.get("home_team"))
         if data.get("status") == "scheduled":
-            return (
-                pregame_records_caption(
-                    away_label=away,
-                    away_record=_text(data.get("away_record")),
-                    home_label=home,
-                    home_record=_text(data.get("home_record")),
-                )
-                or ""
-            )
+            return _pregame_context(data, away, home)
         a, h = data.get("away_score"), data.get("home_score")
         if (
             away
