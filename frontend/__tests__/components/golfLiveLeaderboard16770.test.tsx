@@ -508,4 +508,82 @@ describe("GolfLiveLeaderboard (#16770)", () => {
     expect(mT71Slice).toContain(">T71<");
     expect(mT71Slice).toContain('data-cut="false"');
   });
+
+  it.each(["Cam Harbor Jr.", "Cam Harbor III"])(
+    "renders suffixed leader %s on a single row (2 -> 2 -> 2) across normal, delay, and resume in mobile and desktop",
+    (leaderName) => {
+      const states: Array<{
+        liveState: "in_play" | "delayed";
+        leaderProb: number | null;
+        expectedWin: string;
+        chaserProb: number;
+      }> = [
+        { liveState: "in_play", leaderProb: 0.65, expectedWin: "65%", chaserProb: 0.35 },
+        { liveState: "delayed", leaderProb: null, expectedWin: "—", chaserProb: 0.85 },
+        { liveState: "in_play", leaderProb: 0.4, expectedWin: "40%", chaserProb: 0.6 },
+      ];
+
+      for (const s of states) {
+        const html = renderToStaticMarkup(
+          <GolfLiveLeaderboardView
+            data={makePayload({
+              tournament: {
+                ...makePayload().tournament,
+                live_state: s.liveState,
+                current_round: 2,
+                delay_reason: s.liveState === "delayed" ? "Rain" : null,
+              },
+              golfers: [
+                makeGolfer({
+                  name: leaderName,
+                  position: "1",
+                  total_score: -7,
+                  total_score_display: "-7",
+                  probability: s.leaderProb as unknown as number,
+                  win_prob: s.leaderProb != null ? s.leaderProb * 100 : null,
+                  rank: s.leaderProb != null ? 1 : (null as unknown as number),
+                  is_cut: null,
+                }),
+                makeGolfer({
+                  name: "Rory McIlroy",
+                  position: "2",
+                  total_score: -6,
+                  total_score_display: "-6",
+                  probability: s.chaserProb,
+                  win_prob: s.chaserProb * 100,
+                  rank: 2,
+                  is_cut: null,
+                }),
+              ],
+            })}
+            slug="the-masters"
+            showChart={false}
+          />,
+        );
+
+        const tableIdx = html.indexOf('data-testid="golf-live-leaderboard-table"');
+        const mobile = html.slice(0, tableIdx);
+        const desktop = html.slice(tableIdx);
+
+        // Exactly 2 rows in both mobile and desktop layouts (never duplicated 3 -> 2 -> 3).
+        expect((mobile.match(/data-cut=/g) ?? []).length).toBe(2);
+        expect((desktop.match(/data-testid="golf-leaderboard-row"/g) ?? []).length).toBe(2);
+
+        // Place, score, and win reading stay on the same row.
+        const rowStart = desktop.lastIndexOf("<tr", desktop.indexOf(leaderName));
+        const rowEnd = desktop.indexOf("</tr>", rowStart);
+        const leaderRow = desktop.slice(rowStart, rowEnd);
+        expect(leaderRow).toContain(">1<");
+        expect(leaderRow).toContain(">-7<");
+        expect(leaderRow).toContain(`>${s.expectedWin}<`);
+
+        const mStart = mobile.lastIndexOf('data-cut=', mobile.indexOf(leaderName));
+        const mEnd = mobile.indexOf("Rory McIlroy", mStart);
+        const mRow = mobile.slice(mStart, mEnd);
+        expect(mRow).toContain(">1<");
+        expect(mRow).toContain(">-7<");
+        expect(mRow).toContain(`>${s.expectedWin}<`);
+      }
+    },
+  );
 });
