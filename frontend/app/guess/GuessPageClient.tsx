@@ -12,6 +12,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { fetchTodayPack, formatDayLabel, GuessApiError, isValidGroupCode } from "@/lib/guess/api";
+import { captureDailyFunnelAttribution, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import type { GuessFirstScreenExample } from "@/lib/guess/examples";
 import { LATEST_PACK, packForHash } from "@/lib/guess/packs";
 import {
@@ -78,6 +79,7 @@ export default function GuessPage({
       return;
     }
     requestDay.current = pacificTodayPackId();
+    captureDailyFunnelAttribution(window.location.search);
     const request = new AbortController();
     activeRequest.current = request;
     setEdition(null);
@@ -116,6 +118,12 @@ export default function GuessPage({
         throw new Error("Today's cards were unreadable.");
       }
       const isToday = resp.is_today !== false;
+      if (isToday) {
+        recordDailyFunnelStep("landing", {
+          roundKey: resp.pack.id,
+          search: window.location.search,
+        });
+      }
       if (validGroup) {
         savePendingGroup(resp.pack.id, validGroup);
       }
