@@ -176,23 +176,44 @@ async def fetch_window_snapshot_points(
     else:
         return []
 
+    rows = res.all()
+    if not rows:
+        return []
     _pt = FoldedSnapshotPoint
-    out = [
-        _pt(
-            r[0],
-            r[1],
-            r[2] or "",
-            r[3],
-            r[4],
-            r[5],
-            r[6],
-            r[7],
-            r[8],
-            r[9],
-            r[10] if r[10] is not None else 1,
-        )
-        for r in res.all()
-    ]
+    if hasattr(rows[0], "__getitem__"):
+        out = [
+            _pt(
+                r[0],
+                r[1],
+                r[2] or "",
+                r[3],
+                r[4],
+                r[5],
+                r[6],
+                r[7],
+                r[8],
+                r[9],
+                r[10] if r[10] is not None else 1,
+            )
+            for r in rows
+        ]
+    else:
+        out = [
+            _pt(
+                r.id,
+                r.outcome_id,
+                r.bookmaker or "",
+                r.probability,
+                r.captured_at,
+                getattr(r, "american_odds", None),
+                getattr(r, "yes_bid", None),
+                getattr(r, "yes_ask", None),
+                getattr(r, "last_price", None),
+                getattr(r, "valid_until", None),
+                rc if (rc := getattr(r, "reading_count", None)) is not None else 1,
+            )
+            for r in rows
+        ]
     out.sort(key=_ATTR_SORT_KEY)
     return out
 

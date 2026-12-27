@@ -433,23 +433,45 @@ async def read_older_live(
         res = await run_budgeted_db_call(
             db, lambda: db.execute(sql, params)
         )
+        raw_rows = res.all()
+        if not raw_rows:
+            out.rows = []
+            return out
         _pt = FoldedSnapshotPoint
-        rows = [
-            _pt(
-                r[0],
-                r[1],
-                r[2] or "",
-                r[3],
-                r[4],
-                r[5],
-                r[6],
-                r[7],
-                r[8],
-                r[9],
-                r[10] if r[10] is not None else 1,
-            )
-            for r in res.all()
-        ]
+        if hasattr(raw_rows[0], "__getitem__"):
+            rows = [
+                _pt(
+                    r[0],
+                    r[1],
+                    r[2] or "",
+                    r[3],
+                    r[4],
+                    r[5],
+                    r[6],
+                    r[7],
+                    r[8],
+                    r[9],
+                    r[10] if r[10] is not None else 1,
+                )
+                for r in raw_rows
+            ]
+        else:
+            rows = [
+                _pt(
+                    r.id,
+                    r.outcome_id,
+                    r.bookmaker or "",
+                    r.probability,
+                    r.captured_at,
+                    getattr(r, "american_odds", None),
+                    getattr(r, "yes_bid", None),
+                    getattr(r, "yes_ask", None),
+                    getattr(r, "last_price", None),
+                    getattr(r, "valid_until", None),
+                    rc if (rc := getattr(r, "reading_count", None)) is not None else 1,
+                )
+                for r in raw_rows
+            ]
         rows.sort(key=attrgetter("captured_at", "id"))
         out.rows = rows
         return out

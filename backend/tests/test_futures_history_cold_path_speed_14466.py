@@ -27,7 +27,9 @@ import asyncio
 import getpass
 import os
 import random
+import shutil
 import subprocess
+import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -432,11 +434,80 @@ def test_measure_history_coverage_dedupes_and_handles_mixed_offsets():
     }
 
 
+_LOCAL_PG_HOST = "127.0.0.1"
+_LOCAL_PG_PORT = "5432"
+
+
+def _local_pg_env() -> dict[str, str]:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("PG") and k != "DATABASE_URL"
+    }
+    env["PGHOST"] = _LOCAL_PG_HOST
+    env["PGPORT"] = _LOCAL_PG_PORT
+    env["PGUSER"] = getpass.getuser()
+    env["PGDATABASE"] = "postgres"
+    return env
+
+
+def _pg_tools_available() -> bool:
+    return all(shutil.which(tool) is not None for tool in ("pg_isready", "createdb", "dropdb"))
+
+
 def _local_pg_available() -> bool:
-    if os.environ.get("PGHOST") or os.environ.get("DATABASE_URL", "").startswith("postgresql"):
-        return True
-    res = subprocess.run(["pg_isready"], capture_output=True, text=True, check=False)
+    if not _pg_tools_available():
+        return False
+    res = subprocess.run(
+        ["pg_isready"],
+        env=_local_pg_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     return res.returncode == 0
+
+
+def test_local_pg_probe_never_inherits_external_pghost_or_drops_before_create(monkeypatch):
+    monkeypatch.setenv("PGHOST", "prod.example.invalid")
+    monkeypatch.setenv("PGPORT", "6432")
+    monkeypatch.setenv("PGUSER", "remote_user")
+    monkeypatch.setenv("PGPASSWORD", "not-real")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://remote@prod.example.invalid/prod")
+
+    env = _local_pg_env()
+    assert env["PGHOST"] == _LOCAL_PG_HOST
+    assert env["PGPORT"] == _LOCAL_PG_PORT
+    assert env["PGUSER"] == getpass.getuser()
+    assert env["PGDATABASE"] == "postgres"
+    assert "PGPASSWORD" not in env
+    assert "DATABASE_URL" not in env
+
+    # Absent PostgreSQL CLI tools report unavailable without probing or throwing.
+    monkeypatch.setattr(shutil, "which", lambda _tool: None)
+    assert _local_pg_available() is False
+
+    # Even with an external PGHOST set, createdb runs first on 127.0.0.1 and
+    # dropdb is never called before create (nor at all when createdb fails).
+    monkeypatch.setattr(shutil, "which", lambda tool: f"/usr/bin/{tool}")
+    calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def _fake_run(cmd, env=None, **_kwargs):
+        calls.append((list(cmd), dict(env or {})))
+        if cmd[0] == "pg_isready":
+            return SimpleNamespace(returncode=0, stderr="", stdout="")
+        return SimpleNamespace(returncode=1, stderr="mock create failure", stdout="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    with pytest.raises(pytest.skip.Exception):
+        test_postgres_fetch_window_and_read_older_live_match_orm()
+
+    assert [cmd[0] for cmd, _ in calls] == ["pg_isready", "createdb"]
+    for _cmd, call_env in calls:
+        assert call_env["PGHOST"] == _LOCAL_PG_HOST
+        assert call_env["PGPORT"] == _LOCAL_PG_PORT
+        assert "PGPASSWORD" not in call_env
+        assert "DATABASE_URL" not in call_env
 
 
 def test_postgres_fetch_window_and_read_older_live_match_orm():
@@ -444,13 +515,24 @@ def test_postgres_fetch_window_and_read_older_live_match_orm():
         pytest.skip("local PostgreSQL is unavailable")
 
     async def _run():
-        db_name = f"bl_14466_parity_{os.getpid()}"
-        pg_user = getpass.getuser()
-        subprocess.run(["dropdb", "--force", "--if-exists", db_name], check=False)
-        created = subprocess.run(["createdb", db_name], capture_output=True, text=True, check=False)
+        pg_env = _local_pg_env()
+        pg_user = pg_env["PGUSER"]
+        db_name = f"bl_14466_parity_{os.getpid()}_{uuid.uuid4().hex[:12]}"
+        db_created = False
+        created = subprocess.run(
+            ["createdb", db_name],
+            env=pg_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         if created.returncode != 0:
             pytest.skip(f"createdb unavailable in this environment: {created.stderr.strip()}")
-        engine = create_async_engine(f"postgresql+asyncpg://{pg_user}@localhost/{db_name}", echo=False)
+        db_created = True
+        engine = create_async_engine(
+            f"postgresql+asyncpg://{pg_user}@{_LOCAL_PG_HOST}:{_LOCAL_PG_PORT}/{db_name}",
+            echo=False,
+        )
         try:
             from app.models.models import Base, FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
 
@@ -578,6 +660,11 @@ def test_postgres_fetch_window_and_read_older_live_match_orm():
                 assert len(older_thin.rows) < len(orm_older)
         finally:
             await engine.dispose()
-            subprocess.run(["dropdb", "--force", "--if-exists", db_name], check=False)
+            if db_created:
+                subprocess.run(
+                    ["dropdb", "--force", "--if-exists", db_name],
+                    env=pg_env,
+                    check=False,
+                )
 
     asyncio.run(_run())
