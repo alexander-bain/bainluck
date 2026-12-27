@@ -58,7 +58,7 @@ jobs:
       deployments: read
       issues: read
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     outputs:
       scope: ${{ steps.decide.outputs.scope }}
       superseded: ${{ steps.head_check.outputs.superseded }}
