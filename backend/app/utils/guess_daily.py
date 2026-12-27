@@ -46,6 +46,10 @@ from app.utils.guess_daily_templates import (
     required_template_families,
     template_family_key,
 )
+from app.utils.guess_day_rules import (
+    LEADER_PROMPT_ACCEPTED_PHRASES as LEADER_PROMPT_ACCEPTED_PHRASES,
+    leader_prompt_is_valid,
+)
 from app.utils.guess_sheet_v3_pairings import validate_daily_versus_reveal
 from app.utils.live_taste_model import (
     is_live_taste_scoring_enabled,
@@ -84,23 +88,7 @@ REAL_PLAYERS_CURVE_THRESHOLD = 30
 GROUP_CODE_RE = re.compile(r"^[a-z0-9]{8,24}$")
 
 _TAP_KINDS = frozenset({"side", "versus", "four", "leader"})
-LEADER_PROMPT_ACCEPTED_PHRASES: tuple[str, ...] = (
-    "most likely",
-    "likeliest",
-    "the highest chance",
-    "the best chance",
-)
-_LEADER_PROMPT_ACCEPTED_RE = re.compile(
-    r"\b(?:" + "|".join(re.escape(phrase) for phrase in LEADER_PROMPT_ACCEPTED_PHRASES) + r")\b",
-    re.IGNORECASE,
-)
 VERSUS_REQUIRED_PROMPT: str = "Which is more likely?"
-
-
-def leader_prompt_is_valid(prompt: str) -> bool:
-    """Return True iff a pick-the-favorite ``leader`` prompt asks which option is most likely (ruling 714)."""
-    text = str(prompt or "").strip()
-    return bool(text and _LEADER_PROMPT_ACCEPTED_RE.search(text))
 
 
 def versus_prompt_is_valid(prompt: str) -> bool:
