@@ -58,6 +58,7 @@ async def fill(
     parents=(),
     loaded=None,
     seen=None,
+    ids=False,
 ):
     """The page after the helper has been offered ``candidates``, best first."""
     hits = tuple(
@@ -93,7 +94,7 @@ async def fill(
     )
     assert filled[: len(page)] == page, "what the page held comes back whole and first"
     assert {row.id for row in filled[len(page) :]} <= set(known), "the formatter needs these"
-    return [row.name for row in filled[len(page) :]]
+    return [row.id if ids else row.name for row in filled[len(page) :]]
 
 
 def nine():
@@ -212,6 +213,23 @@ async def test_what_the_page_remembers_is_what_it_shows(monkeypatch):
     assert not _admit_search_future(market(9, "Harbor cup 2 winner", source="polymarket"), *seen)
 
 
+async def test_a_later_round_takes_back_only_its_own_rows(monkeypatch):
+    """A round that sends a row away goes back to where the round before it ended, not to
+    the page as it was found: the row that earlier round kept is still remembered."""
+    rows = [market(n, f"Harbor cup {n} winner") for n in (1, 2, 3, 4, 5)]
+    page = nine()[:7]
+    seen: tuple[set, dict, list] = (set(), {}, [])
+
+    added = await fill(monkeypatch, page, rows, refused_prices={2, 4}, seen=seen)
+
+    assert added == ["Harbor cup 1 winner", "Harbor cup 3 winner", "Harbor cup 5 winner"]
+    fresh: tuple[set, dict, list] = (set(), {}, [])
+    for row in [*page, rows[0], rows[2], rows[4]]:
+        assert _admit_search_future(row, *fresh)
+    assert seen == fresh
+    assert not _admit_search_future(market(9, "Harbor cup 1 winner", source="polymarket"), *seen)
+
+
 def _mayor_pair():
     first = market(PAIR.alias.market_id, "Harbor mayor", external_id=PAIR.alias.external_id)
     second = market(PAIR.canonical.market_id, "Next mayor of Harbor", source="polymarket")
@@ -240,6 +258,144 @@ async def test_a_row_kept_in_an_earlier_round_still_stands_in_the_way_of_its_pai
     ]
     added = await fill(monkeypatch, nine()[:7], rows, refused_prices={1, 3})
     assert added == ["Harbor mayor", "Next harbor master", "Next keeper"]
+
+
+async def test_a_second_row_sent_away_does_not_unseat_the_rows_of_the_round_before(monkeypatch):
+    """Two rounds each send a row away. What the first round kept is still shown after the second."""
+    first, second = _mayor_pair()
+    rows = [
+        first,
+        market(1, "Next captain"),
+        market(2, "Next harbor master"),
+        market(3, "Next pilot"),
+        second,
+        market(4, "Next keeper"),
+    ]
+    added = await fill(monkeypatch, nine()[:6], rows, refused_prices={1, 3})
+    assert added == ["Harbor mayor", "Next harbor master", "Next keeper"]
+
+
+# --- two or three slots free: a row is asked again once the one before it is sent away ------
+#
+# With one slot free the counterpart of a pair is read only after its first market has been
+# sent away. With two, it was read while that market was still provisionally seated, turned
+# down for it, and never asked again (review of #16764).
+
+FREE = pytest.mark.parametrize("free", [1, 2, 3])
+TRAILING = pytest.mark.parametrize("trailing", [False, True], ids=["pair alone", "then a third"])
+
+
+def _pair_then(trailing: bool):
+    first, second = _mayor_pair()
+    rows = [first, second, *([market(3, "Next pilot")] if trailing else [])]
+    expected = ["Next mayor of Harbor", *(["Next pilot"] if trailing else [])]
+    return first, rows, expected
+
+
+@FREE
+@TRAILING
+@pytest.mark.parametrize("returned", ["ranked", "reversed"])
+async def test_the_counterpart_of_a_pair_is_asked_again_once_its_first_market_is_sent_away(
+    monkeypatch, free, trailing, returned
+):
+    first, rows, expected = _pair_then(trailing)
+    loaded = rows if returned == "ranked" else rows[::-1]
+    page = nine()[: 10 - free]
+
+    added = await fill(monkeypatch, page, rows, refused_prices={first.id}, loaded=loaded)
+
+    assert added == expected[:free]
+
+
+@FREE
+@TRAILING
+async def test_the_same_for_a_pair_the_words_find(monkeypatch, free, trailing):
+    first, rows, expected = _pair_then(trailing)
+    worded = [
+        EntityHit(row.id, row.name, 0, OPTION_WORD_MATCH, volume=9 - place)
+        for place, row in enumerate(rows)
+    ]
+    page = nine()[: 10 - free]
+    assert (await both_reads(monkeypatch, page, [], worded, made=rows))[0] == [
+        "Harbor mayor",
+        *expected[1:],
+    ][:free], "nothing sent away: the first market stands for the pair"
+
+    added, _asked = await both_reads(
+        monkeypatch, page, [], worded, made=rows, refused_prices={first.id}
+    )
+
+    assert added == expected[:free]
+
+
+@FREE
+@TRAILING
+async def test_a_pair_sent_away_as_a_container_parent_frees_its_counterpart_too(
+    monkeypatch, free, trailing
+):
+    first, rows, expected = _pair_then(trailing)
+    added = await fill(monkeypatch, nine()[: 10 - free], rows, parents={first.id})
+    assert added == expected[:free]
+
+
+async def test_a_row_let_in_beside_one_sent_away_gives_way_to_the_row_it_jumped(monkeypatch):
+    """Rank order, not arrival order. The first market of a pair is sent away; its
+    counterpart ranks second; the third row is another venue's copy of the counterpart's
+    market. Beside the first market the third was let in and the counterpart was not.
+    With the first gone, the counterpart is asked first and the third is the repeat."""
+    first, second = _mayor_pair()
+    copy = market(3, "Next mayor of Harbor", source="kalshi")
+    last = market(4, "Next pilot")
+    page = nine()[:7]
+    alone = await fill(monkeypatch, page, [second, copy, last], ids=True)
+    assert alone == [second.id, 4], "precondition: the copy is a repeat of the counterpart"
+
+    added = await fill(
+        monkeypatch, page, [first, second, copy, last], refused_prices={first.id}, ids=True
+    )
+
+    assert added == [second.id, 4]
+
+
+async def test_the_rows_before_the_one_sent_away_stand_and_are_not_read_again(monkeypatch):
+    rows = [market(n, f"Harbor cup {n} winner") for n in (1, 2, 3, 4)]
+
+    added = await fill(monkeypatch, nine()[:7], rows, refused_prices={3})
+
+    assert added == ["Harbor cup 1 winner", "Harbor cup 2 winner", "Harbor cup 4 winner"]
+    read = [
+        [row.id for row in call.args[1]]
+        for call in route._batch_search_withheld_prices.await_args_list
+    ]
+    assert read == [[1, 2, 3], [4]], "one more round for the row sent away, and no row read twice"
+
+
+async def test_a_row_asked_again_is_not_read_again(monkeypatch):
+    """The first of three is sent away: the two behind it are offered a second time, and
+    their prices and parents were already read."""
+    rows = [market(n, f"Harbor cup {n} winner") for n in (1, 2, 3)]
+
+    added = await fill(monkeypatch, nine()[:7], rows, refused_prices={1})
+
+    assert added == ["Harbor cup 2 winner", "Harbor cup 3 winner"]
+    prices = route._batch_search_withheld_prices.await_args_list
+    parents = route._search_container_parent_ids.await_args_list
+    assert [[row.id for row in call.args[1]] for call in prices] == [[1, 2, 3]]
+    assert [[row.id for row in call.args[1]] for call in parents] == [[1, 2, 3]]
+
+
+async def test_what_the_page_remembers_after_a_counterpart_is_asked_again(monkeypatch):
+    first, rows, _expected = _pair_then(True)
+    page = nine()[:8]
+    seen: tuple[set, dict, list] = (set(), {}, [])
+
+    added = await fill(monkeypatch, page, rows, refused_prices={first.id}, seen=seen)
+
+    assert added == ["Next mayor of Harbor", "Next pilot"]
+    fresh: tuple[set, dict, list] = (set(), {}, [])
+    for row in [*page, rows[1], rows[2]]:
+        assert _admit_search_future(row, *fresh)
+    assert seen == fresh
 
 
 @pytest.mark.parametrize("why", ["prices", "parent"])
@@ -363,9 +519,17 @@ async def both_reads(
     ties_take=0.0,
     refused_prices=(),
     parents=(),
+    made=(),
 ):
-    """The page after the tied markets and then the ones found by words were offered."""
-    rows = {hit.market_id: market(hit.market_id, hit.title) for hit in worded}
+    """The page after the tied markets and then the ones found by words were offered.
+
+    ``made`` are rows to use as they are for the markets the words find; the rest are
+    plain rows built from each hit's title.
+    """
+    rows = {row.id: row for row in made}
+    rows = {
+        hit.market_id: rows.get(hit.market_id) or market(hit.market_id, hit.title) for hit in worded
+    }
     asked: list[str] = []
 
     async def words(_db, typed, _deadline):

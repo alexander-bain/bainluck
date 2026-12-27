@@ -585,29 +585,51 @@ async def offer_rows(
 
     Some of a page's refusals can only be decided for rows it has agreed to seat: which
     prices are withheld, whether a row is a container's parent. ``settle(page so far,
-    rows just offered)`` is that later say; it returns the rows it keeps. What it sends
-    away frees their slots, and the next rows in ``hits`` order are offered them, until
-    the page is full or the rows run out. ``admit`` is how the page stops this early: a
-    page out of time admits nobody. Nothing already on the page moves.
+    rows just offered)`` is that later say. It returns the offered rows it keeps: those
+    before the first one it sends away, and it takes back whatever ``admit`` recorded
+    for the rest.
+
+    THE ROW SENT AWAY CHANGES WHAT CAME AFTER IT. While it was provisionally seated,
+    ``admit`` judged every later row against it: its counterpart in a reviewed pair was
+    turned down for it, and a row behind that one was let in on the strength of a page
+    that no longer exists. So once ``settle`` sends a row away, every row that ranks
+    after it is asked again, in rank order, as if it had never been asked. The rows
+    before it stand: nothing they were judged against has changed. The page that
+    results is the one reading the rows one at a time would give, in one round of the
+    late checks more for each row sent away and not one per row.
+
+    ``admit`` is how the page stops this early: a page out of time admits nobody.
+    Nothing already on the page moves.
     """
     if settle is None:
         return append_entity_rows(existing, found, hits, page=page, admit=admit)
     out = list(existing)
-    held = {row.id for row in out}  # type: ignore[attr-defined]
     by_id = {row.id: row for row in found}  # type: ignore[attr-defined]
-    waiting = [by_id[hit.market_id] for hit in hits if hit.market_id in by_id]
-    at = 0
-    while len(out) < page and at < len(waiting):
-        offered: list[T] = []
-        while at < len(waiting) and len(out) + len(offered) < page:
-            row = waiting[at]
-            at += 1
-            if row.id not in held and admit(row):  # type: ignore[attr-defined]
-                held.add(row.id)  # type: ignore[attr-defined]
-                offered.append(row)
-        if not offered:
+    listed = {row.id for row in out}  # type: ignore[attr-defined]
+    waiting: list[T] = []
+    for hit in hits:
+        row = by_id.get(hit.market_id)
+        if row is not None and row.id not in listed:  # type: ignore[attr-defined]
+            listed.add(row.id)  # type: ignore[attr-defined]
+            waiting.append(row)
+    while len(out) < page and waiting:
+        places: list[int] = []  # where in ``waiting`` each row offered this round stands
+        read = 0
+        while read < len(waiting) and len(out) + len(places) < page:
+            if admit(waiting[read]):
+                places.append(read)
+            read += 1
+        if not places:
             break
-        out.extend(await settle(list(out), offered))
+        offered = [waiting[at] for at in places]
+        kept = await settle(list(out), offered)
+        out.extend(kept)
+        seated = {id(row) for row in kept}
+        gone = next((at for at, row in zip(places, offered) if id(row) not in seated), None)
+        if gone is None:
+            waiting = waiting[read:]
+        else:
+            waiting = [row for row in waiting[gone + 1 :] if id(row) not in seated]
     return out
 
 

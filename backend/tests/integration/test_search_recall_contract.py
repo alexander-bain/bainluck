@@ -4328,8 +4328,9 @@ _NINE_ABOUT_STONE = (
 )
 
 
-def _refuse_every_price_of(monkeypatch, title):
-    """The late price check, as it is, except that it shows no price of ``title``."""
+def _refuse_every_price_of(monkeypatch, title, source=None):
+    """The late price check, as it is, except that it shows no price of ``title``
+    (of that venue's copy of it, when ``source`` is given)."""
     from app.routes import search as route
 
     real = route._batch_search_withheld_prices
@@ -4337,7 +4338,7 @@ def _refuse_every_price_of(monkeypatch, title):
     async def refusing(db, markets, shed=None):
         withheld = await real(db, markets, shed)
         for m in markets:
-            if m.name == title:
+            if m.name == title and source in (None, m.source):
                 withheld[m.id] = {o.id for o in m.outcomes}
         return withheld
 
@@ -4386,3 +4387,29 @@ async def test_the_next_board_found_by_words_takes_slot_ten_too(tied_page, monke
     )
     assert len(_titles(before)) == 10 and _titles(before)[-1] == seeds
     assert _HOOPS not in _titles(before)
+
+
+@pytest.mark.parametrize("free", [2, 3])
+async def test_a_row_turned_down_for_one_sent_away_is_asked_again(tied_page, monkeypatch, free):
+    """Two or three slots free. The best tied market loses every price at the late check.
+    The second is another venue's copy of it, turned down as a repeat while the first was
+    still seated; the third is unrelated. The copy was never asked again, so only the
+    third appeared. Now both do, in rank order, and the page's own rows have not moved."""
+    _refuse_every_price_of(monkeypatch, "Next captain of the Hawks", "kalshi")
+    own = [
+        _tied(f"own{n}", title, options=("Yes", "No"), ties=([], []), volume=1000 - n)
+        for n, title in enumerate(_NINE_ABOUT_STONE[: 10 - free])
+    ]
+    before, after = await tied_page(
+        "avery stone",
+        *own,
+        _tied("first", "Next captain of the Hawks", volume=900),
+        _tied("copy", "Next captain of the Hawks", source="polymarket", volume=500),
+        _tied("next", "Harbor Open champion", volume=5),
+    )
+    assert len(_titles(before)) == 10 - free
+    assert _titles(after) == [*_titles(before), "Next captain of the Hawks", "Harbor Open champion"]
+    captains = [c for c in after["futures"] if c["name"] == "Next captain of the Hawks"]
+    assert [c["source"] for c in captains] == ["polymarket"], "the copy, not the one sent away"
+    assert _same_apart_from_added_rows(before, after)
+

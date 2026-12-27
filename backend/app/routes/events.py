@@ -185,6 +185,7 @@ from app.utils.event_completion import (
     started_without_result,
 )
 from app.utils.cu_entity_search import topic_alternatives
+from app.utils.log_safe import log_safe
 from app.utils.current_odds_probability import current_odds_probability
 from app.utils.draw_priced_winner import (
     printable_away,
@@ -649,14 +650,8 @@ from app.utils.sport_keys import (
 
 router = APIRouter()
 
-
-def _log_safe(value: object) -> str:
-    """A value fit for ONE log line: what a reader typed cannot start a second one.
-
-    A search, a cache name or an error's text goes into the log as it came. With the
-    line breaks taken out, nothing in it can be read as a log line of its own.
-    """
-    return str(value).replace("\r", "").replace("\n", "")
+# What a reader typed cannot start a second log line: `app/utils/log_safe.py`.
+_log_safe = log_safe
 
 
 def _sport_facet_labels(sport) -> tuple[str, str]:

@@ -131,13 +131,12 @@ def test_what_a_reader_typed_cannot_start_a_second_log_line():
     assert search._log_safe is events._log_safe
 
 
-def test_no_log_line_of_the_search_route_prints_the_search_as_typed():
-    """Every one that names the search hands it to `_log_safe` first."""
+def test_no_log_line_of_the_search_routes_prints_the_search_as_typed():
+    """Every one that names the search hands it to `_log_safe` first: the results route,
+    the dropdown and the rest of the module."""
     import re
 
-    source = (BACKEND / "app" / "routes" / "search.py").read_text()
-    route = source[source.index("async def search_events(") :]
-    route = route[: route.index("\n@router.get(")]
+    route = (BACKEND / "app" / "routes" / "search.py").read_text()
     calls = re.findall(r"logger\.\w+\((?:[^()]|\([^()]*\))*\)", route)
 
     def prints_it_as_typed(call: str) -> bool:
@@ -145,10 +144,46 @@ def test_no_log_line_of_the_search_route_prints_the_search_as_typed():
         told = re.sub(r"\b\w+\([^()]*\)", "CLEANED_OR_COUNTED", told)
         return bool(re.search(r"(?<![\w.])(q|q_raw|q_stripped)\b", told))
 
-    assert len(calls) > 20
+    assert len(calls) > 40
     assert [" ".join(call.split()) for call in calls if prints_it_as_typed(call)] == []
     assert prints_it_as_typed('logger.info("for %r", q)')
     assert not prints_it_as_typed('logger.info("for %r (%d)", _log_safe(q), len(q))')
+
+
+def test_the_one_rule_is_in_a_module_a_cache_can_import():
+    from app.utils import event_concept_cache, game_markets_cache, log_safe
+
+    assert events._log_safe is log_safe.log_safe
+    assert game_markets_cache.log_safe is log_safe.log_safe
+    assert event_concept_cache.log_safe is log_safe.log_safe
+    assert log_safe.log_safe("key\r\nERROR forged") == "keyERROR forged"
+    source = (BACKEND / "app" / "utils" / "log_safe.py").read_text()
+    assert "import" not in source.split('"""', 2)[2].replace(
+        "from __future__ import annotations", ""
+    )
+
+
+def test_a_cache_key_made_from_what_was_typed_is_logged_on_one_line(caplog):
+    """The two cache lines a search can reach: an event id and a cache key."""
+    import logging
+
+    from app.utils import event_concept_cache, game_markets_cache
+
+    class Broken:
+        def eval(self, *a, **k):
+            raise RuntimeError("down")
+
+    with caplog.at_level(logging.INFO):
+        assert (
+            event_concept_cache.setex_if_unchanged(
+                Broken(), "k:marlow\nERROR forged", None, 60, b"x"
+            )
+            is False
+        )
+    assert "k:marlowERROR forged" in caplog.text and "marlow\nERROR" not in caplog.text
+    refused = (BACKEND / "app" / "utils" / "game_markets_cache.py").read_text()
+    assert "log_safe(event_id),\n            reason," in refused
+    assert game_markets_cache.log_safe("7\n8") == "78"
 
 
 def test_the_window_read_is_called_through_the_events_module(monkeypatch):

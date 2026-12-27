@@ -494,8 +494,11 @@ async def _fill_search_page_by_entity(
     read for rows already seated (`settle`), and a row they send away used to leave its slot
     empty: nine rows, two candidates, the first with every price withheld, and the page stayed
     at nine with an eligible row unread. Each lookup now offers its next row for the slot,
-    and the read by words still runs when the tied rows were all sent away. All inside
-    ``deadline``: out of time, nobody is admitted.
+    and the read by words still runs when the tied rows were all sent away. Every row that
+    ranks after the one sent away is asked again: with two slots free, the counterpart of a
+    reviewed pair was turned down while its first market was still seated, and stayed turned
+    down after that market was sent away. All inside ``deadline``: out of time, nobody is
+    admitted.
 
     A read that is cut off leaves today's page, so it is logged and not reported as ``degraded``.
     """
@@ -523,28 +526,46 @@ async def _fill_search_page_by_entity(
         shown.append(m)
         return True
 
+    late_checked: set[int] = set()
+    parents: set[int] = set()
+
     async def settle(so_far: list, offered: list) -> list:
         """What the page can only say of rows it has seated: prices, parents, one question.
 
-        A row sent away here gives its slot to the next one read, so it must leave no
-        trace: the keys it recorded when it was admitted would turn its replacement away
-        (another venue's copy of the same question, say). They are taken back.
+        Keeps the rows before the first one it sends away, and takes back what was
+        recorded for that row and for every row after it. That row must leave no trace:
+        the keys it recorded when it was admitted would turn its replacement away
+        (another venue's copy of the same question, its counterpart in a reviewed
+        pair). The rows after it were admitted beside it and are asked again without
+        it (`offer_rows`). A row offered a second time is not read a second time.
         """
-        withheld_by_market.update(await _batch_search_withheld_prices(db, offered, withheld_shed))
-        for m in offered:
-            if m.id not in withheld_by_market:
-                withheld_by_market[m.id] = await _search_withheld_price_ids(db, m, withheld_shed)
-        refused = await _search_container_parent_ids(db, offered, deadline)  # #8375
+        unread = [m for m in offered if m.id not in late_checked]
+        if unread:
+            withheld_by_market.update(
+                await _batch_search_withheld_prices(db, unread, withheld_shed)
+            )
+            for m in unread:
+                if m.id not in withheld_by_market:
+                    withheld_by_market[m.id] = await _search_withheld_price_ids(
+                        db, m, withheld_shed
+                    )
+            parents.update(await _search_container_parent_ids(db, unread, deadline))  # #8375
+            late_checked.update(m.id for m in unread)
+        refused = {m.id for m in offered if m.id in parents}
         refused |= _search_same_question_folded_ids(  # #8851
             [*so_far, *offered], withheld_by_market
         )
-        kept = [
-            m
-            for m in offered
-            if m.id not in refused
-            and not _futures_card_has_no_answer(m, withheld_by_market[m.id])  # #8661
-        ]
-        if len(kept) != len(offered):
+        cut = next(
+            (
+                at
+                for at, m in enumerate(offered)
+                if m.id in refused
+                or _futures_card_has_no_answer(m, withheld_by_market[m.id])  # #8661
+            ),
+            len(offered),
+        )
+        kept = offered[:cut]
+        if cut != len(offered):
             _search_seen_restore(seen, marks[0])
             del shown[len(page) + len(added) :]
             for m in kept:
@@ -6547,7 +6568,7 @@ async def typeahead_search(
                 "typeahead outcome arm SHED for %r after %dms — the dropdown is "
                 "answering without its outcome-name matches, but WITH its market "
                 "name, ticker and alias matches",
-                q,
+                _log_safe(q),
                 # #10225: the bound that applied, not the reader's constant.
                 _typeahead_outcome_arm_budget_ms(),
             )
@@ -6760,7 +6781,7 @@ async def typeahead_search(
         _ta_mark("futures_query_TIMED_OUT")
         logger.error(
             "typeahead futures TIMED OUT for %r — the dropdown is answering "
-            "without its futures suggestions", q
+            "without its futures suggestions", _log_safe(q)
         )
         await _recover_search_session(db, _ta_deadline)
         futures_result = None

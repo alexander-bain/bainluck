@@ -84,6 +84,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from app.utils.log_safe import log_safe
 from app.utils.db_session_identity import (
     UNKNOWN_BUILD,
     current_build_id as current_build_id,
@@ -506,7 +507,7 @@ def read(event_id: int, rc=None) -> tuple[dict[str, Any] | None, str]:
     if not servable:
         logger.info(
             "game-markets mirror for %s refused (%s) — reader will rebuild",
-            event_id,
+            log_safe(event_id),
             reason,
         )
         return None, "stale_too_old"

@@ -41,6 +41,7 @@ from datetime import datetime
 from typing import Any, Iterable
 from uuid import uuid4
 
+from app.utils.log_safe import log_safe
 from app.utils.cache_envelope_store import (
     AVAILABILITY_LIVE as AVAILABILITY_LIVE,
     AVAILABILITY_STALE_OK as AVAILABILITY_STALE_OK,
@@ -441,7 +442,8 @@ def setex_if_unchanged(rc, key: str, expected: Any, ttl: int, value: Any) -> boo
         )
     except Exception:
         logger.warning(
-            "event-concept cache: conditional write failed for %s; leaving it alone", key
+            "event-concept cache: conditional write failed for %s; leaving it alone",
+            log_safe(key),
         )
         return False
 

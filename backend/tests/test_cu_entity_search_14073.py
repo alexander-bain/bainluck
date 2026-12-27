@@ -574,6 +574,108 @@ async def test_a_full_page_or_no_rows_settles_nothing():
     assert await seat((1, 2), (1, 2)) == ([1, 2], []), "a row already held is not offered"
 
 
+class _Page:
+    """A page whose rows 5 and 6 are a pair: beside either, the other is not admitted."""
+
+    def __init__(self, refuse=(), also=lambda shown, row: True):
+        self.shown: list[int] = []
+        self.refuse = set(refuse)
+        self.also = also
+        self.asked: list[int] = []
+        self.rounds: list[list[int]] = []
+
+    def admit(self, row) -> bool:
+        self.asked.append(row.id)
+        pair = {5: 6, 6: 5}.get(row.id)
+        if pair in self.shown or not self.also(self.shown, row):
+            return False
+        self.shown.append(row.id)
+        return True
+
+    async def settle(self, so_far, offered):
+        self.rounds.append(ids_of(offered))
+        cut = next((at for at, row in enumerate(offered) if row.id in self.refuse), len(offered))
+        del self.shown[len(self.shown) - len(offered) + cut :]
+        return offered[:cut]
+
+
+async def seat_pair(old, offered_ids, *, page, **more):
+    made = _Page(**more)
+    hits = [hit(m, f"{CUP} {m}") for m in offered_ids]
+    out = await offer_rows(
+        rows_for(*old),
+        rows_for(*reversed(offered_ids)),
+        hits,
+        page=page,
+        admit=made.admit,
+        settle=made.settle,
+    )
+    return ids_of(out), made
+
+
+@pytest.mark.parametrize("free", [1, 2, 3])
+async def test_the_counterpart_is_asked_again_once_its_pair_is_sent_away(free):
+    old = (1, 2, 3)
+    got, _made = await seat_pair(old, (5, 6), page=len(old) + free, refuse={5})
+    assert got == [*old, 6]
+
+
+@pytest.mark.parametrize("free, seated", [(1, [6]), (2, [6, 7]), (3, [6, 7])])
+async def test_and_the_row_behind_the_pair_keeps_its_place_behind_it(free, seated):
+    """Rank order: 6 before 7, though 7 was let in beside 5 and 6 was not."""
+    old = (1, 2, 3)
+    got, made = await seat_pair(old, (5, 6, 7), page=len(old) + free, refuse={5})
+    assert got == [*old, *seated]
+    if free > 1:
+        assert made.rounds == [[5, 7], [6, 7][:free]], "7 is offered again, after 6"
+
+
+async def test_a_row_let_in_beside_one_sent_away_is_judged_again_without_it():
+    """7 may sit beside 5 and not beside 6. With 5 gone, 6 comes first and 7 gives way."""
+    got, _made = await seat_pair(
+        (1, 2),
+        (5, 6, 7, 8),
+        page=5,
+        refuse={5},
+        also=lambda shown, row: not (row.id == 7 and 6 in shown),
+    )
+    assert got == [1, 2, 6, 8]
+
+
+async def test_the_rows_before_the_one_sent_away_are_not_asked_again():
+    got, made = await seat_pair((1,), (4, 5, 6, 7), page=4, refuse={5})
+    assert got == [1, 4, 6, 7]
+    assert made.asked == [4, 5, 6, 7, 6, 7], "4 and 5 once; 6 and 7 again, without 5"
+    assert made.rounds == [[4, 5, 7], [6, 7]]
+
+
+async def test_a_row_turned_down_before_the_one_sent_away_is_not_asked_again():
+    """4 was turned down before 7 was seated, so 7 leaving changes nothing for it."""
+    got, made = await seat_pair((1,), (4, 7, 8), page=3, refuse={7}, also=lambda _s, r: r.id != 4)
+    assert got == [1, 8] and made.asked == [4, 7, 8, 8]
+
+
+async def test_a_row_turned_down_with_nothing_sent_away_is_not_asked_again():
+    got, made = await seat_pair((1,), (5, 6, 7), page=4)
+    assert got == [1, 5, 7] and made.asked == [5, 6, 7] and made.rounds == [[5, 7]]
+
+
+async def test_a_later_say_that_keeps_a_row_behind_the_one_it_sends_away_seats_it_once():
+    """The route keeps only the rows before; a `settle` that keeps more is still safe."""
+    got, asked = await seat((1,), (5, 6, 7), page=4, refuse={5})
+    assert got == [1, 6, 7]
+    assert asked == [([1], [5, 6, 7])], "6 and 7 were kept, so neither is offered again"
+
+
+async def test_a_market_listed_twice_is_offered_once():
+    hits = [hit(5, f"{CUP} 5"), hit(5, f"{CUP} 5"), hit(7, f"{CUP} 7")]
+    made = _Page()
+    out = await offer_rows(
+        rows_for(1), rows_for(5, 7), hits, page=4, admit=made.admit, settle=made.settle
+    )
+    assert ids_of(out) == [1, 5, 7] and made.asked == [5, 7]
+
+
 async def test_with_no_later_say_the_rows_are_seated_as_before():
     hits = [hit(m, f"{CUP} {m}") for m in (5, 6, 7)]
     out = await offer_rows(rows_for(1, 2), rows_for(7, 6, 5), hits, page=4, admit=lambda r: True)
