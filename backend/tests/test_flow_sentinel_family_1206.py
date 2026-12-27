@@ -1,0 +1,318 @@
+"""#1206 / #14073: the nightly check of what the results page shows for the way a family asks.
+
+``GOLD_FAMILY`` pairs a search with what its page must show: the market that was meant, the
+option the search names stated on that market's own card, the team or concept that leads,
+and for a search one letter off, the spelling the page says it answered. The matcher is
+pure; the runner is driven with canned pages. Invented pages throughout.
+"""
+
+import inspect
+import re
+import sys
+
+import pytest
+
+from app.tasks.flow_sentinel import (
+    FAMILY_TIMEOUT_S,
+    SEARCH_CONCURRENCY,
+    _FLOW_AREA_LABELS,
+    _FLOW_TITLES,
+    GOLD_FAMILY,
+    _run_search_gold_family,
+    family_markers_unmet,
+    flow_outcome,
+    _run_flow_sentinel,
+)
+
+BOARD = {
+    "name": "Men's 2031 College Basketball Champion",
+    "top_outcomes": [{"name": "Lakeside", "probability": 0.27}],
+    "matched_outcome": {"name": "Marlow", "probability": 0.014, "rank": 31},
+}
+PAGE = {
+    "futures": [BOARD, {"name": "Harbor Cup winner", "top_outcomes": [{"name": "Avery Stone"}]}],
+    "futures_families": [
+        {
+            "headline": {"name": "Pier Open: champion", "top_outcomes": [{"name": "Bo Reed"}]},
+            "members": [{"name": "Pier Open: top five", "top_outcomes": [{"name": "Cy Lake"}]}],
+        }
+    ],
+    "teams": [{"name": "Harbor State Gulls"}, {"name": "Marlow Gulls"}],
+    "event_concepts": [{"key": "event:awards:harbor-prize"}, {"key": "event:golf:pier-open"}],
+    "did_you_mean": "Marlow March Madness",
+}
+
+
+def unmet(*markers, page=PAGE):
+    return family_markers_unmet(page, markers)
+
+
+# --- one marker at a time ---------------------------------------------------------------------
+
+
+def test_a_market_is_found_by_every_word_of_its_marker_in_one_title():
+    assert unmet("market:college basketball champion") == []
+    assert unmet("market:COLLEGE champion") == []
+    assert unmet("market:college hockey") == ["market:college hockey"]
+    # the words must be one card's, not two cards' between them
+    assert unmet("market:harbor champion") == ["market:harbor champion"]
+
+
+def test_a_market_inside_a_family_counts():
+    assert unmet("market:pier open champion") == [] and unmet("market:pier top five") == []
+
+
+def test_the_named_option_is_read_off_the_market_that_was_meant():
+    assert unmet("market:college basketball", "names:marlow") == []
+    # Avery Stone leads another card. That is not this market stating him.
+    assert unmet("market:college basketball", "names:avery") == ["names:avery"]
+    assert unmet("market:harbor cup", "names:avery stone") == []
+    assert unmet("names:marlow") == ["names:marlow"], "with no market before it, nothing is asked"
+
+
+def test_the_option_the_card_leads_with_is_stated_too():
+    assert unmet("market:college basketball", "names:lakeside") == []
+
+
+def test_a_named_option_with_no_number_is_not_stated():
+    board = {**BOARD, "matched_outcome": {"name": "Marlow", "probability": None}}
+    assert unmet("market:college", "names:marlow", page={"futures": [board]}) == ["names:marlow"]
+
+
+def test_the_first_team_and_the_first_concept_are_the_ones_asked():
+    assert unmet("team:harbor state") == [] and unmet("team:marlow") == ["team:marlow"]
+    assert unmet("concept:event:awards:") == []
+    assert unmet("concept:event:golf:") == ["concept:event:golf:"]
+
+
+def test_the_spelling_the_page_answered_is_compared_whole():
+    assert unmet("meant:marlow march madness") == []
+    assert unmet("meant:marlow") == ["meant:marlow"]
+    assert unmet("meant:marlow march madness", page={"futures": [BOARD]}) == [
+        "meant:marlow march madness"
+    ]
+
+
+def test_shows_is_anything_at_all_on_the_page():
+    assert unmet("shows") == []
+    assert unmet("shows", page={"teams": [{"name": "x"}]}) == []
+    assert unmet("shows", page={"futures": [], "teams": [], "did_you_mean": "x"}) == ["shows"]
+
+
+@pytest.mark.parametrize("page", [None, [], "a page", {}])
+def test_a_page_that_is_not_one_or_is_empty_meets_nothing(page):
+    markers = ("market:college", "names:marlow", "team:gulls", "concept:event", "meant:x", "shows")
+    assert family_markers_unmet(page, markers) == list(markers)
+
+
+def test_a_marker_nobody_can_meet_is_a_miss_never_a_silent_pass():
+    assert unmet("markets:college") == ["markets:college"]
+    assert unmet("market:") == ["market:"] and unmet("team:") == ["team:"]
+    assert unmet("market:college", "names:") == ["names:"]
+
+
+def test_every_unmet_marker_is_reported_in_order():
+    assert unmet("market:college", "team:marlow", "names:marlow", "meant:x") == [
+        "team:marlow",
+        "meant:x",
+    ]
+
+
+# --- the set -----------------------------------------------------------------------------------
+
+KINDS = {"market", "names", "team", "concept", "meant", "shows"}
+
+
+def test_the_set_is_about_fifty_searches_each_asked_once():
+    queries = [query for query, _markers in GOLD_FAMILY]
+    assert 50 <= len(queries) <= 70 and len(set(queries)) == len(queries)
+    assert all(query == query.lower().strip() and markers for query, markers in GOLD_FAMILY)
+
+
+def test_the_searches_the_task_names_are_in_it():
+    queries = {query for query, _markers in GOLD_FAMILY}
+    named = {
+        "stanford march madness",
+        "stanford",
+        "duke march madness",
+        "rory mcilroy masters",
+        "march madness",
+        "nba finals",
+        "super bowl",
+        "oscars",
+        "stanfrd",
+        "march madnes",
+        "wembanyma",
+        "mahommes",
+    }
+    assert named <= queries, named - queries
+
+
+def test_every_marker_is_one_the_matcher_knows_and_follows_its_market():
+    for query, markers in GOLD_FAMILY:
+        kinds = [marker.partition(":")[0] for marker in markers]
+        assert set(kinds) <= KINDS, (query, markers)
+        for at, kind in enumerate(kinds):
+            if kind == "names":
+                assert "market" in kinds[:at], f"{query}: names: needs a market: before it"
+            if kind != "shows":
+                assert markers[at].partition(":")[2].strip(), (query, markers[at])
+
+
+def test_no_marker_is_a_year_a_number_or_a_record_because_markets_end():
+    for query, markers in GOLD_FAMILY:
+        assert not re.search(r"\d", " ".join(markers)), (query, markers)
+
+
+def test_a_search_with_a_named_option_asks_for_that_options_own_line():
+    asks = {query: markers for query, markers in GOLD_FAMILY}
+    assert asks["stanford march madness"] == (
+        "market:college basketball champion",
+        "names:stanford",
+    )
+    assert asks["duke march madness"][1] == "names:duke"
+    assert asks["rory mcilroy masters"] == ("market:masters", "names:mcilroy")
+    assert sum(1 for m in asks.values() if any(x.startswith("names:") for x in m)) >= 10
+
+
+def test_a_search_one_letter_off_asks_for_the_spelling_that_was_meant():
+    asks = {query: markers for query, markers in GOLD_FAMILY}
+    assert asks["stanfrd"][0] == "meant:stanford"
+    assert asks["march madnes"][0] == "meant:march madness"
+    assert asks["wembanyma"][0] == "meant:wembanyama"
+    assert sum(1 for m in asks.values() if any(x.startswith("meant:") for x in m)) >= 8
+
+
+# --- the runner ----------------------------------------------------------------------------------
+
+
+class _Resp:
+    def __init__(self, payload):
+        self._p = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._p
+
+
+class _Client:
+    def __init__(self, answer):
+        self.answer, self.asked = answer, []
+
+    async def get(self, path, params=None):
+        self.asked.append((path, (params or {}).get("q")))
+        page = self.answer((params or {}).get("q"))
+        if isinstance(page, Exception):
+            raise page
+        return _Resp(page)
+
+
+def page_meeting(markers):
+    """A page built to meet exactly these markers."""
+    page: dict = {"futures": [], "teams": [], "event_concepts": []}
+    for marker in markers:
+        kind, _, text = marker.partition(":")
+        if kind == "market":
+            page["futures"].append({"name": text, "top_outcomes": [{"name": "Somebody Else"}]})
+        elif kind == "names":
+            page["futures"][-1]["matched_outcome"] = {"name": text, "probability": 0.02}
+        elif kind == "team":
+            page["teams"].append({"name": text})
+        elif kind == "concept":
+            page["event_concepts"].append({"key": text + "x"})
+        elif kind == "meant":
+            page["did_you_mean"] = text
+        elif kind == "shows" and not any(page[k] for k in ("futures", "teams", "event_concepts")):
+            page["teams"].append({"name": "anything"})
+    return page
+
+
+RIGHT = {query: page_meeting(markers) for query, markers in GOLD_FAMILY}
+
+
+async def test_every_search_met_is_a_pass_and_each_is_asked_once_of_the_results_page():
+    client = _Client(RIGHT.get)
+    result = await _run_search_gold_family(client)
+    assert result["flow"] == "search_gold_family" and result["passed"] is True
+    assert result["checked"] == len(GOLD_FAMILY) and result["failures"] == []
+    assert sorted(client.asked) == sorted(("/api/events/search", q) for q, _m in GOLD_FAMILY)
+    assert flow_outcome(result) == "pass"
+    assert result["evidence"]["ok"] == result["evidence"]["total"] == len(GOLD_FAMILY)
+
+
+async def test_a_page_that_lost_the_named_options_line_is_a_miss_that_says_which():
+    def answer(query):
+        page = RIGHT[query]
+        if query == "stanford march madness":
+            page = {**page, "futures": [{**page["futures"][0], "matched_outcome": None}]}
+        return page
+
+    result = await _run_search_gold_family(_Client(answer))
+    assert result["passed"] is False and flow_outcome(result) == "fail"
+    assert result["failures"] == [
+        {
+            "query": "stanford march madness",
+            "detail": "'stanford march madness' does not show: names:stanford",
+        }
+    ]
+    assert result["evidence"]["misses"] == ["stanford march madness"]
+
+
+async def test_empty_pages_miss_every_search():
+    result = await _run_search_gold_family(_Client(lambda _q: {}))
+    assert result["passed"] is False and len(result["failures"]) == len(GOLD_FAMILY)
+    assert result["evidence"]["ok"] == 0
+
+
+async def test_when_search_cannot_be_asked_at_all_the_flow_does_not_know():
+    """Search being down is the gold set's ticket. Fifty more lines of it say nothing new,
+    and waiting on fifty more silent requests would starve the checks after this one."""
+    client = _Client(lambda _q: RuntimeError("503"))
+    result = await _run_search_gold_family(client)
+    assert result["checked"] == 0 and result["failures"] == [] and result["unknown"] is True
+    assert flow_outcome(result) == "unknown"
+    assert len(result["evidence"]["unasked"]) == len(GOLD_FAMILY)
+    assert len(client.asked) == SEARCH_CONCURRENCY, "only the first few were asked"
+
+
+async def test_a_request_is_given_up_on_after_its_own_bound(monkeypatch):
+    import asyncio
+
+    # ``app.tasks.flow_sentinel`` as an attribute is the Celery task of that name.
+    module = sys.modules["app.tasks.flow_sentinel"]
+
+    async def slow(_client, _path, _params=None, headers=None):
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(module, "_get_json", slow)
+    monkeypatch.setattr(module, "FAMILY_TIMEOUT_S", 0.01)
+    result = await _run_search_gold_family(_Client(RIGHT.get))
+    assert (
+        result["unknown"] is True and "TimeoutError" in result["evidence"]["per_entity"][0]["error"]
+    )
+    assert FAMILY_TIMEOUT_S == 15.0
+
+
+async def test_one_search_that_could_not_be_asked_is_listed_as_unasked_not_as_a_miss():
+    def answer(query):
+        return RuntimeError("timed out") if query == "oscars" else RIGHT[query]
+
+    result = await _run_search_gold_family(_Client(answer))
+    assert result["passed"] is False and result["checked"] == len(GOLD_FAMILY) - 1
+    assert [f["query"] for f in result["failures"]] == ["oscars"]
+    assert "ERRORED" in result["failures"][0]["detail"]
+    assert result["evidence"]["misses"] == [] and result["evidence"]["unasked"] == ["oscars"]
+
+
+# --- where it runs -------------------------------------------------------------------------------
+
+
+def test_the_flow_is_run_with_the_other_search_checks_and_files_under_search():
+    src = inspect.getsource(_run_flow_sentinel)
+    dropdown = src.index('("search_gold_dropdown", _run_search_gold_dropdown)')
+    family = src.index('("search_gold_family", _run_search_gold_family)')
+    assert dropdown < family < src.index('("duplicate_events"')
+    assert _FLOW_AREA_LABELS["search_gold_family"] == "area:search"
+    assert "family-phrased" in _FLOW_TITLES["search_gold_family"]

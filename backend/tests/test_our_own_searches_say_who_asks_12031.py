@@ -73,7 +73,11 @@ async def _nightly_check(monkeypatch) -> list[httpx.Request]:
 async def test_the_nightly_check_leaves_no_search_in_the_log(monkeypatch, log):
     sent = await _nightly_check(monkeypatch)
     searches = [r for r in sent if r.url.path == "/api/events/search"]
-    assert len(searches) == len(flow_sentinel.GOLD_SET) + len(flow_sentinel.GOLD_SET_TOP1)
+    assert len(searches) == (
+        len(flow_sentinel.GOLD_SET)
+        + len(flow_sentinel.GOLD_SET_TOP1)
+        + len(flow_sentinel.GOLD_FAMILY)
+    )
 
     for request in searches:
         events._record_search_query(
