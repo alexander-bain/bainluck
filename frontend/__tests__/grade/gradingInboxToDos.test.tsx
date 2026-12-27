@@ -12,7 +12,7 @@ import { resolve } from "node:path";
 import { SWRConfig } from "swr";
 
 import LabelPage from "@/app/grade/label/page";
-import { areasToward, GRADES_NEEDED, SETS_THAT_COUNT, waitingLine } from "@/app/grade/label/towardChecks";
+import { areasToward, GRADES_NEEDED, MIXED_SET, remainingLine, RODEO_ONLY_SETS, waitingLine } from "@/app/grade/label/towardChecks";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { fetchEvalsLadderGrades, fetchEvalsSearch } from "@/lib/api";
 import { LADDER_COPY } from "@/lib/evals/copy";
@@ -166,21 +166,33 @@ test("a finished inbox says so and does not make up a total", async () => {
 
 // ── How far to go ───────────────────────────────────────────────────────────
 
-test("shows how many grades each area still needs, and what to open for it", async () => {
+const NEUTRAL = "How close we are to automatic checks";
+const line = () => part("label-remaining-line")?.textContent;
+const row = (key: string) => part(`label-toward-${key}`)?.textContent;
+const failure = () => part("label-toward-checks-error")?.textContent ?? null;
+const again = async () => {
+  await press("Load counts again");
+  await act(async () => { await Promise.resolve(); });
+};
+
+test("shows how many grades every area still needs, and opens a set only where everything left in it is of that kind", async () => {
   await open();
-  const row = (key: string) => part(`label-toward-${key}`)?.textContent;
-  expect(row("daily")).toBe("Daily cards164 of 20036 more to goGrade Game cards");
+  expect(line()).toBe("For automatic checks: 36 more Daily, 142 Rodeo, 128 searches");
+  expect(row("daily")).toBe("Daily cards164 of 20036 more to go");
   expect(row("rodeo")).toBe("Rodeo cards58 of 200142 more to goGrade Rodeo cards in play");
-  expect(row("searches")).toBe("searches72 of 200128 more to goGrade searches");
+  expect(row("searches")).toBe("Searches72 of 200128 more to goGrade searches");
   expect(part("label-toward-searches")?.querySelector("a")?.getAttribute("href")).toBe("/grade/search");
+  // Game cards holds both kinds, so it is offered for neither, and says so.
+  expect(row("mixed")).toBe("12 left in Game cards, Daily or RodeoOpen");
   const bar = part("label-toward-daily")?.querySelector('[role="progressbar"]');
   expect([bar?.getAttribute("aria-valuenow"), bar?.getAttribute("aria-valuemax")]).toEqual(["164", "200"]);
-  expect(part("label-nearest-check")?.textContent).toBe("36 more Daily cards until we can test automatic checks");
 });
 
-test("one tap opens a set that counts, even one folded away as optional", async () => {
+test("one tap opens a set, even one folded away as optional", async () => {
   await open();
-  await press("Grade Game cards", part("label-toward-daily")!);
+  const button = part("label-toward-mixed")!.querySelector("button")!;
+  expect(button.getAttribute("aria-label")).toBe("Open Game cards");
+  await act(async () => button.click());
   expect(opened()).toEqual(["/api/admin/ranking/label/batch/label-game-cards-v1"]);
 });
 
@@ -191,14 +203,32 @@ test("a set with practice starts with its examples the first time", async () => 
   expect(text()).toContain("Start practice");
 });
 
+test("one Rodeo card short with only Game cards open: it never says that a Rodeo card is waiting there", async () => {
+  sets = [{ ...GAME, total_items: 202, completed_count: 200 }];
+  counts.mockResolvedValue(grades(180, 199));
+  await open();
+  expect(row("rodeo")).toBe("Rodeo cards199 of 2001 more to go");
+  expect(part("label-toward-rodeo")?.querySelector("button, a")).toBeNull();
+  expect(row("mixed")).toBe("2 left in Game cards, Daily or RodeoOpen");
+  expect(line()).toBe("For automatic checks: 20 more Daily, 1 Rodeo, 128 searches");
+});
+
+test("with nothing left to grade in an area it shows the number and offers nothing", async () => {
+  sets = [DRAFTS, { ...GAME, completed_count: 200 }];
+  await open();
+  expect(row("rodeo")).toBe("Rodeo cards58 of 200142 more to go");
+  expect(part("label-toward-mixed")).toBeNull();
+  expect(part("label-toward-checks")?.querySelectorAll("button")).toHaveLength(0);
+});
+
 test("200 grades means a judge can be tested, and never that checks are on", async () => {
   counts.mockResolvedValue(grades(200, 215));
   await open();
   for (const [key, count] of [["daily", "200"], ["rodeo", "215"]]) {
-    expect(part(`label-toward-${key}`)?.textContent).toContain(`${count} of 200Enough to test a judge`);
+    expect(row(key)).toContain(`${count} of 200Enough to test a judge`);
     expect(part(`label-toward-${key}`)?.querySelector("button, a")).toBeNull();
   }
-  expect(part("label-nearest-check")?.textContent).toBe("128 more searches until we can test automatic checks");
+  expect(line()).toBe("For automatic checks: 128 more searches");
   expect(part("label-toward-checks")?.textContent).not.toMatch(/\b(?:is|are|now|turned?) on\b/i);
 });
 
@@ -206,37 +236,42 @@ test("a finished set of searches is enough only when every one of them can be sc
   searches = { total: 200, graded: 200 };
   scored.mockResolvedValue(searchGrades(149, 50, 1));
   await open();
-  const row = () => part("label-toward-searches")?.textContent;
-  expect(row()).toBe(
-    "searches199 of 2001 more to goNothing waiting for this now1 graded search can’t be scored, so it doesn’t count.",
-  );
+  expect(row("searches")).toBe("Searches199 of 2001 more to go1 graded search can’t be scored, so it doesn’t count.");
+  expect(line()).toBe("For automatic checks: 36 more Daily, 142 Rodeo, 1 search");
   await act(async () => root.unmount());
   root = createRoot(host);
   scored.mockResolvedValue(searchGrades(150, 50));
+  counts.mockResolvedValue(grades(200, 200));
   await open();
-  expect(row()).toBe("searches200 of 200Enough to test a judge");
+  expect(row("searches")).toBe("Searches200 of 200Enough to test a judge");
+  expect(line()).toBe("Every area has enough grades to test a judge");
 });
 
 test("before the first search is graded there is nothing to read", async () => {
   searches = { total: 200, graded: 0 };
   await open();
   expect(scored).not.toHaveBeenCalled();
-  expect(part("label-toward-searches")?.textContent).toBe("searches0 of 200200 more to goGrade searches");
+  expect(row("searches")).toBe("Searches0 of 200200 more to goGrade searches");
 });
 
-test("one grade to go reads as one", async () => {
-  counts.mockResolvedValue(grades(199, 58));
+test("the counts are everybody’s who can grade as an admin, so the page never calls them yours", async () => {
   await open();
-  expect(part("label-nearest-check")?.textContent).toBe("1 more Daily card until we can test automatic checks");
+  const section = part("label-toward-checks")!.textContent!;
+  expect(section).toContain("graded by you or another admin");
+  expect(section).not.toMatch(/your grades|with you\b|you (?:need|have)/i);
+  expect(line()).not.toMatch(/\byou/i);
 });
 
-test("an area with no set waiting says so instead of offering a dead end", async () => {
-  sets = [DRAFTS, IN_PLAY, { ...GAME, completed_count: 200 }];
+test("a list that did not load keeps the top line neutral, however close another area is", async () => {
+  searches = null;
   await open();
-  expect(part("label-toward-daily")?.textContent).toContain("36 more to goNothing waiting for this now");
-  expect(part("label-toward-daily")?.querySelector("button, a")).toBeNull();
-  // Daily cards are nearer, but there are none to grade.
-  expect(part("label-nearest-check")?.textContent).toBe("128 more searches until we can test automatic checks");
+  expect(line()).toBe(NEUTRAL);
+  expect(row("daily")).toContain("36 more to go");
+  searches = { total: 200, graded: 200 };
+  scored.mockResolvedValue(searchGrades(149, 50, 1));
+  await press("Try again");
+  await act(async () => { await Promise.resolve(); });
+  expect(line()).toBe("For automatic checks: 36 more Daily, 142 Rodeo, 1 search");
 });
 
 test.each([
@@ -246,12 +281,11 @@ test.each([
 ])("when %s it says so, shows no zero, and reads again only when asked", async (_, plan) => {
   plan();
   await open();
-  expect(part("label-toward-checks-error")?.textContent).toContain("Couldn’t load your Daily and Rodeo counts.");
+  expect(failure()).toContain("Couldn’t load the Daily and Rodeo counts.");
   expect(part("label-toward-daily")).toBeNull();
   expect(part("label-toward-checks")?.textContent).not.toContain("0 of 200");
   expect(part("label-toward-searches")).not.toBeNull();
-  // Another area may be nearer, so the line at the top does not guess.
-  expect(part("label-nearest-check")?.textContent).toBe("How close we are to automatic checks");
+  expect(line()).toBe(NEUTRAL);
   await act(async () => { jest.advanceTimersByTime(30 * 60_000); });
   await act(async () => {
     window.dispatchEvent(new Event("focus"));
@@ -259,34 +293,58 @@ test.each([
     jest.advanceTimersByTime(60_000);
   });
   expect(counts).toHaveBeenCalledTimes(1);
-  await press("Load counts again");
-  await act(async () => { await Promise.resolve(); });
-  expect(counts).toHaveBeenCalledTimes(2);
-  expect(part("label-toward-daily")?.textContent).toContain("164 of 200");
-  expect(part("label-toward-checks-error")).toBeNull();
+  await again();
+  expect([counts.mock.calls.length, scored.mock.calls.length]).toEqual([2, 1]);
+  expect(row("daily")).toContain("164 of 200");
+  expect(failure()).toBeNull();
 });
 
 test("when the search count fails, the inbox’s own count does not stand in for it, and only it is read again", async () => {
   searches = { total: 200, graded: 200 };
   scored.mockRejectedValueOnce(new Error("down"));
   await open();
-  expect(part("label-toward-checks-error")?.textContent).toContain("Couldn’t load your search count.");
+  expect(failure()).toContain("Couldn’t load the search count.");
   expect(part("label-toward-searches")).toBeNull();
   expect(part("label-toward-daily")).not.toBeNull();
-  await press("Load counts again");
-  await act(async () => { await Promise.resolve(); });
+  await again();
   expect([counts.mock.calls.length, scored.mock.calls.length]).toEqual([1, 2]);
-  expect(part("label-toward-searches")?.textContent).toContain("72 of 200");
+  expect(row("searches")).toContain("72 of 200");
 });
 
 test("when both reads fail it says so once, and one tap reads both again", async () => {
   counts.mockRejectedValueOnce(new Error("down"));
   scored.mockResolvedValueOnce(searchGrades(52, undefined));
   await open();
-  expect(part("label-toward-checks-error")?.textContent).toContain("Couldn’t load your counts.");
-  await press("Load counts again");
-  await act(async () => { await Promise.resolve(); });
-  expect(["daily", "rodeo", "searches"].map((key) => Boolean(part(`label-toward-${key}`)))).toEqual([true, true, true]);
+  expect(failure()).toContain("Couldn’t load the counts.");
+  await again();
+  expect(["daily", "rodeo", "searches"].map((key) => Boolean(row(key)))).toEqual([true, true, true]);
+});
+
+test("a second visit whose reads fail does not show the first visit’s counts", async () => {
+  const kept = new Map();
+  const visit = async () => {
+    await act(async () => root.unmount());
+    await act(async () => { jest.advanceTimersByTime(5 * 60_000); });
+    root = createRoot(host);
+    await act(async () => root.render(<SWRConfig value={{ provider: () => kept }}><LabelPage /></SWRConfig>));
+    await act(async () => { jest.advanceTimersByTime(50); });
+  };
+  searches = { total: 200, graded: 199 };
+  scored.mockResolvedValue(searchGrades(149, 50));
+  await visit();
+  expect(row("searches")).toContain("199 of 200");
+  searches = { total: 200, graded: 200 };
+  counts.mockRejectedValueOnce(new Error("down"));
+  scored.mockRejectedValueOnce(new Error("down"));
+  await visit();
+  expect([counts.mock.calls.length, scored.mock.calls.length]).toEqual([2, 2]);
+  expect(failure()).toContain("Couldn’t load the counts.");
+  expect(["daily", "rodeo", "searches"].map((key) => Boolean(row(key)))).toEqual([false, false, false]);
+  expect(line()).toBe(NEUTRAL);
+  scored.mockResolvedValue(searchGrades(150, 50));
+  await again();
+  expect(row("searches")).toContain("200 of 200");
+  expect(failure()).toBeNull();
 });
 
 test("the counts are read once a visit, with no timer behind them", async () => {
@@ -295,17 +353,33 @@ test("the counts are read once a visit, with no timer behind them", async () => 
   expect([counts.mock.calls.length, scored.mock.calls.length]).toEqual([1, 1]);
 });
 
+test("going into a set and back is a new visit, and shows nothing old while it reads", async () => {
+  sets = [DRAFTS, { ...IN_PLAY, completed_count: 0, example_count: 1 }, GAME];
+  await open();
+  await press("Grade Rodeo cards in play", part("label-toward-rodeo")!);
+  expect(part("label-toward-checks")).toBeNull();
+  let arrive = (_: Awaited<ReturnType<typeof fetchEvalsLadderGrades>>) => {};
+  counts.mockReturnValue(new Promise((done) => { arrive = done; }));
+  await press("Back to Labeling");
+  expect(line()).toBe(NEUTRAL);
+  expect(part("label-toward-checks")?.textContent).toContain("Loading the counts…");
+  expect(row("rodeo")).toBeUndefined();
+  await act(async () => arrive(grades(164, 59)));
+  expect(row("rodeo")).toContain("59 of 200");
+  expect([counts.mock.calls.length, scored.mock.calls.length]).toEqual([2, 2]);
+});
+
 test("the line at the top is there from the start, so the list does not move when the counts arrive", async () => {
   let arrive = (_: Awaited<ReturnType<typeof fetchEvalsLadderGrades>>) => {};
   counts.mockReturnValue(new Promise((done) => { arrive = done; }));
   await open();
-  const line = part("label-nearest-check")!;
-  expect(line.textContent).toBe("How close we are to automatic checks");
-  expect(part("label-toward-checks")?.textContent).toContain("Loading your counts…");
+  const top = part("label-remaining-line")!;
+  expect(line()).toBe(NEUTRAL);
+  expect(part("label-toward-checks")?.textContent).toContain("Loading the counts…");
   expect(part("label-toward-searches")).toBeNull();
   await act(async () => arrive(grades(164, 58)));
-  expect(part("label-nearest-check")).toBe(line);
-  expect(line.textContent).toBe("36 more Daily cards until we can test automatic checks");
+  expect(part("label-remaining-line")).toBe(top);
+  expect(line()).toBe("For automatic checks: 36 more Daily, 142 Rodeo, 128 searches");
 });
 
 // ── Who sees what ───────────────────────────────────────────────────────────
@@ -325,7 +399,7 @@ test.each(["labeler", "admin"])("a %s sees their own list, and nothing that is t
   expect(part("label-inbox-total")?.textContent).toBe("12 to grade in 1 set.");
   expect(host.querySelector('nav[aria-label="Grading pages"]')).toBeNull();
   expect(part("label-toward-checks")).toBeNull();
-  expect(part("label-nearest-check")).toBeNull();
+  expect(part("label-remaining-line")).toBeNull();
   expect(counts).not.toHaveBeenCalled();
   expect(scored).not.toHaveBeenCalled();
 });
@@ -340,11 +414,15 @@ test("the bars and the sets are the ones /evals and the server use", () => {
   const ladder = readFileSync(resolve(__dirname, "../../../backend/app/routes/evals_ladder.py"), "utf8");
   const batch = readFileSync(resolve(__dirname, "../../../backend/app/utils/game_cards_label_batch.py"), "utf8");
   const game = /BATCH_GAME_CARDS_TRIAGE = "([^"]+)"/.exec(batch)![1];
-  // Daily cards are graded in the game cards set only. Rodeo cards are in that set and in three of their own.
+  // Daily cards are graded in Game cards only. Rodeo cards are in it too, and in three sets of their own.
   expect(ladder).toMatch(/slate_id == BATCH_GAME_CARDS_TRIAGE,\s+or_\(\s+RankingGrade\.item_key\.like\("daily:%"\)/);
-  expect(SETS_THAT_COUNT.daily).toEqual([game]);
+  expect(MIXED_SET).toBe(game);
   const own = /slate_id\.in_\(\s*\(([^)]*)\)/.exec(ladder)![1].match(/"[^"]+"/g)!.map((id) => id.slice(1, -1));
-  expect([...SETS_THAT_COUNT.rodeo].sort()).toEqual([...own, game].sort());
+  expect([...RODEO_ONLY_SETS].sort()).toEqual(own.sort());
+  // It counts every admin's grades and never asks whose they are. If that changes, the words on the page must too.
+  expect(ladder.match(/RankingGrade\.expert\.is_\(True\)/g)?.length).toBeGreaterThanOrEqual(3);
+  expect(ladder).not.toContain("RankingGrade.grader");
   // With nothing known there is nothing to draw.
   expect(areasToward(null, null, [])).toEqual([]);
+  expect(remainingLine(areasToward({ daily: 199, rodeo: 200 }, null, []))).toBe("For automatic checks: 1 more Daily");
 });

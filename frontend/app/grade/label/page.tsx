@@ -24,8 +24,9 @@ import { EarningsStrip, useCardEarnings, validEarning, type EarningsView } from 
 import LabelProgress, { FlagUpdates, LocalLabelProgress } from "@/components/admin/LabelProgress";
 import { useVisibleLabelTime } from "@/lib/ranking/useVisibleLabelTime";
 import GradeSwitch from "./GradeSwitch";
-import TowardChecks, { NearestCheck } from "./TowardChecks";
+import TowardChecks, { RemainingLine } from "./TowardChecks";
 import { waitingLine, type OpenSet } from "./towardChecks";
+import { useAreaCounts } from "./useAreaCounts";
 import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
 import { AdminApiError, adminFetch, adminFetchJSON, isAdminAuthError, isAdminRefusal } from "@/lib/adminFetch";
 import { describeLoadFailure } from "@/lib/loadFailure";
@@ -1233,6 +1234,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     : normalizeLabelerName(nameInput);
   const showOwnerResultsLink = accessLevel === "owner";
   const isOwner = !local && isAccountLabeler && accessLevel === "owner";
+  const areaCounts = useAreaCounts(isOwner && stage === "intro", Boolean(searchEvalCounts?.graded));
   const handleArchiveDraftBatch = useCallback(
     async (batchId: string) => {
       if (!isOwner || archivingBatchId) return;
@@ -1400,18 +1402,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       <span className="mb-1 block text-xs font-bold text-accent-brand">Start here</span>
     );
 
+    const someUnchecked = batchesError || otherGradingFailedCount > 0 || searchEvalFailed;
     const total = waitingLine(
       waitingRows.filter(({ id }) => id !== "discover").map(({ id }) => remaining.get(id)),
-      {
-        discover: waitingRows.some(({ id }) => id === "discover"),
-        someUnchecked: batchesError || otherGradingFailedCount > 0 || searchEvalFailed,
-      },
+      { discover: waitingRows.some(({ id }) => id === "discover"), someUnchecked },
     );
     const toward = {
+      counts: areaCounts,
       searches: searchEvalCounts && { ...searchEvalCounts, left: searchRemaining ?? 0 },
+      unchecked: someUnchecked,
       sets: [...waitingRows, ...optionalRows].flatMap(({ id }): OpenSet[] => {
         const set = byId.get(id);
-        return set ? [{ id, title: formatLabelCardEyebrowDate(set.title) }] : [];
+        return set ? [{ id, title: formatLabelCardEyebrowDate(set.title), left: remaining.get(id) ?? 0 }] : [];
       }),
     };
 
@@ -1587,7 +1589,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </p>
           <h1 className="mt-1 text-xl font-semibold text-text-primary">What’s waiting for you</h1>
           {total && <p data-testid="label-inbox-total" className="mt-1 text-sm text-text-secondary-strong">{total}</p>}
-          {isOwner && <NearestCheck {...toward} />}
+          {isOwner && <RemainingLine {...toward} />}
           {isAccountLabeler ? (
             !local && (
               <p className="mt-1.5 text-xs text-text-secondary-strong">

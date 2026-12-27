@@ -1,32 +1,32 @@
 import type { EvalsLadderGradesResponse, EvalsSearchSummary } from "@/lib/api";
 
 /**
- * How far each area is from its second step on /evals: 200 graded cards. After that a
- * judge can be tested against the owner's own grades (decision 803: A). Nothing turns on
- * by itself at 200, so no words here may say that it does.
+ * How far each area is from its second step on /evals: 200 graded cards. After that a judge
+ * can be tested on it (decision 803: A). Nothing turns on by itself at 200, so no words here
+ * may say that it does. The counts take in every admin's grades, so they are not "yours".
  */
 export const GRADES_NEEDED = 200;
 
-/** The sets whose cards `GET /api/evals/ladder-grades` counts, in the order to offer them. */
-export const SETS_THAT_COUNT = {
-  daily: ["label-game-cards-v1"],
-  rodeo: ["label-rodeo-in-play-v1", "label-rodeo-pair-v2", "label-rodeo-pair-v1", "label-game-cards-v1"],
-} as const;
+/** Sets that hold one kind of card only, so what is left in them is of that kind. */
+export const RODEO_ONLY_SETS = ["label-rodeo-in-play-v1", "label-rodeo-pair-v2", "label-rodeo-pair-v1"] as const;
+/** Holds Daily and Rodeo cards. What is left may be either, so it is offered for neither. */
+export const MIXED_SET = "label-game-cards-v1";
 
 /** A set with cards left that opens on this page. */
 export interface OpenSet {
   id: string;
   title: string;
+  left: number;
 }
 
 export interface Area {
   key: "daily" | "rodeo" | "searches";
-  /** What is graded here, for one and for more. */
-  one: string;
-  many: string;
+  name: string;
+  /** For the line at the top, with the number of grades to go. */
+  short: string;
   graded: number;
   needed: number;
-  /** What to open to add to this area, if anything is waiting. */
+  /** A set where everything left is of this kind. */
   next: OpenSet | "searches" | null;
   note?: string;
 }
@@ -67,19 +67,19 @@ export function areasToward(
   searches: (SearchCounts & { left: number }) | null,
   sets: OpenSet[],
 ): Area[] {
-  const first = (ids: readonly string[]) =>
-    ids.map((id) => sets.find((set) => set.id === id)).find(Boolean) ?? null;
   const areas: Area[] = [];
   if (counts) {
+    const rodeoOnly = RODEO_ONLY_SETS.map((id) => sets.find((set) => set.id === id)).find(Boolean) ?? null;
     areas.push(
-      { key: "daily", one: "Daily card", many: "Daily cards", graded: counts.daily, needed: GRADES_NEEDED, next: first(SETS_THAT_COUNT.daily) },
-      { key: "rodeo", one: "Rodeo card", many: "Rodeo cards", graded: counts.rodeo, needed: GRADES_NEEDED, next: first(SETS_THAT_COUNT.rodeo) },
+      { key: "daily", name: "Daily cards", short: "Daily", graded: counts.daily, needed: GRADES_NEEDED, next: null },
+      { key: "rodeo", name: "Rodeo cards", short: "Rodeo", graded: counts.rodeo, needed: GRADES_NEEDED, next: rodeoOnly },
     );
   }
   if (searches) {
     const { graded, needed, left, unscored } = searches;
     areas.push({
-      key: "searches", one: "search", many: "searches", graded, needed, next: left > 0 ? "searches" : null,
+      key: "searches", name: "Searches", short: needed - graded === 1 ? "search" : "searches", graded, needed,
+      next: left > 0 ? "searches" : null,
       note: !unscored ? undefined : unscored === 1
         ? "1 graded search can’t be scored, so it doesn’t count."
         : `${unscored} graded searches can’t be scored, so they don’t count.`,
@@ -88,9 +88,13 @@ export function areasToward(
   return areas;
 }
 
-/** The area with the fewest grades to go, of those with something to grade now. */
-export function nearest(areas: Area[]): Area | null {
-  return areas.filter((area) => area.next && toGo(area) > 0).sort((a, b) => toGo(a) - toGo(b))[0] ?? null;
+/** "For automatic checks: 36 more Daily, 142 Rodeo, 128 searches". Every unfinished area, so it recommends none. */
+export function remainingLine(areas: Area[]): string {
+  const short = areas.filter((area) => toGo(area) > 0);
+  if (!short.length) return "Every area has enough grades to test a judge";
+  return `For automatic checks: ${short
+    .map((area, i) => `${toGo(area).toLocaleString("en-US")} ${i ? "" : "more "}${area.short}`)
+    .join(", ")}`;
 }
 
 /** "63 to grade in 3 sets, plus a Discover round." Null when the list has nothing to add up. */
