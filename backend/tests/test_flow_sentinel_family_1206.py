@@ -62,6 +62,24 @@ def test_a_market_inside_a_family_counts():
     assert unmet("market:pier open champion") == [] and unmet("market:pier top five") == []
 
 
+def test_the_first_card_is_the_flat_lists_first_and_no_other():
+    """A "market:" marker takes any card of the page. "first:" is for the searches where
+    the order is the point: a winner question opens with the board that says who wins."""
+    assert unmet("first:college basketball champion") == []
+    assert unmet("first:harbor cup") == ["first:harbor cup"], "the second card"
+    assert unmet("first:pier open") == ["first:pier open"], "a family's card"
+    assert unmet("first:college", page={"futures": []}) == ["first:college"]
+    assert unmet("first:", page=PAGE) == ["first:"]
+
+
+def test_the_winner_questions_ask_for_the_winner_board_first():
+    asked = dict(GOLD_FAMILY)
+    for query in ("who will win the super bowl", "super bowl winner"):
+        assert asked[query] == ("first:nfl champion",)
+    assert asked["who will win march madness"] == ("first:college basketball champion",)
+    assert asked["world series winner"] == ("first:mlb champion",)
+
+
 def test_the_named_option_is_read_off_the_market_that_was_meant():
     assert unmet("market:college basketball", "names:marlow") == []
     # Avery Stone leads another card. That is not this market stating him.
@@ -120,7 +138,7 @@ def test_every_unmet_marker_is_reported_in_order():
 
 # --- the set -----------------------------------------------------------------------------------
 
-KINDS = {"market", "names", "team", "concept", "meant", "shows"}
+KINDS = {"market", "first", "names", "team", "concept", "meant", "shows"}
 
 
 def test_the_set_is_about_fifty_searches_each_asked_once():
@@ -216,6 +234,8 @@ def page_meeting(markers):
         kind, _, text = marker.partition(":")
         if kind == "market":
             page["futures"].append({"name": text, "top_outcomes": [{"name": "Somebody Else"}]})
+        elif kind == "first":
+            page["futures"].insert(0, {"name": text, "top_outcomes": [{"name": "Somebody Else"}]})
         elif kind == "names":
             page["futures"][-1]["matched_outcome"] = {"name": text, "probability": 0.02}
         elif kind == "team":

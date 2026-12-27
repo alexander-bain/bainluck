@@ -301,6 +301,14 @@ from app.config.team_aliases import (
     team_nickname_search_expansions,
     team_nickname_team_rows,
 )
+from app.utils.search_winner_first import (
+    WINNER_BOARD_SQL,
+    CHAMPION_BOARD_WORDINGS,
+    event_wordings,
+    names_every_word,
+    phrase_alternatives,
+    winner_boards_first,
+)
 from app.utils.search_headline_contender import (
     HEADLINE_MARKET_TIER,
     MIN_CONTENDER_PROBABILITY,
@@ -4813,6 +4821,9 @@ def _rerank_search_futures(
     from app.utils.search_instant_page import prioritize_window
 
     ordered = prioritize_window(ordered, expanded)
+    # #14073: a winner question opens with the winner board. Before the exact-title
+    # rule, so a market searched by its own whole name still leads.
+    ordered = _winner_boards_first(ordered, expanded, raw_query)
     ordered = _exact_name_matches_first(ordered, raw_query)
     return _live_twin_first(ordered)
 
@@ -4896,6 +4907,89 @@ def _topic_core_matches_first(
     if not core_open:
         return markets
     return core_open + rest
+
+
+def _winner_event_wordings(
+    expanded: list[tuple[str, str | None]], raw_query: str | None
+) -> list[list[tuple[str, str | None]]]:
+    """The ways the event of a winner question can be worded, or [] when the search does
+    not ask who wins (#14073).
+
+    The winner words are set aside ("super bowl winner" is about the Super Bowl), then
+    the event's own words come first and any other wording of a nickname after them
+    ("pro football champion").
+    """
+    return event_wordings(
+        expanded,
+        raw_query,
+        synonyms=_SEARCH_TERM_SYNONYMS,
+        other_wordings=lambda words: phrase_alternatives(
+            words, _QUERY_PHRASE_ALIASES, CHAMPION_BOARD_WORDINGS
+        ),
+    )
+
+
+def _winner_question_futures_arms(
+    expanded: list[tuple[str, str | None]], raw_query: str | None
+) -> list:
+    """The winner boards of the event a winner question names, as futures NAME arms
+    (#14073). [] for any other search, so its SQL is what it always was.
+
+    One arm per wording of the event: every word of the wording in the title, and the
+    title a winner board. The winner words themselves are not asked of the title, which
+    is the point: "who will win march madness" reaches "... College Basketball
+    Champion", a title that holds neither "win" nor "march madness". Name-only, like the
+    alias arms, and for the same reason.
+    """
+    arms = []
+    for index, wording in enumerate(_winner_event_wordings(expanded, raw_query)):
+        if index:  # another wording of a nickname: plain words, expanded like any alias
+            wording = _apply_search_synonyms(
+                expand_search_terms([t for t, _e in wording])
+            )
+        arms.append(
+            and_(
+                *[_winner_event_word_in_name(t, e) for t, e in wording],
+                FuturesMarket.name.op("~*")(WINNER_BOARD_SQL),
+            )
+        )
+    return arms
+
+
+def _winner_event_word_in_name(term: str, expansion: str | None):
+    """The word (or its other spelling) as a WHOLE word of the title. The ILIKE is what
+    the trigram index serves; the pattern is what makes it a word, so `champions` is not
+    inside "Championship" and `pro football champion` is not "... Championship MVP"."""
+
+    def _one(word: str):
+        return and_(
+            FuturesMarket.name.ilike(f"%{word}%"),
+            FuturesMarket.name.op("~*")(
+                f"(^|[^[:alnum:]]){_regex_escape(word)}([^[:alnum:]]|$)"
+            ),
+        )
+
+    return or_(_one(term), _one(expansion)) if expansion else _one(term)
+
+
+def _winner_boards_first(
+    markets: list, expanded: list[tuple[str, str | None]], raw_query: str | None
+) -> list:
+    """#14073: "who will win the super bowl", "super bowl winner" and "super bowl
+    champion" open with the market that says who wins, ahead of the ad, halftime and
+    attendance markets that merely hold the event's name. The same list when the search
+    does not ask who wins or reaches no such board. Rules: `search_winner_first`."""
+    wordings = _winner_event_wordings(expanded, raw_query)
+    if not wordings:
+        return markets
+    return winner_boards_first(
+        markets,
+        titles_of=lambda m: (getattr(m, "name", None), futures_reader_name(m)),
+        # Each word with its other spelling ("super" or "süper"): one of the two.
+        wordings=[[(t, e) for t, e in wording] for wording in wordings],
+        names_it=names_every_word,
+        is_decided=_search_board_is_decided,
+    )
 
 
 def _query_topic_match(market, expanded: list[tuple[str, str | None]]) -> bool:

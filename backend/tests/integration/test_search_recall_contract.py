@@ -3979,6 +3979,8 @@ async def tied_page(entity_board, search, monkeypatch):
                         if spec.get("unpriced")
                         else _falling_price(rank)
                         if spec.get("falling")
+                        else _settled_price(rank)
+                        if spec.get("settled")
                         else price
                     ),
                 )
@@ -4899,3 +4901,150 @@ async def test_the_look_up_leaves_the_session_as_it_found_it(entity_board):
         after = (await session.execute(text("SHOW pg_trgm.word_similarity_threshold"))).scalar()
         assert after == floor, "the floor was set for the read only"
         assert (await session.execute(text("SHOW statement_timeout"))).scalar() != "150ms"
+
+
+# ---- a winner question opens with the winner board (#14073) ----
+#
+# "who will win the super bowl" opened with a page of "Will <brand> run an Ad during the
+# Super Bowl?" markets. Each holds both typed words, has the better tier and trades more;
+# the board that answers the search is titled "Pro Football Champion" and holds neither.
+
+
+def _settled_price(rank: int) -> dict:
+    """A board with nothing left to ask: its first option at 99%, the rest at next to nothing."""
+    at = 0.99 if rank == 1 else 0.003
+    return {"current_probability": at, "current_yes_bid": at, "current_yes_ask": at}
+
+
+_CHAMPION = "2030 NFL Champion"  # stored "2030 Pro Football Champion"; as a reader is shown it
+_YES_NO = ("Yes", "No")
+
+
+def _super_bowl_boards():
+    """More side markets than a page holds, every one ahead of the champion's board by tier
+    and by volume, and the champion's board with the worst of both."""
+    ads = [
+        _board(f"ad{i}", f"Will Brand {i} run an Ad during Super Bowl LXV?", _YES_NO, tier=1, volume=900_000 - i)
+        for i in range(8)
+    ]
+    seen = [
+        _board(f"seen{i}", f"Will Person {i} attend Super Bowl LXV?", _YES_NO, tier=1, volume=800_000 - i)
+        for i in range(6)
+    ]
+    return (
+        *ads,
+        *seen,
+        _board("half", "Pro Football Championship Halftime Show: Performers", tier=1, volume=950_000),
+        _board("mvp", "Pro Football Championship MVP?", tier=1, volume=940_000),
+        _board("division", "Pro Football Champion: Winning Division", tier=1, volume=930_000),
+        _board("nfc", "Pro Football: 2030 NFC Champion", tier=1, volume=920_000),
+        _board("toss", "Super Bowl LXV Coin Toss Winner", ("Heads", "Tails"), tier=1, volume=910_000),
+        _board("champion", "2030 Pro Football Champion", tier=5, volume=1),
+    )
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "who will win the super bowl",
+        "Who wins the Super Bowl?",
+        "super bowl winner",
+        "super bowl champion",
+        "superbowl winner",
+    ],
+)
+async def test_a_winner_question_opens_with_the_board_that_says_who_wins(tied_page, typed):
+    before, after = await tied_page(typed, *_super_bowl_boards())
+    for page in (before, after):
+        assert _titles(page)[0] == _CHAMPION, _titles(page)
+        assert len(_titles(page)) == len(set(_titles(page))), "one card each"
+
+
+@pytest.mark.parametrize(
+    "typed", ["who will win the super bowl", "super bowl winner", "super bowl champion"]
+)
+async def test_the_dropdown_lists_the_winner_board_ahead_of_its_other_markets(
+    tied_page, typeahead, typed
+):
+    await tied_page(typed, *_super_bowl_boards())
+    rows = (await typeahead(typed))["suggestions"]
+    markets = [row["text"] for row in rows if row["type"] == "futures"]
+    assert markets and markets[0] == _CHAMPION, markets
+
+
+async def test_the_dropdown_of_the_events_name_alone_is_as_it_was(tied_page, typeahead):
+    await tied_page("super bowl", *_super_bowl_boards())
+    rows = (await typeahead("super bowl"))["suggestions"]
+    markets = [row["text"] for row in rows if row["type"] == "futures"]
+    assert markets and "Super Bowl" in markets[0], markets
+
+
+async def test_the_events_name_alone_keeps_the_page_it_had(tied_page):
+    """Ruled 2026-12-27 for the three winner wordings. The bare name is another search:
+    it still opens with the titles that hold what was typed."""
+    before, _after = await tied_page("super bowl", *_super_bowl_boards())
+    assert "Super Bowl" in _titles(before)[0]
+    assert len(_titles(before)) == 10
+
+
+async def test_a_question_about_one_team_is_not_a_winner_question(tied_page):
+    """"will marlow win the super bowl" asks about Marlow. The champion's board is on its
+    page for Marlow's sake (one of its options), not hoisted over what the search found."""
+    own = "Will Marlow win Super Bowl LXV?"
+    before, _after = await tied_page(
+        "will marlow win the super bowl", _board("own", own, _YES_NO, tier=5, volume=1), *_super_bowl_boards()
+    )
+    assert _titles(before)[0] == own
+
+
+async def test_a_nickname_no_title_holds_is_asked_by_its_other_wording(tied_page):
+    """"win" stayed a typed word, so every title had to hold it, and the champion's board
+    ("... College Basketball Champion") holds neither "win" nor "march madness"."""
+    wins = [
+        _board(f"w{i}", f"College Basketball (M): Team {i} Regular Season Wins", ("Over", "Under"), tier=1, volume=900 - i)
+        for i in range(12)
+    ]
+    womens = "Women's 2030 College Basketball Champion"
+    before, _after = await tied_page(
+        "who will win march madness",
+        *wins,
+        _board("mop", "Men's NCAA Tournament Most Outstanding Player Winner", tier=1, volume=950),
+        _board("hoops", _HOOPS, tier=5, volume=2),
+        _board("womens", womens, tier=5, volume=1),
+    )
+    assert sorted(_titles(before)[:2]) == sorted([_HOOPS, womens]), _titles(before)
+
+
+async def test_a_board_with_nothing_left_to_ask_does_not_lead(tied_page):
+    """Last season's board, still stored open at 99%, is not the answer to who WILL win."""
+    before, _after = await tied_page(
+        "super bowl winner",
+        _board("old", "2029 Pro Football Champion", tier=1, volume=999_999, settled=True),
+        *_super_bowl_boards(),
+    )
+    assert _titles(before)[0] == _CHAMPION, _titles(before)
+
+
+async def test_champions_league_is_an_events_name_not_a_winner_word(tied_page):
+    """"champions" is set aside from no search: with it gone "champions league winner" is
+    any league's winner, and the shortest such title led the page."""
+    boards = (
+        _board("j", "Harbor League: 2030 Winner", tier=1, volume=990),
+        _board("f", "J League Winner", tier=1, volume=980),
+        _board("q", "Will Marlow qualify for the Champions League?", _YES_NO, tier=1, volume=960),
+        _board("cl", "Champions League Winner", tier=5, volume=1),
+    )
+    before, _after = await tied_page("champions league winner", *boards)
+    assert _titles(before)[0] == "Champions League Winner", _titles(before)
+
+
+async def test_a_search_that_asks_for_no_winner_compiles_no_winner_arm():
+    from app.routes import events as events_route
+
+    plain = [("super", None), ("bowl", None)]
+    assert events_route._winner_question_futures_arms(plain, "super bowl") == []
+    assert events_route._winner_question_futures_arms(plain, "super bowl halftime") == []
+    assert events_route._winner_question_futures_arms([("winner", "champion")], "winner") == []
+    arms = events_route._winner_question_futures_arms([*plain, ("winner", "champion")], "super bowl winner")
+    assert len(arms) == 2, "the typed name, and the nickname's other wording"
+

@@ -110,6 +110,8 @@ from app.utils.search_match_class import (
 )
 from app.utils.settled_hero import is_finished_status
 from app.utils.settled_prematch_batch import attach_settled_prematch_odds
+from app.utils.search_instant_page import winner_board_first_in_the_dropdown
+from app.utils.search_winner_first import WINNER_WORDS
 from app.utils.team_search_dedupe import (
     drop_generic_copies_of_college_rows,
     label_school_cards,
@@ -281,6 +283,8 @@ from app.routes.events import (
     _roster_player_team_ids,
     _roster_player_team_query,
     _route_super_bowl_search,
+    _winner_boards_first,
+    _winner_question_futures_arms,
     _run_number_search,
     _run_parallel_search_futures,
     _same_pairing,
@@ -1648,6 +1652,13 @@ async def search_events(
     _futures_alias_arms = _alias_futures_arms(terms)
     _futures_where_or.extend(_futures_alias_arms)
 
+    # #14073: "who will win <event>", "<event> winner", "<event> champion". The boards
+    # that say who wins the event, by any wording of it. Three wirings like the alias
+    # arms: recall here, the tier<=1 split, and a tier of its own. [] for every other
+    # search.
+    _futures_winner_arms = _winner_question_futures_arms(expanded, q)
+    _futures_where_or.extend(_futures_winner_arms)
+
     # #4728: the one-word sibling — colloquial team nicknames ("pats", "revs",
     # "niners", "bucs"), sport-scoped. Same UNION shape, same both-surfaces rule as
     # the phrase aliases above; see `_team_nickname_futures_arms`.
@@ -1760,6 +1771,7 @@ async def search_events(
     _futures_tier1_arms = (
         [arm for arm in (futures_name_match, league_ticker_match) if arm is not None]
         + list(_futures_alias_arms)
+        + list(_futures_winner_arms)
         + list(_futures_nickname_arms)
         + list(_futures_reader_override_arms)
         + list(_futures_topic_arms)
@@ -1920,6 +1932,13 @@ async def search_events(
     _futures_round_lead = _postseason_round_lead_match(terms)
     if _futures_round_lead is not None:
         _futures_tier_whens.insert(0, (_futures_round_lead, -1))
+    # #14073: a winner question leads with the boards that say who wins. Tier -1, the
+    # round lead's own: without a tier the board is one alias row behind dozens of
+    # tier-0 titles that merely hold the event's name ("Will <brand> run an ad during
+    # the Super Bowl?") and never reaches the window. The arms are in the tier<=1 list
+    # above, so the LAT-P111 split's proof stands. Nothing is added for another search.
+    if _futures_winner_arms:
+        _futures_tier_whens.insert(0, (or_(*_futures_winner_arms), -1))
     if league_ticker_match is not None:
         _futures_tier_whens.append((league_ticker_match, 1))
     if _futures_alias_arms:
@@ -1951,6 +1970,19 @@ async def search_events(
     )
     if _futures_postseason_key is not None:
         _futures_season_order.append(_futures_postseason_key.asc())
+
+    # #14073: among a winner question's lead boards, the shortest title first. The
+    # event's own board ("2027 Pro Football Champion") is the one with nothing else in
+    # its title, and its division, conference and award siblings can outnumber the
+    # window. A proxy for the word count `_winner_boards_first` applies to the window.
+    if _futures_winner_arms:
+        _futures_season_order.insert(
+            0,
+            case(
+                (or_(*_futures_winner_arms), func.char_length(FuturesMarket.name)),
+                else_=0,
+            ).asc(),
+        )
 
     _futures_untraded_rank = _futures_untraded_order_key()
 
@@ -2667,6 +2699,7 @@ async def search_events(
                 if arm is not None
             ]
             _futures_where_or.extend(_futures_alias_arms)
+            _futures_where_or.extend(_futures_winner_arms)
             _futures_where_or.extend(_futures_nickname_arms)
             _futures_candidate_filter = _futures_candidates_in(_futures_where_or)
             futures_query = _futures_window_query(_futures_candidate_filter)
@@ -6799,6 +6832,20 @@ async def typeahead_search(
     ta_futures_where.extend(_person_alias_literal_futures_arms(q, _person_alias))
     _ta_topic_arms = _topic_category_futures_arms(ta_expanded)
     ta_futures_where.extend(_ta_topic_arms)
+    # #14073: a winner question leads with the board that says who wins, here as on
+    # /search: the same arms, recalled and (below) first into the pool. Only once
+    # every word of the event is long enough for the name index to serve, so a
+    # keystroke in the middle of a word ("who will win the su") costs nothing.
+    _ta_winner_arms = (
+        _winner_question_futures_arms(ta_expanded, q)
+        if all(
+            _has_extractable_trigram(t)
+            for t, _e in ta_expanded
+            if t.lower() not in WINNER_WORDS
+        )
+        else []
+    )
+    ta_futures_where.extend(_ta_winner_arms)
 
     # LAT-P007: UNION, not OR — the LAT-P006 treatment, same reasoning, same
     # measurement rail. A top-level OR blocks the hash-semi-join transformation,
@@ -7006,9 +7053,23 @@ async def typeahead_search(
         if _ta_topic_arms
         else []
     )
+    # #14073: the winner boards of a winner question enter the pool first, the
+    # shortest title ahead (the event's own board, as on /search). [] otherwise.
+    _ta_winner_order = (
+        [
+            case((or_(*_ta_winner_arms), 0), else_=1).asc(),
+            case(
+                (or_(*_ta_winner_arms), func.char_length(FuturesMarket.name)),
+                else_=0,
+            ).asc(),
+        ]
+        if _ta_winner_arms
+        else []
+    )
     _ta_futures_order = (
         # #9340: the same postseason-in-progress key /search orders by.
         *_ta_futures_postseason_order,
+        *_ta_winner_order,
         *_ta_topic_order,
         *_ta_reader_override_order,
         *_ta_futures_relevance_order_keys,
@@ -7159,6 +7220,10 @@ async def typeahead_search(
         ta_expanded,
         _ta_team_sport_category,
     )
+    # #14073: a winner question leads with the winner board here too. Its own call,
+    # before the exact-title rule as in the reranker: the call above takes the query's
+    # sport and nothing else (#7259's guard).
+    ta_futures_ranked = _winner_boards_first(ta_futures_ranked, ta_expanded, q)
     ta_futures_ranked = _exact_name_matches_first(ta_futures_ranked, q)
     if _ta_topic_order:
         ta_futures_ranked.sort(key=lambda m: _ta_topic_order.index(m.id))
@@ -7981,6 +8046,9 @@ async def typeahead_search(
     if _ta_intent is not None:
         suggestions = promote_answering_rows(suggestions, _ta_intent)
         _ta_mark("intent_promote")
+    # #14073: a winner question's own board leads the market rows of the seven. Like
+    # the promotion above: after the slice, a stable partition, a named function.
+    suggestions = winner_board_first_in_the_dropdown(suggestions, q, ta_expanded)
 
     _typeahead_stamp_related_game_listings(suggestions)  # #10298
     for _s in suggestions:

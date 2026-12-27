@@ -240,6 +240,7 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
 # names one option of a long board, whether the card states that option's own number.
 #   (query, markers): every marker must hold.
 #     "market:<words>"  a market card whose title holds every word
+#     "first:<words>"   the FIRST market card's title holds every word
 #     "names:<text>"    ...and that card states this option: `matched_outcome`, or the
 #                       option the card leads with. Follows a "market:" marker.
 #     "team:<text>"     the first team card's name holds the text
@@ -264,7 +265,12 @@ GOLD_FAMILY: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("celtics nba finals", ("market:nba", "names:celtics",)),
     ("lakers nba finals", ("market:nba", "names:lakers",)),
     ("super bowl", ("shows",)),
-    ("who will win the super bowl", ("market:super bowl",)),
+    # A winner question opens with the board that says who wins (#14073), not with the
+    # ad, halftime and attendance markets that only hold the event's name.
+    ("who will win the super bowl", ("first:nfl champion",)),
+    ("super bowl winner", ("first:nfl champion",)),
+    ("who will win march madness", ("first:college basketball champion",)),
+    ("world series winner", ("first:mlb champion",)),
     ("chiefs super bowl", ("market:nfl champion", "names:kansas city",)),
     ("patriots super bowl", ("market:nfl champion", "names:new england",)),
     ("world series", ("market:world series",)),
@@ -494,6 +500,12 @@ def family_markers_unmet(payload: Any, markers: tuple[str, ...]) -> list[str]:
                 if words and all(w in str(card.get("name") or "").lower() for w in words)
             ]
             ok = bool(found)
+        elif kind == "first":
+            # The first market card of the page, where a "market:" marker takes any card.
+            cards = [c for c in payload.get("futures") or [] if isinstance(c, dict)]
+            words = text.split()
+            title = str(cards[0].get("name") or "").lower() if cards else ""
+            ok = bool(words) and all(w in title for w in words)
         elif kind == "names":
             ok = bool(text) and any(_family_card_states(card, text) for card in found)
         elif kind == "team":
