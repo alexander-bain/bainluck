@@ -286,7 +286,7 @@ def eligible_judgments(
     grader_id: str | None = None,
     rejection_counts: Counter[str] | None = None,
 ) -> list[Judgment]:
-    """Return the first valid save per target for a single, exact grader ID.
+    """Return one valid judgment per target for a single, exact grader ID.
 
     Never assume multiple founder aliases identify one person. Select one
     privately via grader_id when several have admissible evidence. Replayed
@@ -316,15 +316,16 @@ def eligible_refit_judgments(
     return _select(rows, atom_map, grader_id, rejection_counts, assigned_uids)
 
 
-def _replaced(rows: list[Judgment]) -> set[int]:
-    """Positions of the grades that a person corrected with Back.
+def _prior_saves(rows: list[Judgment]) -> dict[int, str]:
+    """Identify superseded saves before testing the latest save for eligibility.
 
     In an ordinary set a correction is a second save by the same person of the
     same card in the same set (#16314). The newest save is the grade, as on the
     server. It replaces the older ones even when it fails a check below. The card
     then sits out, because its old grade is a known mistake.
 
-    Another person, another set or two grades at one instant prove no correction.
+    In A → B → A, both earlier decisions were replaced. Repeating the
+    same grade without a change still uses the first eligible copy.
     """
     saves = defaultdict(list)
     for i, entry in enumerate(rows):
@@ -337,13 +338,23 @@ def _replaced(rows: list[Judgment]) -> set[int]:
             saves[card].append(save)
         except _MALFORMED:
             continue  # Turned away below.
-    replaced: set[int] = set()
+    prior: dict[int, str] = {}
     for group in saves.values():
-        latest = max(at for at, _, _ in group)
-        newest = [grade for at, grade, _ in group if at == latest]
-        if all(grade == newest[0] for grade in newest):
-            replaced.update(i for _, grade, i in group if grade != newest[0])
-    return replaced
+        if len(group) == 1:
+            continue
+        latest, final_grade, _ = max(group, key=lambda save: save[0])
+        last_other = max(
+            (at for at, grade, _ in group if grade != final_grade), default=None
+        )
+        if last_other is None:
+            continue  # No correction. Apply the usual duplicate checks.
+        if last_other == latest:
+            prior.update((i, "conflict") for _, _, i in group)
+            continue
+        for at, _, i in group:
+            if at < latest:
+                prior[i] = "replaced" if at <= last_other else "duplicate"
+    return prior
 
 
 def _select(
@@ -355,7 +366,7 @@ def _select(
 ) -> list[Judgment]:
     rejected = rejection_counts if rejection_counts is not None else Counter()
     rows = list(rows)
-    replaced = _replaced(rows) if assigned_uids is None else set()
+    prior = _prior_saves(rows) if assigned_uids is None else {}
     valid = []
     graders: set[str] = set()
     for i, entry in enumerate(rows):
@@ -363,8 +374,8 @@ def _select(
             row, left, right = entry
             if grader_id is not None and row.get("grader_id") != grader_id:
                 raise _Reject("other_grader")
-            if i in replaced:
-                raise _Reject("replaced")
+            if i in prior:
+                raise _Reject(prior[i])
             at = _admit(entry, atom_map, assigned_uids)
         except _Reject as exc:
             rejected[str(exc)] += 1

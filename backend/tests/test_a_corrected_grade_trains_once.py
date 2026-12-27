@@ -11,6 +11,7 @@ import json
 import sqlite3
 import sys
 from collections import Counter
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from itertools import permutations
 from pathlib import Path
@@ -71,6 +72,20 @@ def test_one_grade_counts_once(atoms):  # noqa: F811
     assert trained([save("keep", 0)], atoms) == (["keep"], {})
     again = [save("keep", 0), save("keep", 1)]
     assert trained(again, atoms) == (["keep"], {"duplicate": 1})
+    assert grade_checks.eligible_judgments(reversed(again), atoms) == [again[0]]
+
+
+def test_a_retry_after_a_correction_still_uses_the_last_save(atoms):  # noqa: F811
+    grades = ("keep", "dull", "keep", "keep")
+    rows = [save(grade, minute) for minute, grade in enumerate(grades)]
+    retry = rows[-1]
+    assert trained(rows, atoms) == (["keep"], {"replaced": 2, "duplicate": 1})
+    assert grade_checks.eligible_judgments(rows, atoms) == [retry]
+    retry[0]["graded_at"] = atoms["one"].resolution_date
+    assert trained(rows, atoms) == (
+        [],
+        {"replaced": 2, "duplicate": 1, "already_resolved": 1},
+    )
 
 
 @pytest.mark.parametrize(
@@ -80,11 +95,13 @@ def test_one_grade_counts_once(atoms):  # noqa: F811
         (("dull", "great"), {"replaced": 1}),
         (("great", "fix"), {"replaced": 1}),
         (("keep", "dull", "great"), {"replaced": 2}),
-        (("keep", "dull", "keep"), {"replaced": 1, "duplicate": 1}),
+        (("keep", "dull", "keep"), {"replaced": 2}),
     ],
 )
 def test_a_grade_changed_with_back_counts_once_with_the_newest(
-    atoms, grades, why  # noqa: F811
+    atoms,  # noqa: F811
+    grades,
+    why,
 ):
     rows = [save(grade, minute) for minute, grade in enumerate(grades)]
     assert trained(rows, atoms) == ([grades[-1]], why)
@@ -190,26 +207,93 @@ def exported(db) -> list[dict]:
     ]
 
 
-def catalog(path: Path, keys: list[str], titles: dict[str, str]) -> None:
+def catalog(
+    path: Path,
+    keys: list[str],
+    titles: dict[str, str],
+    *,
+    settles: datetime | None = None,
+) -> None:
     conn = init_warehouse(path)
-    now = datetime.now(UTC)
+    snapshot = (settles or datetime.now(UTC)) - timedelta(days=1)
     with conn:
         conn.execute(
             "INSERT INTO catalog_snapshots VALUES(?,?,?,?,?,?)",
-            ("snapshot", (now - timedelta(days=1)).isoformat(), "made up", 3, 0, None),
+            ("snapshot", snapshot.isoformat(), "made up", len(keys), 0, None),
         )
         for i, key in enumerate(keys):
             _, source, external_id = key.split(":", 2)
             conn.execute(
                 """INSERT INTO market_atoms(
                     atom_id, market_id, snapshot_id, source, external_id, atom_kind,
-                    raw_title, canonical_proposition, book_valid, taste_valid,
+                    raw_title, canonical_proposition, resolution_date, book_valid, taste_valid,
                     twin_equivalence_id, entailment_group_id, story_cluster_id, cv_fold
-                ) VALUES(?,?,'snapshot',?,?,'binary_market',?,?,1,1,?,?,?,?)""",
+                ) VALUES(?,?,'snapshot',?,?,'binary_market',?,?,?,1,1,?,?,?,?)""",
                 (key, i + 1, source, external_id, titles[key], titles[key])
-                + (key, key, f"story {i}", i),
+                + (settles.isoformat() if settles else None, key, key, f"story {i}", i),
             )
     conn.close()
+
+
+@pytest.mark.parametrize("first, second", [("keep", "dull"), ("dull", "keep")])
+@pytest.mark.parametrize("exports", [(3,), (2, 3), (3, 2)])
+@pytest.mark.parametrize(
+    "last_minute", [-2, 1], ids=["before_settlement", "after_settlement"]
+)
+def test_second_correction_uses_the_final_save_or_nothing(
+    tmp_path, first, second, exports, last_minute
+):
+    """A return to the first choice is a new decision, even across overlapping exports."""
+    key, title = "fun:fixture:one", "Fixture one"
+    warehouse = tmp_path / "offline.sqlite"
+    settles = datetime(2026, 6, 20, 15, tzinfo=UTC)
+    catalog(warehouse, [key], {key: title}, settles=settles)
+    rows = [
+        {
+            "surface": "label_triage",
+            "slate_id": "test",
+            "item_key": key,
+            "position": 1,
+            "grader_id": A,
+            "is_founder": True,
+            "raw_grade": RAW.get(grade, grade),
+            "grade": grade,
+            "graded_at": (settles + timedelta(minutes=minute)).isoformat(),
+            "served_card_json": {
+                "kind": "keep_fix_drop",
+                "item_key": key,
+                "position": 1,
+                "card": {"title": title},
+            },
+        }
+        for minute, grade in [(-4, first), (-3, second), (last_minute, first)]
+    ]
+    for count in exports:
+        source = tmp_path / f"export-{count}.json"
+        source.write_text(json.dumps({"count": count, "grades": rows[:count]}))
+        reconcile_all_grades(
+            warehouse,
+            tmp_path / "no catalog.sqlite",
+            sources_config={"ranking_grades": source},
+            founder_id=A,
+        )
+
+    with closing(sqlite3.connect(warehouse)) as conn:
+        training = load_training_dataset(conn, grader_id=A)
+        examples = taste.load_founder_single_examples(warehouse, grader_id=A)
+        history = conn.execute(
+            "SELECT graded_at, canonical_grade, judgment_uid FROM unified_judgments"
+        ).fetchall()
+    assert {(at, grade) for at, grade, _ in history} == {
+        (row["graded_at"], row["grade"]) for row in rows
+    }
+    (latest_uid,) = [uid for at, _, uid in history if at == rows[-1]["graded_at"]]
+    expected = [latest_uid] if last_minute < 0 else []
+    assert [item.judgment_uid for item in training["items"]] == expected
+    assert [row["judgment_uid"] for row in examples] == expected
+    assert training["stats"]["rejections"].get("already_resolved", 0) == int(
+        last_minute >= 0
+    )
 
 
 @pytest.mark.asyncio
