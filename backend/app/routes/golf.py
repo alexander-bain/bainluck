@@ -6275,7 +6275,12 @@ async def _load_golf_expectation_context(
                     if 0.0 <= val <= 1.0:
                         opening_by_norm.setdefault(norm, []).append(val)
                 except (TypeError, ValueError):
-                    pass
+                    # Skip malformed opening probabilities so unavailable baselines remain None.
+                    logger.debug(
+                        "Skipping non-numeric opening_probability %r for outcome %s",
+                        open_p,
+                        oid,
+                    )
 
         if not oid_to_norm:
             return {}, None
