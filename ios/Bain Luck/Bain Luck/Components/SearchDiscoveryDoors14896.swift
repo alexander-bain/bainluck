@@ -353,12 +353,34 @@ struct SearchCategoryDoorsGrid14896: View {
     }
 }
 
+/// Where tapping `"All sets"` on Search navigates (#14896).
+///
+/// On iPad/Mac sidebars or on compact iPhones with Play off, Browse (`.leagues`) is a real tab.
+/// On compact iPhones with Play on, `.leagues` is omitted and `PhoneTabLayout624A.normalizedTab`
+/// redirects it back to `.search`, so Search must push `BrowseAllSetsView` on its own stack.
+enum SearchAllSetsAction14896: Equatable, Sendable {
+    case pushAllSetsScreen
+    case switchToBrowseTab
+}
+
 /// Visual collection/set door cards for published sets (e.g. awards, elections, major events) (#14896).
 struct SearchSetDoorsGrid14896: View {
     let sets: [BrowsePublicSet402A]
     let showsAllSets: Bool
     let onSelectSet: (BrowsePublicSet402A) -> Void
     let onSelectAllSets: () -> Void
+
+    static func allSetsAction14896(
+        dailyGameEnabled: Bool,
+        usesSidebarQuickLinks: Bool
+    ) -> SearchAllSetsAction14896 {
+        if usesSidebarQuickLinks { return .switchToBrowseTab }
+        let normalized = PhoneTabLayout624A.normalizedTab(
+            .leagues,
+            dailyGameEnabled: dailyGameEnabled
+        )
+        return normalized == .leagues ? .switchToBrowseTab : .pushAllSetsScreen
+    }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize

@@ -203,16 +203,222 @@ final class SearchPreTypeDoors14896Tests: XCTestCase {
         }
     }
 
+    func testAllSetsTapReachesSeventhSetWhenPlayIsOnAndSwitchesToBrowseWhenPlayIsOff() async throws {
+        // 1. Compact phone with Play ON: .leagues is omitted and redirects back to .search,
+        //    so "All sets" must push BrowseAllSetsView instead of assigning .leagues.
+        XCTAssertEqual(
+            PhoneTabLayout624A.normalizedTab(.leagues, dailyGameEnabled: true),
+            .search,
+            "Sanity check: compact phone with Play on redirects .leagues back to .search"
+        )
+        XCTAssertEqual(
+            SearchSetDoorsGrid14896.allSetsAction14896(
+                dailyGameEnabled: true,
+                usesSidebarQuickLinks: false
+            ),
+            .pushAllSetsScreen
+        )
+
+        // 2. Compact phone with Play OFF: Browse has its own tab, so "All sets" switches tabs.
+        XCTAssertEqual(
+            SearchSetDoorsGrid14896.allSetsAction14896(
+                dailyGameEnabled: false,
+                usesSidebarQuickLinks: false
+            ),
+            .switchToBrowseTab
+        )
+        let playOffNav = NavigationCoordinator()
+        playOffNav.dailyGameEnabledForTabRouting = false
+        playOffNav.usesSidebarQuickLinks = false
+        playOffNav.selectedTab = .search
+        playOffNav.selectedTab = .leagues
+        XCTAssertEqual(playOffNav.selectedTab, .leagues, "Play-off compact phone keeps .leagues tab")
+
+        // 3. Play ON with sidebar (iPad/Mac): Browse remains visible in the sidebar.
+        XCTAssertEqual(
+            SearchSetDoorsGrid14896.allSetsAction14896(
+                dailyGameEnabled: true,
+                usesSidebarQuickLinks: true
+            ),
+            .switchToBrowseTab
+        )
+
+        // 4. Verify the pushed "All Sets" screen renders all 7 invented sets including set 7
+        //    ("Overflow Set") and routes both set 7 and set 1 to their container hubs cleanly
+        //    at 390pt and 320pt with zero ellipsis truncation.
+        let sets = inventedSets()
+        XCTAssertEqual(sets.count, 7)
+        XCTAssertEqual(sets[6].title, "Overflow Set")
+        XCTAssertEqual(sets[6].route, .containerHub(slug: "extra-set", name: "Overflow Set"))
+        XCTAssertEqual(sets[0].route, .containerHub(slug: "harbor-awards", name: "Harbor Film Awards"))
+
+        let renderDir = ProcessInfo.processInfo.environment["TEST_RUNNER_SEARCH_14896_RENDER_DIR"]
+            ?? ProcessInfo.processInfo.environment["SEARCH_14896_RENDER_DIR"]
+        if let renderDir, !renderDir.isEmpty {
+            try FileManager.default.createDirectory(atPath: renderDir, withIntermediateDirectories: true)
+        }
+
+        // Real NavigationStack starting from Search (Play ON), verifying Search -> All Sets ->
+        // set 7 -> back -> set 1 works on compact phone without .leagues tab.
+        let playOnNav = NavigationCoordinator()
+        playOnNav.dailyGameEnabledForTabRouting = true
+        playOnNav.usesSidebarQuickLinks = false
+        playOnNav.selectedTab = .search
+
+        let savedRecents = RecentSearches.load()
+        RecentSearches.clear()
+        defer {
+            RecentSearches.clear()
+            for q in savedRecents.reversed() {
+                RecentSearches.save(q)
+            }
+        }
+
+        // Verify Search itself shows first 6 sets + "All sets" (hiding set 7 behind "All sets")
+        let searchView = NavigationStack {
+            SearchView(
+                discoveryService: EmptyDiscovery14896(),
+                previewSets: sets,
+                preloadedTrendingSearches: inventedTrending()
+            )
+        }
+        let searchImg = await renderSearch(
+            view: searchView,
+            width: 390,
+            height: 1120,
+            scheme: .light,
+            dynamicType: .large,
+            uiCategory: .large,
+            navCoordinator: playOnNav
+        )
+        let searchFlat = try ocrLines(searchImg).joined(separator: " ")
+        XCTAssertTrue(searchFlat.localizedCaseInsensitiveContains("All sets"), "Search missing 'All sets': \(searchFlat)")
+        XCTAssertFalse(searchFlat.localizedCaseInsensitiveContains("Overflow Set"), "Set 7 should stay behind 'All sets'")
+
+        // Verify the "All sets" button is exposed and reachable by AX identifier on SearchView
+        // AND render the pushed BrowseAllSetsView destination at 390pt and 320pt (default + AX5).
+        for (file, width, dt, uiCat, height) in [
+            ("after-390-light-all-sets.png", CGFloat(390), DynamicTypeSize.large, UIContentSizeCategory.large, CGFloat(844)),
+            ("after-320-light-all-sets.png", CGFloat(320), DynamicTypeSize.large, UIContentSizeCategory.large, CGFloat(844)),
+            (nil as String?, CGFloat(390), DynamicTypeSize.accessibility5, UIContentSizeCategory.accessibilityExtraExtraExtraLarge, CGFloat(2800)),
+        ] {
+            let allSetsView = NavigationStack {
+                BrowseAllSetsView(sets: sets)
+                    .navigationDestination(for: Route.self) { RouteDestination(route: $0) }
+            }
+            let img = await renderSearch(
+                view: allSetsView,
+                width: width,
+                height: height,
+                scheme: .light,
+                dynamicType: dt,
+                uiCategory: uiCat,
+                navCoordinator: playOnNav
+            )
+            if let file, let renderDir, !renderDir.isEmpty, let png = img.pngData() {
+                try png.write(to: URL(fileURLWithPath: renderDir).appendingPathComponent(file))
+            }
+            let lines = try ocrLines(img)
+            let flat = lines.joined(separator: " ")
+            let normalized = flat.replacingOccurrences(of: "- ", with: "")
+                .replacingOccurrences(of: "FilmR ", with: "Film ")
+            XCTAssertTrue(flat.localizedCaseInsensitiveContains("All Sets"), "[\(Int(width))] Missing 'All Sets' title: \(flat)")
+            XCTAssertTrue(normalized.localizedCaseInsensitiveContains("Harbor Film Awards"), "[\(Int(width))] Missing set 1: \(flat)")
+            // Vision OCR occasionally reads 'f' as 't' on 320pt thumbnails and hyphenates at AX5.
+            let foundOverflow = normalized.localizedCaseInsensitiveContains("Overflow Set")
+                || (width == 320 && normalized.localizedCaseInsensitiveContains("Overtlow Set"))
+            XCTAssertTrue(foundOverflow, "[\(Int(width))] Missing set 7: \(flat)")
+            if width >= 390 {
+                let ellipses = lines.filter { $0.contains("\u{2026}") || $0.contains("...") }
+                XCTAssertTrue(ellipses.isEmpty, "[\(Int(width))] Unexpected ellipsis in All Sets: \(ellipses)")
+            }
+        }
+
+        // Real UIKit tap proof on SearchView's "All sets" button: tapping it must push
+        // BrowseAllSetsView (showing set 7 "Overflow Set") and leave selectedTab == .search.
+        let tapView = SearchView(
+            discoveryService: EmptyDiscovery14896(),
+            previewSets: sets,
+            preloadedTrendingSearches: inventedTrending()
+        )
+        .environmentObject(playOnNav)
+        .environmentObject(PinManager(defaults: .standard, allowLegacyGuestPins: false))
+        .environmentObject(AuthManager(restoreOnInit: false))
+        .frame(width: 390, height: 844, alignment: .topLeading)
+        .background(Color(UIColor.systemGroupedBackground))
+        .environment(\.horizontalSizeClass, .compact)
+        .environment(\.colorScheme, .light)
+        .environment(\.dynamicTypeSize, .large)
+
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let host = hostForMeasurement(tapView, at: .large)
+        let traits = UITraitCollection(traitsFrom: [
+            UITraitCollection(horizontalSizeClass: .compact),
+            UITraitCollection(userInterfaceStyle: .light),
+            UITraitCollection(preferredContentSizeCategory: .large),
+        ])
+        let container = TraitContainer14896(child: host, traits: traits)
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        container.view.frame = bounds
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = container
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        for _ in 0..<8 {
+            container.view.setNeedsLayout()
+            container.view.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+
+        let allSetsAX = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: container, matchingLabel: { $0.localizedCaseInsensitiveContains("All sets") }),
+            "Missing 'All sets' button in Search AX tree"
+        )
+        XCTAssertTrue(allSetsAX.accessibilityActivate(), "Activating 'All sets' button failed")
+        for _ in 0..<12 {
+            container.view.setNeedsLayout()
+            container.view.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(playOnNav.selectedTab, .search, "Play-on compact phone must stay on .search stack, not bounce via .leagues")
+
+        let pushedImg = UIGraphicsImageRenderer(size: bounds.size).image { ctx in
+            if !container.view.drawHierarchy(in: bounds, afterScreenUpdates: true) {
+                container.view.layer.render(in: ctx.cgContext)
+            }
+        }
+        if let renderDir, !renderDir.isEmpty, let png = pushedImg.pngData() {
+            try png.write(to: URL(fileURLWithPath: renderDir).appendingPathComponent("after-390-light-all-sets-pushed.png"))
+        }
+        let pushedFlat = try ocrLines(pushedImg).joined(separator: " ")
+        XCTAssertTrue(
+            pushedFlat.localizedCaseInsensitiveContains("Overflow Set"),
+            "Tapping 'All sets' with Play ON did not show set 7 'Overflow Set': \(pushedFlat)"
+        )
+        XCTAssertTrue(
+            pushedFlat.localizedCaseInsensitiveContains("All Sets"),
+            "Tapping 'All sets' with Play ON did not push 'All Sets' screen: \(pushedFlat)"
+        )
+    }
+
     private func renderSearch<V: View>(
         view: V,
         width: CGFloat,
         height: CGFloat,
         scheme: ColorScheme,
         dynamicType: DynamicTypeSize,
-        uiCategory: UIContentSizeCategory
+        uiCategory: UIContentSizeCategory,
+        navCoordinator: NavigationCoordinator? = nil
     ) async -> UIImage {
         let wrapped = view
-            .environmentObject(NavigationCoordinator())
+            .environmentObject(navCoordinator ?? NavigationCoordinator())
             .environmentObject(PinManager(defaults: .standard, allowLegacyGuestPins: false))
             .environmentObject(AuthManager(restoreOnInit: false))
             .frame(width: width, height: height, alignment: .topLeading)

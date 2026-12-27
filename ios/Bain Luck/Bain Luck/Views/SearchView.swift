@@ -70,6 +70,8 @@ private struct QuickSearchItem: Identifiable {
     var id: String { query }
 }
 
+private struct SearchAllSetsDestination14896: Hashable {}
+
 // MARK: - View
 
 struct SearchView: View {
@@ -313,6 +315,9 @@ struct SearchView: View {
             }
             #endif
             .navigationDestination(for: Route.self) { RouteDestination(route: $0) }
+            .navigationDestination(for: SearchAllSetsDestination14896.self) { _ in
+                BrowseAllSetsView(sets: committedSets)
+            }
         }
         .onAppear {
             AnalyticsService.trackScreen(name: "search", type: "search")
@@ -846,7 +851,15 @@ struct SearchView: View {
                     path.append(setItem.route)
                 },
                 onSelectAllSets: {
-                    navCoordinator.selectedTab = .leagues
+                    switch SearchSetDoorsGrid14896.allSetsAction14896(
+                        dailyGameEnabled: navCoordinator.dailyGameEnabledForTabRouting,
+                        usesSidebarQuickLinks: navCoordinator.usesSidebarQuickLinks
+                    ) {
+                    case .pushAllSetsScreen:
+                        path.append(SearchAllSetsDestination14896())
+                    case .switchToBrowseTab:
+                        navCoordinator.selectedTab = .leagues
+                    }
                 }
             )
         }
