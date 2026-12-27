@@ -145,6 +145,11 @@ export function mergeLiveItemsIntoExplanationRows(
   const outcomeById = new Map<string, Record<string, unknown>>();
   const marketById = new Map<string, Record<string, unknown>>();
   const eventById = new Map<string, Record<string, unknown>>();
+  const fieldMarkets = new Map<
+    string,
+    { canonicalKey: string; rows: Record<string, unknown>[] }
+  >();
+  const uniqueFieldKeys = new Set<string>();
 
   for (const rawItem of liveItems) {
     const item = asRecord(rawItem);
@@ -164,6 +169,36 @@ export function mergeLiveItemsIntoExplanationRows(
       if (dataId) marketById.set(dataId, data);
     }
 
+    const chosenList = Array.isArray(data.top_outcomes)
+      ? data.top_outcomes
+      : Array.isArray(data.outcomes)
+        ? data.outcomes
+        : null;
+    const marketKey = itemId || dataId;
+    if (
+      chosenList !== null &&
+      marketKey &&
+      (chosenList.length > 0 || data.field_price_coverage_incomplete === true)
+    ) {
+      const normalizedRows: Record<string, unknown>[] = [];
+      for (const rawOutcome of chosenList) {
+        const outcome = asRecord(rawOutcome);
+        if (!outcome) continue;
+        const oid = outcome.id ?? outcome.outcome_id;
+        if (oid == null || String(oid).trim() === "") continue;
+        normalizedRows.push({
+          ...outcome,
+          outcome_id: oid,
+          market_id: item.id ?? data.id,
+          ...parentSettlement,
+        });
+      }
+      const entry = { canonicalKey: marketKey, rows: normalizedRows };
+      uniqueFieldKeys.add(marketKey);
+      if (itemId) fieldMarkets.set(itemId, entry);
+      if (dataId) fieldMarkets.set(dataId, entry);
+    }
+
     for (const listKey of ["top_outcomes", "outcomes"] as const) {
       const list = data[listKey];
       if (!Array.isArray(list)) continue;
@@ -180,18 +215,48 @@ export function mergeLiveItemsIntoExplanationRows(
     }
   }
 
-  return contractRows.map((rawRow) => {
+  const singleFieldKey =
+    uniqueFieldKeys.size === 1 ? [...uniqueFieldKeys][0] : null;
+  const emittedFieldMarkets = new Set<string>();
+  const result: unknown[] = [];
+
+  for (const rawRow of contractRows) {
     const row = asRecord(rawRow);
-    if (!row) return rawRow;
+    if (!row) {
+      result.push(rawRow);
+      continue;
+    }
     const oid = row.outcome_id != null ? String(row.outcome_id).trim() : "";
     const mid = row.market_id != null ? String(row.market_id).trim() : "";
     const eid = row.event_id != null ? String(row.event_id).trim() : "";
+
+    // For a field market whose live payload supplies refreshed top_outcomes
+    // (or explicitly withdraws coverage), replace that market's static outcome
+    // rows with the live outcome list so a dropped former leader cannot linger
+    // with its stale contract percent.
+    if (oid !== "") {
+      const fieldEntry =
+        (mid ? fieldMarkets.get(mid) : undefined) ??
+        (!mid && singleFieldKey ? fieldMarkets.get(singleFieldKey) : undefined);
+      if (fieldEntry) {
+        if (!emittedFieldMarkets.has(fieldEntry.canonicalKey)) {
+          emittedFieldMarkets.add(fieldEntry.canonicalKey);
+          for (const liveFieldRow of fieldEntry.rows) {
+            result.push(liveFieldRow);
+          }
+        }
+        continue;
+      }
+    }
 
     const liveOutcome = oid ? outcomeById.get(oid) : undefined;
     const liveMarket = mid ? marketById.get(mid) : undefined;
     const liveEvent = eid ? eventById.get(eid) : undefined;
     const primary = liveOutcome ?? liveMarket ?? liveEvent;
-    if (!primary) return rawRow;
+    if (!primary) {
+      result.push(rawRow);
+      continue;
+    }
 
     const merged: Record<string, unknown> = {
       ...row,
@@ -207,8 +272,10 @@ export function mergeLiveItemsIntoExplanationRows(
     if (primary.rendered_percent === undefined && typeof primary.probability === "number") {
       delete merged.rendered_percent;
     }
-    return merged;
-  });
+    result.push(merged);
+  }
+
+  return result;
 }
 
 function toIdList(value: unknown): string[] | null {

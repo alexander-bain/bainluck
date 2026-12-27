@@ -700,4 +700,181 @@ describe("Discover card rendering (#16555)", () => {
     expect(rendered.host.querySelector("[data-collection-caption]")).toBeNull();
     await rendered.cleanup();
   });
+
+  test("dropped former leader and coverage withdrawal hide explanation on both cards (#16773 Checker FAIL)", async () => {
+    const { adoptPriceCards, projectPriceGroups } = await import("@/lib/discover/priceRefresh");
+    const origMachinery = process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1;
+    process.env.NEXT_PUBLIC_DISCOVER_COLLECTION_EXPLANATIONS = "true";
+    try {
+      const t0 = "2020-06-01T12:00:00Z";
+      const t1 = "2020-06-01T12:05:00Z";
+      const clocks0 = { "1": t0, "2": t0, "3": t0, "4": t0, "5": t0 };
+      const clocks1 = { "1": t1, "2": t1, "3": t1, "4": t1, "5": t1 };
+      const baseMarketItem = {
+        id: 10,
+        type: "futures" as const,
+        score: 1,
+        data: {
+          id: 10,
+          name: "Best film",
+          status: "open",
+          price_observed_at: t0,
+          outcome_observed_at: clocks0,
+          outcome_count: 5,
+          top_outcomes: [
+            { id: 1, name: "Cedar Tide", probability: 0.58, rendered_percent: 58, price_observed_at: t0 },
+            { id: 2, name: "Harbor Song", probability: 0.25, rendered_percent: 25, price_observed_at: t0 },
+            { id: 3, name: "The Long Field", probability: 0.08, rendered_percent: 8, price_observed_at: t0 },
+          ],
+        },
+      };
+      const baseBundle = {
+        id: "roundup:best-film-sample",
+        type: "bundle" as const,
+        score: 10,
+        data: {
+          title: "Best film contenders",
+          roundup: { ...baseRoundup, machinery_card: baseMachinery },
+          collection_ref: DEST_REF,
+          items: [baseMarketItem],
+        },
+      };
+
+      const replacedTopThree = {
+        built_at: Date.parse(t1),
+        dispositions: { "futures-10": "updated" as const },
+        items: [
+          {
+            id: 10,
+            type: "futures" as const,
+            score: 1,
+            data: {
+              id: 10,
+              name: "Best film",
+              status: "open",
+              price_observed_at: t1,
+              outcome_observed_at: clocks1,
+              outcome_count: 5,
+              top_outcomes: [
+                { id: 4, name: "Amber Dusk", probability: 0.65, rendered_percent: 65, price_observed_at: t1 },
+                { id: 2, name: "Harbor Song", probability: 0.25, rendered_percent: 25, price_observed_at: t1 },
+                { id: 3, name: "The Long Field", probability: 0.08, rendered_percent: 8, price_observed_at: t1 },
+              ],
+            },
+          },
+        ],
+      };
+
+      const coverageWithdrawn = {
+        built_at: Date.parse(t1),
+        dispositions: { "futures-10": "updated" as const },
+        items: [
+          {
+            id: 10,
+            type: "futures" as const,
+            score: 1,
+            data: {
+              id: 10,
+              name: "Best film",
+              status: "open",
+              field_price_coverage_incomplete: true,
+              price_observed_at: t1,
+              outcome_observed_at: clocks1,
+              outcome_count: 5,
+              top_outcomes: [],
+            },
+          },
+        ],
+      };
+
+      // Initially visible on both ordinary and machinery cards.
+      process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1 = "true";
+      const initMach = renderNode(
+        <RoundupCard
+          title="Best film contenders"
+          contract={{ ...baseRoundup, machinery_card: baseMachinery }}
+          collectionRef={DEST_REF}
+          items={[baseMarketItem as unknown as import("@/lib/types").FeedItem]}
+          bundleId="roundup:best-film-sample"
+          nowMs={NOW_MS}
+          previewOnly
+        />,
+      );
+      expect(
+        initMach.host.querySelector('[data-testid="machinery-collection-explanation"]')?.textContent,
+      ).toBe(FILM_EXPLANATION);
+      await initMach.cleanup();
+
+      delete process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1;
+      const initOrd = renderNode(
+        <RoundupCard
+          title="Best film contenders"
+          contract={baseRoundup}
+          collectionRef={DEST_REF}
+          items={[baseMarketItem as unknown as import("@/lib/types").FeedItem]}
+          bundleId="roundup:best-film-sample"
+          nowMs={NOW_MS}
+          previewOnly
+        />,
+      );
+      expect(
+        initOrd.host.querySelector('[data-testid="roundup-collection-explanation"]')?.textContent,
+      ).toBe(FILM_EXPLANATION);
+      await initOrd.cleanup();
+
+      for (const response of [replacedTopThree, coverageWithdrawn]) {
+        const book = adoptPriceCards(
+          new Map(),
+          [baseMarketItem as unknown as import("@/lib/types").FeedItem],
+          response as unknown as import("@/lib/discover/priceRefresh").DiscoverPriceCards,
+          new Set(["futures-10"]),
+        );
+        const projected = projectPriceGroups(
+          [{ type: "single", item: baseBundle as unknown as import("@/lib/types").FeedItem }],
+          book,
+        );
+        const liveItems = (projected[0].item!.data as { items: import("@/lib/types").FeedItem[] }).items;
+
+        process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1 = "true";
+        const m = renderNode(
+          <RoundupCard
+            title="Best film contenders"
+            contract={{ ...baseRoundup, machinery_card: baseMachinery }}
+            collectionRef={DEST_REF}
+            items={liveItems}
+            bundleId="roundup:best-film-sample"
+            nowMs={NOW_MS}
+            previewOnly
+          />,
+        );
+        expect(
+          m.host.querySelector('[data-testid="machinery-collection-explanation"]'),
+        ).toBeNull();
+        await m.cleanup();
+
+        delete process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1;
+        const r = renderNode(
+          <RoundupCard
+            title="Best film contenders"
+            contract={baseRoundup}
+            collectionRef={DEST_REF}
+            items={liveItems}
+            bundleId="roundup:best-film-sample"
+            nowMs={NOW_MS}
+            previewOnly
+          />,
+        );
+        expect(
+          r.host.querySelector('[data-testid="roundup-collection-explanation"]'),
+        ).toBeNull();
+        await r.cleanup();
+      }
+    } finally {
+      if (origMachinery === undefined) {
+        delete process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1;
+      } else {
+        process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1 = origMachinery;
+      }
+    }
+  });
 });
