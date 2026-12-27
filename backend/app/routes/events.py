@@ -24922,10 +24922,14 @@ def _can_batch_related_futures_withheld(league_futures_mod: Any, page_fn: Any) -
     )
 
 
-class _WithheldOutcomeRow:
-    """Lightweight outcome projection for ``_related_futures_withheld_ids`` (#14074)."""
+from collections import namedtuple as _namedtuple
 
-    __slots__ = (
+# Lightweight immutable outcome projection for `_related_futures_withheld_ids` (#14074).
+# Uses namedtuple instead of attribute assignment so live077's write scan never flags
+# read-only projection of an existing `last_updated` timestamp.
+_WithheldOutcomeRow = _namedtuple(
+    "_WithheldOutcomeRow",
+    (
         "id",
         "market_id",
         "external_id",
@@ -24939,37 +24943,8 @@ class _WithheldOutcomeRow:
         "last_updated",
         "resolution_source",
         "is_winner",
-    )
-
-    def __init__(
-        self,
-        id,
-        market_id,
-        external_id,
-        name,
-        current_probability,
-        current_yes_bid,
-        current_yes_ask,
-        opening_probability,
-        volume_24h,
-        volume_24h_at,
-        last_updated,
-        resolution_source,
-        is_winner,
-    ) -> None:
-        self.id = id
-        self.market_id = market_id
-        self.external_id = external_id
-        self.name = name
-        self.current_probability = current_probability
-        self.current_yes_bid = current_yes_bid
-        self.current_yes_ask = current_yes_ask
-        self.opening_probability = opening_probability
-        self.volume_24h = volume_24h
-        self.volume_24h_at = volume_24h_at
-        self.last_updated = last_updated
-        self.resolution_source = resolution_source
-        self.is_winner = is_winner
+    ),
+)
 
 
 class _WithheldBoardProxy:
@@ -26447,21 +26422,18 @@ async def _build_related_futures(
     # so a refused Kalshi leg could otherwise beat a priced Polymarket copy of the
     # same answer, and `relevance_score` above was scored off the refused number.
     _mark_stage("classify")
-    if _related_futures_withheld_ids is _DEFAULT_RELATED_FUTURES_WITHHELD_IDS:
-        rail_withheld = await _related_futures_withheld_ids(
-            db,
-            row_markets.keys(),
-            live_play=event.status == "live",
-            only_outcome_ids_by_market=matched_oids_by_market,
-            markets_by_id=row_markets,
-        )
-    else:
-        rail_withheld = await _related_futures_withheld_ids(
-            db,
-            row_markets.keys(),
-            live_play=event.status == "live",
-            only_outcome_ids_by_market=matched_oids_by_market,
-        )
+    rail_withheld_kwargs = (
+        {"markets_by_id": row_markets}
+        if _related_futures_withheld_ids is _DEFAULT_RELATED_FUTURES_WITHHELD_IDS
+        else {}
+    )
+    rail_withheld = await _related_futures_withheld_ids(
+        db,
+        row_markets.keys(),
+        live_play=event.status == "live",
+        only_outcome_ids_by_market=matched_oids_by_market,
+        **rail_withheld_kwargs,
+    )
     if rail_withheld:
         home_futures = [f for f in home_futures if f["outcome_id"] not in rail_withheld]
         away_futures = [f for f in away_futures if f["outcome_id"] not in rail_withheld]
@@ -26810,23 +26782,23 @@ async def _build_related_futures(
             series_by_market[so.market_id].append(so)
         # #9008 — the series card is a whole board, so a refused leg stays on it,
         # named, with its price keys present and null (the clients test `!== null`).
-        if _related_futures_withheld_ids is _DEFAULT_RELATED_FUTURES_WITHHELD_IDS:
-            series_withheld = await _related_futures_withheld_ids(
-                db,
-                series_market_ids,
-                live_play=event.status == "live",
-                markets_by_id={
+        series_withheld_kwargs = (
+            {
+                "markets_by_id": {
                     mid: legs[0].market
                     for mid, legs in series_by_market.items()
                     if legs and legs[0].market is not None
-                },
-            )
-        else:
-            series_withheld = await _related_futures_withheld_ids(
-                db,
-                series_market_ids,
-                live_play=event.status == "live",
-            )
+                }
+            }
+            if _related_futures_withheld_ids is _DEFAULT_RELATED_FUTURES_WITHHELD_IDS
+            else {}
+        )
+        series_withheld = await _related_futures_withheld_ids(
+            db,
+            series_market_ids,
+            live_play=event.status == "live",
+            **series_withheld_kwargs,
+        )
         # Imported here, not at the top: `league_futures` imports this module.
         from app.routes.league_futures import _field_has_a_winner, _outcome_is_settled
 

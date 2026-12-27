@@ -189,6 +189,130 @@ def test_league_context_serves_stale_mirror_and_schedules_single_refresh():
     asyncio.run(_run())
 
 
+def test_league_context_rejects_prior_season_stale_mirror_and_refreshes_at_59s():
+    """Checker #16803 regression: prior-season `:stale` mirror must be rejected, and
+    a same-season `:stale` local memo must pick up a refreshed shared value at +59s."""
+    from app.routes import playoffs as playoffs_route
+
+    prior_season_stale = json.dumps({
+        "season": "2023-24",
+        "columns": [{"key": "championship", "label": "Champion"}],
+        "teams": [
+            {
+                "name": "Harbor Hawks",
+                "team_id": 11,
+                "cells": {"championship": {"merged_probability": 0.11}},
+            }
+        ],
+    })
+    current_ctx = lc.LeagueContext(
+        league_slug="nba",
+        league_name="NBA",
+        sport_group="basketball",
+        teams={
+            "harbor hawks": lc.TeamLeagueContext(
+                team_name="Harbor Hawks",
+                team_id=11,
+                league_slug="nba",
+                cells={"championship": 0.44},
+            )
+        },
+        columns=[{"key": "championship", "label": "Champion"}],
+        last_computed=_FROZEN_NOW.isoformat(),
+    )
+
+    # Part 1: prior-season `:stale` mirror rejected cold, local warm, shared warm, and read-only path.
+    fake_redis = _FakeRedis({"bainluck:category:playoffs:nba:stale": prior_season_stale})
+    compute_calls = 0
+
+    async def _compute_current(_slug, _db):
+        nonlocal compute_calls
+        compute_calls += 1
+        return current_ctx
+
+    async def _run_prior_season():
+        with (
+            patch.object(redis_state, "get_redis_client", lambda fast_fail=False: fake_redis),
+            patch.object(lc, "_compute_league_context", _compute_current),
+            patch.object(playoffs_route, "_effective_grid_season", lambda _cfg: "2024-25"),
+            patch("app.utils.unified_game_read._session_bind_token", lambda _db: 5150),
+        ):
+            # Read-only helper must also refuse the prior-season mirror.
+            assert lc.read_cached_league_context("nba") is None
+            assert "bainluck:league_context:nba" not in fake_redis.store
+
+            db = _BoundFakeSession(token=5150)
+            cold = await lc.get_league_context("nba", db)
+            assert cold is not None
+            assert cold.teams["harbor hawks"].cells["championship"] == pytest.approx(0.44)
+            assert compute_calls == 1
+
+            # Local warm read.
+            local_warm = await lc.get_league_context("nba", db)
+            assert local_warm is not None
+            assert local_warm.teams["harbor hawks"].cells["championship"] == pytest.approx(0.44)
+            assert compute_calls == 1
+
+            # Shared warm read (local memo cleared, Redis holds fresh current-season context).
+            lc._LEAGUE_CONTEXT_MEMO.clear()
+            lc._LEAGUE_CONTEXT_MEMO_FROM_STALE.clear()
+            shared_warm = await lc.get_league_context("nba", db)
+            assert shared_warm is not None
+            assert shared_warm.teams["harbor hawks"].cells["championship"] == pytest.approx(0.44)
+            assert compute_calls == 1
+
+    asyncio.run(_run_prior_season())
+
+    # Part 2: same-season `:stale` memo switches immediately when shared cache updates at +59s.
+    lc._reset_league_context_cache_for_tests()
+    same_season_stale = json.dumps({
+        "season": "2024-25",
+        "columns": [{"key": "championship", "label": "Champion"}],
+        "teams": [
+            {
+                "name": "Harbor Hawks",
+                "team_id": 11,
+                "cells": {"championship": {"merged_probability": 0.19}},
+            }
+        ],
+    })
+    swr_redis = _FakeRedis({"bainluck:category:playoffs:nba:stale": same_season_stale})
+    clock = {"now": 1000.0}
+    refreshes: list[str] = []
+
+    async def _run_swr_59s():
+        with (
+            patch.object(redis_state, "get_redis_client", lambda fast_fail=False: swr_redis),
+            patch.object(lc, "_schedule_league_context_refresh", lambda slug: refreshes.append(slug)),
+            patch.object(playoffs_route, "_effective_grid_season", lambda _cfg: "2024-25"),
+            patch.object(lc.time, "monotonic", lambda: clock["now"]),
+            patch("app.utils.unified_game_read._session_bind_token", lambda _db: 5151),
+        ):
+            db = _BoundFakeSession(token=5151)
+            initial = await lc.get_league_context("nba", db)
+            assert initial is not None
+            assert initial.teams["harbor hawks"].cells["championship"] == pytest.approx(0.19)
+            assert refreshes == ["nba"]
+
+            # Simulate background refresh writing current context to shared Redis at +59s (< 60s memo TTL).
+            swr_redis.setex("bainluck:league_context:nba", lc.LEAGUE_CONTEXT_TTL, current_ctx.to_json())
+            clock["now"] = 1059.0
+            at_59s = await lc.get_league_context("nba", db)
+            assert at_59s is not None
+            assert at_59s.teams["harbor hawks"].cells["championship"] == pytest.approx(0.44)
+            assert (5151, "nba") not in lc._LEAGUE_CONTEXT_MEMO_FROM_STALE
+            assert refreshes == ["nba"]
+
+            # Direct background-refresh memo push also replaces stale local copy immediately.
+            lc._LEAGUE_CONTEXT_MEMO[(5151, "nba")] = (1200.0, initial)
+            lc._LEAGUE_CONTEXT_MEMO_FROM_STALE.add((5151, "nba"))
+            lc._refresh_memo_entries_for_slug("nba", current_ctx)
+            assert lc._LEAGUE_CONTEXT_MEMO[(5151, "nba")][1] is current_ctx
+            assert (5151, "nba") not in lc._LEAGUE_CONTEXT_MEMO_FROM_STALE
+
+    asyncio.run(_run_swr_59s())
+
+
 def test_league_context_coalesces_concurrent_cold_builds_and_bypasses_zero_bind():
     fake_redis = _FakeRedis()
     compute_calls = 0

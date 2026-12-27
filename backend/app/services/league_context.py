@@ -42,6 +42,7 @@ LEAGUE_CONTEXT_MEMO_TTL = 60.0  # In-process positive memo (per DB bind)
 LEAGUE_CONTEXT_MEMO_MISS_TTL = 30.0  # In-process empty/miss memo (per DB bind)
 
 _LEAGUE_CONTEXT_MEMO: dict[tuple[int, str], tuple[float, Optional["LeagueContext"]]] = {}
+_LEAGUE_CONTEXT_MEMO_FROM_STALE: set[tuple[int, str]] = set()
 _INFLIGHT_LEAGUE_CONTEXT: dict[tuple[int, str], asyncio.Task] = {}
 _BG_REFRESH_TASKS: dict[str, asyncio.Task] = {}
 
@@ -49,11 +50,21 @@ _BG_REFRESH_TASKS: dict[str, asyncio.Task] = {}
 def _reset_league_context_cache_for_tests() -> None:
     """Clear in-process memo and single-flight registries (tests only)."""
     _LEAGUE_CONTEXT_MEMO.clear()
+    _LEAGUE_CONTEXT_MEMO_FROM_STALE.clear()
     _INFLIGHT_LEAGUE_CONTEXT.clear()
     for task in list(_BG_REFRESH_TASKS.values()):
         if not task.done():
             task.cancel()
     _BG_REFRESH_TASKS.clear()
+
+
+def _refresh_memo_entries_for_slug(league_slug: str, ctx: "LeagueContext") -> None:
+    """Update every in-process memo entry for ``league_slug`` after a fresh build."""
+    expires_at = time.monotonic() + LEAGUE_CONTEXT_MEMO_TTL
+    for key in list(_LEAGUE_CONTEXT_MEMO):
+        if key[1] == league_slug:
+            _LEAGUE_CONTEXT_MEMO[key] = (expires_at, ctx)
+            _LEAGUE_CONTEXT_MEMO_FROM_STALE.discard(key)
 
 
 def _schedule_league_context_refresh(league_slug: str) -> None:
@@ -85,6 +96,7 @@ def _schedule_league_context_refresh(league_slug: str) -> None:
                         "league_context background refresh Redis write skipped slug=%s",
                         league_slug,
                     )
+                _refresh_memo_entries_for_slug(league_slug, ctx)
         except Exception:
             logger.debug(
                 "league_context background refresh failed slug=%s",
@@ -355,6 +367,29 @@ async def get_league_context(
     if bind_token != 0:
         memo_entry = _LEAGUE_CONTEXT_MEMO.get(memo_key)
         if memo_entry is not None and now_mono < memo_entry[0]:
+            if memo_key not in _LEAGUE_CONTEXT_MEMO_FROM_STALE:
+                return memo_entry[1]
+            # When the local memo came from a `:stale` mirror, check whether the
+            # shared cache has been populated so we switch to fresh context at
+            # once instead of serving stale data for the rest of the 60s memo TTL.
+            try:
+                def _read_shared_only() -> Optional[LeagueContext]:
+                    cached = get_redis_client(fast_fail=True).get(cache_key)
+                    if not cached:
+                        return None
+                    raw = cached.decode() if isinstance(cached, bytes) else cached
+                    return LeagueContext.from_json(raw)
+
+                refreshed_ctx = await asyncio.to_thread(_read_shared_only)
+                if refreshed_ctx is not None:
+                    _LEAGUE_CONTEXT_MEMO[memo_key] = (
+                        time.monotonic() + LEAGUE_CONTEXT_MEMO_TTL,
+                        refreshed_ctx,
+                    )
+                    _LEAGUE_CONTEXT_MEMO_FROM_STALE.discard(memo_key)
+                    return refreshed_ctx
+            except Exception:
+                pass
             return memo_entry[1]
 
     served_from_stale = False
@@ -390,6 +425,10 @@ async def get_league_context(
                     time.monotonic() + LEAGUE_CONTEXT_MEMO_TTL,
                     cached_ctx,
                 )
+                if served_from_stale:
+                    _LEAGUE_CONTEXT_MEMO_FROM_STALE.add(memo_key)
+                else:
+                    _LEAGUE_CONTEXT_MEMO_FROM_STALE.discard(memo_key)
             if served_from_stale:
                 _schedule_league_context_refresh(league_slug)
             return cached_ctx
@@ -416,6 +455,7 @@ async def get_league_context(
                         pass  # Cache write failed — still return computed result
                 ttl = LEAGUE_CONTEXT_MEMO_TTL if computed is not None else LEAGUE_CONTEXT_MEMO_MISS_TTL
                 _LEAGUE_CONTEXT_MEMO[memo_key] = (time.monotonic() + ttl, computed)
+                _LEAGUE_CONTEXT_MEMO_FROM_STALE.discard(memo_key)
                 return computed
             finally:
                 _INFLIGHT_LEAGUE_CONTEXT.pop(memo_key, None)
@@ -473,13 +513,22 @@ async def get_team_context(
 def _context_from_valid_grid_payload(
     league_slug: str, grid_payload: Any
 ) -> Optional[LeagueContext]:
-    if (
+    if not (
         isinstance(grid_payload, Mapping)
         and not grid_payload.get("error")
         and ("teams" in grid_payload or "grouped_teams" in grid_payload)
     ):
-        return build_league_context_from_grid(league_slug, grid_payload)
-    return None
+        return None
+    from app.routes.playoffs import (
+        _effective_grid_season,
+        _grid_payload_matches_season,
+    )
+
+    config = LEAGUE_CONFIGS.get(league_slug)
+    expected_season = _effective_grid_season(config)
+    if not _grid_payload_matches_season(dict(grid_payload), expected_season):
+        return None
+    return build_league_context_from_grid(league_slug, grid_payload)
 
 
 def read_cached_league_context(league_slug: str) -> Optional[LeagueContext]:
