@@ -51,6 +51,14 @@ from app.utils.futures_price_screen import (
 from app.utils.graded_card import rendered_percent as graded_rendered_percent
 from app.utils.guess_daily import MAX_OUTCOME_AGE, PT_TZ, SCHEDULE_PATH, _is_draft_edition
 from app.utils.guess_daily_writer import _extract_response_text
+from app.utils.guess_rodeo_card_kinds import (
+    CardEligibilityError,
+    compute_everyone_but_favorite,
+    compute_group_by_fact,
+    compute_one_of_two,
+    compute_sum_of_named,
+)
+from app.utils.entity_verified_facts import make_outcome_fact_resolver
 from app.utils.guess_rodeo_rules import (
     RODEO_MARKET_SCAN_LIMIT,
     RODEO_MAX_NEW_CARDS_PER_RUN,
@@ -2785,6 +2793,127 @@ async def refresh_guess_rodeo_cards_bank(
     }
 
 
+_DERIVED_SINGLE_MARKET_KINDS: frozenset[str] = frozenset(
+    {
+        "everyone_but_favorite",
+        "sum_of_named_outcomes",
+        "one_of_two",
+        "group_by_fact",
+    }
+)
+
+
+def _compute_live_rodeo_card_answer(
+    card: GuessRodeoCard,
+    market: FuturesMarket,
+    outcomes: Sequence[FuturesOutcome],
+    route_percents: Mapping[int, int],
+    *,
+    withheld_outcome_ids: frozenset[int] | set[int] = frozenset(),
+    entity_metadata_by_outcome_id: Optional[Mapping[int, Mapping[str, Any]]] = None,
+) -> Optional[int]:
+    """Compute the live integer percent for either ``single_outcome`` or derived card kinds.
+
+    Returns ``None`` if any required outcome is withheld, missing, unpriced, or
+    fails the derived card's eligibility/completeness invariants.
+    """
+    card_kind = str(getattr(card, "card_kind", None) or "single_outcome").strip().lower()
+    if card_kind == "single_outcome":
+        if getattr(card, "outcome_id", None) is None:
+            return None
+        return route_percents.get(int(card.outcome_id))
+
+    if card_kind not in _DERIVED_SINGLE_MARKET_KINDS:
+        return None
+
+    formula = dict(getattr(card, "formula", None) or {})
+    # Build a pure dict overlay carrying only live, non-withheld route percents.
+    outcome_views: list[dict[str, Any]] = []
+    for o in outcomes:
+        oid = int(o.id)
+        is_withheld = oid in withheld_outcome_ids
+        rp = None if is_withheld else route_percents.get(oid)
+        raw_prob = getattr(o, "current_probability", None)
+        if is_withheld or rp is None:
+            prob_val = None
+        else:
+            prob_val = float(raw_prob) if raw_prob is not None else None
+        outcome_views.append(
+            {
+                "id": oid,
+                "name": str(getattr(o, "name", None) or ""),
+                "current_probability": prob_val,
+                "rendered_percent": rp,
+                "kalshi_no_bid": bool(getattr(o, "kalshi_no_bid", False)),
+                "is_winner": getattr(o, "is_winner", None),
+                "resolution_source": getattr(o, "resolution_source", None),
+            }
+        )
+
+    market_view: dict[str, Any] = {
+        "id": int(market.id),
+        "name": str(getattr(market, "name", None) or ""),
+        "status": str(getattr(market, "status", None) or "open"),
+        "mutually_exclusive": getattr(market, "mutually_exclusive", None),
+        "outcome_prices_are_independent": getattr(
+            market, "outcome_prices_are_independent", None
+        ),
+        "market_shape": getattr(market, "market_shape", None),
+        "market_type": getattr(market, "market_type", None),
+        "description": getattr(market, "description", None),
+        "outcomes": outcome_views,
+    }
+
+    try:
+        if card_kind == "everyone_but_favorite":
+            ans, _fav_id, _fav_name = compute_everyone_but_favorite(market_view)
+            return int(ans)
+        if card_kind == "sum_of_named_outcomes":
+            raw_ids = formula.get("outcome_ids")
+            if not isinstance(raw_ids, Sequence) or isinstance(raw_ids, (str, bytes)):
+                return None
+            ids = [int(x) for x in raw_ids]
+            if any(oid in withheld_outcome_ids for oid in ids):
+                return None
+            return int(compute_sum_of_named(market_view, ids))
+        if card_kind == "one_of_two":
+            id_a_raw = formula.get("outcome_a_id")
+            id_b_raw = formula.get("outcome_b_id")
+            if id_a_raw is None or id_b_raw is None:
+                return None
+            id_a, id_b = int(id_a_raw), int(id_b_raw)
+            if id_a in withheld_outcome_ids or id_b in withheld_outcome_ids:
+                return None
+            return int(compute_one_of_two(market_view, id_a, id_b))
+        if card_kind == "group_by_fact":
+            fact_key = str(formula.get("fact_key") or "").strip().lower()
+            target_value = str(formula.get("target_value") or "").strip()
+            if not fact_key or not target_value:
+                return None
+            meta_map: Mapping[int, Mapping[str, Any]] = {}
+            if entity_metadata_by_outcome_id is not None:
+                meta_map = entity_metadata_by_outcome_id
+            elif isinstance(formula.get("entity_metadata_by_outcome_id"), Mapping):
+                meta_map = {
+                    int(k): v
+                    for k, v in formula["entity_metadata_by_outcome_id"].items()
+                    if isinstance(v, Mapping)
+                }
+            if not meta_map:
+                return None
+            resolver = make_outcome_fact_resolver(meta_map, for_full_field_sum=True)
+            ans, _matched_ids, _unknown_share = compute_group_by_fact(
+                market_view,
+                fact_key=fact_key,
+                target_value=target_value,
+                resolver=resolver,
+            )
+            return int(ans)
+    except (CardEligibilityError, TypeError, ValueError):
+        return None
+    return None
+
+
 async def load_served_rodeo_cards(
     db: AsyncSession,
     *,
@@ -2793,6 +2922,7 @@ async def load_served_rodeo_cards(
     include_all: bool = False,
     include_grade_retired: bool = False,
     include_waiting_reasons: bool = False,
+    entity_metadata_by_outcome_id: Optional[Mapping[int, Mapping[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Load active Rodeo cards paired with market-route whole percents and live status."""
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
@@ -2919,21 +3049,27 @@ async def load_served_rodeo_cards(
         ):
             continue
 
+        card_kind = str(getattr(card, "card_kind", None) or "single_outcome").strip().lower()
         out_by_id = {int(o.id): o for o in outcomes}
-        outcome = out_by_id.get(int(card.outcome_id))
-        if outcome is None:
+        outcome: Optional[FuturesOutcome] = None
+        if getattr(card, "outcome_id", None) is not None:
+            outcome = out_by_id.get(int(card.outcome_id))
+        if card_kind == "single_outcome" and outcome is None:
+            continue
+        if card_kind != "single_outcome" and card_kind not in _DERIVED_SINGLE_MARKET_KINDS:
             continue
 
         ev_commence = getattr(event, "commence_time", None) if event is not None else None
+        outcome_name_for_check = str(outcome.name or "") if outcome is not None else ""
         if is_placeholder_card_text(card.prompt) or statement_faults(
             card.prompt,
             card.sub,
             market_name=str(market.name or ""),
-            outcome_name=str(outcome.name or ""),
+            outcome_name=outcome_name_for_check,
         ) or statement_market_faults(
             card.prompt,
             market_name=str(market.name or ""),
-            outcome_name=str(outcome.name or ""),
+            outcome_name=outcome_name_for_check,
             resolution_date=getattr(market, "resolution_date", None),
             event_commence_time=ev_commence,
             edition_year=_market_edition_year(market, now=now),
@@ -2951,7 +3087,14 @@ async def load_served_rodeo_cards(
                 now=now,
                 extra_withheld_ids=withheld_by_market[mid],
             )
-        pct = route_percents_by_market[mid].get(int(outcome.id))
+        pct = _compute_live_rodeo_card_answer(
+            card,
+            market,
+            outcomes,
+            route_percents_by_market[mid],
+            withheld_outcome_ids=withheld_by_market[mid],
+            entity_metadata_by_outcome_id=entity_metadata_by_outcome_id,
+        )
         if pct is None:
             continue
 
@@ -2963,8 +3106,9 @@ async def load_served_rodeo_cards(
                 {
                     "id": f"srv-{int(card.id)}",
                     "card_id": int(card.id),
+                    "card_kind": card_kind,
                     "market_id": mid,
-                    "outcome_id": int(outcome.id),
+                    "outcome_id": int(outcome.id) if outcome is not None else None,
                     "topic": card.topic,
                     "cluster": resolve_card_cluster(
                         card,
