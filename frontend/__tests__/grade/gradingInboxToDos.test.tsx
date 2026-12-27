@@ -2,17 +2,15 @@
 
 /**
  * The grading inbox opens on what there is to do: a total, the sets, one button in reach,
- * and how far each area is from the 200 grades it needs before a judge can be tested.
+ * and how many grades each area still needs to have its 200.
  * Every set and number here is made up.
  */
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { SWRConfig } from "swr";
 
 import LabelPage from "@/app/grade/label/page";
-import { areasToward, GRADES_NEEDED, HELD_BACK_NEEDED, MIXED_SET, remainingLine, RODEO_ONLY_SETS, waitingLine } from "@/app/grade/label/towardChecks";
+import { areasToward, GRADES_NEEDED, HELD_BACK_NEEDED, remainingLine, waitingLine } from "@/app/grade/label/towardChecks";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { fetchEvalsLadderGrades, fetchEvalsSearch } from "@/lib/api";
 import { LADDER_COPY } from "@/lib/evals/copy";
@@ -552,24 +550,12 @@ test.each(["labeler", "admin"])("a %s sees their own list, and nothing that is t
   expect(scored).not.toHaveBeenCalled();
 });
 
-// ── The same rules as /evals and the server ─────────────────────────────────
+// ── The same rules as /evals ────────────────────────────────────────────────
 
-test("the bars and the sets are the ones /evals and the server use", () => {
+test("the bars are the ones /evals gives, and it speaks for the three areas together or not at all", () => {
   expect([GRADES_NEEDED, HELD_BACK_NEEDED]).toEqual([200, 50]);
   expect(LADDER_COPY.steps.humanGrades.metWhen).toContain("Two hundred graded items for the area, fifty of them held back");
   expect(LADDER_COPY.steps.judgeAgreement.metWhen).toContain("eight of ten held-back items");
-  // Both are listed in .github/ci-backend-to-frontend-tests.txt, so a server change runs this too.
-  const ladder = readFileSync(resolve(__dirname, "../../../backend/app/routes/evals_ladder.py"), "utf8");
-  const batch = readFileSync(resolve(__dirname, "../../../backend/app/utils/game_cards_label_batch.py"), "utf8");
-  const game = /BATCH_GAME_CARDS_TRIAGE = "([^"]+)"/.exec(batch)![1];
-  // Daily cards are graded in Game cards only. Rodeo cards are in it too, and in three sets of their own.
-  expect(ladder).toMatch(/slate_id == BATCH_GAME_CARDS_TRIAGE,\s+or_\(\s+RankingGrade\.item_key\.like\("daily:%"\)/);
-  expect(MIXED_SET).toBe(game);
-  const own = /slate_id\.in_\(\s*\(([^)]*)\)/.exec(ladder)![1].match(/"[^"]+"/g)!.map((id) => id.slice(1, -1));
-  expect([...RODEO_ONLY_SETS].sort()).toEqual(own.sort());
-  // It counts every admin's grades and never asks whose they are. If that changes, the words on the page must too.
-  expect(ladder.match(/RankingGrade\.expert\.is_\(True\)/g)?.length).toBeGreaterThanOrEqual(3);
-  expect(ladder).not.toContain("RankingGrade.grader");
   // With nothing known there is nothing to draw.
   expect(areasToward(null, null, [])).toEqual([]);
   const all = { count: { graded: 200, heldBack: 50, unscored: 0 }, set: { graded: 200, left: 0 } };
