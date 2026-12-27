@@ -5,6 +5,8 @@
 import * as fs from "fs";
 import * as path from "path";
 
+import { SITE_URL } from "@/lib/siteUrl";
+
 const REPO_ROOT = path.join(__dirname, "..", "..", "..");
 const FRONTEND_ROOT = path.join(__dirname, "..", "..");
 const AASA_PATH = path.join(
@@ -120,9 +122,9 @@ describe("#16275 — AASA Universal Links cover /guess queries and subroutes", (
     expect(navSrc).toContain("url.host?.lowercased()");
   });
 
-  test("iOS outgoing share URL builders emit canonical https://www.bainluck.com matching siteUrl.ts", () => {
-    const siteUrlSrc = fs.readFileSync(path.join(FRONTEND_ROOT, "lib", "siteUrl.ts"), "utf8");
-    expect(siteUrlSrc).toContain('export const SITE_URL = "https://www.bainluck.com";');
+  test("iOS outgoing share URL builders emit canonical www host matching siteUrl.ts", () => {
+    const canonicalHost = new URL(SITE_URL).hostname.toLowerCase();
+    expect(canonicalHost).toBe("www.bainluck.com");
 
     const outgoingFiles = [
       "ios/Bain Luck/Bain Luck/Utilities/OutgoingShareURL14758.swift",
@@ -133,10 +135,16 @@ describe("#16275 — AASA Universal Links cover /guess queries and subroutes", (
 
     for (const rel of outgoingFiles) {
       const src = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
-      expect(src).toContain("https://www.bainluck.com");
       const codeLines = src.split("\n").filter((line) => !/^\s*\/\//.test(line));
-      const bareApexLines = codeLines.filter((line) => line.includes("https://bainluck.com"));
-      expect({ rel, bareApexLines }).toEqual({ rel, bareApexLines: [] });
+      const hosts: string[] = [];
+      for (const line of codeLines) {
+        for (const match of line.matchAll(/https:\/\/[A-Za-z0-9.-]+/g)) {
+          hosts.push(new URL(match[0]).hostname.toLowerCase());
+        }
+      }
+      expect(hosts.length).toBeGreaterThan(0);
+      const nonCanonicalHosts = hosts.filter((host) => host !== canonicalHost);
+      expect({ rel, nonCanonicalHosts }).toEqual({ rel, nonCanonicalHosts: [] });
     }
   });
 });
