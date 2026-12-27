@@ -499,10 +499,13 @@ function CutSweatModule({
 
 function TopTournamentPropsSection({
   props,
+  liveState,
 }: {
   props: ReturnType<typeof selectTopGolfProps>;
+  liveState: GolfLiveState;
 }) {
   if (props.length === 0) return null;
+  const isSettled = liveState === "settled";
   return (
     <section
       data-testid="golf-top-props"
@@ -510,13 +513,17 @@ function TopTournamentPropsSection({
       className="w-full min-w-0 rounded-xl border border-surface-border bg-surface-card p-3.5 sm:p-4 space-y-3"
     >
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-text-primary">Top Tournament Props</h2>
-        <span className="text-xs text-text-muted shrink-0">Ranked by drama</span>
+        <h2 className="text-sm font-semibold text-text-primary">
+          {isSettled ? "Resolved Tournament Props" : "Top Tournament Props"}
+        </h2>
+        <span className="text-xs text-text-muted shrink-0">
+          {isSettled ? "Final results" : "Ranked by drama"}
+        </span>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 min-w-0">
         {props.map((item) => {
           const srcLabel = sourceDisplayLabel(item.market.source);
-          const movePts = movementPoints(item.maxAbsMove);
+          const movePts = isSettled ? null : movementPoints(item.maxAbsMove);
           return (
             <Link
               key={item.market.market_id}
@@ -543,7 +550,7 @@ function TopTournamentPropsSection({
                     </span>
                   )}
                   <span className="font-semibold text-text-primary">
-                    {formatProbability(item.leadProb)}
+                    {item.isResolved && isSettled ? "Final" : formatProbability(item.leadProb)}
                   </span>
                 </div>
               </div>
@@ -713,7 +720,7 @@ export function GolfLiveLeaderboardView({
   const cutSweat = selectCutSweat(data.golfers, liveState, currentRound, cutLine);
   const topProps = selectTopGolfProps(
     data.related_futures,
-    { liveState, currentRound, golfers: data.golfers },
+    { liveState, currentRound, cutLine, golfers: data.golfers },
     6,
   );
 
@@ -1084,7 +1091,7 @@ export function GolfLiveLeaderboardView({
         </section>
 
         {/* Ranked Top Tournament Props */}
-        <TopTournamentPropsSection props={topProps} />
+        <TopTournamentPropsSection props={topProps} liveState={liveState} />
 
         {/* Live multi-golfer win-probability race chart */}
         {showChart && winnerMarketIds.length > 0 && (

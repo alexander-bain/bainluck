@@ -8,7 +8,12 @@
  */
 
 import { RELATED_FALLBACK, RELATED_SECTIONS } from "@/lib/golfRelatedSections";
-import type { GolfGolfer, GolfLiveState, GolfRelatedFutureMarket } from "@/lib/types";
+import type {
+  GolfCutLine,
+  GolfGolfer,
+  GolfLiveState,
+  GolfRelatedFutureMarket,
+} from "@/lib/types";
 
 export interface RankedGolfProp {
   market: GolfRelatedFutureMarket;
@@ -19,12 +24,14 @@ export interface RankedGolfProp {
   maxAbsMove: number;
   isBinary: boolean;
   isForegone: boolean;
+  isResolved: boolean;
   score: number;
 }
 
 export interface RankGolfPropsOptions {
   liveState: GolfLiveState;
   currentRound?: number | null;
+  cutLine?: GolfCutLine | null;
   golfers?: ReadonlyArray<GolfGolfer>;
 }
 
@@ -170,6 +177,53 @@ function phaseScore(
   return 4;
 }
 
+function isExplicitlyResolvedProp(
+  priced: GolfRelatedFutureMarket["outcomes"],
+): boolean {
+  if (priced.length < 2) return false;
+  let winners = 0;
+  for (const o of priced) {
+    const p = o.probability as number;
+    if (p >= 0.999) {
+      winners += 1;
+    } else if (p > 0.001) {
+      return false;
+    }
+  }
+  return winners === 1;
+}
+
+function isExpiredOrInactiveProp(
+  marketName: string,
+  priced: GolfRelatedFutureMarket["outcomes"],
+  options: RankGolfPropsOptions,
+): boolean {
+  const { liveState, currentRound, cutLine } = options;
+
+  // On a settled tournament, never display unresolved mid-tournament open props
+  // as active live percentages (only explicitly resolved 100%/0% outcomes pass).
+  if (liveState === "settled") {
+    return !isExplicitlyResolvedProp(priced);
+  }
+
+  if (liveState === "in_play" || liveState === "delayed") {
+    const propRound = mentionedRound(marketName);
+    // Filter out past-round props once play has moved to a later round.
+    if (currentRound != null && propRound != null && propRound < currentRound) {
+      return true;
+    }
+    // Filter out Make/Miss Cut props once the cut is official or in Rounds 3–4.
+    if (
+      MAKE_CUT_RE.test(marketName) &&
+      ((currentRound != null && currentRound >= 3) || cutLine?.cut_line_status === "final")
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function rankGolfProps(
   markets: ReadonlyArray<GolfRelatedFutureMarket> | null | undefined,
   options: RankGolfPropsOptions,
@@ -181,17 +235,25 @@ export function rankGolfProps(
   for (const market of markets) {
     const priced = (market.outcomes ?? []).filter((o) => validProb(o.probability));
     if (priced.length === 0) continue;
+    if (isExpiredOrInactiveProp(market.market_name || "", priced, options)) {
+      continue;
+    }
 
     const binary = isBinaryMarket(priced);
+    const resolved = isExplicitlyResolvedProp(priced);
     const sorted = [...priced].sort((a, b) => (b.probability as number) - (a.probability as number));
-    const leadOutcome = binary
-      ? (priced.find((o) => o.name.trim().toLowerCase() === "yes") ?? sorted[0])
-      : sorted[0];
+    const leadOutcome =
+      binary && !resolved
+        ? (priced.find((o) => o.name.trim().toLowerCase() === "yes") ?? sorted[0])
+        : sorted[0];
     const leadProb = leadOutcome.probability as number;
 
     let competitiveness = 0;
     let isForegone = false;
-    if (binary) {
+    if (options.liveState === "settled" && resolved) {
+      competitiveness = 35;
+      isForegone = false;
+    } else if (binary) {
       isForegone = leadProb >= 0.95 || leadProb <= 0.05;
       competitiveness = 50 * (1 - Math.abs(leadProb - 0.5) * 2);
     } else {
@@ -238,6 +300,7 @@ export function rankGolfProps(
       maxAbsMove,
       isBinary: binary,
       isForegone,
+      isResolved: resolved,
       score: totalScore,
     });
   }

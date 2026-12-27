@@ -135,7 +135,35 @@ describe("Golf 2027 Wave 2 (#16771)", () => {
     const r4Top = selectTopGolfProps(props, { liveState: "in_play", currentRound: 4, golfers }, 4);
     expect(r4Top[0].market.market_id).toBe(4); // Playoff leads Round 4
     expect(r4Top.some((p) => p.market.market_id === 1)).toBe(false); // foregone omitted when competitive exist
-    expect(r4Top.findIndex((p) => p.market.market_id === 3)).toBeGreaterThan(0); // R1 leader demoted in R4
+    expect(r4Top.some((p) => p.market.market_id === 3)).toBe(false); // past Round 1 Leader filtered out in R4
+    expect(r4Top.some((p) => p.market.market_id === 5)).toBe(false); // Make the Cut filtered out in R4
+
+    // Round 2 with final cut filters out Make the Cut and past Round 1 Leader.
+    const r2FinalCut = rankGolfProps(props, {
+      liveState: "in_play",
+      currentRound: 2,
+      cutLine: { cut_line_score: 0, cut_line_display: "E", cut_line_status: "final", players_making_cut: 65, players_missed_cut: 55 },
+      golfers,
+    });
+    expect(r2FinalCut.some((p) => p.market.market_id === 3)).toBe(false);
+    expect(r2FinalCut.some((p) => p.market.market_id === 5)).toBe(false);
+
+    // Settled tournament hides open mid-tournament percentage props and keeps only resolved outcomes.
+    const settledOnlyOpen = rankGolfProps(props, { liveState: "settled", currentRound: 4, golfers });
+    expect(settledOnlyOpen).toHaveLength(0);
+
+    const resolvedPlayoff = makeProp(6, "Will the tournament go to a playoff?", [
+      { name: "Yes", probability: 0.0, american_odds: null, probability_change_24h: null },
+      { name: "No", probability: 1.0, american_odds: null, probability_change_24h: null },
+    ]);
+    const settledWithResolved = selectTopGolfProps(
+      [...props, resolvedPlayoff],
+      { liveState: "settled", currentRound: 4, golfers },
+      6,
+    );
+    expect(settledWithResolved.map((p) => p.market.market_id)).toEqual([6]);
+    expect(settledWithResolved[0].leadOutcomeName).toBe("No");
+    expect(settledWithResolved[0].isResolved).toBe(true);
 
     const r2Label = rankGolfProps(
       [makeProp(9, "Round 2 Leader", [{ name: "Alpha Leader", probability: 0.4, american_odds: null, probability_change_24h: 0.02 }])],
@@ -266,6 +294,14 @@ describe("Golf 2027 Wave 2 (#16771)", () => {
         { name: "Yes", probability: 0.5, american_odds: null, probability_change_24h: 0.0 },
         { name: "No", probability: 0.5, american_odds: null, probability_change_24h: 0.0 },
       ]),
+      makeProp(504, "Round 2 Leader", [
+        { name: "Leader One", probability: 0.41, american_odds: null, probability_change_24h: 0.05 },
+        { name: "Chaser Two", probability: 0.35, american_odds: null, probability_change_24h: -0.02 },
+      ]),
+      makeProp(505, "Third Round Leader", [
+        { name: "Leader One", probability: 0.48, american_odds: null, probability_change_24h: 0.04 },
+        { name: "Chaser Two", probability: 0.32, american_odds: null, probability_change_24h: -0.01 },
+      ]),
     ];
 
     expect(selectCutSweat(golfers, "in_play", 4, { cut_line_score: 0, cut_line_display: "E", cut_line_status: "final", players_making_cut: 1, players_missed_cut: 0 })).toBeNull();
@@ -289,12 +325,27 @@ describe("Golf 2027 Wave 2 (#16771)", () => {
     expect(html).toContain('data-testid="golf-top-props"');
     expect(html).toContain('href="/futures/501"');
     expect(html).toContain('href="/futures/502"');
-    expect(html.indexOf("Will the tournament go to a playoff?")).toBeLessThan(
-      html.indexOf("Make the Cut"),
-    );
+    // Past-round leaders and Make the Cut must be filtered out completely in Round 4.
+    expect(html).not.toContain("Make the Cut");
+    expect(html).not.toContain("Round 2 Leader");
+    expect(html).not.toContain("Third Round Leader");
   });
 
-  it("renders How It Was Won on settled tournaments with recap and omits it when null", () => {
+  it("renders How It Was Won on settled tournaments with recap, omits open live props, and hides recap when null", () => {
+    const openMidTournamentProps = [
+      makeProp(601, "Round 2 Leader", [
+        { name: "Underdog Champ", probability: 0.41, american_odds: null, probability_change_24h: 0.04 },
+        { name: "Runner Up", probability: 0.35, american_odds: null, probability_change_24h: -0.02 },
+      ]),
+      makeProp(602, "Make the Cut — Bubble Spotlight", [
+        { name: "Yes", probability: 0.48, american_odds: null, probability_change_24h: 0.02 },
+        { name: "No", probability: 0.52, american_odds: null, probability_change_24h: -0.02 },
+      ]),
+      makeProp(603, "Will the tournament go to a playoff?", [
+        { name: "Yes", probability: 0.44, american_odds: null, probability_change_24h: 0.03 },
+        { name: "No", probability: 0.56, american_odds: null, probability_change_24h: -0.03 },
+      ]),
+    ];
     const withRecap = renderToStaticMarkup(
       <GolfLiveLeaderboardView
         data={makePayload({
@@ -314,6 +365,7 @@ describe("Golf 2027 Wave 2 (#16771)", () => {
               ],
             },
           },
+          related_futures: openMidTournamentProps,
         })}
         slug="harbor-classic"
         showChart={false}
@@ -326,6 +378,11 @@ describe("Golf 2027 Wave 2 (#16771)", () => {
     expect(withRecap).toContain("Longshot Five");
     expect(withRecap).not.toContain('data-testid="golf-cut-sweat"');
     expect(withRecap).not.toContain('data-testid="golf-surprises-vs-expectations"');
+    // Unresolved open mid-tournament props must NEVER display on a settled tournament.
+    expect(withRecap).not.toContain('data-testid="golf-top-props"');
+    expect(withRecap).not.toContain("Round 2 Leader");
+    expect(withRecap).not.toContain("Make the Cut — Bubble Spotlight");
+    expect(withRecap).not.toContain("Will the tournament go to a playoff?");
 
     const withoutRecap = renderToStaticMarkup(
       <GolfLiveLeaderboardView

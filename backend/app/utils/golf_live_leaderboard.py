@@ -693,6 +693,121 @@ def _build_champion_recap(
     }
 
 
+_GENERATIONAL_SUFFIXES: frozenset[str] = frozenset({"jr", "sr", "ii", "iii", "iv"})
+
+
+def _canonical_player_key(name: str | None) -> str:
+    """Canonical ASCII player key preserving generational suffixes across comma forms.
+
+    Normalizes ``"Harbor Jr., Cam"``, ``"Harbor, Cam Jr."``, ``"Cam Harbor, Jr."``,
+    ``"Cam Harbor Jr."``, and ``"Cam Jr. Harbor"`` to ``"cam harbor jr"``, while
+    keeping ``"Cam Harbor"`` distinct as ``"cam harbor"``.
+    """
+    raw = (name or "").strip()
+    if not raw:
+        return ""
+    if "," in raw:
+        left_raw, right_raw = [p.strip() for p in raw.split(",", 1)]
+        left_tokens = _fold_ascii(left_raw).split()
+        right_tokens = _fold_ascii(right_raw).split()
+        if not left_tokens:
+            return " ".join(right_tokens)
+        if not right_tokens:
+            return " ".join(left_tokens)
+        # "Cam Harbor, Jr." — suffix after comma stays at end without reversing.
+        if len(right_tokens) == 1 and right_tokens[0] in _GENERATIONAL_SUFFIXES:
+            return " ".join(left_tokens + right_tokens)
+        suffix: str | None = None
+        if len(left_tokens) >= 2 and left_tokens[-1] in _GENERATIONAL_SUFFIXES:
+            suffix = left_tokens.pop()
+        elif len(right_tokens) >= 2 and right_tokens[-1] in _GENERATIONAL_SUFFIXES:
+            suffix = right_tokens.pop()
+        ordered = right_tokens + left_tokens
+        if suffix:
+            ordered.append(suffix)
+        return " ".join(ordered)
+
+    tokens = _fold_ascii(raw).split()
+    if len(tokens) >= 3 and tokens[-1] not in _GENERATIONAL_SUFFIXES:
+        for idx in range(1, len(tokens) - 1):
+            if tokens[idx] in _GENERATIONAL_SUFFIXES:
+                suffix = tokens.pop(idx)
+                tokens.append(suffix)
+                break
+    return " ".join(tokens)
+
+
+def _base_player_key(name: str | None) -> str:
+    """Suffix-stripped canonical player key for unambiguous fallback matching."""
+    tokens = _canonical_player_key(name).split()
+    if len(tokens) >= 3 and tokens[-1] in _GENERATIONAL_SUFFIXES:
+        tokens.pop()
+    return " ".join(tokens)
+
+
+def _match_leaderboard_entries(
+    golfers: Sequence[Mapping[str, Any]],
+    leaderboard: Sequence[Mapping[str, Any]],
+) -> tuple[dict[int, Mapping[str, Any]], set[str]]:
+    """Match golfers to live leaderboard rows without merging distinct namesakes.
+
+    Pass 1 matches by exact canonical key (preserving generational suffixes so
+    father and son stay distinct when both appear). Pass 2 falls back to the
+    suffix-stripped base key only when BOTH sides are unambiguous (exactly one
+    unmatched leaderboard entry and one golfer sharing that base key), handling
+    ``golf.py``'s suffix-stripped outcome rows cleanly.
+    """
+    lb_by_exact: dict[str, Mapping[str, Any]] = {}
+    lb_by_base: dict[str, list[tuple[str, Mapping[str, Any]]]] = {}
+    for entry in leaderboard:
+        if not isinstance(entry, Mapping) or not entry.get("name"):
+            continue
+        exact = _canonical_player_key(str(entry["name"]))
+        if not exact or exact in lb_by_exact:
+            continue
+        lb_by_exact[exact] = entry
+        base = _base_player_key(str(entry["name"]))
+        if base:
+            lb_by_base.setdefault(base, []).append((exact, entry))
+
+    golfer_base_counts: dict[str, int] = {}
+    golfer_keys: list[tuple[str, str]] = []
+    for g in golfers:
+        g_name = str(g.get("name") or "")
+        exact = _canonical_player_key(g_name)
+        base = _base_player_key(g_name)
+        golfer_keys.append((exact, base))
+        if base:
+            golfer_base_counts[base] = golfer_base_counts.get(base, 0) + 1
+
+    matched_entry_by_idx: dict[int, Mapping[str, Any]] = {}
+    matched_lb_keys: set[str] = set()
+
+    # Pass 1: exact canonical key match (suffix-preserving).
+    for idx, (exact, _base) in enumerate(golfer_keys):
+        if exact and exact in lb_by_exact and exact not in matched_lb_keys:
+            matched_entry_by_idx[idx] = lb_by_exact[exact]
+            matched_lb_keys.add(exact)
+
+    # Pass 2: unambiguous suffix-stripped fallback.
+    for idx, (_exact, base) in enumerate(golfer_keys):
+        if idx in matched_entry_by_idx or not base:
+            continue
+        if golfer_base_counts.get(base, 0) != 1:
+            continue
+        candidates = [
+            (ek, ent)
+            for ek, ent in lb_by_base.get(base, ())
+            if ek not in matched_lb_keys
+        ]
+        if len(candidates) == 1:
+            ek, ent = candidates[0]
+            matched_entry_by_idx[idx] = ent
+            matched_lb_keys.add(ek)
+
+    return matched_entry_by_idx, matched_lb_keys
+
+
 def enrich_tournament_live_payload(
     tournament: Mapping[str, Any],
     golfers: list[dict[str, Any]],
@@ -707,11 +822,6 @@ def enrich_tournament_live_payload(
     """Enrich tournament golfers in place and return live summary metadata (#16769, #16771)."""
     meta = live_meta or {}
     leaderboard = meta.get("leaderboard") if isinstance(meta.get("leaderboard"), list) else []
-    lb_by_name = {
-        _norm_player_name(str(e.get("name"))): e
-        for e in leaderboard
-        if isinstance(e, Mapping) and e.get("name")
-    }
 
     live_state = resolve_golf_tournament_state(tournament, meta, now=now)
     is_settled = live_state == "settled"
@@ -738,26 +848,28 @@ def enrich_tournament_live_payload(
     p_sources_map = placement_sources or {}
     baseline_map = pre_tournament_baselines or {}
 
+    matched_entry_by_idx, matched_lb_keys = (
+        _match_leaderboard_entries(golfers, leaderboard)
+        if live_state != "pre_tournament" and leaderboard
+        else ({}, set())
+    )
+
     # Preserve live/delayed leaderboard players whose win probability was omitted
     # in the latest poll (and therefore skipped by _build_one_tournament) as
     # explicit unavailable (None) rows so detail matches /leaderboard without
-    # dropping players or coercing omitted readings to 0.0.
+    # dropping players, duplicating suffix variants, or coercing None to 0.0.
     if not is_settled and live_state != "pre_tournament" and leaderboard:
-        seen_norms = {
-            _norm_player_name(str(g.get("name") or ""))
-            for g in golfers
-            if g.get("name")
-        }
         for entry in leaderboard:
             if not isinstance(entry, Mapping):
                 continue
             entry_name = str(entry.get("name") or "").strip()
             if not entry_name:
                 continue
-            entry_norm = _norm_player_name(entry_name)
-            if not entry_norm or entry_norm in seen_norms:
+            entry_key = _canonical_player_key(entry_name)
+            if not entry_key or entry_key in matched_lb_keys:
                 continue
-            seen_norms.add(entry_norm)
+            matched_lb_keys.add(entry_key)
+            new_idx = len(golfers)
             golfers.append(
                 {
                     "name": entry_name,
@@ -771,11 +883,12 @@ def enrich_tournament_live_payload(
                     "source_mark": no_source_mark("source_evidence_incomplete"),
                 }
             )
+            matched_entry_by_idx[new_idx] = entry
 
-    for g in golfers:
+    for idx, g in enumerate(golfers):
         name = str(g.get("name") or "").strip()
         norm = _norm_player_name(name)
-        lb_entry = lb_by_name.get(norm) if live_state != "pre_tournament" else None
+        lb_entry = matched_entry_by_idx.get(idx) if live_state != "pre_tournament" else None
 
         # 1. Scoring fields (explicit None pre-tournament; no live thru/today overwrite after settlement)
         if live_state == "pre_tournament":
