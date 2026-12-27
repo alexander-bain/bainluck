@@ -331,4 +331,70 @@ describe("GolfLiveLeaderboard (#16770)", () => {
     expect(html).toContain("6.2 pts");
     expect(html).toContain("1.5 pts");
   });
+
+  it("uses probability rank only in pre_tournament and renders — for missing live/delayed position", () => {
+    const golfers = [
+      makeGolfer({ name: "Leader One", rank: 1, position: "1", total_score: -9, total_score_display: "-9" }),
+      makeGolfer({ name: "Tied Two", rank: 2, position: "T2", total_score: -7, total_score_display: "-7" }),
+      makeGolfer({ name: "Unknown Place", rank: 3, position: null, total_score: -4, total_score_display: "-4" }),
+    ];
+
+    for (const liveState of ["in_play", "delayed"] as const) {
+      const html = renderToStaticMarkup(
+        <GolfLiveLeaderboardView
+          data={makePayload({
+            tournament: {
+              ...makePayload().tournament,
+              live_state: liveState,
+              current_round: 2,
+              delay_reason: liveState === "delayed" ? "Rain" : null,
+            },
+            golfers,
+          })}
+          slug="the-masters"
+          showChart={false}
+        />,
+      );
+      // Both mobile row layout and desktop table must keep reported places (1, T2)
+      // and show "—" instead of probability rank "3" for Unknown Place.
+      const mobileUnknownIdx = html.indexOf("Unknown Place");
+      const mobileSlice = html.slice(Math.max(0, mobileUnknownIdx - 420), mobileUnknownIdx);
+      expect(mobileSlice).toContain(">—<");
+      expect(mobileSlice).not.toContain(">3<");
+
+      const desktopSlice = html.slice(html.indexOf('data-testid="golf-live-leaderboard-table"'));
+      expect(desktopSlice).toContain(">1<");
+      expect(desktopSlice).toContain(">T2<");
+      const desktopUnknownRowStart = desktopSlice.lastIndexOf("<tr", desktopSlice.indexOf("Unknown Place"));
+      const desktopUnknownPosCell = desktopSlice.slice(
+        desktopUnknownRowStart,
+        desktopSlice.indexOf("Unknown Place"),
+      );
+      expect(desktopUnknownPosCell).toContain(">—<");
+      expect(desktopUnknownPosCell).not.toContain(">3<");
+    }
+
+    const preHtml = renderToStaticMarkup(
+      <GolfLiveLeaderboardView
+        data={makePayload({
+          tournament: {
+            ...makePayload().tournament,
+            schedule_status: "upcoming",
+            live_state: "pre_tournament",
+            current_round: null,
+          },
+          golfers,
+        })}
+        slug="the-masters"
+        showChart={false}
+      />,
+    );
+    const preDesktop = preHtml.slice(preHtml.indexOf('data-testid="golf-live-leaderboard-table"'));
+    const preUnknownRowStart = preDesktop.lastIndexOf("<tr", preDesktop.indexOf("Unknown Place"));
+    const preUnknownPosCell = preDesktop.slice(
+      preUnknownRowStart,
+      preDesktop.indexOf("Unknown Place"),
+    );
+    expect(preUnknownPosCell).toContain(">3<");
+  });
 });

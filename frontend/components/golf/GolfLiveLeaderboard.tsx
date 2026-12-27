@@ -433,7 +433,7 @@ export function GolfLiveLeaderboardView({
                   const posText =
                     liveState === "pre_tournament"
                       ? String(golfer.rank)
-                      : golfer.position || String(golfer.rank);
+                      : golfer.position?.trim() || NO_READING;
                   const isCutRow = golfer.is_cut === true;
                   const totalText =
                     liveState === "pre_tournament"
@@ -539,7 +539,7 @@ export function GolfLiveLeaderboardView({
                     const posText =
                       liveState === "pre_tournament"
                         ? String(golfer.rank)
-                        : golfer.position || String(golfer.rank);
+                        : golfer.position?.trim() || NO_READING;
                     const isCutRow = golfer.is_cut === true;
                     const totalText =
                       liveState === "pre_tournament"
