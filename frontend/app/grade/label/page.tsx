@@ -432,6 +432,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const timer = setTimeout(() => {
       if (cancelled || settled) return;
       settled = true;
+      // The count from before a "Try again" may be done by now.
+      setSearchEvalCounts(null);
       setSearchEvalFailed(true);
       setSearchEvalSettled(true);
     }, OTHER_GRADING_PROBE_TIMEOUT_MS);
@@ -1409,7 +1411,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     );
 
     const someUnchecked = batchesError || otherGradingFailedCount > 0 || searchEvalFailed;
-    const total = waitingLine(
+    // After a failed read the sets below are the last ones that loaded, so they are not added up.
+    const total = batchesError ? null : waitingLine(
       waitingRows.filter(({ id }) => id !== "discover").map(({ id }) => remaining.get(id)),
       { discover: waitingRows.some(({ id }) => id === "discover"), someUnchecked },
     );
@@ -1417,7 +1420,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       counts: areaCounts,
       searches: searchEvalCounts && { ...searchEvalCounts, left: searchRemaining ?? 0 },
       unchecked: someUnchecked,
-      sets: [...waitingRows, ...optionalRows].flatMap(({ id }): OpenSet[] => {
+      sets: batchesError ? [] : [...waitingRows, ...optionalRows].flatMap(({ id }): OpenSet[] => {
         const set = byId.get(id);
         return set ? [{ id, title: formatLabelCardEyebrowDate(set.title), left: remaining.get(id) ?? 0 }] : [];
       }),

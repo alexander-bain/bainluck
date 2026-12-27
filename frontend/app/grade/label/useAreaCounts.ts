@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { fetchEvalsLadderGrades, fetchEvalsSearch } from "@/lib/api";
-import { readCounts, readSearches } from "./towardChecks";
+import { readCounts, readSearches, type SearchCounts } from "./towardChecks";
 
 /** One count for one visit. `value` is null while it loads and when the read failed. */
 interface Read<Value> {
@@ -14,7 +14,7 @@ interface Read<Value> {
 
 export interface AreaCounts {
   cards: Read<{ daily: number; rodeo: number }>;
-  search: Read<{ graded: number; needed: number; unscored: number }>;
+  search: Read<SearchCounts>;
 }
 
 /**

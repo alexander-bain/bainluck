@@ -3,14 +3,14 @@
 import Link from "next/link";
 
 import {
-  areasToward, GRADES_NEEDED, MIXED_SET, remainingLine, toGo, type Area, type OpenSet,
+  areasToward, GRADES_NEEDED, HELD_BACK_NEEDED, MIXED_SET, remainingLine, toGo, type Area, type OpenSet,
 } from "./towardChecks";
 import { type AreaCounts } from "./useAreaCounts";
 
 interface Sources {
   counts: AreaCounts;
   /** The owner's searches set, which this page has already read. It cannot tell which of them can be scored. */
-  searches: { graded: number; total: number; left: number } | null;
+  searches: { graded: number; left: number } | null;
   /** A list on this page did not load, so an area may be missing. */
   unchecked: boolean;
   /** Sets with cards left, in the order of the inbox. */
@@ -19,7 +19,7 @@ interface Sources {
 
 function whatWeKnow({ counts: { cards, search }, searches, unchecked, sets }: Sources) {
   const begun = Boolean(searches?.graded);
-  const found = begun ? search.value : searches && { graded: 0, needed: searches.total, unscored: 0 };
+  const found = begun ? search.value : searches && { graded: 0, heldBack: 0, unscored: 0 };
   const loading = cards.loading || (begun && search.loading);
   const missing = loading ? [] : [
     ...(cards.value ? [] : [{ ...cards, name: "the Daily and Rodeo counts" }]),
@@ -69,8 +69,8 @@ export default function TowardChecks({ open, busy, ...sources }: Sources & {
         How close we are to automatic checks
       </h2>
       <p className="mt-1 leading-relaxed">
-        After {GRADES_NEEDED} grades in an area, we can test an automatic judge on it. The judge has to agree with a
-        person on 8 of 10 new ones.
+        An automatic judge needs {GRADES_NEEDED} grades in an area, {HELD_BACK_NEEDED} of them held back to test it. It
+        must match a person on 8 of 10.
       </p>
       <ul className="mt-2 divide-y divide-surface-border">
         {areas.map((area) => <AreaRow key={area.key} area={area} open={open} busy={busy} />)}
@@ -92,7 +92,7 @@ export default function TowardChecks({ open, busy, ...sources }: Sources & {
       )}
       <p className="mt-2 text-xs leading-relaxed">
         These are the counts on the evals page. Each card counts once, graded by you or another admin. Helpers’ grades
-        do not count. New grades can take a few minutes to show.
+        do not count. The card counts do not show how many are held back. New grades can take a few minutes to show.
       </p>
       <Link href="/evals#ladder" className={`${action} underline-offset-4 hover:underline`}>
         See all four steps
@@ -102,7 +102,7 @@ export default function TowardChecks({ open, busy, ...sources }: Sources & {
 }
 
 function AreaRow({ area, open, busy }: { area: Area; open: (id: string) => void; busy: boolean }) {
-  const { name, graded, needed, next, note } = area;
+  const { name, graded, next, note } = area;
   const left = toGo(area);
   return (
     <li data-testid={`label-toward-${area.key}`} className="pt-3">
@@ -111,21 +111,21 @@ function AreaRow({ area, open, busy }: { area: Area; open: (id: string) => void;
         <span className="shrink-0 tabular-nums">
           <strong className="font-semibold text-text-primary">{graded.toLocaleString("en-US")}</strong>
           {/* An area keeps its grades past the bar, and "431 of 200" reads like a mistake. */}
-          {left ? ` of ${needed}` : " graded"}
+          {left ? ` of ${GRADES_NEEDED}` : " graded"}
         </span>
       </div>
       <div
         role="progressbar"
         aria-label={`${name} graded`}
         aria-valuemin={0}
-        aria-valuenow={Math.min(graded, needed)}
-        aria-valuemax={needed}
+        aria-valuenow={Math.min(graded, GRADES_NEEDED)}
+        aria-valuemax={GRADES_NEEDED}
         className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-border"
       >
-        <div className="h-full rounded-full bg-kit-accent" style={{ width: `${Math.min(100, (100 * graded) / needed)}%` }} />
+        <div className="h-full rounded-full bg-kit-accent" style={{ width: `${Math.min(100, (100 * graded) / GRADES_NEEDED)}%` }} />
       </div>
       <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-3">
-        <span>{left ? `${left} more to go` : "Enough to test a judge"}</span>
+        <span>{left ? `${left} more to go` : `Has its ${GRADES_NEEDED} grades`}</span>
         {!left || !next ? null : next === "searches" ? (
           <Link href="/grade/search" className={action}>Grade searches</Link>
         ) : (

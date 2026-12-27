@@ -12,7 +12,7 @@ import { resolve } from "node:path";
 import { SWRConfig } from "swr";
 
 import LabelPage from "@/app/grade/label/page";
-import { areasToward, GRADES_NEEDED, MIXED_SET, remainingLine, RODEO_ONLY_SETS, waitingLine } from "@/app/grade/label/towardChecks";
+import { areasToward, GRADES_NEEDED, HELD_BACK_NEEDED, MIXED_SET, remainingLine, RODEO_ONLY_SETS, waitingLine } from "@/app/grade/label/towardChecks";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { fetchEvalsLadderGrades, fetchEvalsSearch } from "@/lib/api";
 import { LADDER_COPY } from "@/lib/evals/copy";
@@ -221,15 +221,31 @@ test("with nothing left to grade in an area it shows the number and offers nothi
   expect(part("label-toward-checks")?.querySelectorAll("button")).toHaveLength(0);
 });
 
-test("200 grades means a judge can be tested, and never that checks are on", async () => {
+/** Words that would say an area is ready, or that something is running. No source here can show either. */
+const READY = /\b(?:enough|ready|met|done|complete|can (?:be tested|test|start)|(?:is|are|now|turns?|turned) on)\b/i;
+
+test("200 card grades are 200 grades: it never says that a judge can start, because the count shows no reserve", async () => {
   counts.mockResolvedValue(grades(200, 1431));
   await open();
   for (const [key, count] of [["daily", "200"], ["rodeo", "1,431"]]) {
-    expect(row(key)).toContain(`${count} gradedEnough to test a judge`);
+    expect(row(key)).toContain(`${count} gradedHas its 200 grades`);
     expect(part(`label-toward-${key}`)?.querySelector("button, a")).toBeNull();
   }
   expect(line()).toBe("For automatic checks: 128 more searches");
-  expect(part("label-toward-checks")?.textContent).not.toMatch(/\b(?:is|are|now|turned?) on\b/i);
+  const section = part("label-toward-checks")!.textContent!;
+  expect(section).toContain("needs 200 grades in an area, 50 of them held back to test it");
+  expect(section).toContain("The card counts do not show how many are held back.");
+  expect(section).not.toMatch(READY);
+});
+
+test("with 200 in every area and 48 searches held back, it gives the 48 and the 50, and calls nothing ready", async () => {
+  searches = { total: 200, graded: 200 };
+  scored.mockResolvedValue(searchGrades(152, 48));
+  counts.mockResolvedValue(grades(200, 200));
+  await open();
+  expect(line()).toBe("Every area has its 200 grades");
+  expect(row("searches")).toBe("Searches200 gradedHas its 200 grades48 of them are held back, and a judge needs 50.");
+  expect(`${line()} ${part("label-toward-checks")!.textContent}`).not.toMatch(READY);
 });
 
 test("a finished set of searches is enough only when every one of them can be scored", async () => {
@@ -243,8 +259,8 @@ test("a finished set of searches is enough only when every one of them can be sc
   scored.mockResolvedValue(searchGrades(150, 50));
   counts.mockResolvedValue(grades(200, 200));
   await open();
-  expect(row("searches")).toBe("Searches200 gradedEnough to test a judge");
-  expect(line()).toBe("Every area has enough grades to test a judge");
+  expect(row("searches")).toBe("Searches200 gradedHas its 200 grades50 of them are held back.");
+  expect(line()).toBe("Every area has its 200 grades");
 });
 
 test("before the first search is graded there is nothing to read", async () => {
@@ -272,6 +288,42 @@ test("a list that did not load keeps the top line neutral, however close another
   await press("Try again");
   await act(async () => { await Promise.resolve(); });
   expect(line()).toBe("For automatic checks: 36 more Daily, 142 Rodeo, 1 search");
+});
+
+test.each(["never answers", "fails"])("when the list of searches %s on a second try, the count from the first one is gone", async (how) => {
+  sets = [DONE];
+  discover = null;
+  searches = { total: 200, graded: 199 };
+  screens.mockResolvedValueOnce({ rows: [], failedCount: 1 });
+  await open();
+  expect(part("label-inbox-total")?.textContent).toBe("At least 1 to grade in 1 set.");
+  const answer = read.getMockImplementation()!;
+  read.mockImplementation((...ask) => !ask[0].includes("search-eval") ? answer(...ask)
+    : how === "fails" ? Promise.reject(new Error("down")) : new Promise(() => {}));
+  await press("Try again");
+  await act(async () => { jest.advanceTimersByTime(2_500); });
+  await act(async () => { await Promise.resolve(); });
+  expect(part("label-inbox-probe-error")?.textContent).toContain("Couldn't check 1 other grading screen right now.");
+  expect(part("label-inbox-total")).toBeNull();
+  expect(row("searches")).toBeUndefined();
+  expect(text()).not.toContain("Grade searches");
+  expect(line()).toBe(NEUTRAL);
+});
+
+test("when the sets fail to load again, the last ones stay in the list but are not added up", async () => {
+  screens.mockResolvedValueOnce({ rows: [], failedCount: 1 });
+  await open();
+  expect(row("mixed")).toContain("12 left");
+  const answer = read.getMockImplementation()!;
+  read.mockImplementation((...ask) => ask[0].includes("/label/batches") ? Promise.reject(new Error("down")) : answer(...ask));
+  await press("Try again");
+  await act(async () => { await Promise.resolve(); });
+  expect(part("label-inbox-error")).not.toBeNull();
+  expect(part("label-inbox-waiting")?.textContent).toContain("Harbor cards");
+  expect(part("label-inbox-total")).toBeNull();
+  expect(row("mixed")).toBeUndefined();
+  expect(part("label-toward-rodeo")?.querySelector("button")).toBeNull();
+  expect(line()).toBe(NEUTRAL);
 });
 
 test.each([
@@ -407,8 +459,8 @@ test.each(["labeler", "admin"])("a %s sees their own list, and nothing that is t
 // ── The same rules as /evals and the server ─────────────────────────────────
 
 test("the bars and the sets are the ones /evals and the server use", () => {
-  expect(GRADES_NEEDED).toBe(200);
-  expect(LADDER_COPY.steps.humanGrades.metWhen).toContain("Two hundred graded items");
+  expect([GRADES_NEEDED, HELD_BACK_NEEDED]).toEqual([200, 50]);
+  expect(LADDER_COPY.steps.humanGrades.metWhen).toContain("Two hundred graded items for the area, fifty of them held back");
   expect(LADDER_COPY.steps.judgeAgreement.metWhen).toContain("eight of ten held-back items");
   // Both are listed in .github/ci-backend-to-frontend-tests.txt, so a server change runs this too.
   const ladder = readFileSync(resolve(__dirname, "../../../backend/app/routes/evals_ladder.py"), "utf8");
