@@ -62,16 +62,18 @@ describe.each(["theme", "comparison"] as const)("%s bundle", (kind) => {
   });
 });
 
-it.each(["Jr.", "Sr.", "II", "III", "IV"])("protects a counted name ending in %s on a cached card", (suffix) => {
-  const label = `Mira Vale ${suffix}`;
-  const item = market(`How many ${label} appearances will be reported?`, stock);
-  const visual = resolveDiscoverFuturesVisual(item.data as FeedFuturesData);
-  expect(visual.imageUrl).toBeNull();
-  expect(visual.monogram).toMatchObject({ kind: "person", label, initials: "MV" });
-  const html = render(item);
-  expect(html).toContain("futures-hero-monogram");
-  expect(html).toContain(">MV<");
-  expect(html).not.toContain("pexels.com");
+it.each(["Jr.", "Sr.", "II", "III", "IV"])("protects a counted name ending in %s on a cached card (comma and non-comma)", (suffix) => {
+  for (const sep of [" ", ", "]) {
+    const label = `Mira Vale${sep}${suffix}`;
+    const item = market(`How many ${label} appearances will be reported?`, stock);
+    const visual = resolveDiscoverFuturesVisual(item.data as FeedFuturesData);
+    expect(visual.imageUrl).toBeNull();
+    expect(visual.monogram).toMatchObject({ kind: "person", label, initials: "MV" });
+    const html = render(item);
+    expect(html).toContain("futures-hero-monogram");
+    expect(html).toContain(">MV<");
+    expect(html).not.toContain("pexels.com");
+  }
 });
 
 it("keeps a served portrait and honors a person monogram on a rewritten title", () => {

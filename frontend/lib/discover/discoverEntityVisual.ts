@@ -114,12 +114,12 @@ const PARTY_OR_BUCKET_OUTCOME_RE =
   /^(yes|no|not\s+.+|none|other(?:\s*\(.*\))?|no\s+change|no\s+head\s+of\s+state|before\s+.+|after\s+.+|by\s+.+|at\s+least\s+.+|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}.*|above\s+.+|below\s+.+|top\s+\d+|\d+(?:st|nd|rd|th)(?:\s*[-–]\s*\d+(?:st|nd|rd|th))?|[\$<>≤≥\-+\d.% \t]+(?:\s*(?:bps|m|b|k|\+|-.*))?|.*\([A-Z]{2,5}\))$/i;
 
 const PERSON_HEADLINE_PATTERNS: ReadonlyArray<RegExp> = [
-  /^Will\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,4}?)\s+(?:join|attend|testify|publicly\s+testify|resign|step\s+down|win|beat|divorce|leave|endorse|pardon|visit|meet|release|announce|confirm|perform|host|star\s+in|be\s+(?:TIME\s+Person|time\s+person|named|cast|elected|appointed|impeached|arrested))\b/,
+  /^Will\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,4}?(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?)\s+(?:join|attend|testify|publicly\s+testify|resign|step\s+down|win|beat|divorce|leave|endorse|pardon|visit|meet|release|announce|confirm|perform|host|star\s+in|be\s+(?:TIME\s+Person|time\s+person|named|cast|elected|appointed|impeached|arrested))\b/,
   /^Will\s+(Drake|Rihanna|Adele|Beyonc[eé]|Eminem|Madonna|Shakira|Rosal[ií]a|SZA|Usher|Cher|Bono|Future)\s+(?:release|perform|headline|win|tour|drop|attend|announce)\b/i,
-  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,3}?)\s+(?:out\s+as|divorce|announces?|impeached|pardoned|arrested|confirmed\s+as)\b/,
-  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?)\s+and\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?\s+(?:engaged|married|confirm\s+relationship|break\s+up|divorce|dating)\b/,
-  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?)\s+as\s+[A-Z][A-Za-z0-9\s\-']+\??$/,
-  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?)(?::\s+.+\b(?:sale\s+price|Sale\s+Price)\b|['’]s\s+[“"].+[”"]\s+(?:sale\s+price|Sale\s+Price)\b|\s+baby:)/,
+  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,3}?(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?)\s+(?:out\s+as|divorce|announces?|impeached|pardoned|arrested|confirmed\s+as)\b/,
+  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?)\s+and\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?\s+(?:engaged|married|confirm\s+relationship|break\s+up|divorce|dating)\b/,
+  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?)\s+as\s+[A-Z][A-Za-z0-9\s\-']+\??$/,
+  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?)(?::\s+.+\b(?:sale\s+price|Sale\s+Price)\b|['’]s\s+[“"].+[”"]\s+(?:sale\s+price|Sale\s+Price)\b|\s+baby:)/,
   /\bimpeach\s+(Trump|Biden|Macron|Lula|Yoon)\b/i,
   /\bWill\s+(Trump|Putin|Netanyahu|Zelenskyy?|Xi\s+Jinping|Modi)\s+be\b/i,
 ];
@@ -231,8 +231,8 @@ function firstMeaningfulOutcome(
   return null;
 }
 
-const PERSON_SUFFIX = /\s+(?:Jr\.?|Sr\.?|II|III|IV|Junior|Senior)$/i;
-const COUNTED_NAME = /^How many\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ][\p{L}.'’-]*(?:\s+[A-ZÀ-ÖØ-Þ][\p{L}.'’-]*){1,4})(?=\s+[a-z])/u;
+const PERSON_SUFFIX = /,?\s+(?:Jr\.?|Sr\.?|II|III|IV|Junior|Senior)$/i;
+const COUNTED_NAME = /^How many\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ][\p{L}.'’-]*(?:\s+[A-ZÀ-ÖØ-Þ][\p{L}.'’-]*){1,4}(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?)(?=\s+[a-z])/u;
 
 export function classifyDiscoverSubject(
   name: string | null | undefined,

@@ -245,6 +245,118 @@ async def test_counted_person_keeps_suffix_and_rejects_stock_even_after_rewrite(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["Jr.", "Sr.", "II", "III", "IV"])
+@pytest.mark.parametrize("use_comma", [False, True])
+async def test_suffixed_name_identity_separates_bare_namesake_with_or_without_comma(
+    monkeypatch, suffix, use_comma
+):
+    """Checker 8109793806 #1: comma and non-comma suffixes keep distinct identity."""
+    bare_url = "https://upload.wikimedia.org/wikipedia/commons/a/aa/Mira_Vale_bare.jpg"
+    suffix_url = f"https://upload.wikimedia.org/wikipedia/commons/b/bb/Mira_Vale_{suffix.rstrip('.')}.jpg"
+    sep = ", " if use_comma else " "
+    label = f"Mira Vale{sep}{suffix}"
+    title = f"How many {label} appearances will be reported?"
+    bare_entry = {
+        "kind": "person",
+        "label": "Mira Vale",
+        "url": bare_url,
+        "presentation": "portrait",
+        "credit": "Wikimedia",
+    }
+    suffix_entry = {
+        "kind": "person",
+        "label": f"Mira Vale {suffix}",
+        "url": suffix_url,
+        "presentation": "portrait",
+        "credit": "Wikimedia",
+    }
+
+    # Both namesakes registered: must pick suffixed portrait, never bare namesake's.
+    monkeypatch.setattr(
+        policy,
+        "_REGISTER_CACHE",
+        [
+            {
+                "mira vale": bare_entry,
+                f"portrait:{bare_url}": bare_entry,
+                policy._fold_ascii(f"Mira Vale {suffix}"): suffix_entry,
+                f"portrait:{suffix_url}": suffix_entry,
+            }
+        ],
+    )
+    resolved = policy.resolve_discover_market_image(name=title, image_url=None)
+    assert resolved["image_url"] == suffix_url
+    assert resolved["image_presentation"] == "portrait"
+    feed_item = policy.sanitize_discover_feed_item(card(title, url=None))["data"]
+    assert feed_item["image_url"] == suffix_url
+    ent_row = policy.sanitize_entertainment_response_images({"q": title, "market_id": 9, "image_url": None})
+    assert ent_row["image_url"] == suffix_url
+
+    # Only bare namesake registered: must fall back to initials, never bare portrait.
+    monkeypatch.setattr(
+        policy,
+        "_REGISTER_CACHE",
+        [{"mira vale": bare_entry, f"portrait:{bare_url}": bare_entry}],
+    )
+    mono_resolved = policy.resolve_discover_market_image(name=title, image_url=None)
+    assert mono_resolved["image_url"] is None
+    assert (
+        mono_resolved["image_monogram"]["kind"],
+        mono_resolved["image_monogram"]["label"],
+        mono_resolved["image_monogram"]["initials"],
+    ) == ("person", label, "MV")
+    feed_mono = policy.sanitize_discover_feed_item(card(title, url=None))["data"]
+    assert feed_mono["image_url"] is None
+    assert feed_mono["image_monogram"]["initials"] == "MV"
+    ent_mono = policy.sanitize_entertainment_response_images({"q": title, "market_id": 9, "image_url": None})
+    assert ent_mono["image_url"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "Jr.", "Sr.", "II", "III", "IV"])
+async def test_topic_word_surname_price_keeps_stock_veto_on_neutral_cache_replay(
+    db, monkeypatch, suffix
+):
+    """Checker 8109793806 #2: surname 'Price' with no links/register still vetoes stock."""
+    monkeypatch.setattr(policy, "_REGISTER_CACHE", [{}])
+    label = f"Maren Price, {suffix}" if suffix else "Maren Price"
+    title = f"How many {label} appearances will be reported?"
+    assert policy.should_skip_pexels_enrichment(title)
+    assert policy.person_stock_veto(title)
+    assert policy.sanitize_discover_feed_item(card(title))["data"]["image_url"] is None
+    assert policy.resolve_discover_market_image(name=title, image_url=STOCK)["image_url"] is None
+    ent_row = {"market_id": 7, "q": title, "image_url": STOCK}
+    assert policy.sanitize_entertainment_response_images(ent_row)["image_url"] is None
+
+    db.session.execute(
+        text("INSERT INTO futures_markets (id, name) VALUES (7, :title)"),
+        {"title": title},
+    )
+    cached = card("Another appearance?", 7)
+    assert (await policy.guard_feed_stock_images(db, [cached]))[0]["data"]["image_url"] is None
+    rewritten = {**ent_row, "q": "Another appearance?"}
+    assert (await policy.guard_entertainment_stock_images(db, rewritten))["image_url"] is None
+
+
+@pytest.mark.parametrize(
+    "topic_title",
+    [
+        "Price of Dozen Eggs in September?",
+        "Bitcoin Price above $100k?",
+        "Gold Price on May 1?",
+    ],
+)
+def test_price_topic_headlines_still_keep_stock(topic_title):
+    assert not policy.person_stock_veto(topic_title)
+    assert policy.sanitize_discover_feed_item(card(topic_title))["data"]["image_url"] == STOCK
+
+
+def test_oil_price_ticker_is_not_classified_as_person():
+    assert not policy.person_stock_veto("Oil Price (WTI) on Jun 10, 2026?")
+    assert policy.classify_market_visual_subject("Oil Price (WTI) on Jun 10, 2026?").kind == "organization"
+
+
+@pytest.mark.asyncio
 async def test_named_bundle_withholds_stock_on_members_and_keeps_verified_banner(db):
     db.session.execute(text(
         "INSERT INTO futures_markets (id, name) VALUES (5, 'Second appearance?'), (6, 'Third appearance?')"

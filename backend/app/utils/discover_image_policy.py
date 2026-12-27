@@ -548,7 +548,7 @@ _LEADER_NAMES = r"Trump|Putin|Netanyahu|Zelenskyy?|Xi\s+Jinping|Modi"
 _KNOWN_LEADER = re.compile(rf"\b(?:{_IMPEACH_NAMES}|{_LEADER_NAMES})\b", re.IGNORECASE)
 _PERSON_HEADLINE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        rf"^Will\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ](?:[^\W\d_]|[\-'’])*(?:\s+{_PERSON_TOKEN}){{1,4}}?)\s+"
+        rf"^Will\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ](?:[^\W\d_]|[\-'’])*(?:\s+{_PERSON_TOKEN}){{1,4}}?(?:,\s+(?i:jr|sr|ii|iii|iv|junior|senior)\.?)?)\s+"
         r"(?i:join|attend|testify|publicly\s+testify|resign|step\s+down|win|beat|divorce|leave|endorse|pardon|visit|meet|release|announce|confirm|perform|host|star\s+in|be\s+(?:time\s+person|named|cast|elected|appointed|impeached|arrested))\b"
     ),
     re.compile(
@@ -556,18 +556,18 @@ _PERSON_HEADLINE_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(?i:release|perform|headline|win|tour|drop|attend|announce)\b"
     ),
     re.compile(
-        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,3}}?)\s+"
+        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,3}}?(?:,\s+(?i:jr|sr|ii|iii|iv|junior|senior)\.?)?)\s+"
         r"(?i:out\s+as|divorce|announces?|impeached|pardoned|arrested|confirmed\s+as)\b"
     ),
     re.compile(
-        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?)\s+and\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?\s+"
+        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?(?:,\s+(?i:jr|sr|ii|iii|iv|junior|senior)\.?)?)\s+and\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?(?:,\s+(?i:jr|sr|ii|iii|iv|junior|senior)\.?)?\s+"
         r"(?i:engaged|married|confirm\s+relationship|break\s+up|divorce|dating)\b"
     ),
     re.compile(
-        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?)\s+as\s+[A-Z][A-Za-z0-9\s\-']+\??$"
+        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?(?:,\s+(?i:jr|sr|ii|iii|iv|junior|senior)\.?)?)\s+as\s+[A-Z][A-Za-z0-9\s\-']+\??$"
     ),
     re.compile(
-        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?)(?::\s+.+\b(?i:sale\s+price)\b|['’]s\s+[“\"].+[”\"]\s+(?i:sale\s+price)\b|\s+baby:)"
+        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?(?:,\s+(?i:jr|sr|ii|iii|iv|junior|senior)\.?)?)(?::\s+.+\b(?i:sale\s+price)\b|['’]s\s+[“\"].+[”\"]\s+(?i:sale\s+price)\b|\s+baby:)"
     ),
     re.compile(rf"\bimpeach\s+({_IMPEACH_NAMES})\b", re.IGNORECASE),
     re.compile(rf"\bWill\s+({_LEADER_NAMES})\s+be\b", re.IGNORECASE),
@@ -829,7 +829,7 @@ def _looks_like_person_name(text: str | None) -> bool:
 _PERSON_SUFFIX = re.compile(r"\b(?:jr|sr|ii|iii|iv|junior|senior)\b", re.IGNORECASE)
 _QUESTION_NAME = re.compile(
     rf"^Will\s+({_PERSON_TOKEN}(?:\s+{_PERSON_TOKEN}){{1,5}}"
-    rf"(?:\s+(?i:{_PERSON_SUFFIX.pattern})\.?(?:['’]s)?)?)(?=\s+[a-z]|\?)"
+    rf"(?:,?\s+(?i:{_PERSON_SUFFIX.pattern})\.?(?:['’]s)?)?)(?=\s+[a-z]|\?)"
 )
 
 
@@ -887,7 +887,7 @@ def classify_market_visual_subject(
     # Count questions put the name in front of a noun rather than a verb.
     if title.lower().startswith("how many "):
         match = _NAME_SPAN.match(title, len("how many "))
-        if match and _possible_name(match[0]):
+        if match and _possible_name(match[0], tail=title[match.end():]):
             label = match[0].removesuffix("'s").removesuffix("’s")
             bg, acc = _palette_for(label, "person")
             return VisualSubject("person", label, compute_initials(label, ticker_ok=False), bg, acc)
@@ -1312,7 +1312,10 @@ def _presentation_for_url(url: str, fallback: str = "photo") -> str:
 
 # A stock veto is deliberately weaker evidence than an identity match. A
 # possible name can withhold a photograph, never select somebody's portrait.
-_NAME_SPAN = re.compile(rf"(?<![\w'’]){_PERSON_TOKEN}(?:\s+{_PERSON_TOKEN}){{1,5}}(?!\w)")
+_NAME_SPAN = re.compile(
+    rf"(?<![\w'’]){_PERSON_TOKEN}(?:\s+{_PERSON_TOKEN}){{1,5}}"
+    rf"(?:,\s+(?i:{_PERSON_SUFFIX.pattern})\.?(?:['’]s)?)?(?!\w)"
+)
 _NAME_PREFIXES = frozenset([
     "how", "will", "does", "did", "is", "are", "was", "can", "could", "would", "should", "what", "who", "which", "when", "where", "why",
     "next", "first", "last", "best", "most", "many", "before", "after", "the", "this", "president", "senator", "governor",
@@ -1328,19 +1331,46 @@ _NON_NAME_WORDS = frozenset([
 ])
 
 
-def _possible_name(span: str) -> bool:
+_TOPIC_SURNAME_WORDS = frozenset(["price"])
+_NON_PERSON_PRICE_PREFIX = frozenset([
+    "bitcoin", "btc", "ethereum", "eth", "solana", "sol", "crypto", "gold", "silver",
+    "copper", "oil", "crude", "gas", "diesel", "wheat", "corn", "sugar", "coffee",
+    "egg", "eggs", "stock", "share", "sale", "spot", "target", "housing", "home",
+    "house", "rent", "ticket", "closing", "opening", "average", "retail", "wholesale",
+    "floor", "ceiling", "list", "ask", "bid", "strike", "median", "gasoline",
+])
+_PRICE_QUOTE_TAIL = re.compile(
+    r"^\s*(?:above|below|over|under|on|at|by|for|to\s+(?:reach|hit|close|end))\b.*?(?:\$\s*\d|\d)",
+    re.IGNORECASE,
+)
+
+
+def _possible_name(span: str, *, tail: str = "") -> bool:
     tokens = span.split()
     # Validate the name without mistaking a final Roman suffix for an
     # acronym. Keep the full span for all identity and portrait lookups.
+    has_suffix = False
     if len(tokens) >= 3 and _PERSON_SUFFIX.fullmatch(tokens[-1].rstrip(".")):
         tokens.pop()
-    if len(tokens) < 2 or any(t.lower() in _NON_NAME_WORDS for t in tokens):
+        tokens[-1] = tokens[-1].rstrip(",")
+        has_suffix = True
+    if len(tokens) < 2:
         return False
-    if any(t.isupper() and len(t) > 1 and "." not in t for t in tokens):
-        return False
+    # Check the verified register BEFORE rejecting topic words so a registered
+    # person whose name overlaps a topic word (e.g. "Price") is never dropped.
     entry = _load_verified_register().get(_fold_ascii(span))
     if entry:
         return entry["kind"] == "person"
+    if any(t.isupper() and len(t) > 1 and "." not in t for t in tokens):
+        return False
+    if any(t.lower() in _NON_NAME_WORDS for t in tokens[:-1]):
+        return False
+    last_low = tokens[-1].lower()
+    if last_low in _NON_NAME_WORDS and not has_suffix:
+        if last_low not in _TOPIC_SURNAME_WORDS:
+            return False
+        if tokens[0].lower() in _NON_PERSON_PRICE_PREFIX or _PRICE_QUOTE_TAIL.match(tail):
+            return False
     return not is_nation(span) and _looks_like_person_name(f"{tokens[0]} {tokens[-1]}")
 
 
@@ -1375,7 +1405,7 @@ def _mentions_person(title: str | None) -> bool:
             continue
         if re.match(r"\s+\d{4}\s+Winner\b", title[match.end():]):
             continue
-        if _possible_name(" ".join(tokens)):
+        if _possible_name(" ".join(tokens), tail=title[match.end():]):
             return True
     return False
 
@@ -1640,7 +1670,7 @@ def resolve_discover_market_image(
     initials = subject.initials
     parts = subject.label.split()
     if subject.kind == "person" and len(parts) >= 3 and _PERSON_SUFFIX.fullmatch(parts[-1].rstrip(".")):
-        initials = compute_initials(" ".join(parts[:-1]), ticker_ok=False)
+        initials = compute_initials(" ".join(parts[:-1]).rstrip(","), ticker_ok=False)
     return {
         "image_url": None,
         "image_width": None,
