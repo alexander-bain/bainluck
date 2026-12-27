@@ -746,14 +746,13 @@ def enrich_leaderboard_payload(
 ) -> dict[str, Any]:
     """Attach cut line, multi-finish marks, headshots, and 1h movers to ``/leaderboard``."""
     info_dict = info or {}
+    play_status: str | None = None
+    delay_reason: str | None = None
     if status == "completed":
         live_state = "settled"
     else:
         is_delayed, play_status, delay_reason = _extract_delay_info({}, info_dict)
         live_state = "delayed" if is_delayed else "in_play"
-    if status == "completed":
-        play_status = None
-        delay_reason = None
 
     raw_lb = [
         {
