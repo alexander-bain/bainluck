@@ -478,6 +478,9 @@ async def _lookup_and_backfill_missing_extids(sport: str, days_back: int = 30, m
 
                     if response.status_code == 200:
                         data = response.json()
+                        home_key = (event.home_team_name or "").strip().casefold()
+                        away_key = (event.away_team_name or "").strip().casefold()
+                        candidates: list[tuple[float, int, str]] = []
                         for ev_data in data.get("data", []):
                             api_home = ev_data.get("home_team", "")
                             api_away = ev_data.get("away_team", "")
@@ -485,17 +488,63 @@ async def _lookup_and_backfill_missing_extids(sport: str, days_back: int = 30, m
                                 ev_data["commence_time"].replace("Z", "+00:00")
                             )
 
+                            delta_s = abs((api_time - commence).total_seconds())
                             # Time must be within 6 hours
-                            if abs((api_time - commence).total_seconds()) > 21600:
+                            if delta_s > 21600:
                                 continue
 
-                            # Fuzzy name match (handles "NY Knicks" vs "New York Knicks")
-                            if ((names_match(event.home_team_name, api_home) and
-                                 names_match(event.away_team_name, api_away)) or
-                                (names_match(event.home_team_name, api_away) and
-                                 names_match(event.away_team_name, api_home))):
-                                found_ext_id = ev_data["id"]
-                                break
+                            api_home_key = api_home.strip().casefold()
+                            api_away_key = api_away.strip().casefold()
+                            direct_exact = (
+                                bool(home_key)
+                                and bool(away_key)
+                                and api_home_key == home_key
+                                and api_away_key == away_key
+                            )
+                            swapped_exact = (
+                                bool(home_key)
+                                and bool(away_key)
+                                and api_home_key == away_key
+                                and api_away_key == home_key
+                            )
+                            if direct_exact:
+                                orientation_rank = 0
+                            elif swapped_exact:
+                                orientation_rank = 1
+                            else:
+                                direct_fuzzy = (
+                                    names_match(event.home_team_name, api_home)
+                                    and names_match(event.away_team_name, api_away)
+                                )
+                                swapped_fuzzy = (
+                                    names_match(event.home_team_name, api_away)
+                                    and names_match(event.away_team_name, api_home)
+                                )
+                                if direct_fuzzy and not swapped_fuzzy:
+                                    orientation_rank = 0
+                                elif swapped_fuzzy and not direct_fuzzy:
+                                    orientation_rank = 1
+                                else:
+                                    continue
+
+                            candidates.append((delta_s, orientation_rank, ev_data["id"]))
+
+                        if candidates:
+                            candidates.sort(key=lambda c: (c[0], c[1], c[2]))
+                            min_delta = candidates[0][0]
+                            best = [c for c in candidates if c[0] == min_delta]
+                            if len(best) == 1:
+                                if (
+                                    min_delta > 0
+                                    and len(candidates) > 1
+                                    and (candidates[1][0] - min_delta) <= 60
+                                ):
+                                    found_ext_id = None
+                                else:
+                                    found_ext_id = best[0][2]
+                            else:
+                                same_side = [c for c in best if c[1] == 0]
+                                found_ext_id = same_side[0][2] if len(same_side) == 1 else None
 
                 except Exception as e:
                     logger.warning("Historical lookup failed for event %d: %s", event.id, e)

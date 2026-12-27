@@ -675,9 +675,14 @@ def test_three_way_soccer_retains_draw_mass_across_all_three_repairs(monkeypatch
         ["1st Period", "2nd Period", "3rd Period", "OT"],
     ),
     (
+        "soccer_epl",
+        [1, 2, 3, 4, 5],
+        ["1st Half", "2nd Half", "1ET", "2ET", "PK"],
+    ),
+    (
         "baseball_mlb",
         [1, 2, 3, 4, 5],
-        ["Top 1st", "Top 2nd", "Top 3rd", "Top 4th", "Top 5th"],
+        ["1st Inning", "2nd Inning", "3rd Inning", "4th Inning", "5th Inning"],
     ),
 ])
 def test_fetch_and_write_espn_periods_uses_sport_for_overtime_vs_baseball(
@@ -718,3 +723,167 @@ def test_fetch_and_write_espn_periods_uses_sport_for_overtime_vs_baseball(
     )
     assert written == len(expected_labels)
     assert [snap.game_state["period"] for snap in session.added] == expected_labels
+
+
+@pytest.mark.parametrize("game_order", ["later_first", "opener_first"])
+def test_doubleheader_lookup_matches_exact_start_regardless_of_order(monkeypatch, game_order):
+    """#16503 Checker #8123758203: doubleheader opener links exact start across all 3 repairs."""
+    opener_time = datetime(2026, 12, 25, 17, 0, tzinfo=timezone.utc)   # 9:00 AM PT
+    later_time = datetime(2026, 12, 25, 20, 45, tzinfo=timezone.utc)   # 12:45 PM PT
+    opener_ev = {
+        "id": "odds-dh-g1",
+        "home_team": "Harbor Pilots",
+        "away_team": "Canyon Wolves",
+        "commence_time": "2026-12-25T17:00:00Z",
+        "bookmakers": [
+            {
+                "key": "example_book",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {"name": "Harbor Pilots", "price": -210},
+                            {"name": "Canyon Wolves", "price": 180},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    later_ev = {
+        "id": "odds-dh-g2",
+        "home_team": "Harbor Pilots",
+        "away_team": "Canyon Wolves",
+        "commence_time": "2026-12-25T20:45:00Z",
+        "bookmakers": [
+            {
+                "key": "example_book",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {"name": "Harbor Pilots", "price": 120},
+                            {"name": "Canyon Wolves", "price": -145},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    ordered = [later_ev, opener_ev] if game_order == "later_first" else [opener_ev, later_ev]
+    payload = {
+        "timestamp": "2026-12-25T16:00:00Z",
+        "next_timestamp": "2026-12-26T05:00:00Z",
+        "data": ordered,
+    }
+
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: None)
+    monkeypatch.setattr(finished_history, "invalidate_finished_event_history", AsyncMock())
+
+    # 1. Lookup must link game 1 (exact start match) and write -210/+180.
+    lookup_event = SimpleNamespace(
+        id=909,
+        home_team_name="Harbor Pilots",
+        away_team_name="Canyon Wolves",
+        commence_time=opener_time,
+        external_id=None,
+        status="completed",
+        snap_count=0,
+    )
+    s_lookup = _FakeSession([[lookup_event]])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_lookup))
+    monkeypatch.setattr(
+        odds_api,
+        "OddsAPIService",
+        lambda: _FakeOddsService([_FakeResponse(200, payload), _FakeResponse(200, payload)]),
+    )
+    res_lookup = asyncio.run(
+        snapshot_sparsity._lookup_and_backfill_missing_extids("baseball_mlb", days_back=7)
+    )
+    assert res_lookup["linked"] == 1
+    assert s_lookup.updated_params == [{"ext_id": "odds-dh-g1", "event_id": 909}]
+    linked_ext_id = s_lookup.updated_params[0]["ext_id"]
+
+    # 2. Sparse repair with linked ext_id must record -210/+180.
+    sparse_event = SimpleNamespace(
+        id=909,
+        sport_key="baseball_mlb",
+        home_team_name="Harbor Pilots",
+        away_team_name="Canyon Wolves",
+        commence_time=opener_time,
+        external_id=linked_ext_id,
+        snapshot_count=2,
+    )
+    s_sparse = _FakeSession([[sparse_event]])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_sparse))
+    monkeypatch.setattr(
+        odds_api, "OddsAPIService", lambda: _FakeOddsService([_FakeResponse(200, payload)])
+    )
+    asyncio.run(snapshot_sparsity._check_and_backfill())
+
+    # 3. Sport repair with linked ext_id must record -210/+180.
+    sport_event = SimpleNamespace(
+        id=909,
+        home_team_name="Harbor Pilots",
+        away_team_name="Canyon Wolves",
+        commence_time=opener_time,
+        external_id=linked_ext_id,
+        status="completed",
+        snap_count=2,
+    )
+    s_sport = _FakeSession([[sport_event]])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_sport))
+    monkeypatch.setattr(
+        odds_api, "OddsAPIService", lambda: _FakeOddsService([_FakeResponse(200, payload)])
+    )
+    asyncio.run(snapshot_sparsity._backfill_historical_for_sport("baseball_mlb", days_back=7))
+
+    for label, session in (("lookup", s_lookup), ("sparse", s_sparse), ("sport", s_sport)):
+        assert len(session.inserted) == 1, label
+        row = session.inserted[0]
+        assert row["home_moneyline"] == -210, label
+        assert row["away_moneyline"] == 180, label
+
+
+def test_lookup_leaves_ambiguous_same_start_tie_unlinked(monkeypatch):
+    """#16503 Checker #8123758203: genuine ambiguity stays unlinked with zero writes."""
+    commence = datetime(2026, 12, 25, 17, 0, tzinfo=timezone.utc)
+    payload = {
+        "timestamp": "2026-12-25T16:00:00Z",
+        "next_timestamp": "2026-12-26T05:00:00Z",
+        "data": [
+            {
+                "id": "odds-tie-a",
+                "home_team": "Harbor Pilots",
+                "away_team": "Canyon Wolves",
+                "commence_time": "2026-12-25T17:00:00Z",
+            },
+            {
+                "id": "odds-tie-b",
+                "home_team": "Harbor Pilots",
+                "away_team": "Canyon Wolves",
+                "commence_time": "2026-12-25T17:00:00Z",
+            },
+        ],
+    }
+    lookup_event = SimpleNamespace(
+        id=910,
+        home_team_name="Harbor Pilots",
+        away_team_name="Canyon Wolves",
+        commence_time=commence,
+        external_id=None,
+        status="completed",
+        snap_count=0,
+    )
+    session = _FakeSession([[lookup_event]])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(session))
+    monkeypatch.setattr(
+        odds_api, "OddsAPIService", lambda: _FakeOddsService([_FakeResponse(200, payload)])
+    )
+    res = asyncio.run(
+        snapshot_sparsity._lookup_and_backfill_missing_extids("baseball_mlb", days_back=7)
+    )
+    assert res["linked"] == 0
+    assert res["backfilled_snaps"] == 0
+    assert session.updated_params == []
+    assert session.inserted == []
