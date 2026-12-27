@@ -169,7 +169,7 @@ export function RoundupCard({
     return (
       <div data-testid="roundup-card-slot">
         {renderProposalBadge()}
-        <MachineryDiscoverCard card={contract.machinery_card} />
+        <MachineryDiscoverCard card={contract.machinery_card} items={items} />
         {renderProposalBar()}
         {!previewOnly && (
           <div className="mt-[10px]">
@@ -192,10 +192,16 @@ export function RoundupCard({
     );
   }
 
-  const { model } = buildRoundupCardModel(title, contract, now);
+  // Recheck explanation fact expiry against the current clock on every render,
+  // not the mount-frozen clock used by PriceAgeMark (#16555).
+  const explanationNowMs = nowMs ?? Date.now();
+  const { model } = buildRoundupCardModel(title, contract, now, {
+    explanationNowMs,
+    liveItems: items,
+  });
   if (!model) return null;
 
-  const label = `${model.title}. ${model.rows
+  const label = `${model.title}.${model.explanation ? ` ${model.explanation}` : ""} ${model.rows
     .map((r) => `${r.label}, ${r.marker === "<" ? "under " : r.marker === ">" ? "over " : ""}${r.digits}%`)
     .join("; ")}.${model.countLine ? ` ${model.countLine}.` : ""} ${model.footer}`;
 
@@ -208,6 +214,14 @@ export function RoundupCard({
         subtitle={model.subtitle}
         longHeadline={model.longHeadline}
       />
+      {model.explanation ? (
+        <p
+          data-testid="roundup-collection-explanation"
+          className="-mt-[4px] rounded-xl border border-surface-border bg-surface-elevated/60 px-3 py-2 text-[13px] leading-[1.45] text-text-secondary-strong"
+        >
+          {model.explanation}
+        </p>
+      ) : null}
       {model.presentation === "strip" ? (
         <div className="roundup-strip-container">
           <div className="roundup-strip-grid -mx-2 grid grid-cols-3 gap-1" data-testid="roundup-rows" data-presentation="strip">
