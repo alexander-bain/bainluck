@@ -374,6 +374,18 @@ export default function GolfPage() {
                   event={data.current_event}
                   historyData={currentEventHistory}
                 />
+                <div className="flex justify-end">
+                  <Link
+                    href={`/golf/${encodeURIComponent(
+                      data.current_event.slug ||
+                        data.current_event.key.replace(/_/g, "-"),
+                    )}`}
+                    data-testid="golf-live-leaderboard-link"
+                    className="inline-flex items-center rounded-lg bg-[#006747] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#005238] transition-colors"
+                  >
+                    Live Leaderboard →
+                  </Link>
+                </div>
                 {currentEventHistoryError && !currentEventHistory && (
                   <FailedReadNotice
                     compact

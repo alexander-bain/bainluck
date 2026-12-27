@@ -14,7 +14,6 @@ import type {
 import { FailedReadNotice } from "@/components/FailedReadNotice";
 import { EvolutionViewWithFallback } from "@/components/golf/GolfWinnerEvolutionChart";
 import { MoversStrip } from "@/components/golf/MoversStrip";
-import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 
 const LIVE_POLL_INTERVAL_MS = 60_000;
 
@@ -143,14 +142,13 @@ function scoreToneClass(numeric: number | null | undefined, display?: string | n
 
 function SwingCell({ movement }: { movement: number | null | undefined }) {
   const pts = movementPoints(movement);
-  const mag = formatMovementPoints(movement);
-  if (pts == null || mag == null || pts === 0) {
+  if (pts == null || pts === 0) {
     return <span className="text-text-muted">{NO_READING}</span>;
   }
   const isUp = pts > 0;
   return (
     <span className={isUp ? "text-emerald-700 font-medium" : "text-rose-700 font-medium"}>
-      {isUp ? "▲" : "▼"} {mag}
+      {isUp ? "▲" : "▼"} {formatMovementPoints(movement)} pts
     </span>
   );
 }
@@ -168,8 +166,7 @@ function WhatJustMovedStrip({ movers }: { movers: GolfMover1h[] }) {
       <div className="flex w-full max-w-full gap-2.5 overflow-x-auto pb-1">
         {movers.map((mover) => {
           const pts = movementPoints(mover.movement_1h);
-          const mag = formatMovementPoints(mover.movement_1h);
-          if (pts == null || mag == null) return null;
+          if (pts == null || pts === 0) return null;
           const isUp = pts > 0;
           return (
             <div
@@ -181,7 +178,7 @@ function WhatJustMovedStrip({ movers }: { movers: GolfMover1h[] }) {
                   isUp ? "text-emerald-700" : "text-rose-700"
                 }`}
               >
-                {isUp ? "▲" : "▼"} {mag} {mag === "1.0" ? "pt" : "pts"}
+                {isUp ? "▲" : "▼"} {formatMovementPoints(mover.movement_1h)} pts
               </div>
               <div className="text-sm font-medium text-text-primary truncate mt-0.5">
                 {mover.name}
@@ -690,13 +687,6 @@ export default function GolfLiveLeaderboardClient({ slug }: { slug: string }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [retryKey, setRetryKey] = useState(0);
-
-  usePageTracking({
-    pageType: "golf_tournament",
-    pageTitle: data?.tournament.name ? `${data.tournament.name} Live Leaderboard` : "Golf Live Leaderboard",
-  });
-  useScrollDepth({ pageType: "golf_tournament" });
-  useEngagementTime({ pageType: "golf_tournament" });
 
   const loadTournament = useCallback(async (isInitial: boolean) => {
     if (isInitial) setLoading(true);

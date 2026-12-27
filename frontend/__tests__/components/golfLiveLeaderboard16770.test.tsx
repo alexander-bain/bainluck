@@ -1,9 +1,10 @@
+import fs from "fs";
+import path from "path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { GolfLiveLeaderboardView } from "@/components/golf/GolfLiveLeaderboard";
-import CurrentEventBanner from "@/components/golf/CurrentEventBanner";
-import { generateMetadata } from "@/app/golf/[slug]/page";
+import { generateMetadata } from "@/app/golf/[slug]/layout";
 import type { GolfGolfer, GolfTournamentDetailResponse } from "@/lib/types";
 
 function makeGolfer(overrides: Partial<GolfGolfer> = {}): GolfGolfer {
@@ -136,10 +137,22 @@ function makePayload(
 }
 
 describe("GolfLiveLeaderboard (#16770)", () => {
-  it("emits self-canonical metadata for /golf/[slug]", async () => {
-    const meta = await generateMetadata({ params: { slug: "the-masters" } });
+  it("emits self-canonical metadata and route opengraph-image for /golf/[slug]", async () => {
+    const meta = await generateMetadata({ params: Promise.resolve({ slug: "the-masters" }) });
     expect(meta.alternates?.canonical).toBe("/golf/the-masters");
     expect(meta.title).toContain("The Masters");
+    const ogImages = meta.openGraph?.images;
+    const ogFirst = Array.isArray(ogImages) ? ogImages[0] : ogImages;
+    const ogUrl =
+      typeof ogFirst === "string"
+        ? ogFirst
+        : ogFirst instanceof URL
+          ? ogFirst.toString()
+          : String(ogFirst?.url ?? "");
+    expect(ogUrl).toContain("/golf/the-masters/opengraph-image");
+    const twImages = meta.twitter?.images;
+    const twUrl = Array.isArray(twImages) ? twImages[0] : twImages;
+    expect(String(twUrl)).toContain("/golf/the-masters/opengraph-image");
   });
 
   it("renders pre-tournament state with null scoring, no cut divider, and no delay banner", () => {
@@ -298,26 +311,24 @@ describe("GolfLiveLeaderboard (#16770)", () => {
     expect(html).not.toContain('data-testid="golf-what-just-moved"');
   });
 
-  it("links directly from CurrentEventBanner to /golf/[slug]", () => {
-    const html = renderToStaticMarkup(
-      <CurrentEventBanner
-        event={{
-          key: "masters",
-          slug: "the-masters",
-          name: "Masters Tournament",
-          resolution_date: "2026-04-12T23:59:59+00:00",
-          start_date: "2026-04-09T00:00:00+00:00",
-          end_date: "2026-04-12T00:00:00+00:00",
-          venue: "Augusta National Golf Club",
-          golfer_count: 88,
-          leader: "Scottie Scheffler",
-          leader_probability: 0.34,
-          top_golfers: [makeGolfer()],
-        }}
-        historyData={null}
-      />,
+  it("links directly from /categories/golf and Sports to /golf/[slug] and renders pts unit", () => {
+    const golfPageSrc = fs.readFileSync(
+      path.join(process.cwd(), "app/categories/golf/page.tsx"),
+      "utf8",
     );
-    expect(html).toContain('href="/golf/the-masters"');
-    expect(html).toContain("Live Leaderboard");
+    const sportsPageSrc = fs.readFileSync(
+      path.join(process.cwd(), "app/sports/page.tsx"),
+      "utf8",
+    );
+    expect(golfPageSrc).toContain('href={`/golf/');
+    expect(golfPageSrc).toContain("Live Leaderboard →");
+    expect(sportsPageSrc).toContain('href={`/golf/');
+    expect(sportsPageSrc).toContain("Live leaderboard →");
+
+    const html = renderToStaticMarkup(
+      <GolfLiveLeaderboardView data={makePayload()} slug="the-masters" showChart={false} />,
+    );
+    expect(html).toContain("6.2 pts");
+    expect(html).toContain("1.5 pts");
   });
 });
