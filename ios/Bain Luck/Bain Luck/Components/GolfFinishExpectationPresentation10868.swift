@@ -543,21 +543,24 @@ struct GolfFinishExpectationPresentation10868: View {
                     figure(observation.text).frame(height: height)
                 }
             } else {
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(DS.border, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .frame(height: height)
-                    .overlay {
-                        Text(input.phase == .recorded ? slot.recordedMissing : slot.beforeMissing)
-                            .font(.caption)
-                            .foregroundStyle(DS.textSecondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(4)
-                    }
+                Text(input.phase == .recorded ? slot.recordedMissing : slot.beforeMissing)
+                    .font(.caption)
+                    .foregroundStyle(DS.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(6)
+                    // Keep idealWidth compact (matching RoundedRectangle) so ViewThatFits(in: .horizontal)
+                    // still selects 4 columns at default text size while expanding vertically at AX5 (#10868).
+                    .frame(minWidth: 0, idealWidth: 10, maxWidth: .infinity, minHeight: height)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5)
+                            .stroke(DS.border, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    )
+                    .padding(.top, labelReserve)
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: labelReserve + height, alignment: .bottom)
+        .frame(minHeight: labelReserve + height, alignment: .bottom)
         .overlay(alignment: .bottom) {
             if let baseline = input.baseline(slot),
                let y = GolfFinishGeometry10868.markHeight(baseline.probability) {

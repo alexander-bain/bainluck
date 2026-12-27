@@ -482,23 +482,36 @@ final class GolfFinishExpectationPresentation10868Tests: XCTestCase {
             req.recognitionLanguages = ["en-US"]
             req.usesLanguageCorrection = false
             try VNImageRequestHandler(cgImage: XCTUnwrap(img.cgImage), options: [:]).perform([req])
-            let observations = (req.results ?? []).compactMap { obs -> (text: String, minY: CGFloat, maxY: CGFloat)? in
+            let observations = (req.results ?? []).compactMap { obs -> (text: String, minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat)? in
                 guard let text = obs.topCandidates(1).first?.string else { return nil }
+                let leftX = obs.boundingBox.origin.x * frame.width
+                let rightX = (obs.boundingBox.origin.x + obs.boundingBox.size.width) * frame.width
                 let topY = (1.0 - (obs.boundingBox.origin.y + obs.boundingBox.size.height)) * frame.height
                 let bottomY = (1.0 - obs.boundingBox.origin.y) * frame.height
-                return (text, topY, bottomY)
+                return (text, leftX, rightX, topY, bottomY)
             }
 
             let footnoteObs = observations.filter { $0.text.localizedCaseInsensitiveContains("Finishes overlap") }
             XCTAssertFalse(footnoteObs.isEmpty, "\(c.name): footnote not found in OCR: \(observations.map(\.text))")
             let footnoteMinY = try XCTUnwrap(footnoteObs.map(\.minY).min())
 
-            let labelTokens: Set<String> = ["Win", "Top 5", "Top 10", "Top 20"]
-            let labelObs = observations.filter { obs in
-                let trimmed = obs.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                return labelTokens.contains(trimmed)
+            let expectedLabels = ["Win", "Top 5", "Top 10", "Top 20"]
+            let labelTokens = Set(expectedLabels)
+            let normalizeLabelText: (String) -> String = { raw in
+                // Vision with usesLanguageCorrection=false occasionally emits Cyrillic homoglyphs ('р'/'о').
+                raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: "\u{0440}", with: "p")
+                    .replacingOccurrences(of: "\u{043E}", with: "o")
             }
-            XCTAssertFalse(labelObs.isEmpty, "\(c.name): x-axis labels not found in OCR: \(observations.map(\.text))")
+            let labelObs = observations.filter { obs in
+                labelTokens.contains(normalizeLabelText(obs.text))
+            }
+            for expected in expectedLabels {
+                XCTAssertTrue(
+                    labelObs.contains { normalizeLabelText($0.text) == expected },
+                    "\(c.name): missing x-axis label '\(expected)' in OCR: \(observations.map(\.text))"
+                )
+            }
             let labelMaxY = try XCTUnwrap(labelObs.map(\.maxY).max())
 
             XCTAssertLessThanOrEqual(
@@ -506,6 +519,33 @@ final class GolfFinishExpectationPresentation10868Tests: XCTestCase {
                 footnoteMinY,
                 "\(c.name): x-axis label overlaps footnote (labelMaxY=\(labelMaxY), footnoteMinY=\(footnoteMinY))"
             )
+
+            // Every missing-reading text line ("Not recorded before tournament" / "Not recorded during play")
+            // must keep at least 2 pt vertical separation from every x-axis label in an overlapping column.
+            let missingKeywords = ["not", "recorded", "before", "tourna", "ment", "during", "play"]
+            let missingObs = observations.filter { obs in
+                let lower = obs.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !labelTokens.contains(obs.text.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      !lower.contains("finishes overlap"),
+                      !lower.contains("expectations"),
+                      !lower.contains("pre-tournament") else {
+                    return false
+                }
+                return missingKeywords.contains { lower.contains($0) }
+            }
+            XCTAssertFalse(missingObs.isEmpty, "\(c.name): missing-reading overlay text not found in OCR: \(observations.map(\.text))")
+
+            for missing in missingObs {
+                for label in labelObs {
+                    let horizontalOverlap = min(missing.maxX, label.maxX) > max(missing.minX, label.minX)
+                    guard horizontalOverlap else { continue }
+                    let separated = (missing.maxY + 2.0 <= label.minY) || (label.maxY + 2.0 <= missing.minY)
+                    XCTAssertTrue(
+                        separated,
+                        "\(c.name): missing-reading '\(missing.text)' [\(missing.minY)...\(missing.maxY)] collides with x-axis label '\(label.text)' [\(label.minY)...\(label.maxY)]"
+                    )
+                }
+            }
         }
     }
     #endif
