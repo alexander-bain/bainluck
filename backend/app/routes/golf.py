@@ -9481,7 +9481,7 @@ async def get_golf_leaderboard(
         else:
             today_display = "—"
 
-        win_prob = round(p.win * 100, 1) if p.win is not None else 0.0
+        win_prob = round(p.win * 100, 1) if p.win is not None else None
 
         # Compute deltas from start-of-day snapshot
         position_change = None
@@ -9500,7 +9500,7 @@ async def get_golf_leaderboard(
 
             # Win probability change
             snap_wp = snap_entry.get("win_prob")
-            if snap_wp is not None:
+            if snap_wp is not None and win_prob is not None:
                 win_prob_change = round(win_prob - snap_wp, 1)
 
         leaderboard.append({
@@ -9528,12 +9528,13 @@ async def get_golf_leaderboard(
             "current_round": p.current_round,
         })
 
-    # Detect completed tournaments: if ALL players have win prob exactly 0 or 100,
-    # the event is over — report "completed" instead of "live".
-    win_probs = [entry["win_prob"] for entry in leaderboard if entry["win_prob"] is not None]
+    # Detect completed tournaments: only when EVERY player has an explicit win
+    # prob and all are exactly 0 or 100 — omitted win values must never be
+    # coerced to 0.0 and mistaken for settlement (#16769).
     is_completed = (
-        win_probs
-        and all(wp in (0.0, 100.0) for wp in win_probs)
+        bool(leaderboard)
+        and all(entry["win_prob"] is not None for entry in leaderboard)
+        and all(entry["win_prob"] in (0.0, 100.0) for entry in leaderboard)
     )
 
     if not is_completed:

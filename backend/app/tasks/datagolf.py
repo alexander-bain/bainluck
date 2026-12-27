@@ -1551,7 +1551,8 @@ async def _poll_datagolf_live() -> dict:
                                 raw_cut_score = info_dict.get(cut_key)
                                 break
                         raw_play_status = info_dict.get("play_status") or info_dict.get("status")
-                        if raw_play_status is None and info_dict.get("is_delayed") is True:
+                        is_delayed_flag = info_dict.get("is_delayed")
+                        if raw_play_status is None and is_delayed_flag is True:
                             raw_play_status = "delayed"
                         live_meta_update: dict = {
                             "leaderboard": leaderboard,
@@ -1567,15 +1568,25 @@ async def _poll_datagolf_live() -> dict:
                             live_meta_update["cut_line_score"] = raw_cut_score
                             if info_dict.get("cut_line_status") is not None:
                                 live_meta_update["cut_line_status"] = info_dict.get("cut_line_status")
+                        if isinstance(is_delayed_flag, bool):
+                            live_meta_update["is_delayed"] = is_delayed_flag
                         if raw_play_status is not None:
                             live_meta_update["play_status"] = raw_play_status
                         if info_dict.get("delay_reason") is not None:
                             live_meta_update["delay_reason"] = info_dict.get("delay_reason")
 
-                        market.market_metadata = {
+                        merged_meta = {
                             **(market.market_metadata or {}),
                             **live_meta_update,
                         }
+                        # Explicit resume (is_delayed=false) clears any carried-over
+                        # delay status/reason instead of preserving stale metadata (#16769).
+                        if is_delayed_flag is False:
+                            if raw_play_status is None:
+                                merged_meta.pop("play_status", None)
+                            if info_dict.get("delay_reason") is None:
+                                merged_meta.pop("delay_reason", None)
+                        market.market_metadata = merged_meta
 
                         # Update outcomes + write snapshots.
                         # Allow prob=0.0 (eliminated) and prob=1.0 (winner) — these are

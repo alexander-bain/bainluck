@@ -128,6 +128,8 @@ def _extract_delay_info(
         or play_tok in _DELAY_STATUS_TOKENS
         or sched_tok in _DELAY_STATUS_TOKENS
     )
+    if not is_delayed and meta.get("is_delayed") is False:
+        delay_reason = None
     play_status_out = str(raw_play_status).strip() if raw_play_status is not None and str(raw_play_status).strip() else None
     if is_delayed and play_status_out is None:
         play_status_out = sched_tok if sched_tok in _DELAY_STATUS_TOKENS else "delayed"

@@ -354,6 +354,7 @@ class DataGolfAPIService(BaseAPIClient):
                 "last_updated",
                 "cut_line",
                 "cut_line_score",
+                "cut_line_status",
                 "projected_cut",
                 "projected_cut_score",
                 "cut_score",
