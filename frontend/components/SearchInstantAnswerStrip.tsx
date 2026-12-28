@@ -15,14 +15,17 @@ import { instantAnswerDisplay } from "@/lib/searchInstantAnswer";
 export default function SearchInstantAnswerStrip({
   answer,
   markets,
+  grouped,
   onRowClick,
 }: {
   answer: SearchInstantAnswer | null | undefined;
-  /** The page's cards as it draws them, so a row prints its card's own number. */
+  /** The markets the page draws on a card of their own, so a row prints its card's own number. */
   markets?: readonly FuturesMarket[];
+  /** The markets the page draws as rows of a group, which rounds a two-sided row its own way. */
+  grouped?: readonly FuturesMarket[];
   onRowClick?: (marketId: number, position: number) => void;
 }) {
-  const shown = instantAnswerDisplay(answer, markets);
+  const shown = instantAnswerDisplay(answer, markets, grouped);
   if (!shown) return null;
   return (
     <section
