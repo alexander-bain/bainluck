@@ -75,7 +75,7 @@ def test_post_records_aggregate_counts_without_pii():
          patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
          patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas):
         client = TestClient(app)
-        for step in ("landing", "card_1", "card_5", "card_10", "card_15_finish", "board_posted"):
+        for step in ("landing", "card_1_tap", "card_1", "card_5", "card_10", "card_15_finish", "board_posted"):
             res = client.post(
                 "/api/guess/funnel/event",
                 json={
@@ -104,6 +104,7 @@ def test_post_records_aggregate_counts_without_pii():
     assert payload["distinct_keys"] == 1
     assert payload["rows"]["meta|paid_social|launch_dec|video_a|mobile"] == {
         "landing": 1,
+        "card_1_tap": 1,
         "card_1": 1,
         "card_5": 1,
         "card_10": 1,
@@ -247,7 +248,7 @@ def test_each_stored_count_logs_running_totals_per_ad_without_pii(caplog):
          patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
          patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas):
         client = TestClient(app)
-        for step, ad in (("landing", "ad_a"), ("landing", "ad_b"), ("landing", "ad_a"), ("card_1", "ad_a")):
+        for step, ad in (("landing", "ad_a"), ("landing", "ad_b"), ("landing", "ad_a"), ("card_1_tap", "ad_a"), ("card_1", "ad_a")):
             res = client.post(
                 "/api/guess/funnel/event",
                 json={
@@ -263,17 +264,18 @@ def test_each_stored_count_logs_running_totals_per_ad_without_pii(caplog):
             assert res.status_code == 202, res.text
 
     lines = _count_lines(caplog)
-    assert len(lines) == 4
+    assert len(lines) == 5
     # Each ad keeps its own totals, and the newest line carries every step so far.
     assert lines[1] == (
         "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_b device=mobile step=landing "
-        "landing=1 card_1=0 card_5=0 card_10=0 card_15_finish=0 board_posted=0"
+        "landing=1 card_1_tap=0 card_1=0 card_5=0 card_10=0 card_15_finish=0 board_posted=0"
     )
-    assert lines[3] == (
+    assert " step=card_1_tap landing=2 card_1_tap=1 card_1=0 " in lines[3]
+    assert lines[4] == (
         "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_a device=mobile step=card_1 "
-        "landing=2 card_1=1 card_5=0 card_10=0 card_15_finish=0 board_posted=0"
+        "landing=2 card_1_tap=1 card_1=1 card_5=0 card_10=0 card_15_finish=0 board_posted=0"
     )
     assert "SecretBrowser" not in " ".join(lines)
     assert "203.0.113.42" not in " ".join(lines)
@@ -303,6 +305,29 @@ def test_unsafe_tags_never_reach_the_count_log(caplog):
     assert "utm_source=direct utm_medium=none utm_campaign=none utm_content=none device=unknown" in line
 
 
+def test_a_day_stored_before_the_tap_step_keeps_its_counts():
+    before = {
+        "rows": {
+            "meta|paid_social|made_up|ad_a|mobile": {
+                "landing": 7, "card_1": 3, "card_5": 2, "card_10": 1, "card_15_finish": 1, "board_posted": 0,
+            }
+        }
+    }
+    payload, _, dim_key = guess_funnel._apply_increment_to_payload(
+        before,
+        day_pt=FIXED_PT_DAY,
+        utm_source="meta",
+        utm_medium="paid_social",
+        utm_campaign="made_up",
+        utm_content="ad_a",
+        device_class="mobile",
+        step="card_1_tap",
+    )
+    assert payload["rows"][dim_key] == {
+        "landing": 7, "card_1_tap": 1, "card_1": 3, "card_5": 2, "card_10": 1, "card_15_finish": 1, "board_posted": 0,
+    }
+
+
 def test_only_the_stored_attempt_logs_a_count(caplog):
     _, fake_read, fake_publish_cas, misses = _make_fake_store()
     app = _build_app()
@@ -318,7 +343,7 @@ def test_only_the_stored_attempt_logs_a_count(caplog):
 
     assert (stored.status_code, refused.status_code) == (202, 503)
     (line,) = _count_lines(caplog)
-    assert "landing=1 card_1=0" in line
+    assert "landing=1 card_1_tap=0 card_1=0" in line
 
 
 def test_admin_read_requires_auth_refuses_query_secret_and_filters_correctly():
@@ -334,7 +359,7 @@ def test_admin_read_requires_auth_refuses_query_secret_and_filters_correctly():
          patch.object(guess_funnel, "_check_admin_secret", return_value=None):
         client = TestClient(app)
         # Seed meta (2 landing -> 1 card_1 -> 1 finish -> 1 board) and reddit (1 landing -> 1 card_1)
-        for step in ("landing", "card_1", "card_5", "card_10", "card_15_finish", "board_posted"):
+        for step in ("landing", "card_1_tap", "card_1", "card_5", "card_10", "card_15_finish", "board_posted"):
             client.post(
                 "/api/guess/funnel/event",
                 json={
@@ -384,6 +409,7 @@ def test_admin_read_requires_auth_refuses_query_secret_and_filters_correctly():
         ).json()
         assert filtered["summary_totals"]["landing"] == 2
         assert filtered["summary_totals"]["card_1"] == 1
+        assert filtered["conversion_rates"]["landing_to_card_1_tap"] == 50.0
         assert filtered["conversion_rates"]["landing_to_card_1"] == 50.0
         assert filtered["conversion_rates"]["landing_to_finish"] == 50.0
         assert filtered["conversion_rates"]["finish_to_board"] == 100.0

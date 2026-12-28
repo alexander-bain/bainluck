@@ -1967,7 +1967,12 @@ export function useDailyGame({
   // never inherits the last one.
   const draftAt = `${card.id}:${game.turn}`;
   const draft = draftState.at === draftAt ? draftState.value : startGuess(card);
-  const setDraft = useCallback((value: number) => setDraftState({ at: draftAt, value }), [draftAt]);
+  const setDraft = useCallback((value: number) => {
+    if (game.index === 0 && !isLegacyPack && isToday) {
+      recordDailyFunnelStep("card_1_tap", { roundKey: pack.id });
+    }
+    setDraftState({ at: draftAt, value });
+  }, [draftAt, game.index, isLegacyPack, isToday, pack.id]);
   const ready = isValidGuess(card, draft);
   // There while a card is up to be answered. One that arrives after the card did waits for the
   // next card, so no answer moves under a finger. Signing in or out is a new start.
