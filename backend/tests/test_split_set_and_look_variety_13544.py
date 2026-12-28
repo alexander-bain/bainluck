@@ -24,7 +24,7 @@ from app.utils.discover_opening_mix import (
     card_visual_form_or_legacy,
     summarize_discover_form_and_look_variety,
 )
-from app.utils.feed_quality_debug import served_window_quality
+from app.utils.served_window_quality import served_window_quality
 from app.utils.set_split_audit_report import (
     audit_public_set_split_report_only,
     audit_served_public_sets_report_only,
