@@ -100,8 +100,13 @@ def _refusals(card: dict, markets: dict[int, dict]) -> list[str]:
         (("Messi wins the World Cup", "Sports"), ("Messi wins the MLS title", "Sports"), False),
         (("Lakers win the NBA championship", "Sports"), ("LeBron wins Olympic basketball gold", "Sports"), False),
         (("Chiefs win the Super Bowl", "Sports"), ("Super Bowl ad stars Beyoncé", "Stars"), False),
-        # Two sports in one claim say nothing about its world.
-        (("Dodgers win the World Series", "Sports"), ("LeBron plays golf at the Masters", "Sports"), False),
+        (("Lakers win the NBA Finals", "Sports"), ("Latvia wins the FIBA World Cup", "Sports"), False),
+        # Several sports play a World Cup, so those words alone name none.
+        (("Lakers win the NBA Finals", "Sports"), ("Latvia wins the World Cup", "Sports"), False),
+        (("Lakers win the NBA Finals", "Sports"), ("Latvia wins the World Cup", "Odd stuff"), False),
+        (("Lakers win the NBA Finals", "Sports"), ("Latvia wins the FIFA World Cup", "Sports"), True),
+        # A claim about two sports shares a world with either.
+        (("Dodgers win the World Series", "Sports"), ("LeBron plays golf with Ohtani", "Sports"), False),
         (("Dodgers win the World Series", "Sports"), ("Duke wins March Madness", "Sports"), True),
         (("Apple ships a foldable", "Odd stuff"), ("OpenAI files for bankruptcy", "Odd stuff"), False),
         # A side that a casual fan would have to look up.
@@ -114,6 +119,22 @@ def _refusals(card: dict, markets: dict[int, dict]) -> list[str]:
 def test_two_worlds_needs_two_household_claims_from_different_worlds(left, right, expected):
     assert writer.is_two_worlds_pair(*left, *right) is expected
     assert writer.is_two_worlds_pair(*right, *left) is expected
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "expected"),
+    [
+        ("basketball", "basketball", False),
+        ("basketball_nba", "basketball_other", False),
+        ("basketball", "soccer", True),
+        ("basketball", "soccer_fifa_world_cup", True),
+        ("basketball", "cricket", False),
+        ("basketball", "championship", False),
+    ],
+)
+def test_the_stored_category_settles_which_sport_a_world_cup_is(left, right, expected):
+    claims = ("Lakers win the NBA Finals", "Sports", "Latvia wins the World Cup", "Sports")
+    assert writer.is_two_worlds_pair(*claims, category_a=left, category_b=right) is expected
 
 
 def test_the_choose_step_is_offered_two_worlds_pairs_first(monkeypatch):
@@ -409,32 +430,21 @@ def test_the_plan_gets_the_great_pair_even_when_the_chooser_leaves_it_out():
     assert writer._plan_great_pair_first(chosen, candidates=_choose_candidates()[:3], approved_pairs=graded) is chosen
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("taste_flag", ["0", "1"])
-@pytest.mark.parametrize("graded", [False, True])
-async def test_a_great_pair_goes_from_the_choice_to_the_finished_set(monkeypatch, graded, taste_flag):
-    """The whole night with a scripted model that always plans the two-worlds pair and not the graded one."""
+async def _final_pairs_of_a_night(cards, markets, *, left_out=(), **kwargs) -> tuple[list[tuple[int, int]], dict]:
+    """Run the whole night with a scripted model. Return the finished easy step's pairs and the metrics.
+
+    The model plans every card but ``left_out``, and writes the cards it is asked for.
+    """
     from tests.test_guess_daily_writer_14482 import _plan_from_cards
 
-    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", taste_flag)
-    by_step, markets = _day_with_two_pairs(_showdown_card())
-    markets[SHOWDOWN] = _showdown_market()
-    cards = [card for step in by_step.values() for card in step]
-    great = next(c for c in by_step["easy"] if writer._cross_market_pair_ids(c) == (900005, 900006))
-    prompts: list[dict] = []
-
-    def reply(**kwargs):
-        payload = json.loads(kwargs["messages"][-1]["content"])
-        prompts.append(payload)
+    def reply(**call):
+        payload = json.loads(call["messages"][-1]["content"])
         if payload["stage"] == "choose":
-            body = {"plan": _plan_from_cards([c for c in cards if c is not great], ())}
+            body = {"plan": _plan_from_cards([c for c in cards if c not in left_out], ())}
         else:
             asked = {c["id"] for c in payload["candidates"]}
-            body = {
-                "cards": [
-                    {k: v for k, v in c.items() if k != "id"} for c in cards if set(writer._referenced_market_ids(c)) <= asked
-                ]
-            }
+            written = [c for c in cards if set(writer._referenced_market_ids(c)) <= asked]
+            body = {"cards": [{k: v for k, v in c.items() if k != "id"} for c in written]}
         return SimpleNamespace(
             content=[SimpleNamespace(text=json.dumps(body))],
             choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(body)))],
@@ -462,14 +472,61 @@ async def test_a_great_pair_goes_from_the_choice_to_the_finished_set(monkeypatch
         second_look_enabled=False,
         today=NOW.date(),
         max_daily_pairs=1,
-        approved_pairs=frozenset({(900005, 900006)}) if graded else frozenset(),
+        **kwargs,
     )
     assert entry is not None, metrics
     by_id = {c["id"]: writer._cross_market_pair_ids(c) for c in entry["step_cards"]["easy"]}
     final = _final_easy_ids(entry, markets)
-    assert [by_id[cid] for cid in final if by_id[cid]] == [(900005, 900006) if graded else (DODGERS, SPURS)]
-    if not graded:
-        assert by_id[final[0]] == (DODGERS, SPURS)
+    assert not any(by_id[cid] == (DODGERS, SPURS) for cid in final[1:])
+    return [by_id[cid] for cid in final if by_id[cid]], metrics
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("taste_flag", ["0", "1"])
+@pytest.mark.parametrize("graded", [False, True])
+async def test_a_great_pair_goes_from_the_choice_to_the_finished_set(monkeypatch, graded, taste_flag):
+    """The model always plans the two-worlds pair and leaves out the graded one."""
+    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", taste_flag)
+    by_step, markets = _day_with_two_pairs(_showdown_card())
+    markets[SHOWDOWN] = _showdown_market()
+    cards = [card for step in by_step.values() for card in step]
+    great = next(c for c in cards if writer._cross_market_pair_ids(c) == (900005, 900006))
+    pairs, _ = await _final_pairs_of_a_night(
+        cards, markets, left_out=[great], approved_pairs=frozenset({(900005, 900006)} if graded else ())
+    )
+    assert pairs == [(900005, 900006) if graded else (DODGERS, SPURS)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("taste_flag", ["0", "1"])
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize(
+    ("cup", "category", "opens"),
+    [
+        ("FIBA World Cup", "basketball", False),
+        ("FIBA World Cup", "", False),
+        ("World Cup", "basketball", False),
+        ("World Cup", "", False),
+        ("World Cup", "soccer", True),
+    ],
+)
+async def test_one_sport_under_two_names_never_takes_the_days_pair(monkeypatch, cup, category, opens, flip, taste_flag):
+    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", taste_flag)
+    by_step, markets = _day_with_two_pairs(_showdown_card())
+    markets[SHOWDOWN] = _showdown_market()
+    markets[DODGERS] = _market(DODGERS, "Will Alderport win the NBA Finals?", 24, category="basketball", closes="2024-06-25")
+    markets[SPURS] = _market(SPURS, f"Will Birchmere win the {cup}?", 41, category=category, closes="2024-06-25")
+    markets[SPURS]["sport_category"] = category or "sports"
+    pair = _pair_card(DODGERS, SPURS, ("Alderport", "Birchmere"), "Alderport needs four wins and Birchmere needs one.")
+    markets[DODGERS]["description"] = "Alderport needs four wins."
+    markets[SPURS]["description"] = "Birchmere needs one win."
+    if flip:
+        pair["options"].reverse()
+    by_step["easy"] = [pair if c["id"] == _dodgers_spurs()["id"] else c for c in by_step["easy"]]
+    cards = [card for step in by_step.values() for card in step]
+    pairs, metrics = await _final_pairs_of_a_night(cards, markets, enforce_pairing_groups=True)
+    assert ({DODGERS, SPURS} in [set(p) for p in pairs]) is opens, metrics["rejections"]
+    assert ("pair_no_valid_relation" in metrics["rejections"]) is not opens, metrics["rejections"]
 
 
 @pytest.mark.parametrize("flip", [False, True])

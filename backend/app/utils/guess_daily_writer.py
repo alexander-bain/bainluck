@@ -83,6 +83,7 @@ from app.utils.guess_sheet_v3_pairings import (
     validate_sheet_v3_pair_card,
 )
 from app.utils.guess_sheet_v3_rules import daily_writer_sheet_v3_faults
+from app.utils.sport_keys import sport_family_key
 from app.utils.league_classification import is_not_promoted_league
 
 logger = logging.getLogger(__name__)
@@ -499,26 +500,51 @@ _DAILY_CITY_FRANCHISE_TOKENS = frozenset(
 _DAILY_PROPER_ENTITY_RE = re.compile(r"\b[A-Z][a-zA-Z]{2,}(?:\s+[A-Z][a-zA-Z]{2,})?\b")
 
 
-# Which sport a claim belongs to, read from the words a casual fan would use. A league, a college
-# game and a women's league of one sport are one world, so they need a real link like any other pair.
-_DAILY_SPORT_WORLDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
-    (world, re.compile(rf"\b(?:{words})\b", re.IGNORECASE))
-    for world, words in (
-        ("baseball", r"world\s+series|mlb|baseball|home\s+runs?|cy\s+young|yankees|dodgers|ohtani"),
-        ("hockey", r"stanley\s+cup|nhl|hockey"),
+# Which sport a claim belongs to. A league, a college game and a women's league of one sport are one
+# world, so a pair of them needs a real link like any other pair.
+_DAILY_SPORT_WORDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (sport, re.compile(rf"\b(?:{words})\b", re.IGNORECASE))
+    for sport, words in (
+        ("baseball", r"world\s+series(?!\s+of)|mlb|baseball|home\s+runs?|cy\s+young|yankees|dodgers|ohtani"),
+        ("hockey", r"stanley\s+cup|nhl|iihf|hockey"),
         (
             "basketball",
-            r"w?nba|basketball|march\s+madness|final\s+four|lakers|celtics|lebron|wembanyama|jokic|curry",
+            r"w?nba|fiba|basketball|march\s+madness|lakers|celtics|lebron|wembanyama|jokic|curry",
         ),
-        ("football", r"super\s+bowl|nfl|football|heisman|touchdowns?|mahomes|chiefs|cowboys"),
-        ("soccer", r"world\s+cup|champions\s+league|premier\s+league|soccer|messi|mls"),
-        ("golf", r"golf|pga|masters|ryder\s+cup"),
-        ("tennis", r"tennis|wimbledon"),
-        ("racing", r"formula\s+(?:1|one)|f1|nascar|indy\s+500|grand\s+prix"),
+        (
+            "football",
+            r"super\s+bowl|nfl|cfp|(?:college|pro|american)\s+football|heisman|touchdowns?|mahomes|chiefs|cowboys",
+        ),
+        ("soccer", r"soccer|fifa|uefa|mls|messi"),
+        ("golf", r"golf|pga|ryder\s+cup"),
+        ("tennis", r"tennis|atp|wta|wimbledon"),
+        ("racing", r"formula\s+(?:1|one)|f1|nascar|indy\s+500|indycar|motogp"),
         ("fighting", r"ufc|mma|boxing"),
-        ("olympics", r"olympics?|olympic"),
     )
 )
+# Words that several sports share. They never name a claim's sport, but they can hint at a clash.
+_DAILY_SHARED_SPORT_WORDS: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = tuple(
+    (frozenset(sports), re.compile(rf"\b(?:{words})\b", re.IGNORECASE))
+    for sports, words in (
+        (("soccer",), r"world\s+cup|champions\s+league|premier\s+league"),
+        (("football", "soccer"), r"(?<!college )(?<!pro )(?<!american )football"),
+        (("basketball", "football"), r"ncaa"),
+        (("basketball",), r"final\s+four"),
+        (("golf", "tennis"), r"masters"),
+        (("racing",), r"grand\s+prix"),
+        (("olympics",), r"olympics?"),
+    )
+)
+# The sport in a market's stored category, by the category or the part before its first "_".
+_DAILY_SPORT_CATEGORIES: dict[str, str] = {
+    **{sport: sport for sport, _ in _DAILY_SPORT_WORDS},
+    "americanfootball": "football",
+    "icehockey": "hockey",
+    "motorsport": "racing",
+    "mma": "fighting",
+    "ufc": "fighting",
+    "boxing": "fighting",
+}
 # Prizes every casual fan knows, beside the names in ``_DAILY_MARQUEE_HOOK_RE``.
 _DAILY_MARQUEE_PRIZE_RE = re.compile(
     r"\b(?:nba|mlb|nfl|nhl|pro\s+(?:basketball|baseball|football|hockey))\s+"
@@ -532,33 +558,44 @@ def _is_household_claim(text_str: str) -> bool:
     return bool(_DAILY_MARQUEE_HOOK_RE.search(text_str) or _DAILY_MARQUEE_PRIZE_RE.search(text_str))
 
 
-def _daily_sport_world(text_str: str) -> str:
-    """Name the one sport a claim is about, or "" when its words name none or several.
+def _daily_claim_sports(text_str: str, category: str) -> tuple[bool, frozenset[str]]:
+    """Return whether a claim's sport is known, and every sport it could be about.
 
-    An Olympic event is its own sport: Olympic basketball is basketball.
+    The market's category or a word only one sport uses makes it known. "World Cup" alone doesn't:
+    basketball, cricket and soccer each play one.
     """
-    worlds = {world for world, pattern in _DAILY_SPORT_WORLDS if pattern.search(text_str)}
-    if len(worlds) > 1:
-        worlds.discard("olympics")
-    return worlds.pop() if len(worlds) == 1 else ""
+    known = {sport for sport, pattern in _DAILY_SPORT_WORDS if pattern.search(text_str)}
+    if stored := _DAILY_SPORT_CATEGORIES.get(sport_family_key(category.strip().casefold()) or ""):
+        known.add(stored)
+    hinted = (sports for sports, pattern in _DAILY_SHARED_SPORT_WORDS if pattern.search(text_str))
+    return bool(known), frozenset(known).union(*hinted)
 
 
-def is_two_worlds_pair(text_a: str, topic_a: str, text_b: str, topic_b: str) -> bool:
+def is_two_worlds_pair(
+    text_a: str,
+    topic_a: str,
+    text_b: str,
+    topic_b: str,
+    *,
+    category_a: str = "",
+    category_b: str = "",
+) -> bool:
     """True for two household claims from different worlds: two sports, or two Daily topics.
-
-    Two competitions in one sport are one world, whatever topics their markets were filed under.
 
     ``Dodgers win the World Series`` beside ``Spurs win the NBA championship``, or either beside
     ``OpenAI files for bankruptcy``. These need no shared test or story; every other pair does.
+    Two claims about sport count only when both sports are known and can't be the same one,
+    whatever topics their markets were filed under.
     """
     if not topic_a or not topic_b:
         return False
     if not (_is_household_claim(text_a) and _is_household_claim(text_b)):
         return False
-    sport_a, sport_b = _daily_sport_world(text_a), _daily_sport_world(text_b)
-    if topic_a != topic_b:
-        return not sport_a or sport_a != sport_b
-    return topic_a == "Sports" and bool(sport_a and sport_b and sport_a != sport_b)
+    known_a, sports_a = _daily_claim_sports(text_a, category_a)
+    known_b, sports_b = _daily_claim_sports(text_b, category_b)
+    if (sports_a or topic_a == "Sports") and (sports_b or topic_b == "Sports"):
+        return known_a and known_b and sports_a.isdisjoint(sports_b)
+    return topic_a != topic_b
 
 
 def _extract_outcome_pct(outcome: Mapping[str, Any]) -> Optional[float]:
@@ -763,6 +800,7 @@ def suggest_daily_relational_versus_pairs(
                 "id": mid,
                 "title": title,
                 "topic": topic,
+                "category": cat,
                 "outcome_name": oname,
                 "pct": int(round(top_pct)),
                 "salience": salience,
@@ -805,7 +843,9 @@ def suggest_daily_relational_versus_pairs(
             is_approved = pair_key in approved_set
             shared_entities = sorted(a["entities"] & b["entities"])
             shared_cities = sorted(a["cities"] & b["cities"])
-            two_worlds = is_two_worlds_pair(a["title"], a["topic"], b["title"], b["topic"])
+            two_worlds = is_two_worlds_pair(
+                a["title"], a["topic"], b["title"], b["topic"], category_a=a["category"], category_b=b["category"]
+            )
 
             if is_approved:
                 bridge_kind = "owner_approved"
@@ -3654,18 +3694,17 @@ def _is_two_worlds_card(
     if pair is None:
         return False
     sides: list[str] = []
+    categories: list[str] = []
     for mid in pair:
         detail = market_details.get(mid)
         if not isinstance(detail, Mapping):
             return False
         name = str(detail.get("name") or "")
-        topic = _classify_market_topic(
-            name,
-            str(detail.get("category") or ""),
-            str(detail.get("llm_sport_category") or detail.get("sport_category") or ""),
-        )
-        sides.extend((name, topic))
-    return is_two_worlds_pair(*sides)
+        category = str(detail.get("category") or "")
+        sport_category = str(detail.get("llm_sport_category") or detail.get("sport_category") or "")
+        sides.extend((name, _classify_market_topic(name, category, sport_category)))
+        categories.append(sport_category or category)
+    return is_two_worlds_pair(*sides, category_a=categories[0], category_b=categories[1])
 
 
 def _normalize_versus_options_market_id(template: Mapping[str, Any]) -> dict[str, Any]:
