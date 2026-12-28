@@ -953,15 +953,24 @@ describe("#14073 — an option the card does not list, priced past the named one
       expect(shown.badges(903)).toEqual(NO_PLACES);
     });
 
-    test("a listed row the answer dates without pricing keeps the price it holds and its place", () => {
+    test("a listed row the answer dates without pricing keeps the price it shows and states no place", () => {
+      // The listed-row control. The two rows stay, each at the last price it was
+      // sent; that price is of an earlier moment, so no place is counted from it.
       const shown = page([SIX(source)], [], [
         answer(SIX(source), [{ id: 4, p: 0.13, at: 11 }, { id: 3, p: 0.15, at: 11 }]),
         answer(SIX(source), [{ id: 1, p: 0.26, at: 12 }], { 4: 12, 3: 12 }),
       ]);
+      expect(shown.line(903)).toBe("Marlow · 20%");
+      expect(shown.badges(903)).toEqual(NO_PLACES);
+      expect(shown.inside(903, "Northgate")).toBe("13%");
+      expect(shown.market(903).live_place_unknown).toBe(true);
+    });
+
+    test("a listed row the book never priced is not known to have moved: the served places stand", () => {
+      const shown = page([SIX(source)], [], [answer(SIX(source), [{ id: 1, p: 0.26, at: 12 }], { 4: 12, 3: 12 })]);
       expect(shown.line(903)).toBe("Marlow · 20% #2 of 6");
       expect(shown.badges(903)).toEqual(SERVED);
-      expect(shown.inside(903, "Northgate")).toBe("13%");
-      expect(shown.market(903).live_unlisted_unknown).toBeUndefined();
+      expect(shown.market(903).live_place_unknown).toBeUndefined();
     });
 
     test("an option the answer prices is taken at that price, whatever date the answer also gives it", () => {
@@ -971,6 +980,201 @@ describe("#14073 — an option the card does not list, priced past the named one
       ]);
       expect(shown.line(903)).toBe("Marlow · 20% #3 of 6");
       expect(shown.badges(903).map(([, badge]) => badge)).toEqual(["1", "3", "4", "5", "6"]);
+    });
+  });
+
+  describe.each(["kalshi", "polymarket"])("%s: a displayed option crosses above and then leaves the answer's top three", (source) => {
+    // Checker's and Coordinator's replay. Hillside is a row of the card (third, at
+    // 18). An answer prices it past the named option (23) or past the leader (29);
+    // the next answers price the leader, the named option and the next runner,
+    // and only DATE Hillside, later than the price held for it. The row stays on
+    // the card. The price on it is of an earlier moment, so it places nobody.
+    const DISPLAYED = 2;
+    const crossed = (p: number) =>
+      answer(SIX(source), [{ id: 1, p: 0.25, at: 11 }, { id: DISPLAYED, p, at: 11 }, { id: 7, p: 0.2, at: 11 }]);
+    const departed = (minute: number) =>
+      answer(
+        SIX(source),
+        [{ id: 1, p: 0.25, at: minute }, { id: 7, p: 0.2, at: minute }, { id: 3, p: 0.15, at: minute }],
+        { [DISPLAYED]: minute },
+      );
+    const back = (p: number, minute: number) => answer(SIX(source), [{ id: DISPLAYED, p, at: minute }]);
+    const blank = (rows: [string, string][]) => {
+      expect(rows.map(([label]) => label).sort()).toEqual(["Eastmere", "Hillside", "Lakeside", "Marlow", "Northgate"]);
+      expect(rows.map(([, badge]) => badge)).toEqual(["", "", "", "", ""]);
+    };
+
+    test("while it is priced above the named option, the named option is third", () => {
+      const shown = page([SIX(source)], [], [crossed(0.23)]);
+      expect(shown.line(903)).toBe("Marlow · 20% #3 of 6");
+      expect(shown.badges(903)).toEqual([
+        ["Lakeside", "1"],
+        ["Hillside", "2"],
+        ["Marlow", "3"],
+        ["Eastmere", "4"],
+        ["Northgate", "5"],
+      ]);
+    });
+
+    describe.each([
+      ["above the named option", 0.23, "23%"],
+      ["above the leader", 0.29, "29%"],
+    ])("crossing %s", (_crossing, price, percent) => {
+      test.each([
+        ["one reply", [12]],
+        ["two replies", [12, 13]],
+        ["three replies", [12, 13, 14]],
+      ])("after %s that dates it later without a price, the row stays and nothing states a place", (_label, minutes) => {
+        const answers = [crossed(price), ...minutes.map(departed)];
+        const shown = page([SIX(source)], [], answers);
+        expect(shown.line(903)).toBe("Marlow · 20%");
+        blank(shown.badges(903));
+        // The row is still drawn, at the last price it was sent.
+        expect(shown.inside(903, "Hillside")).toBe(percent);
+        expect(shown.market(903).matched_outcome).toMatchObject({ probability: 0.2, rank: null });
+        expect(shown.market(903).top_outcomes?.find((o) => o.id === 7)?.matched_rank).toBeNull();
+        expect(shown.market(903).live_place_unknown).toBe(true);
+        expect(shown.book.get(903)?.get(DISPLAYED)).toMatchObject({ probability: price, unpriced: true });
+        // The same through the function the page's hook calls.
+        expect(live(SIX(source), answers).line).toBe("Marlow · 20%");
+        expect(live(SIX(source), answers).drawn.top_outcomes?.find((o) => o.id === 7)?.matched_rank).toBeNull();
+      });
+
+      test("priced again below the named option, second again", () => {
+        const shown = page([SIX(source)], [], [crossed(price), departed(12), departed(13), back(0.19, 14)]);
+        expect(shown.line(903)).toBe("Marlow · 20% #2 of 6");
+        expect(shown.badges(903)).toEqual(SERVED);
+        expect(shown.inside(903, "Hillside")).toBe("19%");
+        expect(shown.market(903).live_place_unknown).toBeUndefined();
+        expect(shown.book.get(903)?.get(DISPLAYED)?.unpriced).toBeUndefined();
+      });
+
+      test("priced again above the named option, third again, counted from that price", () => {
+        const shown = page([SIX(source)], [], [crossed(price), departed(12), back(0.22, 13)]);
+        expect(shown.line(903)).toBe("Marlow · 20% #3 of 6");
+        expect(shown.badges(903).map(([, badge]) => badge)).toEqual(["1", "2", "3", "4", "5"]);
+        expect(shown.inside(903, "Hillside")).toBe("22%");
+      });
+
+      test("priced again at the very price and date it left with, the places come back", () => {
+        const shown = page([SIX(source)], [], [crossed(price), departed(12), back(price, 12)]);
+        expect(shown.line(903)).toBe("Marlow · 20% #3 of 6");
+        expect(shown.book.get(903)?.get(DISPLAYED)?.unpriced).toBeUndefined();
+      });
+
+      test("a price older than the date it left with does not bring the place back", () => {
+        const shown = page([SIX(source)], [], [crossed(price), departed(13), back(0.19, 12)]);
+        expect(shown.line(903)).toBe("Marlow · 20%");
+        blank(shown.badges(903));
+        expect(shown.inside(903, "Hillside")).toBe(percent);
+      });
+
+      test("a reply that dates it no later than the price held keeps that price and the place", () => {
+        const same = answer(
+          SIX(source),
+          [{ id: 1, p: 0.25, at: 12 }, { id: 7, p: 0.2, at: 12 }, { id: 3, p: 0.15, at: 12 }],
+          { [DISPLAYED]: 11 },
+        );
+        const shown = page([SIX(source)], [], [crossed(price), same]);
+        expect(shown.line(903)).toBe("Marlow · 20% #3 of 6");
+        expect(shown.market(903).live_place_unknown).toBeUndefined();
+      });
+
+      const other = (id: number): FuturesMarket =>
+        market(id, "Riverton Cup Winner", [row(11, "Ashby", 0.6), row(12, "Brook", 0.4)], { source });
+      const positions: [string, (card: FuturesMarket) => FuturesFamily, (shown: ReturnType<typeof page>) => string | null][] = [
+        ["headline", (card) => family(card), (shown) => shown.card(903)],
+        ["member", (card) => family(other(950), [card]), (shown) => shown.card(950)],
+      ];
+      const leaderWhileAhead = price > 0.25 ? `Hillside ${percent} leads` : "Lakeside 25% leads";
+
+      describe.each(positions)("as the family's %s", (_position, build, read) => {
+        test("while it is priced there, the family row names the leader the prices give", () => {
+          expect(read(page([], [build(SIX(source))], [crossed(price)]))).toContain(leaderWhileAhead);
+        });
+
+        test.each([
+          ["one reply", [12]],
+          ["three replies", [12, 13, 14]],
+        ])("after %s that dates it later without a price, nobody is said to lead", (_label, minutes) => {
+          const text = read(page([], [build(SIX(source))], [crossed(price), ...minutes.map(departed)])) ?? "";
+          expect(text).toContain("Marlow · 20%");
+          expect(text).not.toContain("leads");
+          expect(text).not.toContain(`Hillside ${percent}`);
+          expect(text).not.toContain("Lakeside 25%");
+          expect(text).not.toContain("#");
+        });
+
+        test("priced again below the leader, the old leader leads again", () => {
+          const shown = page([], [build(SIX(source))], [crossed(price), departed(12), back(0.19, 13)]);
+          expect(read(shown)).toContain("Lakeside 25% leads");
+        });
+      });
+    });
+
+    test("a preview on the row it left does not bring a place back, and an older preview is not drawn", () => {
+      // #16821 is the preview's own matter. Here: a provisional price on that row
+      // is drawn, and the card still states no place from it.
+      const card = SIX(source);
+      let book: SearchPriceBook = new Map();
+      for (const next of [crossed(0.23), departed(12)]) book = adoptSearchPriceCards(book, [card], next, new Set([903]));
+      const preview = (observedAt: string) =>
+        ({ 903: { source, legs: { [DISPLAYED]: { p: 0.19, observedAt, expiresAt: NOW + 1000 } } } }) as unknown as MarketPreviews;
+      const newer = liveSearchMarket(card, book, preview("2026-03-01T11:59:59Z"), NOW);
+      expect(newer.top_outcomes?.find((o) => o.id === DISPLAYED)?.probability).toBe(0.19);
+      expect(text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={newer} />))).toBe("Marlow · 20%");
+      expect(newer.top_outcomes?.find((o) => o.id === 7)?.matched_rank).toBeNull();
+      const older = liveSearchMarket(card, book, preview("2026-03-01T11:11:30Z"), NOW);
+      expect(older.top_outcomes?.find((o) => o.id === DISPLAYED)?.probability).toBe(0.23);
+      expect(text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={older} />))).toBe("Marlow · 20%");
+    });
+
+    test("starting from the departing reply alone, the served places stand", () => {
+      const shown = page([SIX(source)], [], [departed(12)]);
+      expect(shown.line(903)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.badges(903)).toEqual(SERVED);
+    });
+
+    test("the named option itself leaves the same way: its line and its row print one number, and no place", () => {
+      const shown = page([SIX(source)], [], [
+        answer(SIX(source), [{ id: 1, p: 0.25, at: 11 }, { id: 7, p: 0.21, at: 11 }, { id: DISPLAYED, p: 0.18, at: 11 }]),
+        answer(
+          SIX(source),
+          [{ id: 1, p: 0.25, at: 12 }, { id: DISPLAYED, p: 0.18, at: 12 }, { id: 3, p: 0.15, at: 12 }],
+          { 7: 12 },
+        ),
+      ]);
+      expect(shown.line(903)).toBe("Marlow · 21%");
+      expect(shown.inside(903, "Marlow")).toBe("21%");
+      blank(shown.badges(903));
+    });
+  });
+
+  describe("a card that holds its whole board, with a row the answer dates without pricing", () => {
+    // Three of three: the place is counted from the rows. One of them is at a
+    // price of an earlier moment, so the count would rest on it.
+    const up = answer(three(), [{ id: 2, p: 0.35, at: 11 }]);
+    const gone = answer(three(), [{ id: 1, p: 0.45, at: 12 }, { id: 7, p: 0.3, at: 12 }], { 2: 12 });
+
+    test("priced above the named option it is counted: third of three", () => {
+      expect(page([three()], [], [up]).line(900)).toBe("Marlow · 30% #3 of 3");
+    });
+
+    test("dated later without a price, no place is counted from the price it left with", () => {
+      const shown = page([three()], [], [up, gone]);
+      expect(shown.line(900)).toBe("Marlow · 30%");
+      expect(shown.market(900).matched_outcome).toMatchObject({ probability: 0.3, rank: null });
+      expect(shown.badges(900).map(([, badge]) => badge)).toEqual(["", "", ""]);
+      expect(shown.inside(900, "Hillside")).toBe("35%");
+      const card = text(renderToStaticMarkup(<SearchFamilyCard family={family(shown.market(900))} />));
+      expect(card).toContain("Marlow · 30%");
+      expect(card).not.toContain("leads");
+      expect(card).not.toContain("#");
+    });
+
+    test("priced again, it is counted again", () => {
+      const shown = page([three()], [], [up, gone, answer(three(), [{ id: 2, p: 0.2, at: 13 }])]);
+      expect(shown.line(900)).toBe("Marlow · 30% #2 of 3");
     });
   });
 
