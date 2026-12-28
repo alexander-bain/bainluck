@@ -290,7 +290,7 @@ def _sample_world():
             home_score=None,
             away_score=None,
         ),
-        # Finished marquee game (gets freshness decay in _apply_event_personalization)
+        # Finished marquee game (gets freshness decay + #11296 pregame projection)
         _event_item(
             104,
             home_id=12,
@@ -306,7 +306,29 @@ def _sample_world():
             importance="playoff",
             hours_since_finish=2.5,
         ),
+        # Raw-named sport event (#6444: review decision keys on category:tennis_other
+        # before _publish_feed_item humanises sport_name to "Other Tennis")
+        _event_item(
+            106,
+            home_id=55,
+            away_id=56,
+            sport_key="tennis_other",
+            status="scheduled",
+            base_score=66,
+            hours_offset=2.5,
+            home_name="Silver Pine Aces",
+            away_name="Bayview Nets",
+            home_score=None,
+            away_score=None,
+        ),
     ]
+    events[0]["data"]["current_odds"]["projected_home_score"] = 108.5
+    events[0]["data"]["current_odds"]["projected_away_score"] = 102.0
+    events[4]["data"]["pregame_projection"] = {
+        "projected_home_score": 23.4,
+        "projected_away_score": 20.1,
+    }
+    events[5]["data"]["sport_name"] = "tennis_other"
     tournaments = [
         _tournament_item("oak_invitational", "Oak Invitational", tour="pga", base_score=64),
         _tournament_item("coast_classic", "Coast Classic", tour="lpga", base_score=58),
@@ -353,7 +375,9 @@ def _sample_world():
         ("event", "101"): "accepted_promote",
         ("futures", "503"): "accepted_downrank",
     }
-    scoped_decisions: dict[tuple[str, str], str] = {}
+    scoped_decisions: dict[tuple[str, str], str] = {
+        ("event", "category:tennis_other"): "accepted_downrank",
+    }
     size_scores = {101: 91.5}
     return events, tournaments, concepts, futures, review_decisions, scoped_decisions, size_scores
 
@@ -417,8 +441,11 @@ async def _drive_sports_request(
     monkeypatch.setattr(feed_route, "_request_utc_now", lambda: _FIXED_NOW, raising=False)
     monkeypatch.setattr(time, "time", lambda: _FIXED_NOW_TS)
 
+    _orig_score_events = feed_route._score_events
+    _orig_score_sports_futures = feed_route._score_sports_mode_futures
+
     async def _fake_score_events(
-        db,
+        db_arg,
         now,
         sport_filter,
         ctx_arg,
@@ -428,18 +455,34 @@ async def _drive_sports_request(
         static_tag_filter=None,
         sports_mode=False,
         capture_pers_inputs=None,
+        preloaded_scored_items=None,
         **kwargs,
     ):
+        if preloaded_scored_items is not None:
+            return await _orig_score_events(
+                db_arg,
+                now,
+                sport_filter,
+                ctx_arg,
+                my_teams_only=my_teams_only,
+                tag_filter=tag_filter,
+                static_tag_filter=static_tag_filter,
+                sports_mode=sports_mode,
+                capture_pers_inputs=capture_pers_inputs,
+                preloaded_scored_items=preloaded_scored_items,
+            )
         calls.append("score_events")
-        return feed_route._apply_event_personalization(
-            copy.deepcopy(events),
-            ctx=ctx_arg,
+        return await _orig_score_events(
+            None,
+            now,
+            sport_filter,
+            ctx_arg,
             my_teams_only=my_teams_only,
-            sports_mode=sports_mode,
-            sport_filter=sport_filter,
             tag_filter=tag_filter,
             static_tag_filter=static_tag_filter,
+            sports_mode=sports_mode,
             capture_pers_inputs=capture_pers_inputs,
+            preloaded_scored_items=copy.deepcopy(events),
         )
 
     async def _fake_score_tournaments(*a, **k):
@@ -451,23 +494,37 @@ async def _drive_sports_request(
         return copy.deepcopy(concepts)
 
     async def _fake_score_sports_futures(
-        db,
+        db_arg,
         now,
         sport_filter,
         ctx_arg,
         *,
         my_teams_only=False,
         capture_unpersonalized=None,
+        preloaded_scored_items=None,
         **kwargs,
     ):
+        if preloaded_scored_items is not None:
+            return await _orig_score_sports_futures(
+                db_arg,
+                now,
+                sport_filter,
+                ctx_arg,
+                my_teams_only=my_teams_only,
+                capture_unpersonalized=capture_unpersonalized,
+                preloaded_scored_items=preloaded_scored_items,
+            )
         calls.append("score_sports_futures")
         if futures_timeout:
             raise asyncio.TimeoutError("simulated futures timeout")
-        raw = copy.deepcopy(futures)
-        if capture_unpersonalized is not None:
-            capture_unpersonalized.extend(copy.deepcopy(raw))
-        return feed_route._apply_sports_futures_personalization(
-            raw, ctx=ctx_arg, my_teams_only=my_teams_only
+        return await _orig_score_sports_futures(
+            None,
+            now,
+            sport_filter,
+            ctx_arg,
+            my_teams_only=my_teams_only,
+            capture_unpersonalized=capture_unpersonalized,
+            preloaded_scored_items=copy.deepcopy(futures),
         )
 
     async def _fake_review(db, items, *, share_inputs=False, capture_decision_maps=None):
@@ -555,7 +612,8 @@ def test_key_prefix_and_kill_switch(monkeypatch):
 @pytest.mark.asyncio
 async def test_signed_in_sports_reader_matches_cold_build_with_zero_db_scoring(monkeypatch):
     # Reader A: follows major team 10 + minor team 99, pins event 103,
-    # boosts basketball, suppresses hockey, dismisses oak_invitational tournament.
+    # boosts basketball, suppresses hockey, dismisses oak_invitational tournament
+    # and live event 101 (#10001: live games stay visible on mode=sports).
     reader_a_ctx = PersonalizationContext(
         is_authenticated=True,
         team_relations={
@@ -568,6 +626,7 @@ async def test_signed_in_sports_reader_matches_cold_build_with_zero_db_scoring(m
             "hockey": -0.8,
         },
         pinned_event_ids={103},
+        recent_dismissed_event_ids={101},
         recent_dismissed_keys={"oak_invitational"},
     )
     reader_a = _make_user(701)
@@ -640,6 +699,20 @@ async def test_signed_in_sports_reader_matches_cold_build_with_zero_db_scoring(m
     assert items_by_key[("event", 102)]["data"].get("sports_all_tucked") is not True
     assert items_by_key[("event", 103)]["data"].get("sports_all_tucked") is not True
     assert items_by_key[("event", 105)]["data"].get("sports_all_tucked") is True
+    # #10001: Discover dismissal of event 101 must NOT hide it on mode=sports.
+    assert ("event", 101) in items_by_key
+    # #11295 / #11296 projections survive intact on shared-base replay.
+    assert items_by_key[("event", 101)]["data"]["current_odds"]["projected_home_score"] == 108.5
+    assert items_by_key[("event", 101)]["data"]["current_odds"]["projected_away_score"] == 102.0
+    assert items_by_key[("event", 104)]["data"]["pregame_projection"] == {
+        "projected_home_score": 23.4,
+        "projected_away_score": 20.1,
+    }
+    # #6444: family review decision keyed on raw category:tennis_other applies FIRST,
+    # and sport_name is humanised to "Other Tennis" AFTER at _publish_feed_item.
+    tennis_card = items_by_key[("event", 106)]
+    assert tennis_card["data"]["sport_name"] == "Other Tennis"
+    assert tennis_card["score"] < 66
     # Dismissed tournament dropped.
     assert ("tournament", "oak_invitational") not in items_by_key
     # Venue settlement survived on finished game 104.
@@ -689,13 +762,24 @@ async def test_two_signed_in_readers_and_anonymous_stay_isolated(monkeypatch):
     ctx_a = PersonalizationContext(
         is_authenticated=True,
         team_relations={10: {"follow"}, 99: {"follow"}},
+        sport_affinities={"basketball": 1.0, "hockey": -0.8},
+        recent_dismissed_event_ids={101},
         recent_dismissed_keys={"oak_invitational"},
     )
     ctx_b = PersonalizationContext(
         is_authenticated=True,
         team_relations={88: {"follow"}},
-        sport_affinities={"hockey": -0.9},
-        recent_dismissed_keys={"coast_classic"},
+        sport_affinities={"hockey": 1.0, "basketball": -0.9},
+        recent_dismissed_keys={"coast_classic", "event:ufc:card_alpha"},
+    )
+    cold_a, _ = await _drive_sports_request(
+        redis=_FakeRedis(), monkeypatch=monkeypatch, ctx=ctx_a, user=_make_user(11)
+    )
+    cold_b, _ = await _drive_sports_request(
+        redis=_FakeRedis(), monkeypatch=monkeypatch, ctx=ctx_b, user=_make_user(22)
+    )
+    cold_guest, _ = await _drive_sports_request(
+        redis=_FakeRedis(), monkeypatch=monkeypatch, ctx=PersonalizationContext(), user=None
     )
     resp_a, calls_a = await _drive_sports_request(
         redis=redis, monkeypatch=monkeypatch, ctx=ctx_a, user=_make_user(11)
@@ -703,14 +787,61 @@ async def test_two_signed_in_readers_and_anonymous_stay_isolated(monkeypatch):
     resp_b, calls_b = await _drive_sports_request(
         redis=redis, monkeypatch=monkeypatch, ctx=ctx_b, user=_make_user(22)
     )
+    resp_guest, calls_guest = await _drive_sports_request(
+        redis=redis, monkeypatch=monkeypatch, ctx=PersonalizationContext(), user=None
+    )
     assert calls_a == []
     assert calls_b == []
-    ids_a = {(i["type"], i["data"].get("id") or i["data"].get("key")) for i in resp_a.json()["items"]}
-    ids_b = {(i["type"], i["data"].get("id") or i["data"].get("key")) for i in resp_b.json()["items"]}
-    assert ("tournament", "oak_invitational") not in ids_a
-    assert ("tournament", "oak_invitational") in ids_b
-    assert ("tournament", "coast_classic") in ids_a
-    assert ("tournament", "coast_classic") not in ids_b
+    assert calls_guest == []
+
+    body_a = resp_a.json()
+    body_b = resp_b.json()
+    body_guest = resp_guest.json()
+    assert body_a["items"] == cold_a.json()["items"]
+    assert body_b["items"] == cold_b.json()["items"]
+    assert body_guest["items"] == cold_guest.json()["items"]
+    assert body_a["items"] != body_b["items"]
+    assert body_a["cache"]["reason"] == "sports_pers_base"
+    assert body_b["cache"]["reason"] == "sports_pers_base"
+    assert "personalized" not in body_guest
+    assert "personalization" not in body_guest
+
+    by_key_a = {(i["type"], i["data"].get("id") or i["data"].get("key")): i for i in body_a["items"]}
+    by_key_b = {(i["type"], i["data"].get("id") or i["data"].get("key")): i for i in body_b["items"]}
+    by_key_g = {(i["type"], i["data"].get("id") or i["data"].get("key")): i for i in body_guest["items"]}
+
+    # Dismissals stay isolated per profile and never leak to other readers or guest.
+    assert ("tournament", "oak_invitational") not in by_key_a
+    assert ("tournament", "oak_invitational") in by_key_b
+    assert ("tournament", "oak_invitational") in by_key_g
+    assert ("tournament", "coast_classic") in by_key_a
+    assert ("tournament", "coast_classic") not in by_key_b
+    assert ("tournament", "coast_classic") in by_key_g
+    assert ("concept", "event:ufc:card_alpha") in by_key_a
+    assert ("concept", "event:ufc:card_alpha") not in by_key_b
+    assert ("concept", "event:ufc:card_alpha") in by_key_g
+    assert ("event", 101) in by_key_a
+
+    # Follows & tucked markers stay isolated per profile and never leak to guest.
+    assert by_key_a[("event", 102)]["data"].get("sports_all_tucked") is not True
+    assert by_key_b[("event", 102)]["data"].get("sports_all_tucked") is True
+    assert by_key_g[("event", 102)]["data"].get("sports_all_tucked") is True
+    assert by_key_b[("event", 103)]["data"].get("sports_all_tucked") is not True
+    assert by_key_a[("event", 103)]["data"].get("sports_all_tucked") is True
+
+    # Futures < 15 admission & #6444 display rules stay exact and isolated.
+    assert ("futures", 501) in by_key_a
+    assert ("futures", 501) not in by_key_b
+    assert ("futures", 501) not in by_key_g
+    for view in (by_key_a, by_key_b, by_key_g):
+        assert view[("event", 106)]["data"]["sport_name"] == "Other Tennis"
+        assert view[("event", 106)]["score"] < 66
+        assert view[("event", 101)]["data"]["current_odds"]["projected_home_score"] == 108.5
+        assert view[("event", 104)]["data"]["pregame_projection"]["projected_home_score"] == 23.4
+
+    _assert_no_internal_keys(body_a)
+    _assert_no_internal_keys(body_b)
+    _assert_no_internal_keys(body_guest)
     assert redis.contents[pb_key] == anon_before
     assert redis.contents[spb_key] == spb_before
 

@@ -6666,7 +6666,7 @@ async def get_feed(
             if _spb_body is not None:
                 _spb_built_at = feed_page_base_built_at(_spb_body)
                 _spb_rendered = (
-                    _render_sports_mode_from_pers_base(
+                    await _render_sports_mode_from_pers_base(
                         _spb_body,
                         ctx=ctx,
                         limit=limit,
@@ -14348,6 +14348,7 @@ async def _score_events(
     precomputed_unified_reads: Any | None = None,
     day_events: list | None = None,
     capture_pers_inputs: dict[int, dict] | None = None,
+    preloaded_scored_items: list[dict] | None = None,
 ) -> list[dict]:
     """Score and format events for the feed.
 
@@ -14402,7 +14403,11 @@ async def _score_events(
     ):
         return []
     _from_shared_cache = False
-    if (
+    if preloaded_scored_items is not None:
+        scored_items = preloaded_scored_items
+        events = []
+        _from_shared_cache = True
+    elif (
         share_scored_events
         and not my_teams_only
         and price_refresh_events is None
@@ -15801,34 +15806,6 @@ async def _score_events(
     if _defer_pers:
         return scored_items
 
-    return _apply_event_personalization(
-        scored_items,
-        ctx=ctx,
-        my_teams_only=my_teams_only,
-        price_refresh_events=price_refresh_events,
-        day_events=day_events,
-        sports_mode=sports_mode,
-        sport_filter=sport_filter,
-        tag_filter=tag_filter,
-        static_tag_filter=static_tag_filter,
-        capture_pers_inputs=capture_pers_inputs,
-    )
-
-
-def _apply_event_personalization(
-    scored_items: list[dict],
-    *,
-    ctx: PersonalizationContext,
-    my_teams_only: bool = False,
-    price_refresh_events: list | None = None,
-    day_events: list | None = None,
-    sports_mode: bool = False,
-    sport_filter: Optional[str] = None,
-    tag_filter: Optional[list[str]] = None,
-    static_tag_filter: Optional[list[str]] = None,
-    capture_pers_inputs: dict[int, dict] | None = None,
-) -> list[dict]:
-    """Apply per-reader event personalization in memory (#12886 shared with base replay)."""
     from app.utils.feed_scoring import apply_completed_freshness_decay
 
     # Ruling 645 (#14727): the main feed never offers a game from a league the
@@ -15973,7 +15950,8 @@ def _apply_event_personalization(
             )
             continue
 
-    return _personalized_events
+    scored_items = _personalized_events
+    return scored_items
 
 
 def _expunge_feed_orm_rows(db: Any, rows: Any) -> None:
@@ -16150,6 +16128,7 @@ async def _score_sports_mode_futures(
     timing_records: Optional[list[dict[str, float | str]]] = None,
     timing_started_at: Optional[float] = None,
     capture_unpersonalized: list[dict] | None = None,
+    preloaded_scored_items: list[dict] | None = None,
 ) -> list[dict]:
     """Fast sports-mode futures: single query, no editorial pools.
 
@@ -16177,7 +16156,11 @@ async def _score_sports_mode_futures(
 
     _defer_pers = defer_personalization and not my_teams_only
     _from_shared_cache = False
-    if (
+    if preloaded_scored_items is not None:
+        scored_items = preloaded_scored_items
+        markets = []
+        _from_shared_cache = True
+    elif (
         share_inputs
         and not my_teams_only
         and not defer_personalization
@@ -17444,20 +17427,6 @@ async def _score_sports_mode_futures(
 
         capture_unpersonalized.extend(_spb_copy.deepcopy(scored_items))
 
-    return _apply_sports_futures_personalization(
-        scored_items,
-        ctx=ctx,
-        my_teams_only=my_teams_only,
-    )
-
-
-def _apply_sports_futures_personalization(
-    scored_items: list[dict],
-    *,
-    ctx: PersonalizationContext,
-    my_teams_only: bool = False,
-) -> list[dict]:
-    """Apply per-reader sports-futures personalization, admission floor, and dedupe (#12886)."""
     _personalized_sports_futures: list[dict] = []
     for item in scored_items:
         p_in = item.pop("_sports_pers_inputs", None)
@@ -17514,7 +17483,7 @@ def _apply_sports_futures_personalization(
     return scored_items
 
 
-def _render_sports_mode_from_pers_base(
+async def _render_sports_mode_from_pers_base(
     base: Any,
     *,
     ctx: PersonalizationContext,
@@ -17533,8 +17502,9 @@ def _render_sports_mode_from_pers_base(
 ) -> tuple[dict, bool] | None:
     """Personalize a stored `mode=sports` pre-personalization base in memory (#12886).
 
-    Pure (no DB, no Redis, no clock). Returns ``(payload, base_contains_live)``
-    or ``None`` if the stored blob fails structural validation (fail closed).
+    Pure over ``base`` (no DB, no Redis, no clock). Returns
+    ``(payload, base_contains_live)`` or ``None`` if the stored blob fails
+    structural validation (fail closed).
     """
     import copy as _spb_copy
 
@@ -17576,16 +17546,18 @@ def _render_sports_mode_from_pers_base(
 
     if include_events and raw_events:
         feed_items.extend(
-            _apply_event_personalization(
-                _spb_copy.deepcopy(raw_events),
-                ctx=ctx,
+            await _score_events(
+                None,
+                now,
+                sport_filter,
+                ctx,
                 my_teams_only=False,
-                price_refresh_events=None,
-                day_events=None,
-                sports_mode=True,
-                sport_filter=sport_filter,
                 tag_filter=tag_filter,
                 static_tag_filter=static_tag_filter,
+                sports_mode=True,
+                share_inputs=False,
+                share_scored_events=False,
+                preloaded_scored_items=_spb_copy.deepcopy(raw_events),
             )
         )
 
@@ -17608,10 +17580,14 @@ def _render_sports_mode_from_pers_base(
             feed_items.extend(c_items)
 
     if include_futures and raw_futures:
-        f_items = _apply_sports_futures_personalization(
-            _spb_copy.deepcopy(raw_futures),
-            ctx=ctx,
+        f_items = await _score_sports_mode_futures(
+            None,
+            now,
+            sport_filter,
+            ctx,
             my_teams_only=False,
+            share_inputs=False,
+            preloaded_scored_items=_spb_copy.deepcopy(raw_futures),
         )
         feed_items.extend(_dedupe_futures_by_canonical(f_items))
 
