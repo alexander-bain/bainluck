@@ -4881,6 +4881,150 @@ async def test_only_what_was_typed_is_logged_as_a_search(tied_page, search, monk
     assert [q for q, quiet, _n in logged if quiet] == ["avery stone"]
 
 
+class _KeptAnswers:
+    """Redis as the route's answer cache uses it: a value and how long it is kept."""
+
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+        self.ttls: dict[str, int] = {}
+
+    def get(self, key: str):
+        return self.store.get(key)
+
+    def setex(self, key: str, ttl: int, value: str) -> bool:
+        self.store[key] = value
+        self.ttls[key] = ttl
+        return True
+
+
+class _StatementCutOff(Exception):
+    """What Postgres raises when a statement outruns its bound."""
+
+    sqlstate = "57014"
+
+
+@pytest.fixture
+async def kept_typo(tied_page, search, monkeypatch):
+    """`avry stone` answered as `avery stone`, with the answer cache on and in reach.
+
+    ``kept.fail(how)`` makes the SECOND answer's futures read fail ("cut_off": the
+    statement is cancelled, the stage is lost; "out_of_time": the outcome arm does not
+    merge) and ``kept.mend()`` puts it back. ``kept.age`` is the worker's age in seconds.
+    """
+    import json
+    from types import SimpleNamespace
+
+    from app.routes import events as events_route
+    from app.routes import search as route
+    from app.utils import search_cache as sc
+
+    _before, right = await tied_page("avery stone", *_TYPO_BOARDS)
+    assert "Harbor Cup 2031 winner" in _titles(right)
+    redis = _KeptAnswers()
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda **_kw: redis)
+    kept = SimpleNamespace(redis=redis, right=right, search=search, age=3600.0, how=None)
+    for module in (events_route, route):
+        if hasattr(module, "_search_worker_age_seconds"):
+            monkeypatch.setattr(module, "_search_worker_age_seconds", lambda: kept.age)
+    real = events_route._fetch_futures_window
+
+    async def window(*args, **kwargs):
+        if kept.how and route._search_typo_retry.get():
+            if kept.how == "cut_off":
+                raise _StatementCutOff("canceling statement due to statement timeout")
+            if kwargs.get("split_report") is not None:
+                kwargs["split_report"]["state"] = "absent"
+            return [], "budget_exceeded"
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(events_route, "_fetch_futures_window", window)
+
+    def key(q: str) -> str:
+        return sc.search_response_cache_key(
+            q=q, sport=None, tags=None, page=1, per_page=25, days_back=30, include_upcoming=True
+        )
+
+    def last_complete(q: str) -> list[str] | None:
+        raw = redis.store.get(sc.search_last_good_cache_key(key(q)))
+        return _titles(json.loads(raw)) if raw else None
+
+    def run_out() -> None:
+        """The three minutes pass: the kept answers go, the last complete copies stay."""
+        for q in ("avry stone", "avery stone"):
+            redis.store.pop(key(q), None)
+            redis.ttls.pop(key(q), None)
+
+    kept.key, kept.last_complete, kept.run_out = key, last_complete, run_out
+    kept.fail = lambda how: setattr(kept, "how", how)
+    kept.mend = lambda: setattr(kept, "how", None)
+    return kept
+
+
+async def test_a_corrected_answer_is_kept_under_both_spellings_when_it_was_complete(kept_typo):
+    kept = kept_typo
+    answer = await kept.search("avry stone")
+    assert answer["did_you_mean"] == "avery stone" and _titles(answer) == _titles(kept.right)
+    for q in ("avry stone", "avery stone"):
+        assert kept.redis.ttls[kept.key(q)] == 180, q
+        assert kept.last_complete(q) == _titles(kept.right), q
+
+
+async def test_a_typo_answered_while_the_second_lookup_loses_a_stage_recovers_on_the_next_ask(kept_typo):
+    """Checker's replay on real rows. The market is back the moment the read is."""
+    kept = kept_typo
+    await kept.search("avry stone")
+    kept.run_out()
+
+    kept.fail("cut_off")
+    broken = await kept.search("avry stone")
+    # Whatever the second answer still found is shown, and the page says it stopped early.
+    assert broken.get("degraded"), "a page that lost a stage is not known to be whole"
+    # Nothing is kept under either spelling, and the complete copies from before stand.
+    for q in ("avry stone", "avery stone"):
+        assert kept.key(q) not in kept.redis.store, q
+        assert kept.last_complete(q) == _titles(kept.right), q
+
+    kept.mend()
+    for q in ("avry stone", "avery stone"):
+        recovered = await kept.search(q)
+        assert _titles(recovered) == _titles(kept.right), f"{q!r} did not recover at once"
+        assert kept.redis.ttls[kept.key(q)] == 180, q
+    assert (await kept.search("avry stone"))["did_you_mean"] == "avery stone"
+
+
+async def test_inside_the_restart_window_the_last_complete_copy_stands_in_for_the_lost_stage(kept_typo):
+    kept = kept_typo
+    await kept.search("avry stone")
+    kept.run_out()
+
+    kept.age = 5.0
+    kept.fail("cut_off")
+    answer = await kept.search("avry stone")
+    assert _titles(answer) == _titles(kept.right) and answer["did_you_mean"] == "avery stone"
+    assert kept.last_complete("avry stone") == _titles(kept.right)
+    # The stand-in is kept for the short life only.
+    assert kept.redis.ttls[kept.key("avry stone")] == 30
+
+
+async def test_a_second_answer_whose_arm_ran_out_of_time_is_kept_for_the_short_life_under_both_spellings(
+    kept_typo,
+):
+    kept = kept_typo
+    await kept.search("avry stone")
+    kept.run_out()
+
+    kept.fail("out_of_time")
+    await kept.search("avry stone")
+    for q in ("avry stone", "avery stone"):
+        assert kept.redis.ttls.get(kept.key(q), 30) == 30, f"{q!r} kept a thin page for the full life"
+        assert kept.last_complete(q) == _titles(kept.right), q
+
+    kept.mend()
+    kept.run_out()
+    recovered = await kept.search("avry stone")
+    assert _titles(recovered) == _titles(kept.right) and kept.redis.ttls[kept.key("avry stone")] == 180
+
+
 async def test_the_look_up_leaves_the_session_as_it_found_it(entity_board):
     import time
 
