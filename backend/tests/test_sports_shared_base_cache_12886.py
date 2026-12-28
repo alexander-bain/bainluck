@@ -405,6 +405,8 @@ async def _drive_sports_request(
     prewarm: bool = False,
     spy_calls: list[str] | None = None,
     futures_timeout: bool = False,
+    use_real_review: bool = False,
+    review_rows: list | None = None,
 ):
     from app.main import app
 
@@ -420,6 +422,12 @@ async def _drive_sports_request(
 
     calls = spy_calls if spy_calls is not None else []
     db = _mock_db()
+    if review_rows is not None:
+        rows_res = SimpleNamespace(
+            all=lambda: list(review_rows),
+            scalars=lambda: SimpleNamespace(all=lambda: []),
+        )
+        db.execute = AsyncMock(return_value=rows_res)
 
     async def _mock_get_db():
         yield db
@@ -563,17 +571,31 @@ async def _drive_sports_request(
 
     try:
         monkeypatch.setattr(feed_route, "datetime", _FrozenDatetime)
-        with (
-            patch("app.main.init_db", new_callable=AsyncMock),
-            patch("app.routes.feed._score_events", new=_fake_score_events),
-            patch("app.routes.feed._score_golf_tournaments", new=_fake_score_tournaments),
-            patch("app.routes.feed._score_event_concepts", new=_fake_score_concepts),
-            patch("app.routes.feed._score_sports_mode_futures", new=_fake_score_sports_futures),
-            patch("app.routes.feed._apply_manual_review_decisions", new=_fake_review),
-            patch("app.routes.feed._load_live_sports_size_scores", new=_fake_size_scores),
-            patch("app.routes.feed.enrich_event_team_data", new=_fake_enrich),
-            patch("app.routes.feed._attach_feed_venue_settlement", new=_fake_venue),
-        ):
+        import contextlib
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch("app.main.init_db", new_callable=AsyncMock))
+            stack.enter_context(patch("app.routes.feed._score_events", new=_fake_score_events))
+            stack.enter_context(
+                patch("app.routes.feed._score_golf_tournaments", new=_fake_score_tournaments)
+            )
+            stack.enter_context(
+                patch("app.routes.feed._score_event_concepts", new=_fake_score_concepts)
+            )
+            stack.enter_context(
+                patch("app.routes.feed._score_sports_mode_futures", new=_fake_score_sports_futures)
+            )
+            if not use_real_review:
+                stack.enter_context(
+                    patch("app.routes.feed._apply_manual_review_decisions", new=_fake_review)
+                )
+            stack.enter_context(
+                patch("app.routes.feed._load_live_sports_size_scores", new=_fake_size_scores)
+            )
+            stack.enter_context(patch("app.routes.feed.enrich_event_team_data", new=_fake_enrich))
+            stack.enter_context(
+                patch("app.routes.feed._attach_feed_venue_settlement", new=_fake_venue)
+            )
             asgi_app = app
             if prewarm:
                 async def _prewarm_app(scope, receive, send):
@@ -989,3 +1011,116 @@ async def test_degraded_build_never_publishes_sports_pers_base(monkeypatch):
     spb_key = feed_sports_pers_base_cache_key(pb_key)
     assert spb_key not in redis.contents
     assert f"{spb_key}:stale" not in redis.contents
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include_control", [True, False], ids=["with_control_504", "only_withheld_501"])
+async def test_sparse_empty_guest_page_still_withholds_needs_data_fix_future(
+    monkeypatch, include_control
+):
+    """#12886 Checker finding: an empty guest Sports page must still load and store
+    review decisions when pre-admission sports futures sit below the < 15 cutoff."""
+    feed_route._pic.clear_shared_builds("review_decisions")
+    futures = [
+        _sports_future_item(
+            501,
+            name="2030 Pro Hoop Finals Winner",
+            sport_category="basketball",
+            sport_key="basketball_nba",
+            outcome_team_ids=[10, 11],
+            outcome_names=["North Harbor Falcons", "Pine Valley Wolves"],
+            base_score=12,
+            prob=0.36,
+        ),
+    ]
+    if include_control:
+        futures.append(
+            _sports_future_item(
+                504,
+                name="2030 Pro Hoop Cup Winner",
+                sport_category="basketball",
+                sport_key="basketball_nba",
+                outcome_team_ids=[10, 11],
+                outcome_names=["North Harbor Falcons", "Pine Valley Wolves"],
+                base_score=12,
+                prob=0.28,
+            )
+        )
+    sparse_world = ([], [], [], futures, {}, {}, {})
+    review_rows = [
+        SimpleNamespace(
+            item_type="futures",
+            item_id="501",
+            decision="needs_data_fix",
+            family_key=None,
+        )
+    ]
+    query = "/api/feed?mode=sports&sport=basketball&limit=50&offset=0"
+    redis = _FakeRedis()
+
+    # 1. Guest build: zero games/tournaments/concepts and futures below 15 -> empty page.
+    guest_resp, _ = await _drive_sports_request(
+        redis=redis,
+        monkeypatch=monkeypatch,
+        ctx=PersonalizationContext(),
+        user=None,
+        query=query,
+        world=sparse_world,
+        use_real_review=True,
+        review_rows=review_rows,
+    )
+    assert guest_resp.status_code == 200
+    assert guest_resp.json()["items"] == []
+    assert guest_resp.json()["total"] == 0
+
+    pb_key = feed_page_base_cache_key(limit=50, mode="sports", sport="basketball")
+    spb_key = feed_sports_pers_base_cache_key(pb_key)
+    assert spb_key in redis.contents
+    stored_spb = json.loads(redis.contents[spb_key])
+    assert ["futures", "501", "needs_data_fix"] in stored_spb["review_decisions"]
+
+    # 2. All three signed-in boost paths must withhold 501 and match cold builds.
+    boost_profiles = [
+        (
+            "team_follow",
+            PersonalizationContext(is_authenticated=True, team_relations={10: {"follow"}}),
+        ),
+        (
+            "pin",
+            PersonalizationContext(is_authenticated=True, pinned_futures_ids={501, 504}),
+        ),
+        (
+            "affinity",
+            PersonalizationContext(is_authenticated=True, sport_affinities={"basketball": 1.0}),
+        ),
+    ]
+    expected_ids = [504] if include_control else []
+    for idx, (label, ctx) in enumerate(boost_profiles):
+        reader = _make_user(800 + idx)
+        cold_resp, _ = await _drive_sports_request(
+            redis=_FakeRedis(),
+            monkeypatch=monkeypatch,
+            ctx=ctx,
+            user=reader,
+            query=query,
+            world=sparse_world,
+            use_real_review=True,
+            review_rows=review_rows,
+        )
+        hit_resp, hit_calls = await _drive_sports_request(
+            redis=redis,
+            monkeypatch=monkeypatch,
+            ctx=ctx,
+            user=reader,
+            query=query,
+            world=sparse_world,
+            use_real_review=True,
+            review_rows=review_rows,
+        )
+        assert hit_calls == [], f"{label} hit should not rebuild DB pools: {hit_calls}"
+        assert hit_resp.json()["cache"]["reason"] == "sports_pers_base", label
+        assert [it["data"]["id"] for it in cold_resp.json()["items"]] == expected_ids, label
+        assert [it["data"]["id"] for it in hit_resp.json()["items"]] == expected_ids, label
+        assert hit_resp.json()["items"] == cold_resp.json()["items"], label
+        assert hit_resp.json()["total"] == len(expected_ids), label
+    feed_route._pic.clear_shared_builds("review_decisions")

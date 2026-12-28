@@ -7600,7 +7600,11 @@ async def get_feed(
                         db,
                         feed_items,
                         share_inputs=not debug and not exclude_reviewed,
-                        capture_decision_maps=_spb_review_maps,
+                        capture_decision_maps=(
+                            _spb_review_maps
+                            if (_capture_spb and (feed_items or _spb_raw_futures))
+                            else None
+                        ),
                     )
             except TimeoutError:
                 _review_incomplete = "review_timeout"
@@ -8864,6 +8868,7 @@ async def get_feed(
                         and _spb_event_items_snapshot is not None
                         and _spb_raw_futures is not None
                         and _spb_review_maps is not None
+                        and (not _spb_raw_futures or "decisions" in _spb_review_maps)
                     ):
                         try:
                             _spb_key = feed_sports_pers_base_cache_key(_page_base_key)
@@ -9336,7 +9341,7 @@ async def _apply_manual_review_decisions(
     share_inputs: bool = False,
     capture_decision_maps: dict[str, Any] | None = None,
 ) -> None:
-    if not feed_items:
+    if not feed_items and capture_decision_maps is None:
         return
 
     # #222 kill switch: one Redis flag zeroes ALL applied human steers at once.
@@ -9353,6 +9358,9 @@ async def _apply_manual_review_decisions(
         )
         if _kill_res.is_ok and not _eval_is_enabled_value(_kill_res.value):
             logger.info("eval_promote kill switch engaged — applying no review steers")
+            if capture_decision_maps is not None:
+                capture_decision_maps["decisions"] = {}
+                capture_decision_maps["scoped_decisions"] = {}
             return
     except Exception:
         logger.debug("eval_promote kill-switch read failed — failing open", exc_info=True)
