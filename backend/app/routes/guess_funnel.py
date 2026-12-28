@@ -21,7 +21,9 @@ Privacy & safety invariants:
 - ``card_1_tap`` is the first tap on a card 1 answer; ``card_1`` is that answer
   locked in; ``card_2`` is card 2 locked in; ``share`` is a completed native
   share or link copy from the Daily results screen (tracked separately from
-  ``board_posted``). Days stored before these steps existed read as 0.
+  ``board_posted``); ``question_share`` is card 1 sent to a friend on its own.
+  Friends who open that link land on ``utm_source=share utm_content=one_question``.
+  Days stored before these steps existed read as 0.
 - Each stored count also writes one ``daily_funnel_count`` line to the private
   server log with that campaign row's running totals for the Pacific day. It
   holds the same aggregate values as the snapshot and nothing else, so a
@@ -68,6 +70,7 @@ DAILY_FUNNEL_STEPS: Tuple[str, ...] = (
     "card_15_finish",
     "board_posted",
     "share",
+    "question_share",
 )
 DAILY_FUNNEL_DEVICES: Tuple[str, ...] = ("mobile", "tablet", "desktop", "unknown")
 PER_CARD_DROPOFF_SEQUENCE: Tuple[str, ...] = (
@@ -89,6 +92,7 @@ DailyFunnelStep = Literal[
     "card_15_finish",
     "board_posted",
     "share",
+    "question_share",
 ]
 DailyFunnelDevice = Literal["mobile", "tablet", "desktop", "unknown"]
 

@@ -1,0 +1,75 @@
+// One question sent to a friend with the sender's own pick (#15273).
+//
+// The question is always card 1, the day's lead question, so the friend answers it as the first
+// card of the real game and carries on from there. The link says which day it was and which answer
+// the sender tapped (`ask`), and nothing else about them: no name, no score, none of their other
+// answers.
+
+import { guessLabel, isTap, isValidGuess } from "./engine";
+import type { GamePack, PackCard } from "./types";
+
+/** Goes on the link, so friends who arrive from it are counted on a row of their own. */
+export const ONE_QUESTION_TAG = "one_question";
+/** The same, for a friend who opened an earlier day's question and went on to today's game. */
+export const ONE_QUESTION_NEXT_TAG = "one_question_next";
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** "A Mars colony" in the middle of a sentence is "a Mars colony". Names keep their capital. */
+function midSentence(label: string): string {
+  return label.replace(/^(A|An|The)(?= )/, (word) => word.toLowerCase());
+}
+
+/** The question in words that make sense in a text message, with no number that gives it away. */
+export function questionInWords(card: PackCard): string {
+  const prompt = card.prompt.trim();
+  switch (card.kind) {
+    case "versus":
+      return `${prompt.replace(/[?:.]+$/, "")}: ${midSentence(card.options[0].short)}, or ${midSentence(card.options[1].short)}?`;
+    case "side":
+      return `${prompt.replace(/[?:.]+$/, "")}: above or below a 50% chance?`;
+    case "four":
+      return `${prompt.replace(/[?:.]+$/, "")}: what's the chance?`;
+    default:
+      return /[?.!]$/.test(prompt) ? prompt : `${prompt}.`;
+  }
+}
+
+/** A pick the way a person would say it: "a Mars colony", "above 50%". */
+export function pickInWords(card: PackCard, pick: number): string {
+  const label = guessLabel(card, pick);
+  return card.kind === "side" ? label.toLowerCase() : midSentence(label);
+}
+
+/** What the player sends. It holds their pick and never says whether it was right. */
+export function questionShareText(card: PackCard, pick: number): string {
+  return `${questionInWords(card)} I said ${pickInWords(card, pick)}. What do you think?`;
+}
+
+/** Where a friend goes on to when the question they were sent was from an earlier day. */
+export const TODAYS_GAME_AFTER_QUESTION =
+  `/guess?from=start&c=invite&utm_source=share&utm_medium=web&utm_campaign=game&utm_content=${ONE_QUESTION_NEXT_TAG}`;
+
+/** `ask` as a link carries it: one small whole number, or null for anything else. */
+export function readAsk(raw: string | null | undefined): number | null {
+  return typeof raw === "string" && /^\d$/.test(raw) ? Number(raw) : null;
+}
+
+/**
+ * The answer a friend sent, or null when this link did not send one question. A link is data from
+ * a stranger, so the pick has to be a real answer to that day's card 1.
+ */
+export function friendPickFrom(params: URLSearchParams, pack: GamePack): number | null {
+  if (!ISO_DAY.test(params.get("day") ?? "") || params.get("day") !== pack.id) return null;
+  const card = pack.cards?.[0];
+  const pick = readAsk(params.get("ask"));
+  return card && isTap(card) && isValidGuess(card, pick) ? pick : null;
+}
+
+/** How the two answers compare, once the friend has given theirs. */
+export function comparePicks(mine: number, theirs: number, right: number): string {
+  if (mine === theirs) return mine === right ? "You and your friend both got it." : "You and your friend both missed it.";
+  if (mine === right) return "You got it. Your friend didn't.";
+  if (theirs === right) return "Your friend got this one.";
+  return "Neither of you got it.";
+}

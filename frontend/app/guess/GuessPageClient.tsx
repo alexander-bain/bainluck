@@ -23,6 +23,7 @@ import {
 } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
+import { friendPickFrom } from "@/lib/guess/oneQuestion";
 
 import DailyGame from "./DailyGame";
 import GameLoading from "./GameLoading";
@@ -38,6 +39,7 @@ interface ResolvedEdition {
   isToday: boolean;
   autoStartFromDoor: boolean;
   startedFromAd: boolean;
+  friendPick?: number | null;
   initialGroupError: string | null;
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
@@ -124,7 +126,9 @@ export default function GuessPage({
         throw new Error("Today's cards were unreadable.");
       }
       const isToday = resp.is_today !== false;
-      if (isToday) {
+      // One question from a friend opens on that question, also when it is read a day late.
+      const askedPick = rawGroup ? null : friendPickFrom(params, resp.pack);
+      if (isToday || askedPick !== null) {
         recordDailyFunnelStep("landing", {
           roundKey: resp.pack.id,
           search: window.location.search,
@@ -135,6 +139,7 @@ export default function GuessPage({
       }
       const restoredGroup = !rawGroup ? loadPendingGroup(resp.pack.id) : null;
       const effectiveGroup = validGroup ?? restoredGroup;
+      const friendPick = effectiveGroup ? null : askedPick;
       if (typeof window !== "undefined" && window.history?.replaceState) {
         try {
           if (restoredGroup) {
@@ -145,7 +150,7 @@ export default function GuessPage({
                 ? `/guess?group=${encodeURIComponent(restoredGroup)}${window.location.hash}`
                 : `/guess?group=${encodeURIComponent(restoredGroup)}&day=${encodeURIComponent(resp.pack.id)}${window.location.hash}`,
             );
-          } else if (isToday && rawDay) {
+          } else if (isToday && rawDay && friendPick === null) {
             const nextParams = new URLSearchParams(params);
             nextParams.delete("day");
             const nextQuery = nextParams.toString();
@@ -167,8 +172,9 @@ export default function GuessPage({
         initialGroupCode: effectiveGroup,
         isLegacyPack: false,
         isToday,
-        autoStartFromDoor: fromStartDoor && !effectiveGroup && isToday,
+        autoStartFromDoor: (fromStartDoor && !effectiveGroup && isToday) || friendPick !== null,
         startedFromAd: fromPaidAd && !effectiveGroup && isToday,
+        friendPick,
         initialGroupError: groupErr,
         earlierDayNotice: earlierNotice,
         expiredDayNotice: null,
@@ -311,6 +317,7 @@ export default function GuessPage({
           isToday={edition.isToday && !previousEdition}
           autoStartFromDoor={edition.autoStartFromDoor}
           startedFromAd={edition.startedFromAd}
+          friendPick={edition.friendPick ?? null}
           initialGroupError={edition.initialGroupError}
           earlierDayNotice={edition.earlierDayNotice}
           expiredDayNotice={edition.expiredDayNotice}

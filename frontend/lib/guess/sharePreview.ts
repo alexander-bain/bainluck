@@ -5,6 +5,7 @@ import { APP_STORE_CAMPAIGNS, smartAppBannerContent } from "../brandCopy";
 import { getSiteUrl } from "../siteUrl";
 import { cleanDailyNickname, isValidGroupCode } from "./api";
 import { fullPoints } from "./engine";
+import { friendPickFrom, questionInWords, readAsk } from "./oneQuestion";
 import type { GamePack, PackCard } from "./types";
 
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -24,6 +25,7 @@ const OUTGOING_SHARE_CONTENT_TYPES = new Set([
 export const DEFAULT_GUESS_TITLE = "Oddly Fun";
 export const PLAIN_GUESS_DESCRIPTION =
   "Fifteen cards a day. Guess what the world thinks will happen and see how close you get. No betting.";
+export const ONE_QUESTION_DESCRIPTION = "Tap your answer. It's a free daily guessing game.";
 export const GUESS_SHARE_IMAGE = "/guess/opengraph-image";
 export const GUESS_SHARE_ALT = "Oddly Fun: 15 cards on Bain Luck. No betting.";
 
@@ -401,8 +403,11 @@ export async function fetchPackForMetadata(day?: string | string[] | null): Prom
 export function buildGuessShareImageUrl(input: {
   challenge: ChallengeMetaParams;
   rawDay?: string | string[] | null;
+  /** The link sends one question, so the picture is that question. */
+  oneQuestion?: boolean;
 }): string {
   const cleanDay = firstParam(input.rawDay)?.trim() ?? "";
+  if (input.oneQuestion) return `/guess/share-image?${new URLSearchParams({ q: "1", day: cleanDay })}`;
   if (input.challenge.score === null && !cleanDay) {
     return GUESS_SHARE_IMAGE;
   }
@@ -437,6 +442,8 @@ export function buildGuessSharePageUrl(input: {
   rawContentType?: string | string[] | null;
   rawItemId?: string | string[] | null;
   rawC?: string | string[] | null;
+  rawUtmContent?: string | string[] | null;
+  rawAsk?: string | string[] | null;
 }): string {
   const cleanGroup = firstParam(input.rawGroup)?.trim() ?? "";
   const validGroup = isValidGroupCode(cleanGroup) ? cleanGroup : null;
@@ -458,15 +465,20 @@ export function buildGuessSharePageUrl(input: {
   const itemId = cleanTagParam(input.rawItemId, ITEM_ID_RE);
   const campaignParam = cleanTagParam(input.rawC, UTM_TAG_RE);
 
+  const utmContent = cleanTagParam(input.rawUtmContent, UTM_TAG_RE);
+  const ask = readAsk(firstParam(input.rawAsk));
+
   const params = new URLSearchParams();
   if (campaignParam) params.set("c", campaignParam);
   if (validGroup) params.set("group", validGroup);
   if (validDay) params.set("day", validDay);
   if (challenge.name !== null) params.set("n", challenge.name);
   if (challenge.score !== null) params.set("s", String(challenge.score));
+  if (validDay && ask !== null) params.set("ask", String(ask));
   if (utmSource) params.set("utm_source", utmSource);
   if (utmMedium) params.set("utm_medium", utmMedium);
   if (utmCampaign) params.set("utm_campaign", utmCampaign);
+  if (utmContent) params.set("utm_content", utmContent);
   if (contentType) params.set("content_type", contentType);
   if (itemId) params.set("item_id", itemId);
   const qs = params.toString();
@@ -485,6 +497,8 @@ export function buildGuessShareMetadata(input: {
   rawContentType?: string | string[] | null;
   rawItemId?: string | string[] | null;
   rawC?: string | string[] | null;
+  rawUtmContent?: string | string[] | null;
+  rawAsk?: string | string[] | null;
 }): Metadata {
   const picked = input.pack ? pickPreviewSubjects(input.pack.cards) : null;
   const validatedChallenge = parseChallengeParams(
@@ -516,6 +530,19 @@ export function buildGuessShareMetadata(input: {
     }
   }
 
+  // One question from a friend: the preview asks it and leaves the answer, and the sender's pick, out.
+  const oneQuestion =
+    input.pack !== null &&
+    !firstParam(input.rawGroup) &&
+    friendPickFrom(
+      new URLSearchParams({ day: firstParam(input.rawDay) ?? "", ask: firstParam(input.rawAsk) ?? "" }),
+      input.pack,
+    ) !== null;
+  if (input.pack && oneQuestion) {
+    shareTitle = questionInWords(input.pack.cards[0]);
+    shareDescription = ONE_QUESTION_DESCRIPTION;
+  }
+
   const pageUrl = buildGuessSharePageUrl({
     rawGroup: input.rawGroup,
     rawDay: input.rawDay,
@@ -526,8 +553,10 @@ export function buildGuessShareMetadata(input: {
     rawContentType: input.rawContentType,
     rawItemId: input.rawItemId,
     rawC: input.rawC,
+    rawUtmContent: input.rawUtmContent,
+    rawAsk: input.rawAsk,
   });
-  const imageUrl = buildGuessShareImageUrl({ challenge, rawDay: input.rawDay });
+  const imageUrl = buildGuessShareImageUrl({ challenge, rawDay: input.rawDay, oneQuestion });
   // #16275: Safari's banner opens the app on this same game and group. Only a
   // group and day that pass their checks go in, never `n`: it is a name someone typed.
   const appPath = buildGuessSharePageUrl({ rawGroup: input.rawGroup, rawDay: input.rawDay });

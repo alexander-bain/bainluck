@@ -3,6 +3,7 @@
 import {
   fullPoints,
   guessLabel,
+  fullGuess,
   isTap,
   isValidGuess,
   joinNames,
@@ -12,7 +13,9 @@ import {
   tapNote,
 } from "@/lib/guess/engine";
 import type { RoastFaceVote } from "@/lib/guess/api";
+import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { shareMessage } from "@/lib/guess/link";
+import { comparePicks, questionShareText, TODAYS_GAME_AFTER_QUESTION } from "@/lib/guess/oneQuestion";
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { recordFunnelStep } from "@/lib/funnelCount";
 
@@ -21,8 +24,9 @@ import CardFace, { tintFor } from "./CardFace";
 import { cardMarkOutcome, CardProgressMarks } from "./CardProgressMarks";
 import CardRatingBar from "./CardRatingBar";
 import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
-import { GameBoardWithGraphs, HOUSE_DOT } from "./DailyBoard";
+import { DOTS, GameBoardWithGraphs, HOUSE_DOT } from "./DailyBoard";
 import { AdVisitorIdentity } from "./FirstScreenHero";
+import { AskAFriend, FriendAsk, questionShareUrl } from "./OneQuestion";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
 import PureLuckFace from "./PureLuckFace";
 import { ReturnForecastCard } from "./ReturnForecastCard";
@@ -83,7 +87,11 @@ export function dailyCard(daily: Daily) {
   } = daily;
 
   const tint = tintFor(card.topic);
-  const adFirstCard = game.index === 0 && adGame;
+  // Someone who came from an ad, or for one question a friend sent, has not seen the first screen.
+  const { friendPick } = daily;
+  const opensOnCard = adGame || friendPick !== null;
+  const adFirstCard = game.index === 0 && opensOnCard;
+  const askedPick = game.index === 0 ? friendPick : null;
   const context = game.index === 0 ? withoutMarketWord(card.context) : card.context;
   // The play screen has to fit a phone with the answer in view above the Lock in
   // button, so the head is kept short: tags, the place in the step, the sentence.
@@ -125,7 +133,7 @@ export function dailyCard(daily: Daily) {
     <p className="flex items-center gap-2 text-sm font-normal text-text-primary" data-testid="pure-luck-intro">
       <PureLuckFace pose="idle" size={40} />
       <span>
-        {adGame
+        {opensOnCard
           ? "Pure Luck is a pretend player that picks at random. Try to beat its score."
           : "You're up against Pure Luck, which picks at random. Beat it."}
       </span>
@@ -174,7 +182,7 @@ export function dailyCard(daily: Daily) {
     const answersFirst = adFirstCard;
     // Everyone else is asked before card 1. An ad visitor is told, on card 2.
     // The note pushes the answers down, so there too the button waits under them until one is tapped.
-    const tellNoBetting = game.index === 1 && adGame;
+    const tellNoBetting = game.index === 1 && opensOnCard;
     const aroundCard = (
       <>
         <GameBoardWithGraphs
@@ -232,7 +240,9 @@ export function dailyCard(daily: Daily) {
               onLeaveGroup={leaveFailedGroup}
             />
           )}
-          {answersFirst ? (
+          {askedPick !== null ? (
+            <FriendAsk card={card} pick={askedPick} />
+          ) : answersFirst ? (
             <AdVisitorIdentity />
           ) : (
             aroundCard
@@ -304,7 +314,14 @@ export function dailyCard(daily: Daily) {
               : "wrong"
             : undefined,
       }))
+      .concat(
+        askedPick === null
+          ? []
+          : [{ name: "Your friend", guess: askedPick, points: pointsFor(card, askedPick), dot: DOTS[1], house: false }],
+      )
       .sort((a, b) => b.points - a.points);
+    // The question was from an earlier day, so what comes next is today's game, not the rest of that one.
+    const onToToday = askedPick !== null && !isToday;
     const lastOfGame = game.index + 1 >= total;
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
     const nextWord = lastOfGame ? `See ${dayPossessive} result` : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
@@ -367,7 +384,12 @@ export function dailyCard(daily: Daily) {
             <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={selfVerdictMissLabel} />
             {cardHead(true)}
             <CardReveal card={card} slots={slots} />
-            {note && (
+            {askedPick !== null && selfGuess !== null && (
+              <p className="text-center text-base font-black text-text-primary" data-testid="friend-compare">
+                {comparePicks(selfGuess, askedPick, fullGuess(card))}
+              </p>
+            )}
+            {note && askedPick === null && (
               <p className="text-center text-base font-black text-text-primary" data-testid="tap-note">
                 {note}
               </p>
@@ -389,10 +411,34 @@ export function dailyCard(daily: Daily) {
               </p>
             )}
             <div className={GAME_STICKY_CTA_CLASS} data-testid="next-button-sticky">
-              <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => next(0)} data-testid="next-button">
-                {nextWord}
-              </button>
+              {onToToday ? (
+                <a className={`${PRIMARY} flex items-center justify-center shadow-lg`} href={TODAYS_GAME_AFTER_QUESTION} data-testid="todays-game-link">
+                  Play today&apos;s game
+                </a>
+              ) : (
+                <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => next(0)} data-testid="next-button">
+                  {nextWord}
+                </button>
+              )}
             </div>
+            {/* The day's lead question is the one worth sending by itself. */}
+            {game.index === 0 && !isLegacyPack && !groupCode && game.here.length === 1 && isTap(card) && selfGuess !== null && (
+              <AskAFriend
+                text={questionShareText(card, selfGuess)}
+                url={questionShareUrl(pack, selfGuess)}
+                onSent={(method) => {
+                  recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+                  recordDailyFunnelStep("question_share", { roundKey: pack.id });
+                  trackGuessLinkShare({
+                    guess_day: pack.id,
+                    share_method: method,
+                    share_surface: "one_question",
+                    has_group: false,
+                    is_legacy_pack: false,
+                  });
+                }}
+              />
+            )}
             <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
             {!isLegacyPack && browserSaved && game.index === 0 && (
               <p className="text-center text-sm text-text-primary" data-testid="in-progress-browser-save-note">

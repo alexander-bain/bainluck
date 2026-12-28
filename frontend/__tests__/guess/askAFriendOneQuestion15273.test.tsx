@@ -1,0 +1,270 @@
+/** @jest-environment jsdom */
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+import GuessPageClient from "@/app/guess/GuessPageClient";
+import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
+import { fullGuess } from "@/lib/guess/engine";
+import {
+  comparePicks,
+  friendPickFrom,
+  questionInWords,
+  questionShareText,
+  TODAYS_GAME_AFTER_QUESTION,
+} from "@/lib/guess/oneQuestion";
+import { GUESS_PACK } from "@/lib/guess/pack";
+import { buildGuessShareMetadata, ONE_QUESTION_DESCRIPTION } from "@/lib/guess/sharePreview";
+import { hasAnsweredBetCheck } from "@/lib/guess/storage";
+import type { GamePack, PackCard, VersusCard } from "@/lib/guess/types";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const DAY = "2025-11-18";
+const EARLIER_DAY = "2025-11-17";
+const LEAD: VersusCard = {
+  id: "lead",
+  kind: "versus",
+  flavor: "versus",
+  ours: true,
+  topic: "Odd stuff",
+  emoji: "🪁",
+  prompt: "Which is more likely?",
+  short: "A kite record, or a pie shortage",
+  context: "Made up for this test.",
+  options: [
+    { label: "Someone sets a new kite record before June", short: "A kite record", emoji: "🪁", percent: 71 },
+    { label: "The town runs out of pie before June", short: "Pie shortage", emoji: "🥧", percent: 18 },
+  ],
+};
+const PACK: GamePack = { ...GUESS_PACK, id: DAY, code: "p1qtoday", cards: [LEAD, ...GUESS_PACK.cards.slice(1)] };
+const EARLIER_PACK: GamePack = { ...PACK, id: EARLIER_DAY, code: "p1qold" };
+const TAGS = "utm_content=one_question&utm_source=share&utm_medium=web&utm_campaign=game";
+const FRIEND_LINK = `/guess?c=invite&day=${DAY}&ask=1&${TAGS}`;
+const BANNED = /\b(bet|odds|books?|bookmakers?|markets?)\b/i;
+
+function reply(status: number, body: unknown): Response {
+  return { ok: status >= 200 && status < 300, status, json: async () => body } as unknown as Response;
+}
+
+describe("#15273: one question sent to a friend, with the sender's own pick", () => {
+  const realFetch = globalThis.fetch;
+  const realScrollTo = window.scrollTo;
+  const realShare = (navigator as { share?: unknown }).share;
+  const realClipboard = (navigator as { clipboard?: unknown }).clipboard;
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot> | null = null;
+
+  const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+
+  async function settle(done: () => boolean): Promise<void> {
+    for (let i = 0; i < 35 && !done(); i++) {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    }
+  }
+
+  async function click(el: HTMLElement | null): Promise<void> {
+    if (!el) throw new Error("Nothing to click");
+    await act(async () => el.click());
+  }
+
+  async function open(address: string): Promise<void> {
+    window.history.replaceState(null, "", address);
+    root = createRoot(host);
+    await act(async () => root?.render(<GuessPageClient />));
+    await settle(() => ["card", "bet-check-gate", "guess-home-container"].some((id) => find(id) !== null));
+  }
+
+  function counted(): { step: string; utm_source: string; utm_content: string }[] {
+    return jest
+      .mocked(globalThis.fetch)
+      .mock.calls.filter(([input]) => String(input).includes("/api/guess/funnel/event"))
+      .map(([, init]) => JSON.parse(String(init?.body)));
+  }
+  const steps = () => counted().map((event) => event.step);
+
+  function setSharing(share: unknown, clipboard: unknown): void {
+    Object.defineProperty(navigator, "share", { configurable: true, value: share });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers({
+      doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setTimeout", "clearTimeout", "queueMicrotask"],
+      now: new Date("2025-11-18T19:00:00Z"),
+    });
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    resetDailyFunnelAttributionForTests();
+    window.scrollTo = jest.fn();
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/guess/today") && url.includes(EARLIER_DAY)) {
+        return reply(200, { day: EARLIER_DAY, today_day: DAY, is_today: false, edition_code: EARLIER_PACK.code, pack: EARLIER_PACK });
+      }
+      if (url.includes("/api/guess/today")) {
+        return reply(200, { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack: PACK });
+      }
+      return reply(200, { entries: [] });
+    }) as typeof fetch;
+    host = document.body.appendChild(document.createElement("div"));
+  });
+
+  afterEach(async () => {
+    if (root) await act(async () => root?.unmount());
+    root = null;
+    host.remove();
+    globalThis.fetch = realFetch;
+    window.scrollTo = realScrollTo;
+    setSharing(realShare, realClipboard);
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", "/");
+    jest.useRealTimers();
+  });
+
+  it("sends card 1 with the player's pick, and nothing else about them or the answer", async () => {
+    const share = jest
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error("closed"), { name: "AbortError" }))
+      .mockResolvedValue(undefined);
+    setSharing(share, undefined);
+    await open("/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=card_1");
+    expect(find("ask-a-friend")).toBeNull();
+    await click(find("tap-0"));
+    jest.setSystemTime(Date.now() + 1000);
+
+    await click(find("ask-a-friend-send"));
+    expect(steps()).not.toContain("question_share");
+    await click(find("ask-a-friend-send"));
+    await settle(() => steps().includes("question_share"));
+    expect(counted().at(-1)).toMatchObject({ step: "question_share", utm_source: "meta", utm_content: "card_1" });
+
+    const sent = share.mock.calls[1][0] as { text: string; url: string };
+    expect(sent.text).toBe("Which is more likely: a kite record, or Pie shortage? I said a kite record. What do you think?");
+    expect(sent.text).not.toMatch(BANNED);
+    expect(sent.text).not.toMatch(/71|18|right|wrong/);
+    const link = new URL(sent.url);
+    expect(link.hash).toBe("");
+    expect([...link.searchParams.keys()].sort()).toEqual(
+      ["ask", "c", "content_type", "day", "item_id", "utm_campaign", "utm_content", "utm_medium", "utm_source"],
+    );
+    expect(friendPickFrom(link.searchParams, PACK)).toBe(0);
+
+    // Only the lead question is sent on its own.
+    await click(find("next-button"));
+    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
+    await click(find("lock-button"));
+    expect(find("reveal")).not.toBeNull();
+    expect(find("ask-a-friend")).toBeNull();
+  });
+
+  it("copies the message where there is no share sheet, and shows the link when copying is blocked", async () => {
+    const writeText = jest.fn().mockRejectedValueOnce(new Error("blocked")).mockResolvedValue(undefined);
+    setSharing(undefined, { writeText });
+    await open("/guess?utm_medium=paid");
+    await click(find("tap-1"));
+    await click(find("ask-a-friend-send"));
+    await settle(() => (find("ask-a-friend")?.textContent ?? "").includes("Sharing is blocked here."));
+    expect(find("ask-a-friend")?.querySelector("input")?.value).toContain("ask=1");
+    expect(steps()).not.toContain("question_share");
+
+    await click(find("ask-a-friend-send"));
+    await settle(() => steps().includes("question_share"));
+    expect(find("ask-a-friend-send")?.textContent).toBe("Copied. Now paste it to a friend");
+    expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/I said Pie shortage\. What do you think\?\nhttps:\/\//));
+  });
+
+  it("opens a friend on the question, compares the two answers, and carries on into the game", async () => {
+    await open(FRIEND_LINK);
+    expect(find("guess-home-container")).toBeNull();
+    expect(find("bet-check-gate")).toBeNull();
+    expect(find("prompt")?.textContent).toBe(LEAD.prompt);
+    expect(find("friend-ask")?.textContent).toContain("Your friend said Pie shortage. What do you think?");
+    expect(find("friend-ask")?.textContent).not.toMatch(BANNED);
+    expect(find("ad-visitor-identity")).toBeNull();
+    expect(host.textContent).not.toContain("71%");
+
+    await click(find("tap-0"));
+    jest.setSystemTime(Date.now() + 1000);
+    expect(find("friend-compare")?.textContent).toBe("You got it. Your friend didn't.");
+    expect(find("reveal")?.textContent).toContain("Your friend");
+    expect(hasAnsweredBetCheck()).toBe(false);
+
+    await click(find("next-button"));
+    expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
+    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
+    await click(find("lock-button"));
+    expect(find("friend-compare")).toBeNull();
+    expect(steps()).toEqual(["landing", "card_1_tap", "card_1", "card_2"]);
+    for (const event of counted()) expect(event).toMatchObject({ utm_source: "share", utm_content: "one_question" });
+  });
+
+  it("answers a question from an earlier day, then goes on to today's game", async () => {
+    await open(`/guess?c=invite&day=${EARLIER_DAY}&ask=0&${TAGS}`);
+    expect(find("friend-ask")?.textContent).toContain("Your friend said a kite record.");
+    await click(find("tap-0"));
+    expect(find("friend-compare")?.textContent).toBe("You and your friend both got it.");
+    expect(find("next-button")).toBeNull();
+    expect(find("todays-game-link")?.getAttribute("href")).toBe(TODAYS_GAME_AFTER_QUESTION);
+    expect(steps()).toEqual(["landing", "card_1_tap", "card_1"]);
+  });
+
+  test.each([
+    ["no answer in it", `/guess?c=invite&day=${DAY}&${TAGS}`],
+    ["an answer that is not on the card", `/guess?c=invite&day=${DAY}&ask=7&${TAGS}`],
+    ["words where the answer goes", `/guess?c=invite&day=${DAY}&ask=hello&${TAGS}`],
+    ["no day", `/guess?c=invite&ask=1&${TAGS}`],
+  ])("a link with %s opens the usual first screen", async (_name, address) => {
+    await open(address);
+    expect(find("guess-home-container")).not.toBeNull();
+    expect(find("friend-ask")).toBeNull();
+  });
+
+  it("previews the question without the answer or the sender's pick", () => {
+    const params = new URL(FRIEND_LINK, "https://example.test").searchParams;
+    const meta = buildGuessShareMetadata({
+      pack: PACK,
+      rawDay: DAY,
+      rawAsk: params.get("ask"),
+      rawUtmContent: params.get("utm_content"),
+    });
+    expect(meta.openGraph?.title).toBe("Which is more likely: a kite record, or Pie shortage?");
+    expect(meta.openGraph?.description).toBe(ONE_QUESTION_DESCRIPTION);
+    expect(meta.openGraph?.images).toEqual([expect.objectContaining({ url: `/guess/share-image?q=1&day=${DAY}` })]);
+    expect(String(meta.openGraph?.url)).toContain("ask=1");
+    expect(`${meta.openGraph?.title} ${ONE_QUESTION_DESCRIPTION}`).not.toMatch(/71|18|I said/);
+
+    const plain = buildGuessShareMetadata({ pack: PACK, rawDay: DAY, rawAsk: "9" });
+    expect(plain.openGraph?.description).not.toBe(ONE_QUESTION_DESCRIPTION);
+  });
+
+  it("says every kind of tap card in plain words", () => {
+    const side = { ...LEAD, kind: "side", prompt: "The kite lands by noon", answer: 80, extras: [] } as unknown as PackCard;
+    const leader = { ...LEAD, kind: "leader", prompt: "Who bakes the pie?" } as unknown as PackCard;
+    expect(questionShareText(side, 1)).toBe(
+      "The kite lands by noon: above or below a 50% chance? I said above 50%. What do you think?",
+    );
+    expect(questionInWords(leader)).toBe("Who bakes the pie?");
+    expect(fullGuess(LEAD)).toBe(0);
+  });
+
+  test.each([
+    [0, 0, 0, "You and your friend both got it."],
+    [1, 1, 0, "You and your friend both missed it."],
+    [0, 1, 0, "You got it. Your friend didn't."],
+    [1, 0, 0, "Your friend got this one."],
+    [1, 2, 0, "Neither of you got it."],
+  ])("%s against %s, with %s right", (mine, theirs, right, line) => {
+    expect(comparePicks(mine, theirs, right)).toBe(line);
+  });
+});
