@@ -22,7 +22,8 @@ Privacy & safety invariants:
   locked in; ``card_2`` is card 2 locked in; ``share`` is a completed native
   share or link copy from the Daily results screen (tracked separately from
   ``board_posted``); ``question_share`` is card 1 sent to a friend on its own.
-  Friends who open that link land on ``utm_source=share utm_content=one_question``.
+  Friends who open that link land on ``utm_source=share utm_content=one_question``,
+  or on ``one_question_back`` when they had already answered that card.
   Days stored before these steps existed read as 0.
 - Each stored count also writes one ``daily_funnel_count`` line to the private
   server log with that campaign row's running totals for the Pacific day. It

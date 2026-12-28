@@ -13,6 +13,9 @@ export const ONE_QUESTION_TAG = "one_question";
 /** The same, for a friend who opened an earlier day's question and went on to today's game. */
 export const ONE_QUESTION_NEXT_TAG = "one_question_next";
 
+/** The same, for a friend who had already answered that question here before they opened the link. */
+export const ONE_QUESTION_BACK_TAG = "one_question_back";
+
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** The words with an end to them, unless they have one already. */
@@ -73,6 +76,13 @@ export function friendPickFrom(params: URLSearchParams, pack: GamePack): number 
   const card = pack.cards?.[0];
   const pick = readAsk(params.get("ask"));
   return card && isTap(card) && isValidGuess(card, pick) ? pick : null;
+}
+
+/** The link's own tags, moved to the row for friends who had already answered. */
+export function returningFriendSearch(search: string): string {
+  const params = new URLSearchParams(search);
+  params.set("utm_content", ONE_QUESTION_BACK_TAG);
+  return `?${params}`;
 }
 
 /** How the two answers compare, once the friend has given theirs. */

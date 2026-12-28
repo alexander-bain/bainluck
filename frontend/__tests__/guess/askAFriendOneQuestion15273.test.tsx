@@ -10,7 +10,7 @@ jest.mock("@/hooks", () => ({
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
-import { fullGuess } from "@/lib/guess/engine";
+import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import {
   comparePicks,
   friendPickFrom,
@@ -20,7 +20,7 @@ import {
 } from "@/lib/guess/oneQuestion";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { buildGuessShareMetadata, ONE_QUESTION_DESCRIPTION } from "@/lib/guess/sharePreview";
-import { hasAnsweredBetCheck } from "@/lib/guess/storage";
+import { hasAnsweredBetCheck, saveGame } from "@/lib/guess/storage";
 import type { GamePack, PackCard, VersusCard } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -81,7 +81,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     window.history.replaceState(null, "", address);
     root = createRoot(host);
     await act(async () => root?.render(<GuessPageClient />));
-    await settle(() => ["card", "bet-check-gate", "guess-home-container"].some((id) => find(id) !== null));
+    await settle(() => ["card", "bet-check-gate", "guess-home-container", "friend-already-answered"].some((id) => find(id) !== null));
   }
 
   function counted(): { step: string; utm_source: string; utm_content: string }[] {
@@ -217,6 +217,39 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     expect(find("next-button")).toBeNull();
     expect(find("todays-game-link")?.getAttribute("href")).toBe(TODAYS_GAME_AFTER_QUESTION);
     expect(steps()).toEqual(["landing", "card_1_tap", "card_1"]);
+  });
+
+  it("keeps a returning friend's game, compares the answer they had given, and counts them apart", async () => {
+    await open("/guess?utm_medium=paid");
+    await click(find("tap-1"));
+    jest.setSystemTime(Date.now() + 1000);
+    await click(find("next-button"));
+    await act(async () => root?.unmount());
+    root = null;
+    resetDailyFunnelAttributionForTests();
+    jest.mocked(globalThis.fetch).mockClear();
+
+    await open(`/guess?c=invite&day=${DAY}&ask=0&${TAGS}`);
+    const banner = find("friend-already-answered")?.textContent;
+    expect(banner).toContain("Your friend said “A kite record.” You said “Pie shortage.”");
+    expect(banner).toContain("Your friend got this one.");
+    expect(find("friend-ask")).toBeNull();
+
+    await click(find("carry-on"));
+    expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
+    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
+    await click(find("lock-button"));
+    expect(steps()).toEqual(["landing", "card_2"]);
+    for (const event of counted()) expect(event).toMatchObject({ utm_source: "share", utm_content: "one_question_back" });
+  });
+
+  it("shows a friend who had finished the game how the two answers compare", async () => {
+    const here = [{ ...emptyEntry(PACK, "You", "here"), guesses: PACK.cards.map(() => 0) }];
+    saveGame({ packId: DAY, phase: "results", index: PACK.cards.length - 1, turn: 0, here, link: [] });
+    await open(`/guess?c=invite&day=${DAY}&ask=0&${TAGS}`);
+    expect(find("friend-already-answered")?.textContent).toContain("You and your friend both got it.");
+    expect(find("card")).toBeNull();
+    expect(counted()).toEqual([expect.objectContaining({ step: "landing", utm_content: "one_question_back" })]);
   });
 
   test.each([

@@ -4,7 +4,8 @@
 
 import { useState } from "react";
 
-import { ONE_QUESTION_TAG, pickInWords } from "@/lib/guess/oneQuestion";
+import { fullGuess } from "@/lib/guess/engine";
+import { comparePicks, ONE_QUESTION_TAG, pickInWords, questionInWords } from "@/lib/guess/oneQuestion";
 import type { GamePack, PackCard } from "@/lib/guess/types";
 import { buildOutgoingShareUrl, shareContent } from "@/lib/share";
 
@@ -74,6 +75,26 @@ export function FriendAsk({ card, pick }: { card: PackCard; pick: number }) {
         Your friend said {pickInWords(card, pick)} What do you think?
       </p>
       <p className="mt-0.5 text-sm leading-tight text-text-primary">Tap your answer. It&apos;s a free daily guessing game.</p>
+    </div>
+  );
+}
+
+/**
+ * For a friend who had already answered this question before they opened the link. Their game stays
+ * where they left it, and this sits above it.
+ */
+export function AlreadyAnswered({ card, mine, theirs }: { card: PackCard; mine: number; theirs: number }) {
+  return (
+    <div
+      className="mx-auto mb-4 max-w-md rounded-3xl border-2 border-surface-border bg-surface-card p-4 text-center"
+      role="status"
+      data-testid="friend-already-answered"
+    >
+      <p className="text-sm font-semibold text-text-primary">{questionInWords(card)}</p>
+      <p className="mt-1 text-sm text-text-primary">
+        Your friend said {pickInWords(card, theirs)} You said {pickInWords(card, mine)}
+      </p>
+      <p className="mt-1 text-base font-black text-text-primary">{comparePicks(mine, theirs, fullGuess(card))}</p>
     </div>
   );
 }

@@ -17,16 +17,18 @@ import type { GuessFirstScreenExample } from "@/lib/guess/examples";
 import { LATEST_PACK, packForHash } from "@/lib/guess/packs";
 import {
   hasSavedTodayGame,
+  loadGame,
   loadPendingGroup,
   pacificTodayPackId,
   savePendingGroup,
 } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
-import { friendPickFrom } from "@/lib/guess/oneQuestion";
+import { friendPickFrom, returningFriendSearch } from "@/lib/guess/oneQuestion";
 
 import DailyGame from "./DailyGame";
 import GameLoading from "./GameLoading";
+import { AlreadyAnswered } from "./OneQuestion";
 import usePacificDay from "@/hooks/usePacificGuessDay";
 
 const EDITION_TIMEOUT_MS = 8000;
@@ -40,6 +42,8 @@ interface ResolvedEdition {
   autoStartFromDoor: boolean;
   startedFromAd: boolean;
   friendPick?: number | null;
+  /** Both answers to card 1, when this visitor had given theirs before a friend's link arrived. */
+  alreadyAnswered?: { mine: number; theirs: number } | null;
   initialGroupError: string | null;
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
@@ -128,10 +132,13 @@ export default function GuessPage({
       const isToday = resp.is_today !== false;
       // One question from a friend opens on that question, also when it is read a day late.
       const askedPick = rawGroup ? null : friendPickFrom(params, resp.pack);
+      // Someone who had answered it here before keeps their own game, and is not a new answer.
+      const savedGame = askedPick === null ? null : loadGame(resp.pack);
+      const earlierPick = savedGame?.here[0]?.guesses[0] ?? null;
       if (isToday || askedPick !== null) {
         recordDailyFunnelStep("landing", {
           roundKey: resp.pack.id,
-          search: window.location.search,
+          search: earlierPick === null ? window.location.search : returningFriendSearch(window.location.search),
         });
       }
       if (validGroup) {
@@ -139,7 +146,10 @@ export default function GuessPage({
       }
       const restoredGroup = !rawGroup ? loadPendingGroup(resp.pack.id) : null;
       const effectiveGroup = validGroup ?? restoredGroup;
-      const friendPick = effectiveGroup ? null : askedPick;
+      const friendPick = effectiveGroup || earlierPick !== null ? null : askedPick;
+      const sameCards =
+        !savedGame?.packChanged &&
+        !(savedGame?.packVersion && resp.pack_version && savedGame.packVersion !== resp.pack_version);
       if (typeof window !== "undefined" && window.history?.replaceState) {
         try {
           if (restoredGroup) {
@@ -150,7 +160,7 @@ export default function GuessPage({
                 ? `/guess?group=${encodeURIComponent(restoredGroup)}${window.location.hash}`
                 : `/guess?group=${encodeURIComponent(restoredGroup)}&day=${encodeURIComponent(resp.pack.id)}${window.location.hash}`,
             );
-          } else if (isToday && rawDay && friendPick === null) {
+          } else if (isToday && rawDay && askedPick === null) {
             const nextParams = new URLSearchParams(params);
             nextParams.delete("day");
             const nextQuery = nextParams.toString();
@@ -175,6 +185,10 @@ export default function GuessPage({
         autoStartFromDoor: (fromStartDoor && !effectiveGroup && isToday) || friendPick !== null,
         startedFromAd: fromPaidAd && !effectiveGroup && isToday,
         friendPick,
+        alreadyAnswered:
+          askedPick !== null && earlierPick !== null && sameCards && savedGame?.here.length === 1
+            ? { mine: earlierPick, theirs: askedPick }
+            : null,
         initialGroupError: groupErr,
         earlierDayNotice: earlierNotice,
         expiredDayNotice: null,
@@ -305,6 +319,9 @@ export default function GuessPage({
             </button>
           )}
         </div>
+      )}
+      {edition?.alreadyAnswered && (
+        <AlreadyAnswered card={edition.pack.cards[0]} {...edition.alreadyAnswered} />
       )}
       {edition ? (
         <DailyGame
