@@ -843,6 +843,14 @@ def compose_roundup_container(
         if isinstance(members, RoundupMembers) and members.caption is not None
         else producer.caption
     )
+    if raw_caption is None:
+        from app.utils.collection_explanation_cache import (
+            discover_collection_explanations_enabled,
+            read_collection_explanation_cached_nowait,
+        )
+
+        if discover_collection_explanations_enabled():
+            raw_caption = read_collection_explanation_cached_nowait(producer.slug)
     verified_caption: Optional[dict[str, Any]] = None
     if raw_caption is not None:
         from app.utils.grouping_captions import compose_container_caption
@@ -1098,6 +1106,14 @@ def compose_roundup_feed_item(
     raw_caption = (
         members.caption if members.caption is not None else producer.caption
     )
+    if raw_caption is None:
+        from app.utils.collection_explanation_cache import (
+            discover_collection_explanations_enabled,
+            read_collection_explanation_cached_nowait,
+        )
+
+        if discover_collection_explanations_enabled():
+            raw_caption = read_collection_explanation_cached_nowait(producer.slug)
     if raw_caption is not None:
         from app.utils.grouping_captions import compose_container_caption
 
@@ -1110,6 +1126,16 @@ def compose_roundup_feed_item(
         )
         if verified_caption is not None:
             roundup_contract["caption"] = verified_caption
+            from app.utils.collection_explanation_cache import (
+                discover_collection_explanations_enabled,
+            )
+
+            if discover_collection_explanations_enabled() and isinstance(
+                roundup_contract.get("machinery_card"), dict
+            ):
+                roundup_contract["machinery_card"]["caption"] = copy.deepcopy(
+                    verified_caption
+                )
     return {
         "type": "bundle",
         "score": base_score,
@@ -1131,7 +1157,31 @@ def compose_roundup_feed_item(
     }
 
 
+def _collection_explanations_on() -> bool:
+    from app.utils.collection_explanation_cache import (
+        discover_collection_explanations_enabled,
+    )
+
+    return discover_collection_explanations_enabled()
+
+
+def _roundup_cache_scope_key(slug: str, db_key: Any) -> tuple[Any, ...]:
+    if _collection_explanations_on():
+        return (slug, db_key, "ce1")
+    return (slug, db_key)
+
+
+def _roundup_local_cache_key(slug: str, db: Any) -> tuple[Any, ...]:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    return _roundup_cache_scope_key(
+        slug, "live" if isinstance(db, AsyncSession) else id(db)
+    )
+
+
 def _redis_cache_key(slug: str) -> str:
+    if _collection_explanations_on():
+        return f"container_read:v1:{slug}:ce1"
     return f"container_read:v1:{slug}"
 
 
@@ -1688,6 +1738,8 @@ def _encode_roundup_cache_entry(
         payload["settled_retired"] = True
         if long_skip:
             payload["long_skip"] = True
+    if _collection_explanations_on():
+        payload["collection_explanations_enabled"] = True
     return json.dumps(
         payload,
         separators=(",", ":"),
@@ -2147,10 +2199,7 @@ async def _cache_roundup_timeout_refusal(
     )
     if is_fixture_seq or no_cache or not container_read_cache_enabled():
         return
-    cache_key = (
-        producer.slug,
-        "live" if isinstance(db, AsyncSession) else id(db),
-    )
+    cache_key = _roundup_local_cache_key(producer.slug, db)
     effective_ts = time.time() if ts is None else float(ts)
     _roundup_timeout_cooldown_local[cache_key] = effective_ts
     prev = _roundup_local_cache.get(cache_key)
@@ -2318,10 +2367,7 @@ async def _load_last_good_roundup_copy(
     if is_fixture_seq or no_cache or not container_read_cache_enabled():
         return None
 
-    cache_key = (
-        producer.slug,
-        "live" if isinstance(db, AsyncSession) else id(db),
-    )
+    cache_key = _roundup_local_cache_key(producer.slug, db)
     # Candidate tuple: (built_at, feed_item, container_payload, stored_stale_ttl,
     #                   from_shared, clean_empty, clean_empty_reason, nothing_to_show, nts_reason,
     #                   settled_retired, settled_long_skip)
@@ -2433,7 +2479,12 @@ async def _load_last_good_roundup_copy(
                     if isinstance(raw_val, (bytes, bytearray))
                     else raw_val
                 )
-                if isinstance(raw, dict) and isinstance(raw.get("built_at"), (int, float)):
+                if (
+                    isinstance(raw, dict)
+                    and isinstance(raw.get("built_at"), (int, float))
+                    and bool(raw.get("collection_explanations_enabled"))
+                    == _collection_explanations_on()
+                ):
                     raw_stale_ttl = raw.get("stale_ttl_s")
                     raw_ttl = raw.get("ttl_s")
                     is_sr = raw.get("settled_retired") is True
@@ -2780,10 +2831,7 @@ async def evaluate_roundup_producer(
         rule_cfg.get("cache") == "none" or rule_cfg.get("producer") == "yardstick_pair"
     )
     use_cache = not is_fixture_seq and not no_cache and container_read_cache_enabled()
-    cache_key = (
-        producer.slug,
-        "live" if isinstance(db, AsyncSession) else id(db),
-    )
+    cache_key = _roundup_local_cache_key(producer.slug, db)
 
     if not force_refresh and not is_fixture_seq and isinstance(db, AsyncSession):
         settled_anchor_ts = _roundup_settled_anchor_retired_local.get(cache_key)
@@ -2906,8 +2954,11 @@ async def evaluate_roundup_producer(
                         if isinstance(raw, dict)
                         else ROUNDUP_CACHE_TTL_S
                     )
-                    if isinstance(raw, dict) and isinstance(
-                        raw.get("built_at"), (int, float)
+                    if (
+                        isinstance(raw, dict)
+                        and isinstance(raw.get("built_at"), (int, float))
+                        and bool(raw.get("collection_explanations_enabled"))
+                        == _collection_explanations_on()
                     ):
                         built_at = float(raw["built_at"])
                         fi = raw.get("feed_item")
@@ -3093,6 +3144,15 @@ async def evaluate_roundup_producer(
 
         if not isinstance(outcome, RoundupMembers):
             outcome = RoundupMembers(outcome)
+
+        if outcome.caption is None and producer.caption is None:
+            from app.utils.collection_explanation_cache import (
+                discover_collection_explanations_enabled,
+                schedule_collection_explanation_prefetch,
+            )
+
+            if discover_collection_explanations_enabled():
+                schedule_collection_explanation_prefetch(producer.slug)
 
         container_payload = compose_roundup_container(producer, outcome)
         feed_item = compose_roundup_feed_item(producer, outcome)
@@ -3620,7 +3680,9 @@ async def select_more_sets(
             -zlib.crc32(f"{current_slug}:{p.slug}".encode("utf-8")),
         ),
     ):
-        cached = _roundup_local_cache.get((producer.slug, cache_db_key))
+        cached = _roundup_local_cache.get(
+            _roundup_cache_scope_key(producer.slug, cache_db_key)
+        )
         if cached is not None:
             local_ttl = _roundup_cache_ttl_seconds(producer.slug, cached[2])
             if (ts - cached[0]) < local_ttl:
@@ -3879,7 +3941,7 @@ async def filter_available_read_time_roundups(
             rule_cfg = producer.rule if isinstance(producer.rule, Mapping) else {}
             if rule_cfg.get("cache") == "none" or rule_cfg.get("producer") == "yardstick_pair":
                 continue
-            cached = _roundup_local_cache.get((slug, "live"))
+            cached = _roundup_local_cache.get(_roundup_cache_scope_key(slug, "live"))
             if cached is not None:
                 local_ttl = _roundup_cache_ttl_seconds(slug, cached[2])
                 if (ts_now - cached[0]) < local_ttl and (cached[1] is not None or cached[2] is not None):
@@ -5963,7 +6025,8 @@ async def add_roundup_feed_items(
             and not is_time_boxed
             and public_shared_ok
             and pref_val is not None
-            and (producer.slug, "live") not in _roundup_local_cache
+            and _roundup_cache_scope_key(producer.slug, "live")
+            not in _roundup_local_cache
         )
         try:
             eval_coro = evaluate_roundup_producer(

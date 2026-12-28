@@ -39,6 +39,7 @@ Its SQL half already decides rail membership, so publishing the Python half is
 what stops a card's label and its rail's position coming from two definitions.
 """
 
+from tests.events_search_patches import events_and_search_source
 import ast
 import inspect
 from datetime import datetime, timedelta, timezone
@@ -282,6 +283,6 @@ def test_every_surface_behind_the_shared_formatter_gets_the_key():
     single definition, so a later change that special-cased one caller would
     have to fork the formatter to break this.
     """
-    source = inspect.getsource(events_module)
+    source = events_and_search_source()
 
     assert source.count('"started_without_result":') == 1

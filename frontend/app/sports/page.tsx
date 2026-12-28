@@ -1,6 +1,15 @@
 "use client";
 
-import { useState, useMemo, useCallback, useRef, useEffect, type ReactNode } from "react";
+import {
+  useState,
+  useMemo,
+  useCallback,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  type FocusEvent as ReactFocusEvent,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import useSWR from "swr";
@@ -40,6 +49,7 @@ import {
   leagueResultsLinks,
 } from "@/lib/sports/finishedSection";
 import { orderSportsGameSections } from "@/lib/sports/headline";
+import { stabilizeSportsBandBlocks, type SportsBandBlock } from "@/lib/sports/bandGroups";
 import { splitTuckedGames, tuckedGamesLabel } from "@/lib/sports/tuckedGames";
 import { FinishedMoreResultsNote } from "@/components/sports/FinishedMoreResultsNote";
 import { TuckedGamesRow } from "@/components/sports/TuckedGamesRow";
@@ -69,6 +79,9 @@ function getSportsItemId(item: FeedItem): string {
   if (item.type === "concept") return `concept-${(item.data as FeedConceptData).key}`;
   return `tournament-${(item.data as FeedTournamentData).key}`;
 }
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 type PriceVisibilityReport = (owner: string, keys: string[], visible: boolean) => void;
 
@@ -134,6 +147,81 @@ export default function SportsPage() {
   // The resolver additionally fails closed on any durable session / prior
   // interaction / unreadable storage; authenticated identity always wins.
   const sharedAnonEligibleRef = useRef(true);
+  const feedContainerRef = useRef<HTMLDivElement>(null);
+  const focusedCardRef = useRef<{
+    node: HTMLAnchorElement;
+    href: string;
+    sectionKey: string | null;
+  } | null>(null);
+
+  const handleFeedFocusCapture = useCallback((event: ReactFocusEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    const link = target?.closest?.('[data-testid="sports-card"] a[href]') as HTMLAnchorElement | null;
+    const href = link?.getAttribute("href");
+    if (!link || !href) {
+      focusedCardRef.current = null;
+      return;
+    }
+    const section = link.closest("section[data-section-key]");
+    focusedCardRef.current = {
+      node: link,
+      href,
+      sectionKey: section?.getAttribute("data-section-key") ?? null,
+    };
+  }, []);
+
+  const handleFeedBlurCapture = useCallback((event: ReactFocusEvent<HTMLDivElement>) => {
+    const prev = focusedCardRef.current;
+    if (!prev || (event.target as EventTarget) !== prev.node) return;
+    // Clear when focus moves elsewhere OR the link blurs while still mounted.
+    // If React unmounted the node during regrouping, target.isConnected is false
+    // and relatedTarget is null, so keep the ref for the layout effect below.
+    if (event.relatedTarget !== null || prev.node.isConnected) {
+      focusedCardRef.current = null;
+    }
+  }, []);
+
+  useIsomorphicLayoutEffect(() => {
+    const prev = focusedCardRef.current;
+    if (!prev || prev.node.isConnected) return;
+
+    const active = document.activeElement;
+    const focusDropped = !active || active === document.body || active === prev.node;
+    if (!focusDropped) {
+      focusedCardRef.current = null;
+      return;
+    }
+
+    const container = feedContainerRef.current;
+    if (!container) {
+      focusedCardRef.current = null;
+      return;
+    }
+
+    const scope =
+      prev.sectionKey != null
+        ? ([...container.querySelectorAll<HTMLElement>("section[data-section-key]")].find(
+            (el) => el.getAttribute("data-section-key") === prev.sectionKey,
+          ) ?? null)
+        : container;
+
+    const replacement = scope
+      ? ([...scope.querySelectorAll<HTMLAnchorElement>('[data-testid="sports-card"] a[href]')].find(
+          (el) => el.getAttribute("href") === prev.href,
+        ) ?? null)
+      : null;
+
+    if (replacement) {
+      replacement.focus({ preventScroll: true });
+      focusedCardRef.current = {
+        node: replacement,
+        href: prev.href,
+        sectionKey: prev.sectionKey,
+      };
+    } else {
+      focusedCardRef.current = null;
+    }
+  });
 
   const {
     data: feedData,
@@ -225,9 +313,11 @@ export default function SportsPage() {
   // page 2+ would ride under a signed-in identity after a late sign-in.
   const feedIdentity = sportsFeedIdentity(user?.uid);
   const feedIdentityRef = useRef(feedIdentity);
+  const sectionBlocksRef = useRef<Record<string, SportsBandBlock[]>>({});
   useEffect(() => {
     if (feedIdentityRef.current === feedIdentity) return;
     feedIdentityRef.current = feedIdentity;
+    sectionBlocksRef.current = {};
     setPagedItems([]);
     setHasMore(true);
     setFeedUnavailable(false);
@@ -645,6 +735,21 @@ export default function SportsPage() {
     () => orderSportsGameSections(feedSections.filter((s) => s.key !== "markets")),
     [feedSections]
   );
+  const stabilizedSectionBlocks = useMemo(() => {
+    const out: Record<string, SportsBandBlock[]> = {};
+    for (const section of gameSections) {
+      const { main } = splitTuckedGames(section.key, section.items);
+      const next = stabilizeSportsBandBlocks(
+        section.key,
+        main,
+        sectionBlocksRef.current[section.key],
+        getSportsItemId,
+      );
+      out[section.key] = next;
+    }
+    sectionBlocksRef.current = out;
+    return out;
+  }, [gameSections]);
   const marketsSection = useMemo(
     () => feedSections.find((s) => s.key === "markets") ?? null,
     [feedSections]
@@ -662,13 +767,17 @@ export default function SportsPage() {
     (section: (typeof feedSections)[number], sectionIndex: number) => {
       // For "markets" section, group futures by canonical_market_key
       const isMarkets = section.key === "markets";
+      const isLiveSection = section.key === "live";
       const groupedMarkets = isMarkets ? groupTopMarkets(section.items) : null;
       // #14727 — the games the server folds away wait behind one row.
       const { main, tucked } = splitTuckedGames(section.key, section.items);
+      const bandBlocks = isMarkets
+        ? []
+        : (stabilizedSectionBlocks[section.key] ?? []);
       const tuckedOpen = openTucked[section.key] === true;
       const tuckedId = `sports-more-${section.key}`;
 
-      const renderCard = (item: FeedItem, itemIndex: number) => {
+      const renderCard = (item: FeedItem, itemIndex: number, hideSportLabel = false) => {
         const key = item.type === "event"
           ? `feed-event-${(item.data as FeedEventData).id}`
           : item.type === "tournament"
@@ -693,6 +802,7 @@ export default function SportsPage() {
           >
             <FeedCard
               item={item}
+              hideSportLabel={hideSportLabel}
               onThumbsUp={isAuthenticated ? handleThumbsUp : undefined}
               onThumbsDown={isAuthenticated ? handleThumbsDown : undefined}
               category={category}
@@ -716,67 +826,130 @@ export default function SportsPage() {
       };
 
       return (
-        <section key={section.key}>
-          {/* Divider between sections */}
-          {sectionIndex > 0 && (
-            <div className="border-t border-surface-border/30 -mt-1 mb-5" />
-          )}
+        <section
+          key={section.key}
+          data-section-key={section.key}
+          className={sectionIndex > 0 ? "border-t border-surface-border/60 pt-6" : undefined}
+        >
           <motion.div
             className="flex items-center gap-2 mb-3"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.3, ease: "easeOut" }}
           >
-            <span className="text-sm">{section.emoji}</span>
-            <h2 className={`text-sm font-semibold ${section.accent}`}>
+            {isLiveSection && (
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 rounded-full bg-accent-danger shrink-0"
+              />
+            )}
+            <h2 className="text-base font-bold tracking-tight text-text-primary">
               {section.title}
             </h2>
-            <span className="text-[11px] text-text-muted bg-surface-elevated px-1.5 py-0.5 rounded-full font-medium">
+            <span
+              className={`px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums ${
+                isLiveSection
+                  ? "bg-accent-danger/10 text-accent-danger"
+                  : "bg-surface-elevated text-text-secondary-strong"
+              }`}
+            >
               {section.count}
             </span>
           </motion.div>
-          <div
-            className="grid gap-3"
-            style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}
-          >
-            {isMarkets && groupedMarkets
-              ? /* Top Markets: render grouped cross-source cards + singles */
-                groupedMarkets.ordered.map((entry, itemIndex) => {
-                  if (isGroupedMarket(entry)) {
-                    return (
-                      <SportsCardShell
-                        key={`grouped-${entry.canonicalKey}`}
-                        owner={`grouped-${entry.canonicalKey}`}
-                        items={entry.items}
-                        itemIndex={itemIndex}
-                        onPriceVisibility={setPriceVisibility}
-                      >
-                        <CombinedFeedCard group={entry} />
-                      </SportsCardShell>
-                    );
-                  }
-                  const singleData = entry.data as FeedFuturesData;
-                  const category = singleData.llm_sport_category ?? "other";
+          {isMarkets && groupedMarkets ? (
+            <div
+              className="grid gap-3"
+              style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}
+            >
+              {groupedMarkets.ordered.map((entry, itemIndex) => {
+                if (isGroupedMarket(entry)) {
                   return (
                     <SportsCardShell
-                      key={`feed-futures-${singleData.id}`}
-                      owner={`feed-futures-${singleData.id}`}
-                      items={[entry]}
+                      key={`grouped-${entry.canonicalKey}`}
+                      owner={`grouped-${entry.canonicalKey}`}
+                      items={entry.items}
                       itemIndex={itemIndex}
                       onPriceVisibility={setPriceVisibility}
                     >
-                      <FeedCard
-                        item={entry}
-                        onThumbsUp={isAuthenticated ? handleThumbsUp : undefined}
-                        onThumbsDown={isAuthenticated ? handleThumbsDown : undefined}
-                        category={category}
-                      />
+                      <CombinedFeedCard group={entry} />
                     </SportsCardShell>
                   );
-                })
-              : /* Other sections: render as before */
-                main.map(renderCard)}
-          </div>
+                }
+                const singleData = entry.data as FeedFuturesData;
+                const category = singleData.llm_sport_category ?? "other";
+                return (
+                  <SportsCardShell
+                    key={`feed-futures-${singleData.id}`}
+                    owner={`feed-futures-${singleData.id}`}
+                    items={[entry]}
+                    itemIndex={itemIndex}
+                    onPriceVisibility={setPriceVisibility}
+                  >
+                    <FeedCard
+                      item={entry}
+                      onThumbsUp={isAuthenticated ? handleThumbsUp : undefined}
+                      onThumbsDown={isAuthenticated ? handleThumbsDown : undefined}
+                      category={category}
+                    />
+                  </SportsCardShell>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {bandBlocks.map((block) => {
+                if (block.kind === "league") {
+                  return (
+                    <div
+                      key={block.id}
+                      data-testid={`sports-league-group-${section.key}-${block.group.key}`}
+                    >
+                      <h3
+                        data-testid={`sports-league-heading-${section.key}-${block.group.key}`}
+                        className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-text-secondary-strong"
+                      >
+                        <span>{block.group.title}</span>
+                        <span className="font-medium tabular-nums text-text-muted">
+                          {block.group.items.length}
+                        </span>
+                      </h3>
+                      <div
+                        className="grid gap-3"
+                        style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}
+                      >
+                        {block.group.items.map((item, itemIndex) =>
+                          renderCard(item, itemIndex, true)
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div key={block.id}>
+                    {block.showHeading && (
+                      <h3
+                        data-testid={`sports-league-heading-${section.key}-more`}
+                        className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-text-secondary-strong"
+                      >
+                        <span>{block.heading ?? "More leagues"}</span>
+                        <span className="font-medium tabular-nums text-text-muted">
+                          {block.items.length}
+                        </span>
+                      </h3>
+                    )}
+                    <div
+                      className="grid gap-3"
+                      style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}
+                    >
+                      {block.items.map((item, itemIndex) =>
+                        renderCard(item, itemIndex, false)
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {tucked.length > 0 && (
             <div className={main.length > 0 ? "mt-3" : undefined}>
               <TuckedGamesRow
@@ -793,7 +966,7 @@ export default function SportsPage() {
                   className="mt-3 grid gap-3"
                   style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}
                 >
-                  {tucked.map(renderCard)}
+                  {tucked.map((item, itemIndex) => renderCard(item, itemIndex, false))}
                 </div>
               )}
             </div>
@@ -801,7 +974,7 @@ export default function SportsPage() {
         </section>
       );
     },
-    [handleThumbsUp, handleThumbsDown, setPriceVisibility, openTucked, isAuthenticated]
+    [handleThumbsUp, handleThumbsDown, setPriceVisibility, openTucked, isAuthenticated, stabilizedSectionBlocks]
   );
 
   // =========================================================================
@@ -885,7 +1058,12 @@ export default function SportsPage() {
       {/* Main Content */}
       {mergedItems.length > 0 && (
         <>
-          <div className="space-y-6">
+          <div
+            ref={feedContainerRef}
+            onFocusCapture={handleFeedFocusCapture}
+            onBlurCapture={handleFeedBlurCapture}
+            className="space-y-6"
+          >
             {/* Onboarding CTA */}
             <OnboardingBanner teamCount={feedData?.personalization?.team_count} />
 
@@ -921,19 +1099,20 @@ export default function SportsPage() {
                 together once deferred finishedLookup/groupedData/hierarchy settle so
                 Finished cannot insert above Props/Top Markets/stats after first paint. */}
             {lowerSectionsSettled && finishedSection.shown.length > 0 && (
-              <section data-section-key="results">
-                {gameSections.length > 0 && (
-                  <div className="border-t border-surface-border/30 -mt-1 mb-5" />
-                )}
+              <section
+                data-section-key="results"
+                className={gameSections.length > 0 ? "border-t border-surface-border/60 pt-6" : undefined}
+              >
                 <motion.div
                   className="flex items-center gap-2 mb-3"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   transition={{ duration: 0.3, ease: "easeOut" }}
                 >
-                  <span className="text-sm">🏁</span>
-                  <h2 className="text-sm font-semibold text-text-secondary">Finished</h2>
-                  <span className="text-[11px] text-text-muted bg-surface-elevated px-1.5 py-0.5 rounded-full font-medium">
+                  <h2 className="text-base font-bold tracking-tight text-text-secondary-strong">
+                    Finished
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums bg-surface-elevated text-text-secondary-strong">
                     {finishedSection.shown.length}
                   </span>
                 </motion.div>
@@ -985,21 +1164,19 @@ export default function SportsPage() {
                 Renders the shared Quantity kernel (QuantityGroup) per question,
                 never a naked pooled strip without its context. */}
             {lowerSectionsSettled && admittedPropRows.length > 0 && (
-              <section>
-                {gameSections.length > 0 && (
-                  <div className="border-t border-surface-border/30 -mt-1 mb-5" />
-                )}
+              <section
+                className={gameSections.length > 0 ? "border-t border-surface-border/60 pt-6" : undefined}
+              >
                 <motion.div
                   className="flex items-center gap-2 mb-3"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   transition={{ duration: 0.3, ease: "easeOut" }}
                 >
-                  <span className="text-sm">🎯</span>
-                  <h2 className="text-sm font-semibold text-text-primary">
+                  <h2 className="text-base font-bold tracking-tight text-text-primary">
                     Player Props & Progressions
                   </h2>
-                  <span className="text-[11px] text-text-muted bg-surface-elevated px-1.5 py-0.5 rounded-full font-medium">
+                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums bg-surface-elevated text-text-secondary-strong">
                     {admittedPropRows.length}
                   </span>
                 </motion.div>

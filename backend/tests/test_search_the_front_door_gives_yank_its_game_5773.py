@@ -64,6 +64,7 @@ statement-ordering property that no pure call can observe. End-to-end recall
 belongs to the `search-recall` job and the gold set.
 """
 
+from tests.events_search_patches import events_and_search_source
 import ast
 import pathlib
 import re
@@ -273,9 +274,7 @@ class TestTheRefusalsStillHold:
         """The other repair LAT-P034 measured and rejected: a length floor lets
         `apple` -> `Appleton` back in. The rescue's only constant is a CAP on how
         many resolved clubs may speak, which is not a length test."""
-        source = pathlib.Path(
-            _event_name_match.__code__.co_filename
-        ).read_text()
+        source = events_and_search_source()
         rescue = source[source.index("# #5773 — THE RESOLVED-TEAM RESCUE ARM"):]
         rescue = rescue[:rescue.index("# #4809 — a query that resolved")]
         assert "len(term)" not in rescue
@@ -288,7 +287,7 @@ class TestTheRefusalsStillHold:
 
 
 def _search_events_ast() -> ast.FunctionDef:
-    source = pathlib.Path(_event_name_match.__code__.co_filename).read_text()
+    source = events_and_search_source()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "search_events":
             return node
@@ -346,7 +345,7 @@ class TestTheRouteIsWiredToThem:
         both left behind once by a path that hand-rolled its conditions. The
         rescue takes `event_scope_conditions` whole, so it cannot happen a third
         time here."""
-        source = pathlib.Path(_event_name_match.__code__.co_filename).read_text()
+        source = events_and_search_source()
         block = source[source.index("_rescue_conditions = ["):]
         block = block[:block.index("]")]
         assert "*event_scope_conditions" in block
@@ -354,7 +353,7 @@ class TestTheRouteIsWiredToThem:
     def test_the_rescue_counts_before_it_replaces_the_query(self):
         """A rail that is still empty must leave the primary statement exactly as
         it was — otherwise a zero-row rescue would silently become the answer."""
-        source = pathlib.Path(_event_name_match.__code__.co_filename).read_text()
+        source = events_and_search_source()
         block = source[source.index("_rescue_conditions = ["):]
         block = block[:block.index("logger.info(")]
         # #5514 moved the count itself into `_search_sport_facets` (one builder

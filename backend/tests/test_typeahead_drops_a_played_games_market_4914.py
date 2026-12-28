@@ -53,6 +53,8 @@ reads :data:`SETTLED_STATUSES` and nothing else.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import pytest
 from sqlalchemy import select, union
 from sqlalchemy.dialects import postgresql
@@ -219,7 +221,7 @@ class TestBothSurfacesCarryIt:
 
         from app.routes import events as events_module
 
-        src = inspect.getsource(events_module)
+        src = events_and_search_source()
         start = src.index(f"{pool} = (")
         body = src[start : src.index(")\n", start)]
         assert "_futures_game_already_played()" in body, (
@@ -232,5 +234,5 @@ class TestBothSurfacesCarryIt:
 
         from app.routes import events as events_module
 
-        src = inspect.getsource(events_module)
+        src = events_and_search_source()
         assert src.count("def _futures_game_already_played(") == 1

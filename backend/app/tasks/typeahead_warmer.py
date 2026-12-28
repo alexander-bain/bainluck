@@ -753,10 +753,10 @@ def _ttl_shows_a_write(ttl_before: int | None, ttl_after: int) -> bool:
 
 async def _warm_one(session, q: str, refresh_ahead: int = REFRESH_AHEAD_SECONDS) -> dict:
     """Run ONE query through the route's own code path. Never raises."""
-    from app.routes.events import (
+    from app.routes.events import _force_cache_rebuild
+    from app.routes.search import (
         _TA_CACHE_RETAINED,
         _TA_CACHE_SUPERSEDED,
-        _force_cache_rebuild,
         _suppress_trending_write,
         _typeahead_cache_receipt,
         typeahead_search,

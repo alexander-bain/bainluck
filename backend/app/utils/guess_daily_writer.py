@@ -57,8 +57,16 @@ from app.utils.guess_daily import (
     today_pt,
     versus_prompt_is_valid,
 )
+from app.utils.guess_daily_templates import (
+    _referenced_market_ids,
+    required_template_families,
+    template_family_key,
+)
 from app.utils.guess_rodeo_rules import (
+    has_banned_market_language,
     has_context_lean_language,
+    has_disallowed_event_subject,
+    subject_category_tokens,
     writer_context_requirement_faults,
 )
 from app.utils.guess_sheet_v3_pairings import (
@@ -159,60 +167,12 @@ DEFAULT_STEPS_META: list[dict[str, str]] = [
 _ENDS_ON_WORLD_RE = re.compile(r"\bworld\s+sa(?:ys|id)\b[^.!?]*[.!?]?\s*$", re.IGNORECASE)
 
 #: Reader product-language ban: never surface gambling/venue jargon in /guess copy.
-_BANNED_LANGUAGE_RE = re.compile(
-    r"(?:"
-    r"\bimplied\s+probabilit(?:y|ies)\b|"
-    r"\bamerican\s+odds\b|"
-    r"\bmoney\s*line\b|"
-    r"\bvig\b|"
-    r"\bjuice\b|"
-    r"\bparlay\b|"
-    r"\bkalshi\b|"
-    r"\bpolymarket\b|"
-    r"\bsportsbooks?\b|"
-    r"\bbetting\s+markets?\b|"
-    r"\bprediction\s+markets?\b|"
-    r"\bfutures\s+markets?\b|"
-    r"\b(?:un)?pric(?:e|es|ed|ing)\b|"
-    r"(?<!\w)[+-]\d{3,4}(?!\w)"
-    r")",
-    re.IGNORECASE,
-)
+_BANNED_LANGUAGE_RE = re.compile(r"\bjuice\b|(?<!\w)[+\u2212-]\d{3,4}(?!\w)", re.IGNORECASE)
 
-#: Disallowed daily subjects per Call 179 / #14989: elections/nominations, wars/attacks/ceasefires, deaths, disasters.
-_DISALLOWED_ELECTION_RE = re.compile(
-    r"(?:"
-    r"\b(?:elections?|primaries|caucus(?:es)?|referendum|ballot|runoff|electoral\s+(?:college|votes?))\b|"
-    r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
-    r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
-    r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
-    r"\b(?:prime\s+minister|chancellor|governor|senate|(?<!ottawa\s)senators?|congress(?:man|woman|ional)|parliament)\b|"
-    r"\b(?:next|u\.s\.|us|presidential)\s+president\b|"
-    r"\bpresident\s+of\s+(?:the\s+united\s+states|france|brazil|mexico|south\s+korea|russia|ukraine|israel|taiwan|germany|canada)\b|"
-    r"\belected\s+(?:president|mayor|governor|senator|prime\s+minister)\b|"
-    r"\b(?:us|u\.s\.)?\s*presidency\b"
-    r")",
-    re.IGNORECASE,
-)
-_DISALLOWED_WAR_RE = re.compile(
-    r"(?:"
-    r"(?<!star\s)(?<!tug\s)(?<!tug\sof\s)\b(?:war|wars|warfare)\b|"
-    r"\b(?:ceasefire|cease-fire|airstrikes?|air\s+strikes?|missile\s+strikes?|"
-    r"military\s+(?:action|strikes?|operations?|offensive)|armed\s+conflict|"
-    r"invasion|invad(?:e|es|ed|ing)|bombing|bombardment|deploy\s+troops)\b|"
-    r"\b(?:military|drone|missile|cyber|nuclear|armed|terror|terrorist)\s+attacks?\b|"
-    r"\battacks?\s+(?:on|against)\b|"
-    r"\bstrikes?\s+(?:on|against)\s+(?:iran|israel|ukraine|russia|gaza|taiwan|china|lebanon|syria|yemen)\b"
-    r")",
-    re.IGNORECASE,
-)
-_DISALLOWED_DEATH_DISASTER_RE = re.compile(
-    r"(?:"
-    r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat(?:e|ed|es|ion))\b|"
-    r"\b(?:earthquake|earthquakes|wildfire|wildfires|pandemic|tsunami|famine|(?:natural|nuclear)\s+disaster)\b|"
-    r"\bhurricane\s+[a-z]+\b|"
-    r"(?<!carolina\s)(?<!miami\s)\bhurricanes?\b"
-    r")",
+# Daily has a narrower officeholder exception than Rodeo (Call 179).
+_DAILY_OFFICEHOLDER_RE = re.compile(
+    r"\b(?:prime\s+minister|chancellor|governors?|senate|(?<!ottawa\s)senators?|"
+    r"congress(?:man|woman|ional)|parliament)\b",
     re.IGNORECASE,
 )
 _DISALLOWED_ESPORTS_RE = re.compile(
@@ -668,7 +628,8 @@ def collect_scheduled_main_market_ids_near_day(
 
 
 def has_banned_reader_language(text: str) -> bool:
-    return bool(_BANNED_LANGUAGE_RE.search(str(text or "")))
+    raw = str(text or "")
+    return bool(_BANNED_LANGUAGE_RE.search(raw)) or has_banned_market_language(raw)
 
 
 _INTERROGATIVE_START_RE = re.compile(
@@ -702,43 +663,27 @@ def is_disallowed_daily_subject(
 ) -> bool:
     """Return True when card or market subject is off-limits under Call 179 (#14989)."""
     combined = " ".join(str(t or "").strip() for t in texts if str(t or "").strip())
-    cat_low = str(category or "").casefold()
     label_cat_low = str(category if label_category is None else label_category).casefold()
     if not combined:
         return False
-    if _DISALLOWED_ELECTION_RE.search(combined):
+    category_tokens = subject_category_tokens(category)
+    sports_category = bool(category_tokens & {"nhl", "hockey", "ncaa", "college", "football", "basketball", "sports"})
+    if has_disallowed_event_subject(combined, sports_category=sports_category):
+        return True
+    if _DAILY_OFFICEHOLDER_RE.search(combined):
         # Allow NHL Senators plural team name when hockey/NHL category confirms sports context.
         if not (
             re.search(r"\bsenators\b", combined, re.IGNORECASE)
-            and any(tok in cat_low for tok in ("nhl", "hockey"))
+            and category_tokens & {"nhl", "hockey"}
             and not re.search(
                 r"\b(?:senate|vote|votes|voting|bill|bills|congress|republican|democratic|gop)\b",
                 combined,
                 re.IGNORECASE,
             )
-            and not _DISALLOWED_ELECTION_RE.search(
+            and not _DAILY_OFFICEHOLDER_RE.search(
                 re.sub(r"\bsenators\b", "team", combined, flags=re.IGNORECASE)
             )
         ):
-            return True
-    if _DISALLOWED_WAR_RE.search(combined):
-        return True
-    if _DISALLOWED_DEATH_DISASTER_RE.search(combined):
-        # Allow Carolina/Miami Hurricanes sports markets when category confirms sports.
-        if (
-            re.search(r"\bhurricanes?\b", combined, re.IGNORECASE)
-            and any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports"))
-            and not re.search(
-                r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
-                combined,
-                re.IGNORECASE,
-            )
-            and not _DISALLOWED_DEATH_DISASTER_RE.search(
-                re.sub(r"\bhurricanes?\b", "team", combined, flags=re.IGNORECASE)
-            )
-        ):
-            pass
-        else:
             return True
     if not skip_category_label and label_cat_low:
         cat_tokens = [tok for tok in re.split(r"[^a-z]+", label_cat_low) if tok]
@@ -1240,6 +1185,11 @@ def _context_lines(template: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _option_mention_text(value: str) -> str:
+    """Compare option names the same way across display typography and spacing."""
+    return " ".join(value.casefold().replace("’", "'").replace("‑", "-").split())
+
+
 def _context_names_partial_options(
     template: Mapping[str, Any],
     line: str,
@@ -1253,8 +1203,8 @@ def _context_names_partial_options(
     if len(options) < 2:
         return False
 
-    low_line = str(line or "").casefold()
-    if not low_line.strip():
+    low_line = _option_mention_text(str(line or ""))
+    if not low_line:
         return False
 
     option_phrases: list[list[str]] = []
@@ -1266,7 +1216,7 @@ def _context_names_partial_options(
             raw = str(opt.get(key) or "").strip()
             if not raw or raw.casefold() in _YES_NO_OUTCOMES:
                 continue
-            cleaned_phrase = " ".join(raw.casefold().split())
+            cleaned_phrase = _option_mention_text(raw)
             if len(cleaned_phrase) >= 3 and cleaned_phrase not in _OPTION_GENERIC_TOKENS:
                 phrases.append(cleaned_phrase)
             for tok in re.findall(r"[a-z0-9]{4,}", raw.casefold()):
@@ -1281,7 +1231,7 @@ def _context_names_partial_options(
                     r"\(([A-Z][A-Za-z0-9'’.-]+(?:\s+[A-Z][A-Za-z0-9'’.-]+){1,4})\)",
                     rules_txt,
                 ):
-                    phrases.append(pm.casefold())
+                    phrases.append(_option_mention_text(pm))
         option_phrases.append(phrases)
         option_tokens.append(toks)
 
@@ -1421,11 +1371,16 @@ def _all_card_strings(template: Mapping[str, Any]) -> list[str]:
         str(template.get("sub") or ""),
         str(template.get("roastHigh") or ""),
         str(template.get("roastLow") or ""),
+        str(template.get("emoji") or ""),
     ]
+    extras = template.get("extras")
+    if isinstance(extras, (list, tuple)):
+        texts.extend(str(extra) for extra in extras if extra)
     for opt in template.get("options") or ():
         if isinstance(opt, Mapping):
             texts.append(str(opt.get("label") or ""))
             texts.append(str(opt.get("short") or ""))
+            texts.append(str(opt.get("emoji") or ""))
     return [t for t in texts if t]
 
 
@@ -1559,30 +1514,6 @@ def _market_supported_dates(
         supported_years.add(prev_d.year)
         supported_month_days.add((prev_d.month, prev_d.day))
     return supported_months, supported_years, supported_month_days, end_d
-
-
-def _referenced_market_ids(template: Mapping[str, Any]) -> list[int]:
-    ids: list[int] = []
-    if isinstance(template.get("source"), Mapping) and template["source"].get("market_id") is not None:
-        ids.append(int(template["source"]["market_id"]))
-    elif template.get("kind") == "versus":
-        for opt in template.get("options") or ():
-            if isinstance(opt, Mapping) and opt.get("market_id") is not None:
-                ids.append(int(opt["market_id"]))
-    elif template.get("kind") == "leader":
-        top_mid = template.get("market_id")
-        seen_leader_ids: set[int] = set()
-        if top_mid is not None:
-            mid_int = int(top_mid)
-            seen_leader_ids.add(mid_int)
-            ids.append(mid_int)
-        for opt in template.get("options") or ():
-            if isinstance(opt, Mapping) and opt.get("market_id") is not None:
-                opt_mid = int(opt["market_id"])
-                if opt_mid not in seen_leader_ids:
-                    seen_leader_ids.add(opt_mid)
-                    ids.append(opt_mid)
-    return ids
 
 
 def _market_end_date(detail: Mapping[str, Any]) -> Optional[date]:
@@ -4176,9 +4107,9 @@ def validate_written_card(
                 return _reject("pair_tie_asymmetry_hidden")
             return _reject(first_fault)
 
-    for txt in _all_card_strings(template):
-        if has_banned_reader_language(txt):
-            return _reject("banned_reader_language")
+    subject_texts = _all_card_strings(template)
+    if any(has_banned_reader_language(txt) for txt in subject_texts):
+        return _reject("banned_reader_language")
 
     for line in _context_lines(template):
         if _DATE_ONLY_FALLBACK_CONTEXT_RE.match(line.strip()):
@@ -4189,7 +4120,6 @@ def validate_written_card(
             return _reject("context_names_partial_options")
 
     ref_mids = _referenced_market_ids(template)
-    subject_texts = list(_all_card_strings(template))
     subject_cats: list[str] = []
     ungraded_subject_cats: list[str] = []
     for mid in ref_mids:
@@ -4382,15 +4312,15 @@ def _assemble_day_entry(
     used_claim_fps: set[str] = set()
     used_market_ids: set[int] = set()
     used_subject_keys: set[str] = set()
+    families = {id(c): template_family_key(c, market_details) for pool in pools.values() for c in pool}
+    used_families: set[str] = set()
     selected_cross_market_pairs = 0
     topic_counts = {t: 0 for t in ALLOWED_TOPICS}
 
-    def _cand_is_fresh(cand: Mapping[str, Any], allowed_kinds: set[str], target_kind: Optional[str] = None) -> bool:
-        if card_claim_fingerprint(cand) in used_claim_fps:
+    def _cand_is_fresh(cand: Mapping[str, Any], allowed_kinds: set[str]) -> bool:
+        if families[id(cand)] in used_families or card_claim_fingerprint(cand) in used_claim_fps:
             return False
-        if target_kind is not None and cand.get("kind") != target_kind:
-            return False
-        if target_kind is None and cand.get("kind") not in allowed_kinds:
+        if cand.get("kind") not in allowed_kinds:
             return False
         if max_daily_pairs is not None and _cross_market_pair_ids(cand) is not None:
             if selected_cross_market_pairs >= max_daily_pairs:
@@ -4411,17 +4341,23 @@ def _assemble_day_entry(
 
     taste_enabled = is_live_taste_scoring_enabled()
 
-    for step_key in ("easy", "medium", "hard"):
+    step_families = [[families[id(c)] for c in pool] for pool in pools.values()]
+    for step_index, step_key in enumerate(pools):
         for target_kind in STEP_DESIRED_KINDS[step_key]:
             allowed = (
                 {"side", "versus"}
                 if step_key == "easy"
                 else ({"four", "leader"} if step_key == "medium" else {"chance"})
             )
-            candidates = [c for c in pools[step_key] if _cand_is_fresh(c, allowed, target_kind)]
+            required = required_template_families(step_families[step_index + 1:], used_families)
+            available = [c for c in pools[step_key] if _cand_is_fresh(c, allowed)]
+            if required:
+                available = [c for c in available if families[id(c)] not in required] or available
+            candidates = [c for c in available if c.get("kind") == target_kind] or available
             if not candidates:
-                candidates = [c for c in pools[step_key] if _cand_is_fresh(c, allowed)]
-            if not candidates:
+                if failure_out is not None:
+                    failure_out["step"] = step_key
+                    failure_out["reason"] = f"pack builder needs distinct cards for step '{step_key}'"
                 return None
 
             min_tc = min(topic_counts.values())
@@ -4434,6 +4370,8 @@ def _assemble_day_entry(
                 )
             )
             pick = candidates[0]
+            if family := families[id(pick)]:
+                used_families.add(family)
             used_claim_fps.add(card_claim_fingerprint(pick))
             used_market_ids.update(_referenced_market_ids(pick))
             used_subject_keys.update(_card_subject_keys(pick, market_details))
@@ -4452,12 +4390,14 @@ def _assemble_day_entry(
         prim_fps = {card_claim_fingerprint(c) for c in chosen_primaries[step_key]}
         kept_spares: list[dict[str, Any]] = []
         for c in pools[step_key]:
-            if card_claim_fingerprint(c) in prim_fps:
+            if families[id(c)] in used_families or card_claim_fingerprint(c) in prim_fps:
                 continue
             if max_daily_pairs is not None and _cross_market_pair_ids(c) is not None:
                 if total_pairs_in_set >= max_daily_pairs:
                     continue
                 total_pairs_in_set += 1
+            if family := families[id(c)]:
+                used_families.add(family)
             kept_spares.append(c)
         spares_out[step_key] = kept_spares
 
@@ -4478,7 +4418,7 @@ def _assemble_day_entry(
             failed_step = match.group(1) if match else ("easy" if "Easy step" in msg else "")
             if failed_step == "medium":
                 plain_reason = (
-                    "pack builder could not fit step 'medium': spread 'four' card answers "
+                    "pack builder could not fit step 'medium': include a playable 'leader' and spread 'four' card answers "
                     "across >10%, >20%, and >30% (not clustered at <=10%) so cards can take different answer positions"
                 )
             elif failed_step == "easy" and "<50" in msg:
@@ -6743,7 +6683,10 @@ async def write_guess_daily_day(
             for mid in _plan_entry_market_ids(ent)
             if mid not in refused_market_ids
         }
-        needs_more_plan = len(validated_by_step[target_step]) < 5 and (
+        # Five individually valid cards can still compete for the same slots.
+        # Spend the existing single follow-up on the step the builder rejected.
+        short_or_rejected = len(validated_by_step[target_step]) < 5 or builder_retry_step == target_step
+        needs_more_plan = short_or_rejected and (
             not step_candidates or (write_attempts_by_step[target_step] > 0 and not step_unblocked_mids)
         )
         if needs_more_plan and not follow_up_choose_used and fixed_plan is None:
@@ -7319,11 +7262,13 @@ async def write_guess_daily_day(
             stopped_reason = "token_ceiling_reached"
             break
 
+    final_failure: dict[str, str] = {}
     day_entry = _assemble_day_entry(
         validated_by_step,
         day_pt=target_day,
         market_details=market_details,
         reference_time=reference_time,
+        failure_out=final_failure,
         avoid_main_market_ids=avoid_main_set,
         max_daily_pairs=max_daily_pairs,
     )
@@ -7430,4 +7375,6 @@ async def write_guess_daily_day(
         "avoid_main_candidates_excluded": avoid_main_candidates_excluded,
         "stopped_reason": stopped_reason,
     }
+    if day_entry is None and final_failure.get("step") in step_cycle:
+        metrics["assembly_failed_step"] = final_failure["step"]
     return day_entry, metrics

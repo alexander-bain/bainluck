@@ -27,6 +27,7 @@ is NULL semantics, and NULL semantics are a property of the database, not of the
 string SQLAlchemy emits.
 """
 
+from tests.events_search_patches import events_and_search_source
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -331,7 +332,7 @@ class TestTheSurfacesCarryIt:
         """
         from pathlib import Path
 
-        source = Path("app/routes/events.py").read_text()
+        source = events_and_search_source()
         head, _, tail = source.partition("fuzzy_conditions = [")
         assert tail, "the fuzzy fallback's condition list has moved or been renamed"
 

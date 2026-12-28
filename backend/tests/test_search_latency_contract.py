@@ -758,7 +758,9 @@ class TestBudgetCannotStarveAHealthyStage:
         # LAT-P111 re-pointed the anchor: the execute moved into
         # `_fetch_futures_window`, so the call site is now what the re-arm must
         # precede. The property guarded is unchanged.
-        futures_at = src.find("await _fetch_futures_window(")
+        # #14073: the route is in `routes/search.py` and calls it through the events
+        # module, so the spelling at the call site is `_events_module._fetch_…(`.
+        futures_at = src.find("._fetch_futures_window(")
         assert futures_at > 0, "futures stage not found — update this guard"
 
         window = src[:futures_at]

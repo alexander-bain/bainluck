@@ -20,10 +20,13 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import BackNext from "@/components/admin/BackNext";
 import FriendsRound, { RoundLoading } from "@/components/grade/FriendsRound";
+import GradeSwitch from "@/app/grade/label/GradeSwitch";
+import { WhoseRound, type OtherPage } from "@/hooks/useFriendsRound";
 import type DiscoverCardView from "@/components/DiscoverCard";
 import { useRetryNotice } from "@/lib/ranking/useRetryNotice";
-import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
+import { AdminApiError, adminFetch, adminFetchJSON, isAdminRefusal } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import {
   GRADES,
@@ -110,7 +113,22 @@ function GradeEntryRouter() {
       </>
     );
   }
-  return <FriendsRound />;
+  return <FriendsRoundPage />;
+}
+
+/** The round, with the owner's way back to the grading inbox above it. Nobody else sees one. */
+function FriendsRoundPage() {
+  const [whose, setWhose] = useState<OtherPage>(null);
+  return (
+    <WhoseRound.Provider value={setWhose}>
+      {whose === "owner" && (
+        <div className="mx-auto w-full max-w-[27rem] md:max-w-3xl">
+          <GradeSwitch here="friends" />
+        </div>
+      )}
+      <FriendsRound />
+    </WhoseRound.Provider>
+  );
 }
 
 function TasteArenaEntryPill() {
@@ -130,6 +148,14 @@ function TasteArenaEntryPill() {
   );
 }
 
+/** What this sitting saved for a card. */
+interface Given {
+  grade: Grade;
+  note: string;
+  /** A change got no reply, so the server may hold either grade. */
+  unsure?: boolean;
+}
+
 function GradeSession() {
   const { secret, clearSecret } = useAdminAuth();
   const [deck, setDeck] = useState<GradeDeck | null>(null);
@@ -139,7 +165,9 @@ function GradeSession() {
   const [grader, setGrader] = useState<string | null>(null);
   const [index, setIndex] = useState(0);
   const [note, setNote] = useState("");
-  const [graded, setGraded] = useState(0);
+  // By card. The server reads the newest grade of a card, so a change is saved like any other
+  // and the card still counts once.
+  const [given, setGiven] = useState<Record<string, Given>>({});
   const [saving, setSaving] = useState(false);
   const [tally, setTally] = useState<TallyEntry[]>([]);
   // #11937: `/grade?slate=<date or id>` grades that saved slate's spread deck.
@@ -228,7 +256,8 @@ function GradeSession() {
     }
     setGrader(name);
     setIndex(0);
-    setGraded(0);
+    setGiven({});
+    setNote("");
     // A named slate or set re-deals for this grader, skipping cards they already graded.
     if (slateRef || setRef) {
       setDealing(true);
@@ -239,9 +268,20 @@ function GradeSession() {
     }
   };
 
+  /** Open a card, with the note it was graded with. */
+  const show = (to: number) => {
+    setIndex(to);
+    setNote(given[deck?.items[to]?.item_key ?? ""]?.note ?? "");
+    setError(null);
+  };
+
   const submit = async (grade: Grade) => {
     if (!deck || !grader || saving || dealing) return;
     const item = deck.items[index];
+    const before = given[item.item_key];
+    const words = note.trim();
+    if (before && !before.unsure && before.grade === grade && before.note === words) return show(index + 1);
+    const keep = (now: Given) => setGiven((all) => ({ ...all, [item.item_key]: now }));
     setSaving(true);
     setError(null);
     try {
@@ -253,7 +293,7 @@ function GradeSession() {
         position: item.position,
         item_key: item.item_key,
         grade,
-        note: note.trim() || null,
+        note: words || null,
       });
       // #11937: a rate-limited save waits what the server asks and goes again once.
       const res = await saveWithOneRetry(
@@ -267,15 +307,16 @@ function GradeSession() {
       );
       clearNotice();
       if (!res.ok) {
+        if (before && !isAdminRefusal(new AdminApiError(res.status, ""))) keep({ ...before, unsure: true });
         setError(`Not saved (${res.status}): ${(await res.text()).slice(0, 200)}`);
         return;
       }
-      setGraded((n) => n + 1);
-      setNote("");
-      setIndex((i) => i + 1);
+      keep({ grade, note: words });
+      show(index + 1);
       void loadTally(deck.slate_id);
     } catch {
       clearNotice();
+      if (before) keep({ ...before, unsure: true });
       setError("Not saved: the network dropped. Try that card again.");
     } finally {
       setSaving(false);
@@ -357,6 +398,15 @@ function GradeSession() {
         )}
         {leftOut && <p className="mt-1 text-sm text-text-secondary">{leftOut}.</p>}
         <GradeUsedForNotice surface="morning" className="mt-3" />
+        {index > 0 && (
+          <button
+            type="button"
+            className="mt-4 min-h-[44px] w-full rounded-lg border border-surface-border bg-surface-card px-4 py-2 text-sm font-semibold text-text-primary [@media(hover:hover)]:hover:bg-surface-elevated"
+            onClick={() => show(index - 1)}
+          >
+            Back to last card
+          </button>
+        )}
         <button className="mt-4 text-sm font-semibold text-accent-brand hover:underline" onClick={() => setGrader(null)}>
           Next grader
         </button>
@@ -365,18 +415,29 @@ function GradeSession() {
   }
 
   const item = deck.items[index];
+  const saved = given[item.item_key];
+  // A new note on a card that has its grade is saved by going on, too.
+  const next = saved && !saved.unsure && saved.note !== note.trim() ? () => void submit(saved.grade) : () => show(index + 1);
   return (
     <Shell tally={tallyLine}>
       {stepLabel && (
         <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-accent-brand">{stepLabel}</p>
       )}
-      <div className="flex items-baseline justify-between text-sm text-text-secondary">
-        <span>
+      <div className="flex items-center justify-between gap-3 text-sm text-text-secondary">
+        <BackNext busy={saving || dealing} back={index > 0 ? () => show(index - 1) : undefined} next={saved && next} />
+        <p className="min-w-0 text-right [overflow-wrap:anywhere]">
           {grader}
           {kid ? " (kid)" : ""} · card {index + 1} of {deck.items.length}
-        </span>
-        <span>{graded} graded</span>
+          <span className="block">{Object.keys(given).length} graded</span>
+        </p>
       </div>
+      {saved && (
+        <p role="status" data-testid="morning-last-grade" className="mt-3 text-sm text-text-secondary">
+          {saved.unsure ? "Could not confirm your change to this card. Choose again." : (
+            <>You chose <strong className="text-text-primary">{GRADE_LABELS[saved.grade]}</strong>. Tap another to change it.</>
+          )}
+        </p>
+      )}
       <div className="mt-3 pointer-events-none select-none" aria-label={`Card ${item.position}`}>
         {item.card && (
           <DiscoverCard groupedItem={{ type: "single", item: item.card }} positionIndex={item.position - 1} />
@@ -394,7 +455,8 @@ function GradeSession() {
           <button
             key={g}
             type="button"
-            className="w-full min-h-[44px] rounded-lg border border-surface-border bg-surface-elevated px-3.5 py-2.5 text-left text-text-primary hover:border-accent-brand disabled:opacity-50"
+            aria-pressed={saved && !saved.unsure ? saved.grade === g : undefined}
+            className="w-full min-h-[44px] rounded-lg border border-surface-border bg-surface-elevated px-3.5 py-2.5 text-left text-text-primary [@media(hover:hover)]:hover:border-accent-brand disabled:opacity-50 aria-pressed:border-accent-brand aria-pressed:bg-accent-brand/10"
             disabled={saving || dealing}
             onClick={() => void submit(g)}
           >

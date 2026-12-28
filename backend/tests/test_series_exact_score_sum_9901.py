@@ -21,6 +21,7 @@ declared one-winner, a card truncated to its top ten, and a field past the
 overround ceiling.
 """
 
+from tests.events_search_patches import events_and_search_source
 import inspect
 
 from app.routes import events as events_route
@@ -123,14 +124,14 @@ class TestTheCardsThatMustNotMove:
 
 class TestTheRouteAppliesIt:
     def test_the_series_builder_squeezes_before_it_appends_and_relabels(self):
-        src = inspect.getsource(events_route)
+        src = events_and_search_source()
         squeeze = src.index("top_outcomes = _squeeze_exclusive_series_outcomes(")
         append = src.index("formatted_series.append({", squeeze - 4000)
         relabel = src.index("relabel_series_card(\n", squeeze)
         assert squeeze < append < relabel
 
     def test_the_route_grades_decided_legs_from_is_winner_false_and_whole_market_from_the_cap(self):
-        src = inspect.getsource(events_route)
+        src = events_and_search_source()
         call = src[src.index("top_outcomes = _squeeze_exclusive_series_outcomes("):][:600]
         assert "so.is_winner is False" in call
         assert "len(outcomes_list) <= 10" in call

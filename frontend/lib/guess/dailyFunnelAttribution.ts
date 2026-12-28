@@ -1,0 +1,188 @@
+/**
+ * 100% cookieless, privacy-safe first-party Daily Challenge funnel & campaign
+ * attribution client so paid social traffic (Meta & Reddit) to `/guess` has
+ * step-by-step drop-off visibility even when GA4 cookie consent is withheld.
+ *
+ * Guarantees:
+ * - ZERO cookies, ZERO localStorage, ZERO sessionStorage reads or writes.
+ * - ZERO user IDs, session IDs, IP addresses, or raw user-agent strings.
+ * - Strict UTM sanitization & character allowlist (unknown/untagged -> "direct").
+ * - In-memory per-page-load deduplication (one fire per step per round).
+ * - Non-blocking `fetch(..., { keepalive: true, credentials: "omit" })` so
+ *   gameplay latency is 0 ms and cross-origin CORS sends zero credentials.
+ */
+
+export const DAILY_FUNNEL_STEPS = [
+  "landing",
+  "card_1",
+  "card_5",
+  "card_10",
+  "card_15_finish",
+  "board_posted",
+] as const;
+
+export type DailyFunnelStep = (typeof DAILY_FUNNEL_STEPS)[number];
+
+export type DailyFunnelDeviceClass = "mobile" | "tablet" | "desktop" | "unknown";
+
+export interface DailyFunnelUtmTags {
+  utm_source: string;
+  utm_medium: string;
+  utm_campaign: string;
+  utm_content: string;
+}
+
+export interface DailyFunnelEventPayload extends DailyFunnelUtmTags {
+  step: DailyFunnelStep;
+  device_class: DailyFunnelDeviceClass;
+}
+
+const DEFAULT_SOURCE = "direct";
+const DEFAULT_TAG = "none";
+const UTM_SAFE_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+// Strictly in-memory (cleared on full page reload; NEVER persisted to storage).
+let inMemoryUtm: DailyFunnelUtmTags | null = null;
+const firedSteps = new Set<string>();
+
+function resolveApiBase(): string {
+  const envBase =
+    typeof process !== "undefined" ? process.env.NEXT_PUBLIC_API_URL : undefined;
+  return (envBase || "http://localhost:8000").replace(/\/+$/, "");
+}
+
+export function sanitizeUtmValue(
+  raw: string | null | undefined,
+  fallback: string,
+): string {
+  if (typeof raw !== "string") return fallback;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned || !UTM_SAFE_RE.test(cleaned)) return fallback;
+  return cleaned;
+}
+
+export function parseDailyFunnelUtmFromSearch(
+  search: string | null | undefined,
+): DailyFunnelUtmTags {
+  const empty: DailyFunnelUtmTags = {
+    utm_source: DEFAULT_SOURCE,
+    utm_medium: DEFAULT_TAG,
+    utm_campaign: DEFAULT_TAG,
+    utm_content: DEFAULT_TAG,
+  };
+  if (!search) return empty;
+  try {
+    const params = new URLSearchParams(search);
+    const source = sanitizeUtmValue(params.get("utm_source"), DEFAULT_SOURCE);
+    const medium = sanitizeUtmValue(params.get("utm_medium"), DEFAULT_TAG);
+    const campaign = sanitizeUtmValue(params.get("utm_campaign"), DEFAULT_TAG);
+    const content = sanitizeUtmValue(params.get("utm_content"), DEFAULT_TAG);
+    return {
+      utm_source: source,
+      utm_medium: medium,
+      utm_campaign: campaign,
+      utm_content: content,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/** Coarse viewport-only device class; never reads `navigator.userAgent`. */
+export function detectDeviceClass(
+  viewportWidth?: number,
+): DailyFunnelDeviceClass {
+  const width =
+    typeof viewportWidth === "number" && Number.isFinite(viewportWidth)
+      ? viewportWidth
+      : typeof window !== "undefined" && typeof window.innerWidth === "number"
+        ? window.innerWidth
+        : NaN;
+  if (!Number.isFinite(width) || width <= 0) return "unknown";
+  if (width < 768) return "mobile";
+  if (width < 1024) return "tablet";
+  return "desktop";
+}
+
+/**
+ * Capture sanitized UTM tags in memory for the current SPA page load.
+ * Does not touch cookies, localStorage, or sessionStorage.
+ */
+export function captureDailyFunnelAttribution(
+  search?: string | null,
+): DailyFunnelUtmTags {
+  const rawSearch =
+    search !== undefined
+      ? search
+      : typeof window !== "undefined"
+        ? window.location?.search
+        : "";
+  const parsed = parseDailyFunnelUtmFromSearch(rawSearch);
+  const hasExplicitUtm =
+    parsed.utm_source !== DEFAULT_SOURCE ||
+    parsed.utm_medium !== DEFAULT_TAG ||
+    parsed.utm_campaign !== DEFAULT_TAG ||
+    parsed.utm_content !== DEFAULT_TAG;
+
+  if (hasExplicitUtm || inMemoryUtm === null) {
+    inMemoryUtm = parsed;
+  }
+  return inMemoryUtm;
+}
+
+/**
+ * Record one cookieless funnel step non-blockingly. Deduplicates strictly in
+ * memory by `(roundKey, step)` within the current page load.
+ * Returns `true` if a request was dispatched, `false` if deduplicated/skipped.
+ */
+export function recordDailyFunnelStep(
+  step: DailyFunnelStep,
+  options: { roundKey?: string; search?: string | null; viewportWidth?: number } = {},
+): boolean {
+  const roundKey = (options.roundKey || "daily").trim() || "daily";
+  const dedupKey = `${roundKey}:${step}`;
+  if (firedSteps.has(dedupKey)) return false;
+
+  const utm =
+    options.search !== undefined
+      ? captureDailyFunnelAttribution(options.search)
+      : inMemoryUtm ?? captureDailyFunnelAttribution();
+
+  firedSteps.add(dedupKey);
+
+  if (typeof fetch !== "function") return false;
+
+  const payload: DailyFunnelEventPayload = {
+    step,
+    utm_source: utm.utm_source,
+    utm_medium: utm.utm_medium,
+    utm_campaign: utm.utm_campaign,
+    utm_content: utm.utm_content,
+    device_class: detectDeviceClass(options.viewportWidth),
+  };
+
+  try {
+    const req = fetch(`${resolveApiBase()}/api/guess/funnel/event`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      keepalive: true,
+      credentials: "omit",
+    });
+    if (req && typeof req.catch === "function") {
+      void req.catch(() => {});
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getCurrentDailyFunnelAttribution(): DailyFunnelUtmTags | null {
+  return inMemoryUtm ? { ...inMemoryUtm } : null;
+}
+
+export function resetDailyFunnelAttributionForTests(): void {
+  inMemoryUtm = null;
+  firedSteps.clear();
+}

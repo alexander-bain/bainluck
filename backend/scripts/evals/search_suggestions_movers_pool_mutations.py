@@ -68,7 +68,8 @@ import _mutation_guard  # noqa: E402
 from _mutation_guard import guarded_targets  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-ROUTE = ROOT / "app" / "routes" / "events.py"
+# #14073: the Search routes moved to routes/search.py, and this code went with them.
+ROUTE = ROOT / "app" / "routes" / "search.py"
 POOL = ROOT / "app" / "utils" / "movement_pool.py"
 
 SUITE = ROOT / "tests" / "test_search_suggestions_movers_pool_lat_p151.py"

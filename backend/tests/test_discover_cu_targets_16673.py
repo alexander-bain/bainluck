@@ -7,6 +7,7 @@ from pathlib import Path
 from runpy import run_path
 
 import pytest
+from app.utils.cu_frame import sanitize_cu_frame
 from app.utils.discover_cu_targets import build_cu_targets
 
 NOW = datetime(2026, 12, 25, 12, tzinfo=UTC)
@@ -206,6 +207,22 @@ def test_exact_link_and_direct_quote(case):
     assert [card] == build(reversed(rows), reversed(reviews))
     assert build(rows, reviews, ["7"])[0]["rows"][0]["market_id"] == "6"
     assert not build(rows, reviews, range(1, 6))
+
+
+@pytest.mark.parametrize("case", sorted(set(CASES) - {"market_cap", "nomination"}))
+def test_the_season_the_writer_stores_is_the_season_of_the_title(case):
+    rows, reviews = example(case)
+    unread = build(rows, reviews)
+    for row, review in zip(rows, reviews, strict=True):
+        profile = review["profile"]
+        profile["frame"], _ = sanitize_cu_frame(
+            profile["frame"], title=row["name"], settles_on=row["resolution_date"]
+        )
+        assert profile["frame"]["window_date"] in ("2026", "2026-27")
+        assert profile["frame"]["window_date"] in row["name"]
+    assert unread and build(rows, reviews) == unread
+    reviews[0]["profile"]["frame"]["window_date"] = "2027-28"
+    assert not build(rows, reviews)
 
 
 @pytest.mark.parametrize(

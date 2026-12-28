@@ -45,6 +45,7 @@ from app.utils.folded_futures_snapshots import (
     FoldedSnapshotPoint,
     expand_folded_snapshot_rows,
     fetch_straddling_folded_rows,
+    fetch_window_snapshot_points,
     is_folded_confirmed_row,
 )
 from app.utils.futures_single_outcome_history import (
@@ -2320,17 +2321,10 @@ async def read_cached_market_rows(
     live_tail: list[Any] = []
     straddling: list[Any] = []
     if oid_list:
-        tail_stmt = (
-            select(FuturesOddsSnapshot)
-            .where(
-                FuturesOddsSnapshot.outcome_id.in_(oid_list),
-                FuturesOddsSnapshot.captured_at >= effective_tail,
-            )
-            .order_by(FuturesOddsSnapshot.captured_at, FuturesOddsSnapshot.id)
-        )
-        tail_res = await run_budgeted_db_call(db, lambda: db.execute(tail_stmt))
-        live_tail = list(tail_res.scalars().all())
         if session_is_postgres(db):
+            live_tail = await run_budgeted_db_call(
+                db, lambda: fetch_window_snapshot_points(db, oid_list, effective_tail)
+            )
             straddling = await _fetch_cache_straddling_rows(
                 db,
                 oid_list,
@@ -2338,6 +2332,17 @@ async def read_cached_market_rows(
                 effective_tail=effective_tail,
                 live_rows=live_tail,
             )
+        else:
+            tail_stmt = (
+                select(FuturesOddsSnapshot)
+                .where(
+                    FuturesOddsSnapshot.outcome_id.in_(oid_list),
+                    FuturesOddsSnapshot.captured_at >= effective_tail,
+                )
+                .order_by(FuturesOddsSnapshot.captured_at, FuturesOddsSnapshot.id)
+            )
+            tail_res = await run_budgeted_db_call(db, lambda: db.execute(tail_stmt))
+            live_tail = list(tail_res.scalars().all())
 
     merged = _merge_prefix_and_tail_rows(prefix_rows, live_tail, straddling)
     logger.info(

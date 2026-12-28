@@ -103,6 +103,8 @@ export interface CollectionCaption {
   commentary: string;
   noNumberVerified: boolean;
   figures: CollectionCaptionFigure[];
+  order?: import("@/lib/discover/collectionExplanation").FeedCollectionExplanationOrder | null;
+  factsAsOf?: string | null;
 }
 export interface CollectionParent {
   slug: string;
@@ -509,10 +511,28 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
         });
       }
     }
+    const rawOrder = object(rawCaption.order);
+    const parsedOrder =
+      rawOrder && Array.isArray(rawOrder.leaders) && Array.isArray(rawOrder.last)
+        ? {
+            leaders: rawOrder.leaders.filter((v): v is string | number => typeof v === "string" || typeof v === "number"),
+            last: rawOrder.last.filter((v): v is string | number => typeof v === "string" || typeof v === "number"),
+            only: Array.isArray(rawOrder.only)
+              ? rawOrder.only.filter((v): v is string | number => typeof v === "string" || typeof v === "number")
+              : null,
+            holds_over: typeof rawOrder.holds_over === "number" && Number.isInteger(rawOrder.holds_over)
+              ? rawOrder.holds_over
+              : null,
+            facts_as_of: text(rawOrder.facts_as_of) ? rawOrder.facts_as_of.trim() : null,
+          }
+        : null;
+    const factsAsOf = text(rawCaption.facts_as_of) ? rawCaption.facts_as_of.trim() : parsedOrder?.facts_as_of ?? null;
     admittedCaption = {
       commentary: rawCaption.commentary.trim(),
       noNumberVerified: true,
       figures: parsedFigs,
+      order: parsedOrder,
+      factsAsOf,
     };
   }
   const rawParent = object(row.parent);

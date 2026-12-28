@@ -26,6 +26,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import math
+from operator import attrgetter
 from typing import Any, Iterable, Sequence
 
 from sqlalchemy import text
@@ -39,7 +40,7 @@ class FoldedSnapshotPoint:
     id: int
     outcome_id: int
     bookmaker: str
-    probability: float
+    probability: float | None
     captured_at: datetime
     american_odds: int | None = None
     yes_bid: float | None = None
@@ -82,15 +83,139 @@ def _clone_point(
     )
 
 
+_ATTR_SORT_KEY = attrgetter("captured_at", "id")
+
+
 def _row_sort_key(row: Any) -> tuple[datetime, int]:
     return (row.captured_at, int(getattr(row, "id", 0) or 0))
+
+
+def _fast_sort_rows(rows: list[Any]) -> None:
+    try:
+        rows.sort(key=_ATTR_SORT_KEY)
+    except (AttributeError, TypeError):
+        rows.sort(key=_row_sort_key)
 
 
 def _epoch_to_like_dt(epoch_s: float, template: datetime) -> datetime:
     dt = datetime.fromtimestamp(epoch_s, tz=timezone.utc)
     if template.tzinfo is None:
         return dt.replace(tzinfo=None)
+    if template.tzinfo is timezone.utc:
+        return dt
     return dt.astimezone(template.tzinfo)
+
+
+_WINDOW_ROWS_BY_OIDS_SQL = text(
+    """
+    SELECT
+        id,
+        outcome_id,
+        bookmaker,
+        probability::float8,
+        captured_at,
+        american_odds,
+        yes_bid::float8,
+        yes_ask::float8,
+        last_price::float8,
+        valid_until,
+        COALESCE(reading_count, 1)
+    FROM futures_odds_snapshots
+    WHERE outcome_id = ANY(CAST(:oids AS integer[]))
+      AND captured_at >= :cutoff
+    """
+)
+
+_WINDOW_ROWS_BY_MARKET_SQL = text(
+    """
+    SELECT
+        s.id,
+        s.outcome_id,
+        s.bookmaker,
+        s.probability::float8,
+        s.captured_at,
+        s.american_odds,
+        s.yes_bid::float8,
+        s.yes_ask::float8,
+        s.last_price::float8,
+        s.valid_until,
+        COALESCE(s.reading_count, 1)
+    FROM futures_odds_snapshots s
+    JOIN futures_outcomes o ON o.id = s.outcome_id
+    WHERE o.market_id = :market_id
+      AND s.captured_at >= :cutoff
+    """
+)
+
+
+async def fetch_window_snapshot_points(
+    db: AsyncSession,
+    outcome_ids: Sequence[int],
+    cutoff: datetime,
+    *,
+    market_id: int | None = None,
+) -> list[FoldedSnapshotPoint]:
+    """Fetch snapshot window rows as lightweight ``FoldedSnapshotPoint`` tuples.
+
+    Avoids SQLAlchemy ORM hydration and ``Decimal`` overhead while keeping the
+    exact same query predicates (and deliberately NO SQL ``ORDER BY``, so
+    PostgreSQL stays on ``idx_fos_outcome_captured`` instead of scanning
+    ``ix_futures_odds_snapshots_captured_at``).
+    """
+    oids = [int(oid) for oid in outcome_ids if oid is not None]
+    if oids:
+        res = await db.execute(
+            _WINDOW_ROWS_BY_OIDS_SQL,
+            {"oids": oids, "cutoff": cutoff},
+        )
+    elif market_id is not None:
+        res = await db.execute(
+            _WINDOW_ROWS_BY_MARKET_SQL,
+            {"market_id": int(market_id), "cutoff": cutoff},
+        )
+    else:
+        return []
+
+    rows = res.all()
+    if not rows:
+        return []
+    _pt = FoldedSnapshotPoint
+    if hasattr(rows[0], "__getitem__"):
+        out = [
+            _pt(
+                r[0],
+                r[1],
+                r[2] or "",
+                r[3],
+                r[4],
+                r[5],
+                r[6],
+                r[7],
+                r[8],
+                r[9],
+                r[10] if r[10] is not None else 1,
+            )
+            for r in rows
+        ]
+    else:
+        out = [
+            _pt(
+                r.id,
+                r.outcome_id,
+                r.bookmaker or "",
+                r.probability,
+                r.captured_at,
+                getattr(r, "american_odds", None),
+                getattr(r, "yes_bid", None),
+                getattr(r, "yes_ask", None),
+                getattr(r, "last_price", None),
+                getattr(r, "valid_until", None),
+                rc if (rc := getattr(r, "reading_count", None)) is not None else 1,
+            )
+            for r in rows
+        ]
+    out.sort(key=_ATTR_SORT_KEY)
+    return out
 
 
 def expand_folded_snapshot_rows(
@@ -116,7 +241,17 @@ def expand_folded_snapshot_rows(
     row_list = list(rows)
     if not row_list:
         return []
-    if not any(is_folded_confirmed_row(r) for r in row_list):
+    _pt_cls = FoldedSnapshotPoint
+    has_folded = False
+    for r in row_list:
+        if type(r) is _pt_cls:
+            if r.reading_count > 1 and r.valid_until is not None and r.valid_until > r.captured_at:
+                has_folded = True
+                break
+        elif is_folded_confirmed_row(r):
+            has_folded = True
+            break
+    if not has_folded:
         if cutoff is None and upper_bound is None:
             return row_list
         # Still preserve existing callers' rows when cutoff filtering wasn't requested;
@@ -125,36 +260,58 @@ def expand_folded_snapshot_rows(
 
     by_stream: dict[tuple[int, str], list[Any]] = defaultdict(list)
     for row in row_list:
-        key = (int(row.outcome_id), str(getattr(row, "bookmaker", "") or ""))
+        if type(row) is _pt_cls:
+            key = (row.outcome_id, row.bookmaker)
+        else:
+            key = (int(row.outcome_id), str(getattr(row, "bookmaker", "") or ""))
         by_stream[key].append(row)
 
     expanded: list[Any] = []
     cap_points = max(2, int(max_points_per_run))
+    dt_cache_by_tz: dict[Any, dict[float, datetime]] = {}
+    _fromtimestamp = datetime.fromtimestamp
+    _utc = timezone.utc
 
     for stream_idx, stream_rows in enumerate(by_stream.values()):
         if deadline is not None and (stream_idx & 63) == 0:
             remaining_budget_ms(deadline)
-        stream_rows.sort(key=_row_sort_key)
+        _fast_sort_rows(stream_rows)
         # Deduplicate identical (captured_at, id) when straddling/window fetches overlap.
+        # Since stream_rows is sorted by (captured_at, id), duplicates are adjacent.
         deduped: list[Any] = []
-        seen_keys: set[tuple[datetime, int]] = set()
+        prev_rk: tuple[datetime, int] | None = None
         for r in stream_rows:
-            rk = _row_sort_key(r)
-            if rk in seen_keys:
+            if type(r) is _pt_cls:
+                rk = (r.captured_at, r.id)
+            else:
+                rk = _row_sort_key(r)
+            if rk == prev_rk:
                 continue
-            seen_keys.add(rk)
+            prev_rk = rk
             deduped.append(r)
 
+        n_deduped = len(deduped)
         for idx, row in enumerate(deduped):
-            if not is_folded_confirmed_row(row):
-                if cutoff is not None and row.captured_at < cutoff:
+            is_pt = type(row) is _pt_cls
+            if is_pt:
+                folded = (
+                    row.reading_count > 1
+                    and row.valid_until is not None
+                    and row.valid_until > row.captured_at
+                )
+            else:
+                folded = is_folded_confirmed_row(row)
+            if not folded:
+                cap_at = row.captured_at
+                if cutoff is not None and cap_at < cutoff:
                     continue
-                if upper_bound is not None and row.captured_at > upper_bound:
+                if upper_bound is not None and cap_at > upper_bound:
                     continue
                 expanded.append(row)
                 continue
 
-            next_row = deduped[idx + 1] if idx + 1 < len(deduped) else None
+            next_row = deduped[idx + 1] if idx + 1 < n_deduped else None
+            row_cap: datetime = row.captured_at
             raw_end: datetime = row.valid_until
             if upper_bound is not None and raw_end > upper_bound:
                 raw_end = upper_bound
@@ -167,7 +324,7 @@ def expand_folded_snapshot_rows(
                 strict_ceiling = next_row.captured_at
                 include_end = False
 
-            eff_start = max(row.captured_at, cutoff) if cutoff is not None else row.captured_at
+            eff_start = row_cap if (cutoff is None or row_cap >= cutoff) else cutoff
             if raw_end < eff_start:
                 continue
             if strict_ceiling is not None and eff_start >= strict_ceiling:
@@ -175,12 +332,12 @@ def expand_folded_snapshot_rows(
 
             if row.probability is None:
                 # Preserve None-probability row inside window as-is without inventing points.
-                if cutoff is None or row.captured_at >= cutoff:
+                if cutoff is None or row_cap >= cutoff:
                     expanded.append(row)
                 continue
 
             rc = max(2, int(row.reading_count))
-            total_span_s = max(1.0, (row.valid_until - row.captured_at).total_seconds())
+            total_span_s = max(1.0, (row.valid_until - row_cap).total_seconds())
             run_step_s = max(1.0, total_span_s / max(1, rc - 1))
             step_s = run_step_s
             if step_floor_seconds is not None and step_floor_seconds > 0:
@@ -189,6 +346,26 @@ def expand_folded_snapshot_rows(
             eff_span_s = max(0.0, (raw_end - eff_start).total_seconds())
             if eff_span_s > 0 and (eff_span_s / step_s) > cap_points:
                 step_s = eff_span_s / cap_points
+
+            # Hoist immutable row fields once per keeper row instead of getattr per point.
+            if is_pt:
+                rid = row.id
+                roid = row.outcome_id
+                rbk = row.bookmaker
+                rprob = row.probability
+                ram = row.american_odds
+                rbid = row.yes_bid
+                rask = row.yes_ask
+                rlp = row.last_price
+            else:
+                rid = int(getattr(row, "id", 0) or 0)
+                roid = int(row.outcome_id)
+                rbk = str(getattr(row, "bookmaker", "") or "")
+                rprob = float(row.probability)
+                ram = getattr(row, "american_odds", None)
+                rbid = getattr(row, "yes_bid", None)
+                rask = getattr(row, "yes_ask", None)
+                rlp = getattr(row, "last_price", None)
 
             if align_interior_to_grid and step_floor_seconds is not None and step_floor_seconds > 0:
                 floor_s = float(step_floor_seconds)
@@ -201,24 +378,37 @@ def expand_folded_snapshot_rows(
                 if (eff_start < raw_end or include_end) and (
                     strict_ceiling is None or eff_start < strict_ceiling
                 ):
-                    expanded.append(_clone_point(row, eff_start))
+                    expanded.append(_pt_cls(rid, roid, rbk, rprob, eff_start, ram, rbid, rask, rlp, None, 1))
                     last_emitted = eff_start
 
                 max_interior = max(0, rc - 2)
                 if max_interior > 0 and grid_s < eff_span_s:
+                    tz = eff_start.tzinfo
                     eff_epoch = (
-                        eff_start.replace(tzinfo=timezone.utc).timestamp()
-                        if eff_start.tzinfo is None
+                        eff_start.replace(tzinfo=_utc).timestamp()
+                        if tz is None
                         else eff_start.timestamp()
                     )
+                    tz_cache = dt_cache_by_tz.get(tz)
+                    if tz_cache is None:
+                        tz_cache = {}
+                        dt_cache_by_tz[tz] = tz_cache
                     first_grid_epoch = math.ceil((eff_epoch + 1e-6) / grid_s) * grid_s
                     grid_epoch = first_grid_epoch
                     interior_emitted = 0
                     while interior_emitted < max_interior:
-                        ts = _epoch_to_like_dt(grid_epoch, eff_start)
+                        ts = tz_cache.get(grid_epoch)
+                        if ts is None:
+                            if tz is _utc:
+                                ts = _fromtimestamp(grid_epoch, _utc)
+                            elif tz is None:
+                                ts = _fromtimestamp(grid_epoch, _utc).replace(tzinfo=None)
+                            else:
+                                ts = _fromtimestamp(grid_epoch, _utc).astimezone(tz)
+                            tz_cache[grid_epoch] = ts
                         if ts >= raw_end or (strict_ceiling is not None and ts >= strict_ceiling):
                             break
-                        expanded.append(_clone_point(row, ts))
+                        expanded.append(_pt_cls(rid, roid, rbk, rprob, ts, ram, rbid, rask, rlp, None, 1))
                         last_emitted = ts
                         interior_emitted += 1
                         grid_epoch += grid_s
@@ -226,27 +416,27 @@ def expand_folded_snapshot_rows(
                 if include_end and raw_end > eff_start:
                     if strict_ceiling is None or raw_end < strict_ceiling:
                         if last_emitted is None or last_emitted < raw_end:
-                            expanded.append(_clone_point(row, raw_end))
+                            expanded.append(_pt_cls(rid, roid, rbk, rprob, raw_end, ram, rbid, rask, rlp, None, 1))
                 continue
 
             step_delta = timedelta(seconds=step_s)
             ts = eff_start
-            last_emitted: datetime | None = None
+            last_emitted = None
             while ts <= raw_end:
                 if strict_ceiling is not None and ts >= strict_ceiling:
                     break
                 if ts == raw_end and not include_end:
                     break
-                expanded.append(_clone_point(row, ts))
+                expanded.append(_pt_cls(rid, roid, rbk, rprob, ts, ram, rbid, rask, rlp, None, 1))
                 last_emitted = ts
                 ts = ts + step_delta
 
             if include_end and raw_end > eff_start:
                 if strict_ceiling is None or raw_end < strict_ceiling:
                     if last_emitted is None or last_emitted < raw_end:
-                        expanded.append(_clone_point(row, raw_end))
+                        expanded.append(_pt_cls(rid, roid, rbk, rprob, raw_end, ram, rbid, rask, rlp, None, 1))
 
-    expanded.sort(key=_row_sort_key)
+    _fast_sort_rows(expanded)
     return expanded
 
 

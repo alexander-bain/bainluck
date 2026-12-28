@@ -74,6 +74,7 @@ control that must still be served from cache:
   become a wall of uncached recomputes.
 """
 
+from tests.events_search_patches import events_and_search_source
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -339,7 +340,7 @@ class TestTheWiringIsLive:
         import ast
         import inspect
 
-        return ast.parse(inspect.getsource(events_route))
+        return ast.parse(events_and_search_source())
 
     @staticmethod
     def _fn(tree, name):
@@ -391,7 +392,7 @@ class TestTheWiringIsLive:
             "the write site moved; re-check that the cached dict is still the "
             "serialized payload this helper reads"
         )
-        tree = ast.parse(inspect.getsource(events_route))
+        tree = ast.parse(events_and_search_source())
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Subscript)

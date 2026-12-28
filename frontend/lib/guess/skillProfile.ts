@@ -1,15 +1,16 @@
-// Hierarchical player skill estimator for live card hit-chance and
-// skill-weighted Daily / Showdown win odds (#16674).
+// How a signed-in player has done so far, for playing out the rest of a Daily or a
+// Showdown on their real record (#16674): the live chance of winning on the board.
+//
+// Their own chance on one card is not worked out here. The server does that and words
+// it, for the website and the iPhone app alike (`playChances.ts`).
 //
 // Pure TypeScript: zero React, zero network, zero database.
 //
 // CRITICAL ANTI-LEAK CONTRACT:
-//   `estimatePreAnswerReadout`, `estimateSortProbability`,
-//   `buildShrunkDailyPointsPool`, and `buildShrunkShowdownMissPool` accept ONLY
-//   `kind` and `topic` for unplayed cards — never `answer`, `options[*].percent`,
-//   or any direction/magnitude of the market probability. A player can therefore
-//   never reverse-engineer an upcoming card's answer from this readout or from
-//   the live win-odds meter.
+//   `drawShrunkDailyPoints` and `drawShrunkShowdownMiss` are told ONLY the sort and the
+//   topic of a card still to come — never `answer`, `options[*].percent`, or any
+//   direction/magnitude of the market probability. A player can therefore never
+//   reverse-engineer an upcoming card's answer from the live win-odds meter.
 
 export type SkillSort = "two" | "four" | "slider";
 
@@ -47,15 +48,6 @@ export interface GuessSkillProfile {
   topics: Record<string, SkillTopicBucket>;
   subtopics: Record<string, SkillSubtopicBucket>;
 }
-
-/** Canonical five Probability Radar broad topic labels (mirrors probability_radar.py). */
-export const BROAD_TOPIC_LABELS: Record<string, string> = {
-  sports: "Sports",
-  screen: "Movies, TV and music",
-  tech: "Space and tech",
-  world: "World and money",
-  odd: "Odd stuff",
-};
 
 /** Mirrors `_TOPIC_KEYS` in `backend/app/utils/probability_radar.py` verbatim. */
 export const RADAR_TOPIC_KEYS: Record<string, string> = {
@@ -112,37 +104,10 @@ export const RADAR_SUBTOPIC_KEYS: Record<string, string> = {
   science: "space",
 };
 
-const SUBTOPIC_LABELS: Record<string, string> = {
-  politics: "Politics",
-  economics: "Economics",
-  weather: "Weather",
-  entertainment: "Entertainment",
-  culture: "Culture",
-  ai: "AI",
-  space: "Space and science",
-};
-
 // Empirical-Bayes shrinkage pseudo-counts (smoothly pull small samples to crowd).
-export const K_SORT = 12;
-export const K_TOPIC = 10;
-export const K_SUBTOPIC = 10;
-
-// Crowd priors aligned with `winChance.ts` `SEED`.
-export const PRIOR_TWO = 0.6; // 3/5
-export const PRIOR_FOUR = 0.4; // 2/5
-// SEED.slider = [0, 0, 0, 3, 8, 9, 10, 12, 13, 15, 17, 18, 20, 20]: 8 of 14 are >= 10 (within 10 pts of 20).
-export const PRIOR_SLIDER_WITHIN_10 = 8 / 14;
-
-const PRIOR_BY_SORT: Record<SkillSort, number> = {
-  two: PRIOR_TWO,
-  four: PRIOR_FOUR,
-  slider: PRIOR_SLIDER_WITHIN_10,
-};
-
-const MIN_PERCENT = 5;
-const MAX_PERCENT = 95;
-const MIN_SUBTOPIC_LABEL_PICKS = 5;
-const DAILY_POOL_SLOTS = 20;
+const K_SORT = 12;
+const K_TOPIC = 10;
+const K_SUBTOPIC = 10;
 
 function normalizeTopic(raw: string | null | undefined): string {
   return String(raw ?? "")
@@ -220,117 +185,6 @@ function sortCounts(bucket: SkillBucket | undefined, sort: SkillSort): { picks: 
   if (!bucket) return { picks: 0, hits: 0 };
   if (sort === "slider") return { picks: bucket.slider.picks, hits: bucket.slider.within_10 };
   return bucket[sort];
-}
-
-export interface SortProbabilityEstimate {
-  percent: number;
-  rawProbability: number;
-  topicLabel: string;
-  effectivePicks: number;
-}
-
-/**
- * Hierarchical Empirical-Bayes estimate for a player's probability of hitting a
- * card of ``sort`` in ``rawTopic`` (shrinks subtopic -> broad topic -> overall -> crowd).
- */
-export function estimateSortProbability(
-  profile: GuessSkillProfile,
-  sort: SkillSort,
-  rawTopic: string,
-): SortProbabilityEstimate {
-  const broadKey = radarTopicKey(rawTopic);
-  const subKey = radarSubtopicKey(rawTopic);
-  const prior = PRIOR_BY_SORT[sort];
-
-  const overall = sortCounts(profile.overall, sort);
-  const broadBucket = profile.topics[broadKey];
-  const broad = sortCounts(broadBucket, sort);
-  const subBucket = subKey ? profile.subtopics[subKey] : undefined;
-  const sub = sortCounts(subBucket, sort);
-
-  const pOverall = (K_SORT * prior + overall.hits) / (K_SORT + overall.picks);
-  const pBroad = (K_TOPIC * pOverall + broad.hits) / (K_TOPIC + broad.picks);
-  const pFinal = sub.picks > 0 ? (K_SUBTOPIC * pBroad + sub.hits) / (K_SUBTOPIC + sub.picks) : pBroad;
-
-  const percent = Math.max(MIN_PERCENT, Math.min(MAX_PERCENT, Math.round(pFinal * 100)));
-  const useSubLabel = subKey !== null && subBucket !== undefined && sub.picks >= MIN_SUBTOPIC_LABEL_PICKS;
-  const topicLabel = useSubLabel
-    ? (subBucket?.label ?? SUBTOPIC_LABELS[subKey] ?? BROAD_TOPIC_LABELS[broadKey] ?? "Odd stuff")
-    : (broadBucket?.label ?? BROAD_TOPIC_LABELS[broadKey] ?? "Odd stuff");
-
-  return {
-    percent,
-    rawProbability: pFinal,
-    topicLabel,
-    effectivePicks: sub.picks > 0 ? sub.picks : broad.picks,
-  };
-}
-
-export interface PreAnswerCardDescriptor {
-  kind: string;
-  topic: string;
-}
-
-export interface PreAnswerReadout {
-  kind: "tap" | "slider";
-  topicLabel: string;
-  percent: number;
-  line: string;
-}
-
-/**
- * Compute the subtle pre-answer personal readout for an unplayed card.
- * Accepts ONLY ``{ kind, topic }`` so answers / probabilities can never enter.
- */
-export function estimatePreAnswerReadout(
-  card: PreAnswerCardDescriptor,
-  profile: GuessSkillProfile | null,
-): PreAnswerReadout | null {
-  if (!profile || profile.total_picks < profile.min_picks) return null;
-
-  let sort: SkillSort | null = null;
-  if (card.kind === "side" || card.kind === "versus") sort = "two";
-  else if (card.kind === "four" || card.kind === "leader") sort = "four";
-  else if (card.kind === "chance") sort = "slider";
-  if (sort === null) return null;
-
-  // Never claim personal history for a card sort with zero matching attempts.
-  const overallCount = sortCounts(profile.overall, sort).picks;
-  if (overallCount <= 0) return null;
-
-  const est = estimateSortProbability(profile, sort, card.topic);
-  const broadKey = radarTopicKey(card.topic);
-  const broadLabel = profile.topics[broadKey]?.label ?? BROAD_TOPIC_LABELS[broadKey] ?? "Odd stuff";
-  const hasTopicHistory = est.effectivePicks > 0;
-
-  if (sort === "slider") {
-    return {
-      kind: "slider",
-      topicLabel: hasTopicHistory ? est.topicLabel : "Overall",
-      percent: est.percent,
-      line: hasTopicHistory
-        ? `Your historical accuracy in ${est.topicLabel}: ~${est.percent}% within 10 pts`
-        : `Your overall accuracy (no ${broadLabel} picks yet): ~${est.percent}% within 10 pts`,
-    };
-  }
-  return {
-    kind: "tap",
-    topicLabel: hasTopicHistory ? est.topicLabel : "Overall",
-    percent: est.percent,
-    line: hasTopicHistory
-      ? `Your historical hit chance in ${est.topicLabel}: ~${est.percent}%`
-      : `Your overall hit chance (no ${broadLabel} picks yet): ~${est.percent}%`,
-  };
-}
-
-/** Repeat ``items`` up to ``times`` copies to implement integer Bayesian weights. */
-function repeatSlice(items: readonly number[], maxLen: number, copies: number): number[] {
-  const capped = items.slice(0, maxLen);
-  const out: number[] = [];
-  for (let c = 0; c < copies; c += 1) {
-    for (let i = 0; i < capped.length; i += 1) out.push(capped[i]);
-  }
-  return out;
 }
 
 /**
@@ -466,81 +320,4 @@ export function drawShrunkShowdownMiss(
     return pickUniform(sbMisses, (r - wTable - wOverall - wBroad) / wSub);
   }
   return pickUniform(base, r);
-}
-
-/**
- * Build a deterministic integer points pool for Daily `winChances` on one
- * remaining card of `(sort, rawTopic)`. Blends `fallbackTable` (prior weight)
- * with the player's shrunk sort/topic accuracy (`two` -> 10/0, `four` -> 15/0,
- * `slider` -> `max(0, 20 - miss)`).
- */
-export function buildShrunkDailyPointsPool(
-  profile: GuessSkillProfile,
-  sort: SkillSort,
-  rawTopic: string,
-  fallbackTable: readonly number[],
-): number[] {
-  const broadKey = radarTopicKey(rawTopic);
-  const subKey = radarSubtopicKey(rawTopic);
-  const overallPicks = sortCounts(profile.overall, sort).picks;
-  const broadPicks = sortCounts(profile.topics[broadKey], sort).picks;
-  const subPicks = subKey ? sortCounts(profile.subtopics[subKey], sort).picks : 0;
-
-  // Preserve the exact live/seed distribution when the player has zero picks of this sort.
-  if (overallPicks <= 0 && broadPicks <= 0 && subPicks <= 0) {
-    return [...fallbackTable];
-  }
-
-  if (sort === "two" || sort === "four") {
-    const est = estimateSortProbability(profile, sort, rawTopic);
-    const hitPts = sort === "two" ? 10 : 15;
-    const hitsCount = Math.max(0, Math.min(DAILY_POOL_SLOTS, Math.round(est.rawProbability * DAILY_POOL_SLOTS)));
-    const pool: number[] = [];
-    for (let i = 0; i < hitsCount; i += 1) pool.push(hitPts);
-    for (let i = hitsCount; i < DAILY_POOL_SLOTS; i += 1) pool.push(0);
-    // Preserve the full fallback distribution so top and bottom scores are never truncated.
-    return pool.concat(fallbackTable);
-  }
-
-  // Slider: preserve the FULL fallback distribution (including both 20s!) and blend weighted scores.
-  const overallScores = profile.overall.slider.misses.map((m) => Math.max(0, 20 - m));
-  const broadScores = (profile.topics[broadKey]?.slider.misses ?? []).map((m) => Math.max(0, 20 - m));
-  const subScores = subKey ? (profile.subtopics[subKey]?.slider.misses ?? []).map((m) => Math.max(0, 20 - m)) : [];
-
-  const base = fallbackTable.length > 0 ? fallbackTable : [10, 12, 14];
-  const pool = [
-    ...base,
-    ...repeatSlice(overallScores, 20, 1),
-    ...repeatSlice(broadScores, 20, 2),
-    ...repeatSlice(subScores, 20, 3),
-  ];
-  return pool.length > 0 ? pool : [...base];
-}
-
-/**
- * Build a deterministic miss pool for Showdown `placeChancesByCards` on one
- * remaining card of `rawTopic`, preserving the full `startingMisses` fallback
- * and blending overall / broad-topic / subtopic slider misses weighted 1 : 2 : 3.
- */
-export function buildShrunkShowdownMissPool(
-  profile: GuessSkillProfile,
-  rawTopic: string,
-  startingMisses: readonly number[],
-): number[] {
-  const broadKey = radarTopicKey(rawTopic);
-  const subKey = radarSubtopicKey(rawTopic);
-  const overallMisses = profile.overall.slider.misses;
-  const broadMisses = profile.topics[broadKey]?.slider.misses ?? [];
-  const subMisses = subKey ? (profile.subtopics[subKey]?.slider.misses ?? []) : [];
-  if (overallMisses.length === 0 && broadMisses.length === 0 && subMisses.length === 0) {
-    return [...startingMisses];
-  }
-  const base = startingMisses.length > 0 ? startingMisses : [12, 15, 20];
-  const pool = [
-    ...base,
-    ...repeatSlice(overallMisses, 20, 1),
-    ...repeatSlice(broadMisses, 20, 2),
-    ...repeatSlice(subMisses, 20, 3),
-  ];
-  return pool.length > 0 ? pool : [...base];
 }

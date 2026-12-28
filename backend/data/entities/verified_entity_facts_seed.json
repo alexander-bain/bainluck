@@ -1,0 +1,3559 @@
+{
+  "schema_version": 1,
+  "provenance": {
+    "scope": "Offline staging. IDs are local to this catalog. verified_at is the Pacific date of checking the cited snapshots, not a live refresh.",
+    "country": "Country listed by the cited sporting body, or a single verified Wikidata citizenship for award entrants. No birthplace inference.",
+    "alma_mater": "School listed by the roster, with no degree implied. Standard school aliases are expanded for matching.",
+    "home_state": "State represented in the Senate, or state of the team's ESPN home venue across all non-neutral regular-season home games.",
+    "handedness": "Playing hand listed by the tour, for duels only.",
+    "awards": {
+      "birth_metro": "Exact P19 city only. The Wikidata ID identifies the person. place_id identifies the birthplace.",
+      "credit": "Selected and reformatted from Tristan Hotham (2026), Where every film director is from and Where the world's music comes from. Wikidata facts are CC0. Derived datasets are CC BY 4.0.",
+      "license": "https://creativecommons.org/licenses/by/4.0/",
+      "directors": "https://raw.githubusercontent.com/Tristan-Hotham/director-birthplaces/7097105a85c96e892d9b80dbc055d38fab1a678a/data/directors.csv",
+      "musicians": "https://raw.githubusercontent.com/Tristan-Hotham/music-birthplaces/4010b0fc5938a70d757e6007537df2ef67e48dfd/data/musicians.csv.gz",
+      "nominee_name_crosswalk": "https://raw.githubusercontent.com/fluzao/film-awards-db/26d40fe58f0b7784a3f5512d62d4e4467ed2ba4c/data/awards-db.csv",
+      "country": "Wikidata P27 checked for United States membership and a single entry in citizenships_iso. Only two unambiguous joins retained.",
+      "citizenship_check": "https://raw.githubusercontent.com/zachzc3/celebs-like-us/5f027fdc14d5795abf24127cb0ca6fb24a82f9ef/data.json",
+      "citizenship_list": "https://github.com/dsfox-idea/humans-top/blob/96a60a95bcca7f6d63a8c577d147e5a2f27b475e/humans.csv#L177-L181"
+    },
+    "football": "NFL roster via nflverse. Join GSIS ID to player_gsis_id in https://github.com/nflverse/nflverse-players/releases/download/raw_roster/raw_roster_2025.rds",
+    "basketball": "NBA PlayerIndex by PERSON_ID, season 2025-26. Teams use ESPN home_id and venue_id equal to home_venue_id.",
+    "golf": "PGA TOUR player list by id (WalrusQuant/pgatouR). Paris 2024 Olympic roster by athlete code (Tam Kien Duong, taniki/paris2024-data).",
+    "tennis": "ATP and WTA player profiles by tour ID. See update_atp.py and build_wta.py in the cited snapshot.",
+    "politics": {
+      "roster": "U.S. Senate senators_cfm.xml by bioguide_id, party code expanded and state spelled out. Cross-checked against current Senate terms.",
+      "snapshot": "https://raw.githubusercontent.com/fireduck64/mail-congress/b73fec04934f3ff5517e110e002c67ec9247ac12/senators_cfm.xml",
+      "cross_check": "https://raw.githubusercontent.com/unitedstates/congress-legislators/822fa5b2f30bf037fa50183970fc2438af710650/legislators-current.yaml"
+    },
+    "table_tennis": "ITTF player profiles by athlete ID. Explicit playing_hand in the cited Demonstration notebook, cells b14426d6 and 4b8bb3a9."
+  },
+  "entities": [
+    {
+      "name": "Alejandro González Iñárritu",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Mexico City",
+          "source": "wikidata",
+          "source_id": "Q55215",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q55215#P19",
+          "property_id": "P19",
+          "place_id": "Q1489"
+        }
+      },
+      "seed_id": 1001
+    },
+    {
+      "name": "Ariana Grande",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Boca Raton",
+          "source": "wikidata",
+          "source_id": "Q151892",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q151892#P19",
+          "property_id": "P19",
+          "place_id": "Q29422"
+        },
+        "country": {
+          "value": "United States",
+          "source": "wikidata",
+          "source_id": "Q151892",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q151892#P27",
+          "property_id": "P27"
+        }
+      },
+      "seed_id": 1002
+    },
+    {
+      "name": "Beyoncé",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Houston",
+          "source": "wikidata",
+          "source_id": "Q36153",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q36153#P19",
+          "property_id": "P19",
+          "place_id": "Q16555"
+        }
+      },
+      "seed_id": 1003
+    },
+    {
+      "name": "Billie Eilish",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Los Angeles",
+          "source": "wikidata",
+          "source_id": "Q29564107",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q29564107#P19",
+          "property_id": "P19",
+          "place_id": "Q65"
+        }
+      },
+      "seed_id": 1004
+    },
+    {
+      "name": "Bong Joon-ho",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Daegu",
+          "source": "wikidata",
+          "source_id": "Q495980",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q495980#P19",
+          "property_id": "P19",
+          "place_id": "Q20927"
+        }
+      },
+      "seed_id": 1005
+    },
+    {
+      "name": "Cailee Spaeny",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Knoxville",
+          "source": "wikidata",
+          "source_id": "Q43387663",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q43387663#P19",
+          "property_id": "P19",
+          "place_id": "Q185582"
+        }
+      },
+      "seed_id": 1006
+    },
+    {
+      "name": "Cate Blanchett",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Melbourne",
+          "source": "wikidata",
+          "source_id": "Q80966",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q80966#P19",
+          "property_id": "P19",
+          "place_id": "Q3141"
+        }
+      },
+      "seed_id": 1007
+    },
+    {
+      "name": "Chloé Zhao",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Beijing",
+          "source": "wikidata",
+          "source_id": "Q21078321",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q21078321#P19",
+          "property_id": "P19",
+          "place_id": "Q956"
+        }
+      },
+      "seed_id": 1008
+    },
+    {
+      "name": "Christopher Nolan",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "London",
+          "source": "wikidata",
+          "source_id": "Q25191",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q25191#P19",
+          "property_id": "P19",
+          "place_id": "Q84"
+        }
+      },
+      "seed_id": 1009
+    },
+    {
+      "name": "Colman Domingo",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Philadelphia",
+          "source": "wikidata",
+          "source_id": "Q5147723",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q5147723#P19",
+          "property_id": "P19",
+          "place_id": "Q1345"
+        }
+      },
+      "seed_id": 1010
+    },
+    {
+      "name": "Drake",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Toronto",
+          "source": "wikidata",
+          "source_id": "Q33240",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q33240#P19",
+          "property_id": "P19",
+          "place_id": "Q172"
+        }
+      },
+      "seed_id": 1011
+    },
+    {
+      "name": "Edward Norton",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Boston",
+          "source": "wikidata",
+          "source_id": "Q125904",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q125904#P19",
+          "property_id": "P19",
+          "place_id": "Q100"
+        }
+      },
+      "seed_id": 1012
+    },
+    {
+      "name": "Ethan Hawke",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Austin",
+          "source": "wikidata",
+          "source_id": "Q484615",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q484615#P19",
+          "property_id": "P19",
+          "place_id": "Q16559"
+        }
+      },
+      "seed_id": 1013
+    },
+    {
+      "name": "Florence Pugh",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Oxford",
+          "source": "wikidata",
+          "source_id": "Q22277803",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q22277803#P19",
+          "property_id": "P19",
+          "place_id": "Q34217"
+        }
+      },
+      "seed_id": 1014
+    },
+    {
+      "name": "Gary Oldman",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "London",
+          "source": "wikidata",
+          "source_id": "Q83492",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q83492#P19",
+          "property_id": "P19",
+          "place_id": "Q84"
+        }
+      },
+      "seed_id": 1015
+    },
+    {
+      "name": "Greta Gerwig",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Sacramento",
+          "source": "wikidata",
+          "source_id": "Q271967",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q271967#P19",
+          "property_id": "P19",
+          "place_id": "Q18013"
+        }
+      },
+      "seed_id": 1016
+    },
+    {
+      "name": "Guillermo del Toro",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Guadalajara",
+          "source": "wikidata",
+          "source_id": "Q219124",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q219124#P19",
+          "property_id": "P19",
+          "place_id": "Q9022"
+        }
+      },
+      "seed_id": 1017
+    },
+    {
+      "name": "Hans Zimmer",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Frankfurt",
+          "source": "wikidata",
+          "source_id": "Q76364",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q76364#P19",
+          "property_id": "P19",
+          "place_id": "Q1794"
+        }
+      },
+      "seed_id": 1018
+    },
+    {
+      "name": "Jesse Plemons",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Dallas",
+          "source": "wikidata",
+          "source_id": "Q1138674",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q1138674#P19",
+          "property_id": "P19",
+          "place_id": "Q16557"
+        }
+      },
+      "seed_id": 1019
+    },
+    {
+      "name": "Jessie Buckley",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Killarney",
+          "source": "wikidata",
+          "source_id": "Q6187642",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q6187642#P19",
+          "property_id": "P19",
+          "place_id": "Q623382"
+        }
+      },
+      "seed_id": 1020
+    },
+    {
+      "name": "Jodie Foster",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Los Angeles",
+          "source": "wikidata",
+          "source_id": "Q41351",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q41351#P19",
+          "property_id": "P19",
+          "place_id": "Q65"
+        }
+      },
+      "seed_id": 1021
+    },
+    {
+      "name": "Kate Hudson",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Los Angeles",
+          "source": "wikidata",
+          "source_id": "Q169946",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q169946#P19",
+          "property_id": "P19",
+          "place_id": "Q65"
+        }
+      },
+      "seed_id": 1022
+    },
+    {
+      "name": "Lana Del Rey",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "New York City",
+          "source": "wikidata",
+          "source_id": "Q37150",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q37150#P19",
+          "property_id": "P19",
+          "place_id": "Q60"
+        }
+      },
+      "seed_id": 1023
+    },
+    {
+      "name": "Lizzo",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Detroit",
+          "source": "wikidata",
+          "source_id": "Q16232225",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q16232225#P19",
+          "property_id": "P19",
+          "place_id": "Q12439"
+        }
+      },
+      "seed_id": 1024
+    },
+    {
+      "name": "Lorde",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Auckland",
+          "source": "wikidata",
+          "source_id": "Q13476175",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q13476175#P19",
+          "property_id": "P19",
+          "place_id": "Q37100"
+        }
+      },
+      "seed_id": 1025
+    },
+    {
+      "name": "Martin McDonagh",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "London",
+          "source": "wikidata",
+          "source_id": "Q372394",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q372394#P19",
+          "property_id": "P19",
+          "place_id": "Q84"
+        }
+      },
+      "seed_id": 1026
+    },
+    {
+      "name": "Michael B. Jordan",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Santa Ana",
+          "source": "wikidata",
+          "source_id": "Q3308007",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q3308007#P19",
+          "property_id": "P19",
+          "place_id": "Q49244"
+        }
+      },
+      "seed_id": 1027
+    },
+    {
+      "name": "Nicolas Cage",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Long Beach",
+          "source": "wikidata",
+          "source_id": "Q42869",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q42869#P19",
+          "property_id": "P19",
+          "place_id": "Q16739"
+        }
+      },
+      "seed_id": 1028
+    },
+    {
+      "name": "Nicole Kidman",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Honolulu",
+          "source": "wikidata",
+          "source_id": "Q37459",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q37459#P19",
+          "property_id": "P19",
+          "place_id": "Q18094"
+        }
+      },
+      "seed_id": 1029
+    },
+    {
+      "name": "Olivia Wilde",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "New York City",
+          "source": "wikidata",
+          "source_id": "Q200355",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q200355#P19",
+          "property_id": "P19",
+          "place_id": "Q60"
+        }
+      },
+      "seed_id": 1030
+    },
+    {
+      "name": "Oscar Isaac",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Guatemala City",
+          "source": "wikidata",
+          "source_id": "Q336788",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q336788#P19",
+          "property_id": "P19",
+          "place_id": "Q1555"
+        }
+      },
+      "seed_id": 1031
+    },
+    {
+      "name": "Paul Giamatti",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "New Haven",
+          "source": "wikidata",
+          "source_id": "Q208649",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q208649#P19",
+          "property_id": "P19",
+          "place_id": "Q49145"
+        }
+      },
+      "seed_id": 1032
+    },
+    {
+      "name": "Penélope Cruz",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Alcobendas",
+          "source": "wikidata",
+          "source_id": "Q39666",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q39666#P19",
+          "property_id": "P19",
+          "place_id": "Q487679"
+        }
+      },
+      "seed_id": 1033
+    },
+    {
+      "name": "Robin Wright",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Dallas",
+          "source": "wikidata",
+          "source_id": "Q272972",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q272972#P19",
+          "property_id": "P19",
+          "place_id": "Q16557"
+        }
+      },
+      "seed_id": 1034
+    },
+    {
+      "name": "Ryan Coogler",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Oakland",
+          "source": "wikidata",
+          "source_id": "Q7383978",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q7383978#P19",
+          "property_id": "P19",
+          "place_id": "Q17042"
+        }
+      },
+      "seed_id": 1035
+    },
+    {
+      "name": "Sean Penn",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Santa Monica",
+          "source": "wikidata",
+          "source_id": "Q44221",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q44221#P19",
+          "property_id": "P19",
+          "place_id": "Q47164"
+        }
+      },
+      "seed_id": 1036
+    },
+    {
+      "name": "Selena Gomez",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Grand Prairie",
+          "source": "wikidata",
+          "source_id": "Q83287",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q83287#P19",
+          "property_id": "P19",
+          "place_id": "Q51694"
+        },
+        "country": {
+          "value": "United States",
+          "source": "wikidata",
+          "source_id": "Q83287",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q83287#P27",
+          "property_id": "P27"
+        }
+      },
+      "seed_id": 1037
+    },
+    {
+      "name": "Seth Rogen",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Vancouver",
+          "source": "wikidata",
+          "source_id": "Q220308",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q220308#P19",
+          "property_id": "P19",
+          "place_id": "Q24639"
+        }
+      },
+      "seed_id": 1038
+    },
+    {
+      "name": "Shakira",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Barranquilla",
+          "source": "wikidata",
+          "source_id": "Q34424",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q34424#P19",
+          "property_id": "P19",
+          "place_id": "Q62823"
+        }
+      },
+      "seed_id": 1039
+    },
+    {
+      "name": "Steven Spielberg",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Cincinnati",
+          "source": "wikidata",
+          "source_id": "Q8877",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q8877#P19",
+          "property_id": "P19",
+          "place_id": "Q43196"
+        }
+      },
+      "seed_id": 1040
+    },
+    {
+      "name": "Tessa Thompson",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Los Angeles",
+          "source": "wikidata",
+          "source_id": "Q271500",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q271500#P19",
+          "property_id": "P19",
+          "place_id": "Q65"
+        }
+      },
+      "seed_id": 1041
+    },
+    {
+      "name": "Tom Cruise",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Syracuse",
+          "source": "wikidata",
+          "source_id": "Q37079",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q37079#P19",
+          "property_id": "P19",
+          "place_id": "Q128069"
+        }
+      },
+      "seed_id": 1042
+    },
+    {
+      "name": "Travis Scott",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Houston",
+          "source": "wikidata",
+          "source_id": "Q13605596",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q13605596#P19",
+          "property_id": "P19",
+          "place_id": "Q16555"
+        }
+      },
+      "seed_id": 1043
+    },
+    {
+      "name": "Wes Anderson",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Houston",
+          "source": "wikidata",
+          "source_id": "Q223687",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q223687#P19",
+          "property_id": "P19",
+          "place_id": "Q16555"
+        }
+      },
+      "seed_id": 1044
+    },
+    {
+      "name": "Zendaya",
+      "domain": "awards",
+      "kind": "person",
+      "verified_facts": {
+        "birth_metro": {
+          "value": "Oakland",
+          "source": "wikidata",
+          "source_id": "Q189489",
+          "verified_at": "2026-12-27",
+          "source_url": "https://www.wikidata.org/wiki/Q189489#P19",
+          "property_id": "P19",
+          "place_id": "Q17042"
+        }
+      },
+      "seed_id": 1045
+    },
+    {
+      "name": "Amon-Ra St. Brown",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "USC",
+          "source": "official_roster",
+          "source_id": "00-0036963",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2001
+    },
+    {
+      "name": "Bijan Robinson",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "University of Texas",
+          "source": "official_roster",
+          "source_id": "00-0038542",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college",
+          "source_value": "Texas"
+        }
+      },
+      "seed_id": 2002
+    },
+    {
+      "name": "Brock Bowers",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Georgia",
+          "source": "official_roster",
+          "source_id": "00-0039338",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2003
+    },
+    {
+      "name": "Brock Purdy",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Iowa State",
+          "source": "official_roster",
+          "source_id": "00-0037834",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2004
+    },
+    {
+      "name": "C.J. Stroud",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Ohio State",
+          "source": "official_roster",
+          "source_id": "00-0039163",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2005
+    },
+    {
+      "name": "CeeDee Lamb",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Oklahoma",
+          "source": "official_roster",
+          "source_id": "00-0036358",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2006
+    },
+    {
+      "name": "Christian McCaffrey",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Stanford University",
+          "source": "official_roster",
+          "source_id": "00-0033280",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college",
+          "source_value": "Stanford"
+        }
+      },
+      "seed_id": 2007
+    },
+    {
+      "name": "Dak Prescott",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Mississippi State",
+          "source": "official_roster",
+          "source_id": "00-0033077",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2008
+    },
+    {
+      "name": "Derrick Henry",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "University of Alabama",
+          "source": "official_roster",
+          "source_id": "00-0032764",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college",
+          "source_value": "Alabama"
+        }
+      },
+      "seed_id": 2009
+    },
+    {
+      "name": "Drake Maye",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "North Carolina",
+          "source": "official_roster",
+          "source_id": "00-0039851",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2010
+    },
+    {
+      "name": "Ja'Marr Chase",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "LSU",
+          "source": "official_roster",
+          "source_id": "00-0036900",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2011
+    },
+    {
+      "name": "Jared Goff",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "University of California-Berkeley",
+          "source": "official_roster",
+          "source_id": "00-0033106",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college",
+          "source_value": "California"
+        }
+      },
+      "seed_id": 2012
+    },
+    {
+      "name": "Jonathan Taylor",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Wisconsin",
+          "source": "official_roster",
+          "source_id": "00-0036223",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2013
+    },
+    {
+      "name": "Justin Herbert",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Oregon",
+          "source": "official_roster",
+          "source_id": "00-0036355",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2014
+    },
+    {
+      "name": "Justin Jefferson",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "LSU",
+          "source": "official_roster",
+          "source_id": "00-0036322",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2015
+    },
+    {
+      "name": "Lamar Jackson",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Louisville",
+          "source": "official_roster",
+          "source_id": "00-0034796",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2016
+    },
+    {
+      "name": "Matthew Stafford",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Georgia",
+          "source": "official_roster",
+          "source_id": "00-0026498",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2017
+    },
+    {
+      "name": "Micah Parsons",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Penn State",
+          "source": "official_roster",
+          "source_id": "00-0036932",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2018
+    },
+    {
+      "name": "Nico Collins",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Michigan",
+          "source": "official_roster",
+          "source_id": "00-0036554",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2019
+    },
+    {
+      "name": "Patrick Mahomes",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Texas Tech University",
+          "source": "official_roster",
+          "source_id": "00-0033873",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college",
+          "source_value": "Texas Tech"
+        }
+      },
+      "seed_id": 2020
+    },
+    {
+      "name": "Sam Darnold",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "USC",
+          "source": "official_roster",
+          "source_id": "00-0034869",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2021
+    },
+    {
+      "name": "Saquon Barkley",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Penn State",
+          "source": "official_roster",
+          "source_id": "00-0034844",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2022
+    },
+    {
+      "name": "Travis Kelce",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Cincinnati",
+          "source": "official_roster",
+          "source_id": "00-0030506",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2023
+    },
+    {
+      "name": "Trevor Lawrence",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Clemson",
+          "source": "official_roster",
+          "source_id": "00-0036971",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college"
+        }
+      },
+      "seed_id": 2024
+    },
+    {
+      "name": "Tua Tagovailoa",
+      "domain": "football",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "University of Alabama",
+          "source": "official_roster",
+          "source_id": "00-0036212",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2025.csv",
+          "property_id": "college",
+          "source_value": "Alabama"
+        }
+      },
+      "seed_id": 2025
+    },
+    {
+      "name": "Anthony Davis",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Kentucky",
+          "source": "official_roster",
+          "source_id": "203076",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L101-L101",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "203076",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L101-L101",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3001
+    },
+    {
+      "name": "Anthony Edwards",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Georgia",
+          "source": "official_roster",
+          "source_id": "1630162",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L109-L109",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "1630162",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L109-L109",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3002
+    },
+    {
+      "name": "Bam Adebayo",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Kentucky",
+          "source": "official_roster",
+          "source_id": "1628389",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L38-L38",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "1628389",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L38-L38",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3003
+    },
+    {
+      "name": "Coby White",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "North Carolina",
+          "source": "official_roster",
+          "source_id": "1629632",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L327-L328",
+          "property_id": "COLLEGE"
+        }
+      },
+      "seed_id": 3004
+    },
+    {
+      "name": "Devin Booker",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Kentucky",
+          "source": "official_roster",
+          "source_id": "1626164",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L61-L61",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "1626164",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L61-L61",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3005
+    },
+    {
+      "name": "Domantas Sabonis",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Gonzaga",
+          "source": "official_roster",
+          "source_id": "1627734",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L270-L270",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "Lithuania",
+          "source": "official_roster",
+          "source_id": "1627734",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L270-L270",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3006
+    },
+    {
+      "name": "Donovan Mitchell",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Louisville",
+          "source": "official_roster",
+          "source_id": "1628378",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L219-L219",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "1628378",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L219-L219",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3007
+    },
+    {
+      "name": "Franz Wagner",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Michigan",
+          "source": "official_roster",
+          "source_id": "1630532",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L316-L316",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "Germany",
+          "source": "official_roster",
+          "source_id": "1630532",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L316-L316",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3008
+    },
+    {
+      "name": "Giannis Antetokounmpo",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Greece",
+          "source": "official_roster",
+          "source_id": "203507",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L42-L42",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3009
+    },
+    {
+      "name": "Ja Morant",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Murray State",
+          "source": "official_roster",
+          "source_id": "1629630",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L223-L224",
+          "property_id": "COLLEGE"
+        }
+      },
+      "seed_id": 3010
+    },
+    {
+      "name": "Jalen Brunson",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Villanova",
+          "source": "official_roster",
+          "source_id": "1628973",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L68-L69",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "1628973",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L68-L69",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3011
+    },
+    {
+      "name": "Jamal Murray",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Kentucky",
+          "source": "official_roster",
+          "source_id": "1627750",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L227-L227",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "Canada",
+          "source": "official_roster",
+          "source_id": "1627750",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L227-L227",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3012
+    },
+    {
+      "name": "James Harden",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Arizona State University",
+          "source": "official_roster",
+          "source_id": "201935",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L131-L132",
+          "property_id": "COLLEGE",
+          "source_value": "Arizona State"
+        },
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "201935",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L131-L132",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3013
+    },
+    {
+      "name": "Jaylen Brown",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "University of California-Berkeley",
+          "source": "official_roster",
+          "source_id": "1627759",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L68-L68",
+          "property_id": "COLLEGE",
+          "source_value": "California"
+        },
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "1627759",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L68-L68",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3014
+    },
+    {
+      "name": "Jayson Tatum",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Duke",
+          "source": "official_roster",
+          "source_id": "1628369",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L293-L293",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "1628369",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L293-L293",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3015
+    },
+    {
+      "name": "Kevin Durant",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "University of Texas",
+          "source": "official_roster",
+          "source_id": "201142",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L107-L107",
+          "property_id": "COLLEGE",
+          "source_value": "Texas"
+        },
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "201142",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L107-L107",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3016
+    },
+    {
+      "name": "Lauri Markkanen",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Arizona",
+          "source": "official_roster",
+          "source_id": "1628374",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L202-L202",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "Finland",
+          "source": "official_roster",
+          "source_id": "1628374",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L202-L202",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3017
+    },
+    {
+      "name": "LeBron James",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "2544",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L161-L163",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3018
+    },
+    {
+      "name": "Luka Dončić",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Slovenia",
+          "source": "official_roster",
+          "source_id": "1629029",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L105-L106",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3019
+    },
+    {
+      "name": "Nikola Jokić",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Serbia",
+          "source": "official_roster",
+          "source_id": "203999",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L169-L170",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3020
+    },
+    {
+      "name": "Shai Gilgeous-Alexander",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Kentucky",
+          "source": "official_roster",
+          "source_id": "1628983",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L120-L121",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "Canada",
+          "source": "official_roster",
+          "source_id": "1628983",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L120-L121",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3021
+    },
+    {
+      "name": "Stephen Curry",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Davidson",
+          "source": "official_roster",
+          "source_id": "201939",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L98-L99",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "201939",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L98-L99",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3022
+    },
+    {
+      "name": "Trae Young",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Oklahoma",
+          "source": "official_roster",
+          "source_id": "1629027",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L343-L343",
+          "property_id": "COLLEGE"
+        }
+      },
+      "seed_id": 3023
+    },
+    {
+      "name": "Tyrese Haliburton",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "alma_mater": {
+          "value": "Iowa State",
+          "source": "official_roster",
+          "source_id": "1630169",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L129-L130",
+          "property_id": "COLLEGE"
+        },
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "1630169",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L129-L130",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3024
+    },
+    {
+      "name": "Victor Wembanyama",
+      "domain": "basketball",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "France",
+          "source": "official_roster",
+          "source_id": "1641705",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/swar/nba_api/blob/e077ba5fd381f50bf97c3e834f7eedf56a9c5f52/tests/integration/smoke/cassettes/test_endpoints%5BPlayerIndex%5D.yaml#L324-L326",
+          "property_id": "COUNTRY"
+        }
+      },
+      "seed_id": 3025
+    },
+    {
+      "name": "Boston Celtics",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Massachusetts",
+          "source": "espn",
+          "source_id": "2",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 3026
+    },
+    {
+      "name": "Dallas Mavericks",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Texas",
+          "source": "espn",
+          "source_id": "6",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 3027
+    },
+    {
+      "name": "Los Angeles Lakers",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "California",
+          "source": "espn",
+          "source_id": "13",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 3028
+    },
+    {
+      "name": "Miami Heat",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Florida",
+          "source": "espn",
+          "source_id": "14",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 3029
+    },
+    {
+      "name": "New York Knicks",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "New York",
+          "source": "espn",
+          "source_id": "18",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 3030
+    },
+    {
+      "name": "Oklahoma City Thunder",
+      "domain": "basketball",
+      "kind": "team",
+      "verified_facts": {
+        "home_state": {
+          "value": "Oklahoma",
+          "source": "espn",
+          "source_id": "25",
+          "verified_at": "2026-12-27",
+          "source_url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/espn_nba_schedules/nba_schedule_2026.csv",
+          "property_id": "venue_address_state"
+        }
+      },
+      "seed_id": 3031
+    },
+    {
+      "name": "Brooke Henderson",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Canada",
+          "source": "official_roster",
+          "source_id": "1966405",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/taniki/paris2024-data/8c8a8e4e95f1ea8371da2bd9da44c4213f855052/datasets/athletes.csv",
+          "property_id": "organisation.description"
+        }
+      },
+      "seed_id": 4001
+    },
+    {
+      "name": "Brooks Koepka",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "36689",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "Florida State University",
+          "source": "official_roster",
+          "source_id": "36689",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4002
+    },
+    {
+      "name": "Bryson DeChambeau",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "47959",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "Southern Methodist University",
+          "source": "official_roster",
+          "source_id": "47959",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4003
+    },
+    {
+      "name": "Cameron Young",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "57366",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "Wake Forest University",
+          "source": "official_roster",
+          "source_id": "57366",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4004
+    },
+    {
+      "name": "Collin Morikawa",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "50525",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "University of California-Berkeley",
+          "source": "official_roster",
+          "source_id": "50525",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4005
+    },
+    {
+      "name": "Hannah Green",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Australia",
+          "source": "official_roster",
+          "source_id": "1941772",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/taniki/paris2024-data/8c8a8e4e95f1ea8371da2bd9da44c4213f855052/datasets/athletes.csv",
+          "property_id": "organisation.description"
+        }
+      },
+      "seed_id": 4006
+    },
+    {
+      "name": "Hideki Matsuyama",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Japan",
+          "source": "official_roster",
+          "source_id": "32839",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "Tohoku Fukushi University",
+          "source": "official_roster",
+          "source_id": "32839",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4007
+    },
+    {
+      "name": "J.J. Spaun",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "39324",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "San Diego State University",
+          "source": "official_roster",
+          "source_id": "39324",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4008
+    },
+    {
+      "name": "Jon Rahm",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Spain",
+          "source": "official_roster",
+          "source_id": "46970",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "Arizona State University",
+          "source": "official_roster",
+          "source_id": "46970",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4009
+    },
+    {
+      "name": "Jordan Spieth",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "34046",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "University of Texas",
+          "source": "official_roster",
+          "source_id": "34046",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4010
+    },
+    {
+      "name": "Justin Rose",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "England",
+          "source": "official_roster",
+          "source_id": "22405",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        }
+      },
+      "seed_id": 4011
+    },
+    {
+      "name": "Justin Thomas",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "33448",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "University of Alabama",
+          "source": "official_roster",
+          "source_id": "33448",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4012
+    },
+    {
+      "name": "Lilia Vu",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "1951729",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/taniki/paris2024-data/8c8a8e4e95f1ea8371da2bd9da44c4213f855052/datasets/athletes.csv",
+          "property_id": "organisation.description"
+        }
+      },
+      "seed_id": 4013
+    },
+    {
+      "name": "Ludvig Åberg",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Sweden",
+          "source": "official_roster",
+          "source_id": "52955",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "Texas Tech University",
+          "source": "official_roster",
+          "source_id": "52955",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4014
+    },
+    {
+      "name": "Lydia Ko",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "New Zealand",
+          "source": "official_roster",
+          "source_id": "1939553",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/taniki/paris2024-data/8c8a8e4e95f1ea8371da2bd9da44c4213f855052/datasets/athletes.csv",
+          "property_id": "organisation.description"
+        }
+      },
+      "seed_id": 4015
+    },
+    {
+      "name": "Maja Stark",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Sweden",
+          "source": "official_roster",
+          "source_id": "1880266",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/taniki/paris2024-data/8c8a8e4e95f1ea8371da2bd9da44c4213f855052/datasets/athletes.csv",
+          "property_id": "organisation.description"
+        }
+      },
+      "seed_id": 4016
+    },
+    {
+      "name": "Matt Fitzpatrick",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "England",
+          "source": "official_roster",
+          "source_id": "40098",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "Northwestern University",
+          "source": "official_roster",
+          "source_id": "40098",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4017
+    },
+    {
+      "name": "Minjee Lee",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Australia",
+          "source": "official_roster",
+          "source_id": "1941774",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/taniki/paris2024-data/8c8a8e4e95f1ea8371da2bd9da44c4213f855052/datasets/athletes.csv",
+          "property_id": "organisation.description"
+        }
+      },
+      "seed_id": 4018
+    },
+    {
+      "name": "Miyu Yamashita",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Japan",
+          "source": "official_roster",
+          "source_id": "1961403",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/taniki/paris2024-data/8c8a8e4e95f1ea8371da2bd9da44c4213f855052/datasets/athletes.csv",
+          "property_id": "organisation.description"
+        }
+      },
+      "seed_id": 4019
+    },
+    {
+      "name": "Nelly Korda",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "1951716",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/taniki/paris2024-data/8c8a8e4e95f1ea8371da2bd9da44c4213f855052/datasets/athletes.csv",
+          "property_id": "organisation.description"
+        }
+      },
+      "seed_id": 4020
+    },
+    {
+      "name": "Patrick Cantlay",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "35450",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "UCLA",
+          "source": "official_roster",
+          "source_id": "35450",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4021
+    },
+    {
+      "name": "Rory McIlroy",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Northern Ireland",
+          "source": "official_roster",
+          "source_id": "28237",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        }
+      },
+      "seed_id": 4022
+    },
+    {
+      "name": "Rose Zhang",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "1951733",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/taniki/paris2024-data/8c8a8e4e95f1ea8371da2bd9da44c4213f855052/datasets/athletes.csv",
+          "property_id": "organisation.description"
+        }
+      },
+      "seed_id": 4023
+    },
+    {
+      "name": "Ruoning Yin",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "China",
+          "source": "official_roster",
+          "source_id": "1913224",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/taniki/paris2024-data/8c8a8e4e95f1ea8371da2bd9da44c4213f855052/datasets/athletes.csv",
+          "property_id": "organisation.description"
+        }
+      },
+      "seed_id": 4024
+    },
+    {
+      "name": "Scottie Scheffler",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "46046",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "University of Texas",
+          "source": "official_roster",
+          "source_id": "46046",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4025
+    },
+    {
+      "name": "Shane Lowry",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Ireland",
+          "source": "official_roster",
+          "source_id": "33204",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "University College Dublin",
+          "source": "official_roster",
+          "source_id": "33204",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4026
+    },
+    {
+      "name": "Tiger Woods",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "08793",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "Stanford University",
+          "source": "official_roster",
+          "source_id": "08793",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4027
+    },
+    {
+      "name": "Tommy Fleetwood",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "England",
+          "source": "official_roster",
+          "source_id": "30911",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        }
+      },
+      "seed_id": 4028
+    },
+    {
+      "name": "Viktor Hovland",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Norway",
+          "source": "official_roster",
+          "source_id": "46717",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "Oklahoma State University",
+          "source": "official_roster",
+          "source_id": "46717",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4029
+    },
+    {
+      "name": "Xander Schauffele",
+      "domain": "golf",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "48081",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "country"
+        },
+        "alma_mater": {
+          "value": "San Diego State University",
+          "source": "official_roster",
+          "source_id": "48081",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/WalrusQuant/pgatouR/74551e5bebc9e189781d75a88d57c68c87ec4860/tests/testthat/fixtures/players.rds",
+          "property_id": "playerBio.education"
+        }
+      },
+      "seed_id": 4030
+    },
+    {
+      "name": "Adam Schiff",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "S001150",
+          "source_url": "https://bioguide.congress.gov/search/bio/S001150",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "S001150",
+          "source_url": "https://bioguide.congress.gov/search/bio/S001150",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "California"
+        }
+      },
+      "seed_id": 5001
+    },
+    {
+      "name": "Amy Klobuchar",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "K000367",
+          "source_url": "https://bioguide.congress.gov/search/bio/K000367",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "K000367",
+          "source_url": "https://bioguide.congress.gov/search/bio/K000367",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Minnesota"
+        }
+      },
+      "seed_id": 5002
+    },
+    {
+      "name": "Bernard Sanders",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "S000033",
+          "source_url": "https://bioguide.congress.gov/search/bio/S000033",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Independent"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "S000033",
+          "source_url": "https://bioguide.congress.gov/search/bio/S000033",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Vermont"
+        }
+      },
+      "seed_id": 5003
+    },
+    {
+      "name": "Charles Grassley",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "G000386",
+          "source_url": "https://bioguide.congress.gov/search/bio/G000386",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "G000386",
+          "source_url": "https://bioguide.congress.gov/search/bio/G000386",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Iowa"
+        }
+      },
+      "seed_id": 5004
+    },
+    {
+      "name": "Charles Schumer",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "S000148",
+          "source_url": "https://bioguide.congress.gov/search/bio/S000148",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "S000148",
+          "source_url": "https://bioguide.congress.gov/search/bio/S000148",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "New York"
+        }
+      },
+      "seed_id": 5005
+    },
+    {
+      "name": "Christopher Murphy",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "M001169",
+          "source_url": "https://bioguide.congress.gov/search/bio/M001169",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "M001169",
+          "source_url": "https://bioguide.congress.gov/search/bio/M001169",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Connecticut"
+        }
+      },
+      "seed_id": 5006
+    },
+    {
+      "name": "Cory Booker",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "B001288",
+          "source_url": "https://bioguide.congress.gov/search/bio/B001288",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "B001288",
+          "source_url": "https://bioguide.congress.gov/search/bio/B001288",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "New Jersey"
+        }
+      },
+      "seed_id": 5007
+    },
+    {
+      "name": "Elizabeth Warren",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "W000817",
+          "source_url": "https://bioguide.congress.gov/search/bio/W000817",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "W000817",
+          "source_url": "https://bioguide.congress.gov/search/bio/W000817",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Massachusetts"
+        }
+      },
+      "seed_id": 5008
+    },
+    {
+      "name": "John Fetterman",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "F000479",
+          "source_url": "https://bioguide.congress.gov/search/bio/F000479",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "F000479",
+          "source_url": "https://bioguide.congress.gov/search/bio/F000479",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Pennsylvania"
+        }
+      },
+      "seed_id": 5009
+    },
+    {
+      "name": "John Kennedy",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "K000393",
+          "source_url": "https://bioguide.congress.gov/search/bio/K000393",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "K000393",
+          "source_url": "https://bioguide.congress.gov/search/bio/K000393",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Louisiana"
+        }
+      },
+      "seed_id": 5010
+    },
+    {
+      "name": "John Thune",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "T000250",
+          "source_url": "https://bioguide.congress.gov/search/bio/T000250",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "T000250",
+          "source_url": "https://bioguide.congress.gov/search/bio/T000250",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "South Dakota"
+        }
+      },
+      "seed_id": 5011
+    },
+    {
+      "name": "Jon Ossoff",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "O000174",
+          "source_url": "https://bioguide.congress.gov/search/bio/O000174",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "O000174",
+          "source_url": "https://bioguide.congress.gov/search/bio/O000174",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Georgia"
+        }
+      },
+      "seed_id": 5012
+    },
+    {
+      "name": "Joshua Hawley",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "H001089",
+          "source_url": "https://bioguide.congress.gov/search/bio/H001089",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "H001089",
+          "source_url": "https://bioguide.congress.gov/search/bio/H001089",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Missouri"
+        }
+      },
+      "seed_id": 5013
+    },
+    {
+      "name": "Kirsten Gillibrand",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "G000555",
+          "source_url": "https://bioguide.congress.gov/search/bio/G000555",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "G000555",
+          "source_url": "https://bioguide.congress.gov/search/bio/G000555",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "New York"
+        }
+      },
+      "seed_id": 5014
+    },
+    {
+      "name": "Lisa Murkowski",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "M001153",
+          "source_url": "https://bioguide.congress.gov/search/bio/M001153",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "M001153",
+          "source_url": "https://bioguide.congress.gov/search/bio/M001153",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Alaska"
+        }
+      },
+      "seed_id": 5015
+    },
+    {
+      "name": "Mark Kelly",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "K000377",
+          "source_url": "https://bioguide.congress.gov/search/bio/K000377",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "K000377",
+          "source_url": "https://bioguide.congress.gov/search/bio/K000377",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Arizona"
+        }
+      },
+      "seed_id": 5016
+    },
+    {
+      "name": "Marsha Blackburn",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "B001243",
+          "source_url": "https://bioguide.congress.gov/search/bio/B001243",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "B001243",
+          "source_url": "https://bioguide.congress.gov/search/bio/B001243",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Tennessee"
+        }
+      },
+      "seed_id": 5017
+    },
+    {
+      "name": "Mitch McConnell",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "M000355",
+          "source_url": "https://bioguide.congress.gov/search/bio/M000355",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "M000355",
+          "source_url": "https://bioguide.congress.gov/search/bio/M000355",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Kentucky"
+        }
+      },
+      "seed_id": 5018
+    },
+    {
+      "name": "Rand Paul",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "P000603",
+          "source_url": "https://bioguide.congress.gov/search/bio/P000603",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "P000603",
+          "source_url": "https://bioguide.congress.gov/search/bio/P000603",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Kentucky"
+        }
+      },
+      "seed_id": 5019
+    },
+    {
+      "name": "Raphael Warnock",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "W000790",
+          "source_url": "https://bioguide.congress.gov/search/bio/W000790",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "W000790",
+          "source_url": "https://bioguide.congress.gov/search/bio/W000790",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Georgia"
+        }
+      },
+      "seed_id": 5020
+    },
+    {
+      "name": "Richard Durbin",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "D000563",
+          "source_url": "https://bioguide.congress.gov/search/bio/D000563",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "D000563",
+          "source_url": "https://bioguide.congress.gov/search/bio/D000563",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Illinois"
+        }
+      },
+      "seed_id": 5021
+    },
+    {
+      "name": "Rick Scott",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "S001217",
+          "source_url": "https://bioguide.congress.gov/search/bio/S001217",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "S001217",
+          "source_url": "https://bioguide.congress.gov/search/bio/S001217",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Florida"
+        }
+      },
+      "seed_id": 5022
+    },
+    {
+      "name": "Susan Collins",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "C001035",
+          "source_url": "https://bioguide.congress.gov/search/bio/C001035",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "C001035",
+          "source_url": "https://bioguide.congress.gov/search/bio/C001035",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Maine"
+        }
+      },
+      "seed_id": 5023
+    },
+    {
+      "name": "Tammy Baldwin",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "B001230",
+          "source_url": "https://bioguide.congress.gov/search/bio/B001230",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "B001230",
+          "source_url": "https://bioguide.congress.gov/search/bio/B001230",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Wisconsin"
+        }
+      },
+      "seed_id": 5024
+    },
+    {
+      "name": "Tammy Duckworth",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "D000622",
+          "source_url": "https://bioguide.congress.gov/search/bio/D000622",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Democrat"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "D000622",
+          "source_url": "https://bioguide.congress.gov/search/bio/D000622",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Illinois"
+        }
+      },
+      "seed_id": 5025
+    },
+    {
+      "name": "Ted Cruz",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "C001098",
+          "source_url": "https://bioguide.congress.gov/search/bio/C001098",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "C001098",
+          "source_url": "https://bioguide.congress.gov/search/bio/C001098",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Texas"
+        }
+      },
+      "seed_id": 5026
+    },
+    {
+      "name": "Tim Scott",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "S001184",
+          "source_url": "https://bioguide.congress.gov/search/bio/S001184",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "S001184",
+          "source_url": "https://bioguide.congress.gov/search/bio/S001184",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "South Carolina"
+        }
+      },
+      "seed_id": 5027
+    },
+    {
+      "name": "Tom Cotton",
+      "kind": "person",
+      "domain": "politics",
+      "verified_facts": {
+        "party": {
+          "source": "official_roster",
+          "source_id": "C001095",
+          "source_url": "https://bioguide.congress.gov/search/bio/C001095",
+          "verified_at": "2026-12-27",
+          "property_id": "party",
+          "value": "Republican"
+        },
+        "home_state": {
+          "source": "official_roster",
+          "source_id": "C001095",
+          "source_url": "https://bioguide.congress.gov/search/bio/C001095",
+          "verified_at": "2026-12-27",
+          "property_id": "state",
+          "value": "Arkansas"
+        }
+      },
+      "seed_id": 5028
+    },
+    {
+      "name": "Alexandra Eala",
+      "domain": "tennis",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Philippines",
+          "source": "official_roster",
+          "source_id": "330332",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/wta_players.json",
+          "property_id": "countryCode"
+        },
+        "handedness": {
+          "value": "left",
+          "source": "official_roster",
+          "source_id": "330332",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/wta_players.json",
+          "property_id": "Plays"
+        }
+      },
+      "seed_id": 6001
+    },
+    {
+      "name": "Ben Shelton",
+      "domain": "tennis",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "s0s1",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/players.json",
+          "property_id": "Nationality"
+        },
+        "handedness": {
+          "value": "left",
+          "source": "official_roster",
+          "source_id": "s0s1",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/players.json",
+          "property_id": "PlayHand.Description"
+        }
+      },
+      "seed_id": 6002
+    },
+    {
+      "name": "Carlos Alcaraz",
+      "domain": "tennis",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Spain",
+          "source": "official_roster",
+          "source_id": "a0e2",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/players.json",
+          "property_id": "Nationality"
+        },
+        "handedness": {
+          "value": "right",
+          "source": "official_roster",
+          "source_id": "a0e2",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/players.json",
+          "property_id": "PlayHand.Description"
+        }
+      },
+      "seed_id": 6003
+    },
+    {
+      "name": "Coco Gauff",
+      "domain": "tennis",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "328560",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/wta_players.json",
+          "property_id": "countryCode"
+        },
+        "handedness": {
+          "value": "right",
+          "source": "official_roster",
+          "source_id": "328560",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/wta_players.json",
+          "property_id": "Plays"
+        }
+      },
+      "seed_id": 6004
+    },
+    {
+      "name": "Denis Shapovalov",
+      "domain": "tennis",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Canada",
+          "source": "official_roster",
+          "source_id": "su55",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/players.json",
+          "property_id": "Nationality"
+        },
+        "handedness": {
+          "value": "left",
+          "source": "official_roster",
+          "source_id": "su55",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/players.json",
+          "property_id": "PlayHand.Description"
+        }
+      },
+      "seed_id": 6005
+    },
+    {
+      "name": "Elena Rybakina",
+      "domain": "tennis",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Kazakhstan",
+          "source": "official_roster",
+          "source_id": "324166",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/wta_players.json",
+          "property_id": "countryCode"
+        },
+        "handedness": {
+          "value": "right",
+          "source": "official_roster",
+          "source_id": "324166",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/wta_players.json",
+          "property_id": "Plays"
+        }
+      },
+      "seed_id": 6006
+    },
+    {
+      "name": "Jannik Sinner",
+      "domain": "tennis",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Italy",
+          "source": "official_roster",
+          "source_id": "s0ag",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/players.json",
+          "property_id": "Nationality"
+        },
+        "handedness": {
+          "value": "right",
+          "source": "official_roster",
+          "source_id": "s0ag",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/players.json",
+          "property_id": "PlayHand.Description"
+        }
+      },
+      "seed_id": 6007
+    },
+    {
+      "name": "Learner Tien",
+      "domain": "tennis",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "t0ha",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/players.json",
+          "property_id": "Nationality"
+        },
+        "handedness": {
+          "value": "left",
+          "source": "official_roster",
+          "source_id": "t0ha",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/players.json",
+          "property_id": "PlayHand.Description"
+        }
+      },
+      "seed_id": 6008
+    },
+    {
+      "name": "Leylah Fernandez",
+      "domain": "tennis",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Canada",
+          "source": "official_roster",
+          "source_id": "326735",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/wta_players.json",
+          "property_id": "countryCode"
+        },
+        "handedness": {
+          "value": "left",
+          "source": "official_roster",
+          "source_id": "326735",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/wta_players.json",
+          "property_id": "Plays"
+        }
+      },
+      "seed_id": 6009
+    },
+    {
+      "name": "Naomi Osaka",
+      "domain": "tennis",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Japan",
+          "source": "official_roster",
+          "source_id": "319998",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/wta_players.json",
+          "property_id": "countryCode"
+        },
+        "handedness": {
+          "value": "right",
+          "source": "official_roster",
+          "source_id": "319998",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/wta_players.json",
+          "property_id": "Plays"
+        }
+      },
+      "seed_id": 6010
+    },
+    {
+      "name": "Novak Djokovic",
+      "domain": "tennis",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "Serbia",
+          "source": "official_roster",
+          "source_id": "d643",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/players.json",
+          "property_id": "Nationality"
+        },
+        "handedness": {
+          "value": "right",
+          "source": "official_roster",
+          "source_id": "d643",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/players.json",
+          "property_id": "PlayHand.Description"
+        }
+      },
+      "seed_id": 6011
+    },
+    {
+      "name": "Taylor Townsend",
+      "domain": "tennis",
+      "kind": "person",
+      "verified_facts": {
+        "country": {
+          "value": "United States",
+          "source": "official_roster",
+          "source_id": "318609",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/wta_players.json",
+          "property_id": "countryCode"
+        },
+        "handedness": {
+          "value": "left",
+          "source": "official_roster",
+          "source_id": "318609",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/carlodemarchis-stack/atp-top25/d3e05c36bcf0cc6833a88b1e38cdd47ad19e142a/data/wta_players.json",
+          "property_id": "Plays"
+        }
+      },
+      "seed_id": 6012
+    },
+    {
+      "name": "Fan Zhendong",
+      "domain": "table_tennis",
+      "kind": "person",
+      "verified_facts": {
+        "handedness": {
+          "value": "right",
+          "source": "official_roster",
+          "source_id": "121404",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/MandyZ0/get_ittf_info/73bb52f99558fb4cc5d8b249bf4a766fe3c3a8c3/Demonstration.ipynb",
+          "property_id": "playing_hand"
+        }
+      },
+      "seed_id": 7001
+    },
+    {
+      "name": "Hugo Calderano",
+      "domain": "table_tennis",
+      "kind": "person",
+      "verified_facts": {
+        "handedness": {
+          "value": "right",
+          "source": "official_roster",
+          "source_id": "115641",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/MandyZ0/get_ittf_info/73bb52f99558fb4cc5d8b249bf4a766fe3c3a8c3/Demonstration.ipynb",
+          "property_id": "playing_hand"
+        }
+      },
+      "seed_id": 7002
+    },
+    {
+      "name": "Lin Gaoyuan",
+      "domain": "table_tennis",
+      "kind": "person",
+      "verified_facts": {
+        "handedness": {
+          "value": "left",
+          "source": "official_roster",
+          "source_id": "115910",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/MandyZ0/get_ittf_info/73bb52f99558fb4cc5d8b249bf4a766fe3c3a8c3/Demonstration.ipynb",
+          "property_id": "playing_hand"
+        }
+      },
+      "seed_id": 7003
+    },
+    {
+      "name": "Lin Yun-Ju",
+      "domain": "table_tennis",
+      "kind": "person",
+      "verified_facts": {
+        "handedness": {
+          "value": "left",
+          "source": "official_roster",
+          "source_id": "121582",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/MandyZ0/get_ittf_info/73bb52f99558fb4cc5d8b249bf4a766fe3c3a8c3/Demonstration.ipynb",
+          "property_id": "playing_hand"
+        }
+      },
+      "seed_id": 7004
+    },
+    {
+      "name": "Sun Yingsha",
+      "domain": "table_tennis",
+      "kind": "person",
+      "verified_facts": {
+        "handedness": {
+          "value": "right",
+          "source": "official_roster",
+          "source_id": "131163",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/MandyZ0/get_ittf_info/73bb52f99558fb4cc5d8b249bf4a766fe3c3a8c3/Demonstration.ipynb",
+          "property_id": "playing_hand"
+        }
+      },
+      "seed_id": 7005
+    },
+    {
+      "name": "Tomokazu Harimoto",
+      "domain": "table_tennis",
+      "kind": "person",
+      "verified_facts": {
+        "handedness": {
+          "value": "right",
+          "source": "official_roster",
+          "source_id": "123980",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/MandyZ0/get_ittf_info/73bb52f99558fb4cc5d8b249bf4a766fe3c3a8c3/Demonstration.ipynb",
+          "property_id": "playing_hand"
+        }
+      },
+      "seed_id": 7006
+    },
+    {
+      "name": "Wang Chuqin",
+      "domain": "table_tennis",
+      "kind": "person",
+      "verified_facts": {
+        "handedness": {
+          "value": "left",
+          "source": "official_roster",
+          "source_id": "121558",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/MandyZ0/get_ittf_info/73bb52f99558fb4cc5d8b249bf4a766fe3c3a8c3/Demonstration.ipynb",
+          "property_id": "playing_hand"
+        }
+      },
+      "seed_id": 7007
+    },
+    {
+      "name": "Wang Manyu",
+      "domain": "table_tennis",
+      "kind": "person",
+      "verified_facts": {
+        "handedness": {
+          "value": "right",
+          "source": "official_roster",
+          "source_id": "121411",
+          "verified_at": "2026-12-27",
+          "source_url": "https://raw.githubusercontent.com/MandyZ0/get_ittf_info/73bb52f99558fb4cc5d8b249bf4a766fe3c3a8c3/Demonstration.ipynb",
+          "property_id": "playing_hand"
+        }
+      },
+      "seed_id": 7008
+    }
+  ]
+}

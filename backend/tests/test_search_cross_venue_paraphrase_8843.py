@@ -228,6 +228,7 @@ def test_both_route_loops_share_the_kept_boards():
         line for line in src.splitlines() if not line.lstrip().startswith("#")
     )
     # #9597: the sunk-slot outcome loop is the third, and shares them too;
-    # #9724 r2: the spare-row loop is the fourth.
-    assert code.count("kept_sources_by_question, kept_boards") == 4
+    # #9724 r2: the spare-row loop is the fourth. #14073: the rows added for the
+    # thing a search names are admitted against them too, the fifth.
+    assert code.count("kept_sources_by_question, kept_boards") == 5
     assert code.count("kept_boards: list = []") == 1

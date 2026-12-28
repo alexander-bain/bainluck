@@ -51,7 +51,16 @@ THEN_AND_NOW_MIN_MOVE_POINTS = 3
 CONTEXT_LINE_MAX_CHARS = 160
 
 ALLOWED_PERSON_FACT_KEYS: frozenset[str] = frozenset(
-    {"office_held", "party", "home_state", "age_dob", "gender"}
+    {
+        "office_held",
+        "party",
+        "home_state",
+        "age_dob",
+        "gender",
+        "country",
+        "birth_metro",
+        "alma_mater",
+    }
 )
 
 ALLOWED_TEAM_AND_THING_FACT_KEYS: frozenset[str] = frozenset(
@@ -653,3 +662,220 @@ def context_line_faults(
             break
 
     return faults
+
+
+@dataclass(frozen=True)
+class DerivedRodeoCardSpec:
+    """Validated specification for a derived single-market Rodeo card."""
+
+    card_kind: str
+    formula: dict[str, Any]
+    default_prompt: str
+    default_sub: str
+    answer_rp: int
+
+
+def propose_derived_market_rodeo_specs(
+    market: Any,
+    *,
+    fact_resolver: Optional[Callable[[Any, str], Optional[str]]] = None,
+    verified_facts_snapshot: Optional[Mapping[int, Mapping[str, Any]]] = None,
+    group_fact_targets: Sequence[tuple[str, str, str]] = (),
+) -> list[DerivedRodeoCardSpec]:
+    """Deterministically propose validated derived Rodeo card specs for one market.
+
+    Returns specs for ``everyone_but_favorite``, ``sum_of_named_outcomes``,
+    ``one_of_two``, and (when ``fact_resolver`` and ``group_fact_targets`` are
+    provided) ``group_by_fact`` — each passing ``context_line_faults`` and
+    copy-ban/spoiler guards.
+    """
+    specs: list[DerivedRodeoCardSpec] = []
+    market_name = str(_get(market, "name") or "").strip().rstrip("?").strip()
+    if not market_name:
+        return specs
+
+    outcomes = list(_get(market, "outcomes") or ())
+    priced = [
+        o
+        for o in outcomes
+        if not _outcome_is_no_bid(o) and _outcome_rp(o) is not None and _get(o, "id") is not None
+    ]
+    priced.sort(key=lambda o: (-int(_outcome_rp(o) or 0), -float(_outcome_prob(o) or 0.0), int(_get(o, "id"))))
+
+    # 1. everyone_but_favorite (requires exact 100%-complete field).
+    try:
+        ans_ebf, fav_id, fav_name = compute_everyone_but_favorite(market)
+        fav_clean = fav_name.strip()
+        fav_pcts = tuple(
+            int(_outcome_rp(o) or 0) for o in priced if int(_get(o, "id")) == fav_id
+        )
+        prompt_ebf = f"Someone other than {fav_clean} wins the {market_name}"
+        sub_ebf = f"Every other contender in the field besides {fav_clean}."
+        ebf_allowed = tuple(
+            t
+            for t in _extract_context_numbers(fav_clean)[1]
+            if not t.isdigit() or int(t) not in {ans_ebf, *fav_pcts}
+        )
+        if (
+            fav_clean
+            and len(prompt_ebf) <= 120
+            and not context_line_faults(
+                sub_ebf,
+                card_kind="everyone_but_favorite",
+                answer=ans_ebf,
+                component_percents=fav_pcts,
+                allowed_numbers=ebf_allowed,
+            )
+        ):
+            specs.append(
+                DerivedRodeoCardSpec(
+                    card_kind="everyone_but_favorite",
+                    formula={"favorite_outcome_id": fav_id},
+                    default_prompt=prompt_ebf,
+                    default_sub=sub_ebf,
+                    answer_rp=ans_ebf,
+                )
+            )
+    except CardEligibilityError:
+        # Market ineligible for everyone_but_favorite; continue proposing other kinds.
+        pass
+
+    # 2. one_of_two (top two priced contenders).
+    if len(priced) >= 2:
+        id_a = int(_get(priced[0], "id"))
+        id_b = int(_get(priced[1], "id"))
+        name_a = str(_get(priced[0], "name") or "").strip()
+        name_b = str(_get(priced[1], "name") or "").strip()
+        comp_a = int(_outcome_rp(priced[0]) or 0)
+        comp_b = int(_outcome_rp(priced[1]) or 0)
+        try:
+            ans_oot = compute_one_of_two(market, id_a, id_b)
+            prompt_oot = f"Between {name_a} and {name_b}, {name_a} finishes ahead"
+            sub_oot = f"{name_a} against {name_b} in {market_name}."
+            oot_allowed = tuple(
+                t
+                for t in _extract_context_numbers(f"{name_a} {name_b} {market_name}")[1]
+                if not t.isdigit() or int(t) not in {ans_oot, comp_a, comp_b}
+            )
+            if (
+                name_a
+                and name_b
+                and len(prompt_oot) <= 120
+                and not context_line_faults(
+                    sub_oot,
+                    card_kind="one_of_two",
+                    answer=ans_oot,
+                    component_percents=(comp_a, comp_b),
+                    allowed_numbers=oot_allowed,
+                )
+            ):
+                specs.append(
+                    DerivedRodeoCardSpec(
+                        card_kind="one_of_two",
+                        formula={"outcome_a_id": id_a, "outcome_b_id": id_b},
+                        default_prompt=prompt_oot,
+                        default_sub=sub_oot,
+                        answer_rp=ans_oot,
+                    )
+                )
+        except CardEligibilityError:
+            # Market ineligible for one_of_two; continue proposing other kinds.
+            pass
+
+    # 3. sum_of_named_outcomes (ranks #2-#4 contenders together, or #2-#3 if sum exceeds 95).
+    if len(priced) >= 3:
+        subset = priced[1:4] if sum(int(_outcome_rp(o) or 0) for o in priced[1:4]) <= 95 else priced[1:3]
+        subset_ids = [int(_get(o, "id")) for o in subset]
+        subset_names = [str(_get(o, "name") or "").strip() for o in subset]
+        subset_pcts = tuple(int(_outcome_rp(o) or 0) for o in subset)
+        try:
+            ans_sum = compute_sum_of_named(market, subset_ids)
+            joined = (
+                f"{subset_names[0]} or {subset_names[1]}"
+                if len(subset_names) == 2
+                else f"{', '.join(subset_names[:-1])}, or {subset_names[-1]}"
+            )
+            prompt_sum = f"{joined} wins the {market_name}"
+            sub_sum = f"Any of {joined} in {market_name}."
+            sum_allowed = tuple(
+                t
+                for t in _extract_context_numbers(f"{joined} {market_name}")[1]
+                if not t.isdigit() or int(t) not in {ans_sum, *subset_pcts}
+            )
+            if (
+                all(subset_names)
+                and len(prompt_sum) <= 120
+                and not context_line_faults(
+                    sub_sum,
+                    card_kind="sum_of_named_outcomes",
+                    answer=ans_sum,
+                    component_percents=subset_pcts,
+                    allowed_numbers=sum_allowed,
+                )
+            ):
+                specs.append(
+                    DerivedRodeoCardSpec(
+                        card_kind="sum_of_named_outcomes",
+                        formula={"outcome_ids": subset_ids},
+                        default_prompt=prompt_sum,
+                        default_sub=sub_sum,
+                        answer_rp=ans_sum,
+                    )
+                )
+        except CardEligibilityError:
+            # Market ineligible for sum_of_named_outcomes; continue proposing other kinds.
+            pass
+
+    # 4. group_by_fact (only when explicit verified fact resolver is supplied).
+    if fact_resolver is not None and group_fact_targets:
+        for fact_key, target_value, label in group_fact_targets:
+            try:
+                ans_grp, matched_ids, unknown_share = compute_group_by_fact(
+                    market,
+                    fact_key=fact_key,
+                    target_value=target_value,
+                    resolver=fact_resolver,
+                )
+                clean_label = str(label or target_value).strip()
+                prompt_grp = f"{clean_label} the {market_name}"
+                sub_grp = f"Contenders verified from {target_value} in {market_name}."
+                grp_allowed = tuple(
+                    t
+                    for t in _extract_context_numbers(f"{target_value} {market_name}")[1]
+                    if not t.isdigit() or int(t) != ans_grp
+                )
+                if (
+                    clean_label
+                    and len(prompt_grp) <= 120
+                    and not context_line_faults(
+                        sub_grp,
+                        card_kind="group_by_fact",
+                        answer=ans_grp,
+                        allowed_numbers=grp_allowed,
+                    )
+                ):
+                    formula_grp: dict[str, Any] = {
+                        "fact_key": fact_key,
+                        "target_value": target_value,
+                        "matched_outcome_ids": matched_ids,
+                        "unknown_share": unknown_share,
+                    }
+                    if verified_facts_snapshot is not None:
+                        formula_grp["entity_metadata_by_outcome_id"] = {
+                            str(int(k)): dict(v)
+                            for k, v in verified_facts_snapshot.items()
+                            if isinstance(v, Mapping)
+                        }
+                    specs.append(
+                        DerivedRodeoCardSpec(
+                            card_kind="group_by_fact",
+                            formula=formula_grp,
+                            default_prompt=prompt_grp,
+                            default_sub=sub_grp,
+                            answer_rp=ans_grp,
+                        )
+                    )
+            except CardEligibilityError:
+                continue
+
+    return specs

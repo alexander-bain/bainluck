@@ -1751,8 +1751,8 @@ async def _warm_one_inner(session, q: str, started: float) -> dict:
     from app.routes.events import (
         _force_search_cache_rebuild,
         _suppress_search_log,
-        search_events,
     )
+    from app.routes.search import search_events
 
     # #1866 ON THIS SURFACE. The route's other job is to write the query into
     # `search_query_logs`, which is the table `_head_from_query_log` reads to

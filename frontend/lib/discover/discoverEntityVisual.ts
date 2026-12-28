@@ -114,12 +114,12 @@ const PARTY_OR_BUCKET_OUTCOME_RE =
   /^(yes|no|not\s+.+|none|other(?:\s*\(.*\))?|no\s+change|no\s+head\s+of\s+state|before\s+.+|after\s+.+|by\s+.+|at\s+least\s+.+|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}.*|above\s+.+|below\s+.+|top\s+\d+|\d+(?:st|nd|rd|th)(?:\s*[-–]\s*\d+(?:st|nd|rd|th))?|[\$<>≤≥\-+\d.% \t]+(?:\s*(?:bps|m|b|k|\+|-.*))?|.*\([A-Z]{2,5}\))$/i;
 
 const PERSON_HEADLINE_PATTERNS: ReadonlyArray<RegExp> = [
-  /^Will\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,4}?)\s+(?:join|attend|testify|publicly\s+testify|resign|step\s+down|win|beat|divorce|leave|endorse|pardon|visit|meet|release|announce|confirm|perform|host|star\s+in|be\s+(?:TIME\s+Person|time\s+person|named|cast|elected|appointed|impeached|arrested))\b/,
+  /^Will\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,4}?(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?)\s+(?:join|attend|testify|publicly\s+testify|resign|step\s+down|win|beat|divorce|leave|endorse|pardon|visit|meet|release|announce|confirm|perform|host|star\s+in|be\s+(?:TIME\s+Person|time\s+person|named|cast|elected|appointed|impeached|arrested))\b/,
   /^Will\s+(Drake|Rihanna|Adele|Beyonc[eé]|Eminem|Madonna|Shakira|Rosal[ií]a|SZA|Usher|Cher|Bono|Future)\s+(?:release|perform|headline|win|tour|drop|attend|announce)\b/i,
-  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,3}?)\s+(?:out\s+as|divorce|announces?|impeached|pardoned|arrested|confirmed\s+as)\b/,
-  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?)\s+and\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?\s+(?:engaged|married|confirm\s+relationship|break\s+up|divorce|dating)\b/,
-  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?)\s+as\s+[A-Z][A-Za-z0-9\s\-']+\??$/,
-  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?)(?::\s+.+\b(?:sale\s+price|Sale\s+Price)\b|['’]s\s+[“"].+[”"]\s+(?:sale\s+price|Sale\s+Price)\b|\s+baby:)/,
+  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,3}?(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?)\s+(?:out\s+as|divorce|announces?|impeached|pardoned|arrested|confirmed\s+as)\b/,
+  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?)\s+and\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?\s+(?:engaged|married|confirm\s+relationship|break\s+up|divorce|dating)\b/,
+  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?)\s+as\s+[A-Z][A-Za-z0-9\s\-']+\??$/,
+  /^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.\-']*)){1,2}?(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?)(?::\s+.+\b(?:sale\s+price|Sale\s+Price)\b|['’]s\s+[“"].+[”"]\s+(?:sale\s+price|Sale\s+Price)\b|\s+baby:)/,
   /\bimpeach\s+(Trump|Biden|Macron|Lula|Yoon)\b/i,
   /\bWill\s+(Trump|Putin|Netanyahu|Zelenskyy?|Xi\s+Jinping|Modi)\s+be\b/i,
 ];
@@ -137,8 +137,7 @@ function hostOf(url: string | null | undefined): string {
 }
 
 export function isPexelsStockUrl(url: string | null | undefined): boolean {
-  const host = hostOf(url);
-  return host === "images.pexels.com" || host.endsWith(".pexels.com");
+  return hostMatches(hostOf(url).replace(/\.$/, ""), "pexels.com");
 }
 
 export function isBlockedPexelsPhoto(url: string | null | undefined): boolean {
@@ -232,6 +231,9 @@ function firstMeaningfulOutcome(
   return null;
 }
 
+const PERSON_SUFFIX = /,?\s+(?:Jr\.?|Sr\.?|II|III|IV|Junior|Senior)$/i;
+const COUNTED_NAME = /^How many\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ][\p{L}.'’-]*(?:\s+[A-ZÀ-ÖØ-Þ][\p{L}.'’-]*){1,4}(?:,\s+(?:[Jj]r\.?|[Ss]r\.?|II|III|IV|[Jj]unior|[Ss]enior))?)(?=\s+[a-z])/u;
+
 export function classifyDiscoverSubject(
   name: string | null | undefined,
   category: string | null | undefined,
@@ -248,6 +250,14 @@ export function classifyDiscoverSubject(
       if (person.toLowerCase() === "trump") person = "Donald Trump";
       else if (person.toLowerCase() === "putin") person = "Vladimir Putin";
       return { kind: "person", label: person, tickerOk: false };
+    }
+  }
+  // Old cached count questions may have neither a monogram nor a stock veto.
+  const counted = COUNTED_NAME.exec(title)?.[1];
+  if (counted) {
+    const name = counted.replace(PERSON_SUFFIX, "");
+    if (looksLikePersonName(name) && !/\b(?:[A-Z]{2,}|Federal|Reserve|Bank|Election|Open)\b/.test(name)) {
+      return { kind: "person", label: counted, tickerOk: false };
     }
   }
   if (MUSIC_TITLE_RE.test(title)) {
@@ -357,6 +367,26 @@ function parseWireMonogram(raw: unknown): DiscoverMonogram | null {
   };
 }
 
+export function resolveBundleBanner(
+  title: string,
+  question: string | null | undefined,
+  imageUrl: string | null | undefined,
+  presentation: string | null | undefined,
+  primary: { name: string; image_url?: string | null; image_presentation?: string | null } | null,
+) {
+  // Only older payloads omit the field. A served null explicitly withholds art.
+  const url = imageUrl === undefined ? primary?.image_url : imageUrl;
+  if (isPexelsStockUrl(url) && [title, question, primary?.name].some(
+    (text) => classifyDiscoverSubject(text, null).kind === "person",
+  )) {
+    return { imageUrl: null, imagePresentation: null };
+  }
+  return {
+    imageUrl: url,
+    imagePresentation: imageUrl === undefined ? primary?.image_presentation : presentation,
+  };
+}
+
 export function resolveDiscoverFuturesVisual(data: {
   name?: string | null;
   llm_sport_category?: string | null;
@@ -372,7 +402,10 @@ export function resolveDiscoverFuturesVisual(data: {
   const wireMono = parseWireMonogram(wire.image_monogram);
   const [bgHex, accentHex] = hashPalette(classified.label, classified.kind);
   const monogram: DiscoverMonogram = wireMono ?? {
-    initials: computeDiscoverInitials(classified.label, classified.tickerOk),
+    initials: computeDiscoverInitials(
+      classified.kind === "person" ? classified.label.replace(PERSON_SUFFIX, "") : classified.label,
+      classified.tickerOk,
+    ),
     label: classified.label,
     kind: classified.kind,
     bgHex,
@@ -385,7 +418,7 @@ export function resolveDiscoverFuturesVisual(data: {
       url = "";
     } else if (classified.kind === "song" && isTmdbUrl(url)) {
       url = "";
-    } else if (classified.kind !== "topic" && isPexelsStockUrl(url)) {
+    } else if ((classified.kind !== "topic" || wireMono?.kind === "person") && isPexelsStockUrl(url)) {
       url = "";
     }
   }

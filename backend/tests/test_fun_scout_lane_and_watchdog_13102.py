@@ -24,6 +24,7 @@ import pytest
 
 from app.tasks import (
     DISCOVER_BASE_QUEUE,
+    FRESHNESS_WARMERS_QUEUE,
     HEAVY_TASKS,
     SCOUT_NIGHTLY_QUEUE,
     celery_app,
@@ -80,6 +81,7 @@ def test_scout_nightly_priority_lane_and_heavy_watchdog_wiring():
     assert _proc_queues("worker-background") == [
         DISCOVER_BASE_QUEUE,
         SCOUT_NIGHTLY_QUEUE,
+        FRESHNESS_WARMERS_QUEUE,
         "background",
     ]
     for other_proc in ("worker-realtime", "worker-heavy"):

@@ -16,6 +16,8 @@ goes green isolates the clause it names rather than any of the others.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -370,7 +372,7 @@ def test_every_occurrence_recovery_site_also_runs_the_expiration_recovery():
 
     import app.routes.events as events_module
 
-    source = pathlib.Path(events_module.__file__).read_text()
+    source = events_and_search_source()
     occurrence = source.count("recover_kalshi_occurrence_starts([event])")
     expiration = source.count("await recover_kalshi_expiration_starts(db, [event])")
     assert occurrence >= 2, "the sites this invariant is about have moved"

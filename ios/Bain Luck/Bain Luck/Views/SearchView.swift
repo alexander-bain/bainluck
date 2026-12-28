@@ -70,6 +70,8 @@ private struct QuickSearchItem: Identifiable {
     var id: String { query }
 }
 
+private struct SearchAllSetsDestination14896: Hashable {}
+
 // MARK: - View
 
 struct SearchView: View {
@@ -89,6 +91,7 @@ struct SearchView: View {
     private let previewSets: [BrowsePublicSet402A]
     private let publicSetsService: (any BrowsePublicSetsLoading)?
     private let maxSetPillsInEmptyState: Int?
+    private let preloadedDoorAnswers: [String: SearchDoorAnswer14896]
     private let hasPreloadedTrending: Bool
     private let usesLiveEmptyStateDiscovery: Bool
     private let usesLiveTrending: Bool
@@ -120,6 +123,7 @@ struct SearchView: View {
         previewSets: [BrowsePublicSet402A] = [],
         publicSetsService: (any BrowsePublicSetsLoading)? = nil,
         maxSetPillsInEmptyState: Int? = SearchView.defaultMaxSetPillsInEmptyState,
+        preloadedDoorAnswers: [String: SearchDoorAnswer14896] = [:],
         preloadedTrendingSearches: [TrendingQuery] = [],
         preloadedRecentSearches: [String] = [],
         trendingFetch: SearchViewModel.TrendingFetching? = nil,
@@ -136,6 +140,7 @@ struct SearchView: View {
         self.macPlace = macPlace
         self.previewSets = previewSets
         self.maxSetPillsInEmptyState = maxSetPillsInEmptyState
+        self.preloadedDoorAnswers = preloadedDoorAnswers
         self.hasPreloadedTrending = !preloadedTrendingSearches.isEmpty
         let liveDiscovery = discoveryService is ContainerDiscoveryService && previewSets.isEmpty && publicSetsService == nil
         self.usesLiveEmptyStateDiscovery = liveDiscovery
@@ -310,6 +315,9 @@ struct SearchView: View {
             }
             #endif
             .navigationDestination(for: Route.self) { RouteDestination(route: $0) }
+            .navigationDestination(for: SearchAllSetsDestination14896.self) { _ in
+                BrowseAllSetsView(sets: committedSets)
+            }
         }
         .onAppear {
             AnalyticsService.trackScreen(name: "search", type: "search")
@@ -587,11 +595,16 @@ struct SearchView: View {
             }
         }
         .padding(10)
-        .background(Color.cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .background(colorScheme == .dark ? Color.cardBackground : DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(isSearchFocused ? Color.accentColor.opacity(0.5) : Color.clear, lineWidth: 1.5)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(
+                    isSearchFocused
+                        ? Color.accentColor.opacity(0.6)
+                        : (colorScheme == .dark ? Color.white.opacity(0.18) : DS.border),
+                    lineWidth: isSearchFocused ? 1.5 : 1
+                )
         )
         .animation(.easeInOut(duration: 0.2), value: isSearchFocused)
     }
@@ -748,15 +761,18 @@ struct SearchView: View {
                     emptySetsSection(committedSets)
                 }
 
-                // Categories (navigate to dedicated views, matching Browse 402: A order)
+                // Categories (#14896 Design B: colored two-column doors, single column at AX sizes)
                 VStack(alignment: .leading, spacing: 10) {
                     emptySectionHeader13672("Categories")
 
-                    FlowLayout(spacing: 8) {
-                        ForEach(BrowseCategoryLink402A.orderedAll) { item in
-                            quickSearchChip(icon: item.searchIcon, label: item.label) {
-                                path.append(item.route)
-                            }
+                    SearchCategoryDoorsGrid14896(
+                        doors: SearchCategoryDoor14896.defaultDoors(answersByCategoryId: preloadedDoorAnswers)
+                    ) { destination in
+                        switch destination {
+                        case .route(let route):
+                            path.append(route)
+                        case .tab(let tab):
+                            navCoordinator.selectedTab = tab
                         }
                     }
                 }
@@ -828,18 +844,24 @@ struct SearchView: View {
             }()
             let showsAllSetsPill = maxSetPillsInEmptyState.map { $0 > 0 && sets.count > $0 } ?? false
 
-            FlowLayout(spacing: 8) {
-                ForEach(visibleSets) { setItem in
-                    quickSearchChip(icon: "square.stack.3d.up.fill", label: setItem.title) {
-                        path.append(setItem.route)
-                    }
-                }
-                if showsAllSetsPill {
-                    quickSearchChip(icon: "square.grid.2x2.fill", label: "All sets") {
+            SearchSetDoorsGrid14896(
+                sets: visibleSets,
+                showsAllSets: showsAllSetsPill,
+                onSelectSet: { setItem in
+                    path.append(setItem.route)
+                },
+                onSelectAllSets: {
+                    switch SearchSetDoorsGrid14896.allSetsAction14896(
+                        dailyGameEnabled: navCoordinator.dailyGameEnabledForTabRouting,
+                        usesSidebarQuickLinks: navCoordinator.usesSidebarQuickLinks
+                    ) {
+                    case .pushAllSetsScreen:
+                        path.append(SearchAllSetsDestination14896())
+                    case .switchToBrowseTab:
                         navCoordinator.selectedTab = .leagues
                     }
                 }
-            }
+            )
         }
     }
 
@@ -849,22 +871,24 @@ struct SearchView: View {
         VStack(alignment: .leading, spacing: 10) {
             emptySectionHeader13672(items.isEmpty ? "Explore" : "Trending")
 
-            FlowLayout(spacing: 8) {
-                if items.isEmpty {
+            if items.isEmpty {
+                FlowLayout(spacing: 8) {
                     ForEach(fallbackTrendingSearches) { item in
                         quickSearchChip(icon: item.icon, label: item.label) {
                             viewModel.query = item.query
                             Task { await viewModel.search() }
                         }
                     }
-                } else {
-                    ForEach(items) { trend in
-                        quickSearchChip(icon: "flame.fill", label: Self.formatTrendingQueryLabel(trend.query)) {
-                            viewModel.query = trend.query
-                            Task { await viewModel.search() }
-                        }
-                    }
                 }
+            } else {
+                SearchTrendingTopicsSection14896(
+                    items: items,
+                    formatLabel: { Self.formatTrendingQueryLabel($0) },
+                    onSelect: { trend in
+                        viewModel.query = trend.query
+                        Task { await viewModel.search() }
+                    }
+                )
             }
         }
     }

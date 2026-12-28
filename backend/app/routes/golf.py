@@ -83,6 +83,7 @@ from app.utils.majors_calendar import _as_utc_date  # one parser for the calenda
 from app.utils.odds_math import probability_to_american
 from app.utils.golf_source_mark import golfer_price_mark, golfer_result_mark
 from app.utils.golf_live_leaderboard import (
+    _base_player_key,
     _canonical_player_key,
     _without_shared_name_moves,
     compute_1h_movement_from_timeline,
@@ -93,6 +94,11 @@ from app.utils.golf_live_leaderboard import (
     normalize_golfer_display_name_with_suffix,
     parse_datagolf_player_id,
     resolve_golf_tournament_state,
+)
+from app.utils.golf_status_helpers import (
+    _golf_leaderboard_has_live_rows,
+    _golf_status,
+    _norm_player_name as _norm_lb_name,
 )
 from app.utils.futures_source_mark import futures_outcome_source_mark
 from app.utils.source_mark import no_source_mark, quote_source_mark
@@ -5870,7 +5876,8 @@ async def get_golf_tournament(
     # other man's rows then fell back to the shared name key and both rows read
     # them. The page's own golfer rows name both men by DataGolf id whether or not
     # either has a placement reading.
-    from app.utils.golf_live_leaderboard import _base_player_key as _pl_base_player_key
+    def _pl_base_player_key(name: str | None) -> str:
+        return _base_player_key(name)
 
     placement_colliding_bases: set[str] = set()
     _pl_dg_by_base: dict[str, set[int]] = defaultdict(set)
@@ -6115,7 +6122,7 @@ async def get_golf_tournament(
         # this lane). Lazy import mirrors the existing golf<->event_concept idiom
         # and keeps the cycle safe: event_concept imports golf only inside
         # functions.
-        from app.utils.event_concept import _golf_status
+        # Top-level import from `golf_status_helpers` (zero-dependency leaf) avoids cycles.
 
         tournament_settled = _golf_status(tournament) == "settled"
 
@@ -6339,7 +6346,7 @@ async def get_golf_tournament(
         )
     # Pass placement_sources keyed by dg_id, canonical name, and norm name
     # so colliding base names never borrow another golfer's placement marks.
-    from app.utils.event_concept import _norm_player_name as _norm_lb_name
+    # `_norm_lb_name` imported at top level from `golf_status_helpers`.
 
     norm_placement_sources: dict[str, dict] = {}
     for g in golfers:
@@ -6603,7 +6610,7 @@ async def _load_recent_golf_timeline_points(
     db: AsyncSession,
 ) -> list[dict] | None:
     """Build bounded 2-hour blended timeline points for 1-hour live movers (#16769)."""
-    from app.utils.event_concept import _golf_leaderboard_has_live_rows
+    # `_golf_leaderboard_has_live_rows` imported at top level from `golf_status_helpers`.
 
     if not _golf_leaderboard_has_live_rows(live_meta.get("leaderboard")):
         return None
