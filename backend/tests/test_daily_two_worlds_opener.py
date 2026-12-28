@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from datetime import date, datetime, timedelta, timezone
 
@@ -12,7 +13,7 @@ from app.utils.guess_daily import build_daily_pack
 
 NOW = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
 DAY = date(2024, 1, 2)
-DODGERS, SPURS, CUBS, OPENAI, LANTERN, BRIDGE = 7001, 7002, 7003, 7004, 7005, 7006
+DODGERS, SPURS, CUBS, OPENAI, LANTERN, BRIDGE, FERRY = 7001, 7002, 7003, 7004, 7005, 7006, 7007
 
 
 def _market(mid: int, name: str, pct: int, *, category: str, closes: str) -> dict:
@@ -210,3 +211,60 @@ def test_the_set_is_built_as_before_when_the_pair_cannot_lead():
     entry = _assemble(by_step, markets, avoid_main_market_ids={DODGERS})
     assert plain is not None and entry is not None
     assert [c["id"] for c in entry["step_cards"]["easy"]] == [c["id"] for c in plain["step_cards"]["easy"]]
+
+
+def _day_with_two_pairs(second: dict) -> tuple[dict[str, list[dict]], dict[int, dict]]:
+    by_step, markets = _day_with_pair()
+    # The nightly job allows one two-market pair a day, so the easy step needs one more single.
+    single = {**copy.deepcopy(by_step["easy"][0]), "id": "single", "topic": "Odd stuff"}
+    single.update(prompt="Zeta Harbor opens a ferry line", short="A ferry at Zeta Harbor", context="It runs in spring.")
+    single["source"] = {"market_id": FERRY, "outcome_name": "Yes"}
+    markets[FERRY] = _market(FERRY, "Will Zeta Harbor open a ferry line?", 66, category="local", closes="2024-11-05")
+    by_step["easy"] += [single, second]
+    return by_step, markets
+
+
+@pytest.mark.parametrize("taste_flag", ["0", "1"])
+@pytest.mark.parametrize("flip", [False, True])
+def test_a_pair_graded_great_has_first_claim_on_the_days_one_pair(monkeypatch, taste_flag, flip):
+    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", taste_flag)
+    cubs_openai = _pair_card(CUBS, OPENAI, ("Cubs win the World Series", "OpenAI files for bankruptcy"), "Two calls.")
+    bridge_lantern = _pair_card(BRIDGE, LANTERN, ("A parade", "A vinyl"), "Two calls.", topic="Odd stuff")
+    for great in (cubs_openai, bridge_lantern):
+        by_step, markets = _day_with_two_pairs(great)
+        if flip:
+            by_step["easy"].reverse()
+        ids = tuple(sorted(o["market_id"] for o in great["options"]))
+        for approved, winner in ((frozenset({ids}), great["id"]), (frozenset(), None)):
+            entry = writer._assemble_day_entry(
+                by_step,
+                day_pt=DAY,
+                market_details=markets,
+                reference_time=NOW,
+                max_daily_pairs=1,
+                approved_pairs=approved,
+            )
+            assert entry is not None
+            easy = entry["step_cards"]["easy"]
+            chosen = [c["id"] for c in easy if writer._cross_market_pair_ids(c)]
+            assert len(chosen) == 1
+            if winner is not None:
+                assert chosen == [winner]
+            if winner != bridge_lantern["id"]:
+                # Whichever two-worlds pair is in the set, it is card 1.
+                assert easy[0]["id"] == chosen[0]
+
+
+def test_a_great_pair_that_cannot_be_a_main_card_does_not_hold_the_place():
+    great = _pair_card(BRIDGE, LANTERN, ("A parade", "A vinyl"), "Two calls.", topic="Odd stuff")
+    by_step, markets = _day_with_two_pairs(great)
+    entry = writer._assemble_day_entry(
+        by_step,
+        day_pt=DAY,
+        market_details=markets,
+        reference_time=NOW,
+        max_daily_pairs=1,
+        avoid_main_market_ids={BRIDGE},
+        approved_pairs=frozenset({(LANTERN, BRIDGE)}),
+    )
+    assert entry["step_cards"]["easy"][0]["id"] == _dodgers_spurs()["id"]

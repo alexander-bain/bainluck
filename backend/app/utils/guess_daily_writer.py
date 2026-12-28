@@ -4396,19 +4396,26 @@ def _assemble_day_entry(
     avoid_main_market_ids: Optional[set[int]] = None,
     max_daily_pairs: Optional[int] = None,
     lead_with_two_worlds: Optional[bool] = None,
+    approved_pairs: Optional[frozenset[tuple[int, int]]] = None,
 ) -> Optional[dict[str, Any]]:
     """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants.
 
     Card 1 is a pair from two different worlds when the step has one and the set holds together
     with it. Otherwise the set is built as if no such pair had been written. Callers leave
     ``lead_with_two_worlds`` alone: ``True`` is the first of those two tries, and returns None
-    when the pair can't lead.
+    when the pair can't lead. A pair in ``approved_pairs`` (the owner's Great grades) has first
+    claim on the day's pair, so beside one only another approved pair can lead.
     """
-    two_worlds_ids = {
-        str(c.get("id") or "")
+    avoid_main_set = avoid_main_market_ids or set()
+    pairs = {
+        str(c["id"]): (tuple(sorted(ids)), _is_two_worlds_card(c, market_details))
         for c in validated_by_step.get("easy") or ()
-        if _is_two_worlds_card(c, market_details)
-    } - {""}
+        if c.get("id") and (ids := _cross_market_pair_ids(c)) and not avoid_main_set.intersection(ids)
+    }
+    approved_ids = {cid for cid, (ids, _) in pairs.items() if ids in (approved_pairs or ())}
+    two_worlds_ids = {
+        cid for cid, (_, two_worlds) in pairs.items() if two_worlds and (not approved_ids or cid in approved_ids)
+    }
     if lead_with_two_worlds is None and two_worlds_ids:
         led_entry = _assemble_day_entry(
             validated_by_step,
@@ -4418,11 +4425,11 @@ def _assemble_day_entry(
             avoid_main_market_ids=avoid_main_market_ids,
             max_daily_pairs=max_daily_pairs,
             lead_with_two_worlds=True,
+            approved_pairs=approved_pairs,
         )
         if led_entry is not None:
             return led_entry
     day_str = day_pt.isoformat()
-    avoid_main_set = avoid_main_market_ids or set()
     pools: dict[str, list[dict[str, Any]]] = {
         step_key: [copy.deepcopy(c) for c in validated_by_step.get(step_key) or ()]
         for step_key in ("easy", "medium", "hard")
@@ -4497,6 +4504,7 @@ def _assemble_day_entry(
             candidates.sort(
                 key=lambda c: (
                     0 if lead_with_two_worlds and str(c.get("id") or "") in two_worlds_ids else 1,
+                    0 if str(c.get("id") or "") in approved_ids else 1,
                     0 if topic_counts.get(str(c.get("topic")), 0) < 3 else 1,
                     topic_counts.get(str(c.get("topic")), 0) - min_tc,
                     -round(score_daily_card_taste(c), 4) if taste_enabled else 0.0,
@@ -6766,6 +6774,7 @@ async def write_guess_daily_day(
                 reference_time=reference_time,
                 avoid_main_market_ids=avoid_main_set,
                 max_daily_pairs=effective_max_daily_pairs,
+                approved_pairs=ranking_approved_pairs,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -6783,6 +6792,7 @@ async def write_guess_daily_day(
                 reference_time=reference_time,
                 avoid_main_market_ids=avoid_main_set,
                 max_daily_pairs=effective_max_daily_pairs,
+                approved_pairs=ranking_approved_pairs,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -6917,6 +6927,7 @@ async def write_guess_daily_day(
                         reference_time=reference_time,
                         avoid_main_market_ids=avoid_main_set,
                         max_daily_pairs=effective_max_daily_pairs,
+                        approved_pairs=ranking_approved_pairs,
                     )
                     if day_entry is not None:
                         built_day_entry = day_entry
@@ -7340,6 +7351,7 @@ async def write_guess_daily_day(
                 failure_out=failure_info,
                 avoid_main_market_ids=avoid_main_set,
                 max_daily_pairs=effective_max_daily_pairs,
+                approved_pairs=ranking_approved_pairs,
             )
             if candidate_day is not None and second_look_enabled and second_look_client is not None and not day_subject_overlap_checked:
                 day_subject_overlap_checked = True
@@ -7400,6 +7412,7 @@ async def write_guess_daily_day(
                             failure_out=failure_info,
                             avoid_main_market_ids=avoid_main_set,
                             max_daily_pairs=effective_max_daily_pairs,
+                            approved_pairs=ranking_approved_pairs,
                         )
             if candidate_day is not None:
                 built_day_entry = candidate_day
@@ -7425,6 +7438,7 @@ async def write_guess_daily_day(
         failure_out=final_failure,
         avoid_main_market_ids=avoid_main_set,
         max_daily_pairs=max_daily_pairs,
+        approved_pairs=ranking_approved_pairs,
     )
     if day_entry is None and built_day_entry is not None:
         day_entry = built_day_entry
