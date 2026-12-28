@@ -468,10 +468,47 @@ _DAY_NUM = r"(?:0?[1-9]|[12][0-9]|3[01])"
 _DAY_FIRST_TAIL = (
     rf"(?:{_MONTH_NAME})\.?(?:,?\s+(?:19|20|21)[0-9]{{2}}\b)?(?![A-Za-z])"
 )
+_COUNTED_NOUN_VOCAB = (
+    r"(?:games?|matches?|songs?|albums?|movies?|shows?|episodes?|tickets?"
+    r"|releases?|launches?|flights?|events?|races?|wins?|points?|goals?|runs?)"
+)
+_COUNTED_NOUN_AFTER = rf"(?!\s+{_COUNTED_NOUN_VOCAB}\b)"
+_COUNTED_NOUN_RE = re.compile(rf"\s+{_COUNTED_NOUN_VOCAB}\b", re.IGNORECASE)
 _MONTH_FIRST_DAY_RANGE = re.compile(
-    rf"\b(?:{_MONTH_NAME})\.?\s+{_DAY_NUM}(?:st|nd|rd|th)?"
-    rf"(?:\s*[-–—]\s*|\s+(?:to|through|thru)\s+){_DAY_NUM}(?:st|nd|rd|th)?"
-    r"(?:\s*,?\s*(?:19|20|21)[0-9]{2}\b|(?=\s*(?:[?,.;:)]|$)))",
+    rf"(?:(\bbetween\s+)|\b)(?:{_MONTH_NAME})\.?\s+({_DAY_NUM})(?:st|nd|rd|th)?"
+    rf"(\s*[-–—]\s*|\s+(?:to|through|thru|and)\s+)({_DAY_NUM})(?:st|nd|rd|th)?(?![0-9A-Za-z])"
+    r"(\s*,?\s*(?:19|20|21)[0-9]{2}\b)?",
+    re.IGNORECASE,
+)
+_AMOUNT_TAIL_PREFIX = re.compile(r"^(?:\+|\.\d|,\d{3}(?!\d)|/|[A-Za-z])")
+
+
+def _strip_month_first_day_range(match: re.Match) -> str:
+    has_between = bool(match.group(1))
+    d1, d2 = int(match.group(2)), int(match.group(4))
+    connector = match.group(3).strip().lower()
+    if d2 <= d1:
+        return match.group(0)
+    if connector == "and" and not has_between:
+        return match.group(0)
+    if match.group(5) is not None:
+        return (match.group(1) or "") + " "
+    tail = match.string[match.end() :]
+    if (
+        _AMOUNT_TAIL_PREFIX.match(tail)
+        or _AFTER_YEAR_UNIT.match(match.string, match.end())
+        or _COUNTED_NOUN_RE.match(match.string, match.end())
+    ):
+        return match.group(0)
+    return (match.group(1) or "") + " "
+
+
+_DAY_FIRST_DATE_ATOM = rf"(?:the\s+)?{_DAY_NUM}(?:st|nd|rd|th)?\s+(?:of\s+)?{_DAY_FIRST_TAIL}"
+_DAY_FIRST_PAIR_RANGE = re.compile(
+    rf"(\b(?:between|from)\s+){_DAY_FIRST_DATE_ATOM}"
+    rf"\s+(?:and|to|through|thru|until|till|[-–—])\s+{_DAY_FIRST_DATE_ATOM}"
+    rf"|(?<![\w.,/–—-]){_DAY_FIRST_DATE_ATOM}"
+    rf"\s*(?:[-–—]|\b(?:to|through|thru)\b)\s*{_DAY_FIRST_DATE_ATOM}{_COUNTED_NOUN_AFTER}",
     re.IGNORECASE,
 )
 _DAY_FIRST_RANGE = re.compile(
@@ -489,10 +526,6 @@ _DAY_FIRST_ORD_OR_OF = re.compile(
     rf"(?<![\w.,/–—-])(?:{_DAY_NUM}(?:st|nd|rd|th)\s+(?:of\s+)?|{_DAY_NUM}\s+of\s+)"
     rf"{_DAY_FIRST_TAIL}",
     re.IGNORECASE,
-)
-_COUNTED_NOUN_AFTER = (
-    r"(?!\s+(?:games?|matches?|songs?|albums?|movies?|shows?|episodes?|tickets?"
-    r"|releases?|launches?|flights?|events?|races?|wins?|points?|goals?|runs?)\b)"
 )
 _DAY_FIRST_BOUNDARY = re.compile(
     rf"(^|[\(\[,:;—–]\s*){_DAY_NUM}(?:st|nd|rd|th)?\s+(?:of\s+)?{_DAY_FIRST_TAIL}"
@@ -548,7 +581,8 @@ def _strip_spaced_season(match: re.Match) -> str:
 
 
 def _title_without_dates(title: str) -> str:
-    out = _MONTH_FIRST_DAY_RANGE.sub(" ", title)
+    out = _MONTH_FIRST_DAY_RANGE.sub(_strip_month_first_day_range, title)
+    out = _DAY_FIRST_PAIR_RANGE.sub(lambda m: (m.group(1) or "") + " ", out)
     out = _DAY_FIRST_RANGE.sub(" ", out)
     out = _DAY_FIRST_CUE.sub(lambda m: m.group(1) + " ", out)
     out = _DAY_FIRST_ORD_OR_OF.sub(" ", out)
