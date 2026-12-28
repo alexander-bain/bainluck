@@ -27057,6 +27057,7 @@ async def _build_related_futures(
         from app.utils.event_story_composer import (
             _parse_iso_utc as _parse_story_ts,
             compose_event_story,
+            compute_comparable_1h_moves,
             resolve_event_phase,
         )
 
@@ -27107,44 +27108,71 @@ async def _build_related_futures(
         _move_1h_by_oid: dict[int, float] = {}
         if _story_phase in ("in_play", "intermission", "delayed") and _ripple_candidates:
             try:
-                _cand_oids = sorted({int(f["outcome_id"]) for f in _ripple_candidates})
-                _h1_cutoff = _story_now - timedelta(hours=1)
-                _h1_floor = _story_now - timedelta(hours=3)
-                _h1_res = await db.execute(
-                    select(
-                        FuturesOddsSnapshot.outcome_id,
-                        FuturesOddsSnapshot.probability,
+                _cand_mids = sorted({
+                    int(f["market_id"])
+                    for f in _ripple_candidates
+                    if isinstance(f.get("market_id"), int) and not isinstance(f.get("market_id"), bool)
+                })
+                if _cand_mids:
+                    _h1_cutoff = _story_now - timedelta(hours=1)
+                    _h1_floor = _story_now - timedelta(hours=3)
+                    _field_res = await db.execute(
+                        select(
+                            FuturesOutcome.id,
+                            FuturesOutcome.market_id,
+                            FuturesOutcome.name,
+                            FuturesOutcome.is_winner,
+                            FuturesOutcome.resolution_source,
+                        ).where(FuturesOutcome.market_id.in_(_cand_mids))
                     )
-                    .distinct(FuturesOddsSnapshot.outcome_id)
-                    .where(
-                        FuturesOddsSnapshot.outcome_id.in_(_cand_oids),
-                        FuturesOddsSnapshot.captured_at >= _h1_floor,
-                        FuturesOddsSnapshot.captured_at <= _h1_cutoff,
-                    )
-                    .order_by(
-                        FuturesOddsSnapshot.outcome_id.asc(),
-                        FuturesOddsSnapshot.captured_at.desc(),
-                    )
-                )
-                _h1_rows = _h1_res.all() if hasattr(_h1_res, "all") else []
-                _h1_base = {}
-                for _row in _h1_rows:
-                    _oid = getattr(_row, "outcome_id", None)
-                    _prob = getattr(_row, "probability", None)
-                    if (
-                        _oid is None
-                        and isinstance(_row, _Seq)
-                        and not isinstance(_row, (str, bytes))
-                        and len(_row) >= 2
-                    ):
-                        _oid, _prob = _row[0], _row[1]
-                    if isinstance(_oid, int) and not isinstance(_oid, bool) and _prob is not None:
-                        _h1_base[_oid] = float(_prob)
-                for _f in _ripple_candidates:
-                    _oid = int(_f["outcome_id"])
-                    _cur = _f.get("probability")
-                    if _oid in _h1_base and _cur is not None:
-                        _move_1h_by_oid[_oid] = float(_cur) - _h1_base[_oid]
+                    _field_rows = _field_res.all() if hasattr(_field_res, "all") else []
+                    _outcomes_by_market: dict[int, list] = {}
+                    _field_oids: list[int] = []
+                    for _frow in _field_rows:
+                        _fid = getattr(_frow, "id", None)
+                        _fmid = getattr(_frow, "market_id", None)
+                        if (
+                            _fid is None
+                            and isinstance(_frow, _Seq)
+                            and not isinstance(_frow, (str, bytes))
+                            and len(_frow) >= 2
+                        ):
+                            _fid, _fmid = _frow[0], _frow[1]
+                        if (
+                            isinstance(_fid, int)
+                            and not isinstance(_fid, bool)
+                            and isinstance(_fmid, int)
+                            and not isinstance(_fmid, bool)
+                        ):
+                            _outcomes_by_market.setdefault(_fmid, []).append(_frow)
+                            _field_oids.append(_fid)
+                    if _field_oids:
+                        _h1_res = await db.execute(
+                            select(
+                                FuturesOddsSnapshot.id,
+                                FuturesOddsSnapshot.outcome_id,
+                                FuturesOddsSnapshot.bookmaker,
+                                FuturesOddsSnapshot.probability,
+                                FuturesOddsSnapshot.captured_at,
+                            )
+                            .where(
+                                FuturesOddsSnapshot.outcome_id.in_(sorted(set(_field_oids))),
+                                FuturesOddsSnapshot.captured_at >= _h1_floor,
+                                FuturesOddsSnapshot.captured_at <= _h1_cutoff,
+                            )
+                            .order_by(
+                                FuturesOddsSnapshot.captured_at.asc(),
+                                FuturesOddsSnapshot.id.asc(),
+                            )
+                        )
+                        _h1_rows = _h1_res.all() if hasattr(_h1_res, "all") else []
+                        _move_1h_by_oid = compute_comparable_1h_moves(
+                            _ripple_candidates,
+                            market_by_id=row_markets,
+                            outcomes_by_market=_outcomes_by_market,
+                            snapshot_rows=_h1_rows,
+                            cutoff=_h1_cutoff,
+                        )
             except Exception as _h1_exc:
                 logger.debug(
                     "related-futures %s: 1h ripple baseline skipped (%s)",

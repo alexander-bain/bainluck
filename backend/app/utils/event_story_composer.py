@@ -612,3 +612,222 @@ def compose_event_story(
         "ripples": ripples,
         "ripple_context": ripple_context,
     }
+
+
+def _row_field(row: Any, name: str, index: int) -> Any:
+    """Read a named field from a SQLAlchemy Row/obj/dict with positional fallback."""
+    if isinstance(row, Mapping):
+        return row.get(name)
+    val = getattr(row, name, None)
+    if val is not None:
+        return val
+    if isinstance(row, Sequence) and not isinstance(row, (str, bytes)) and len(row) > index:
+        return row[index]
+    return None
+
+
+def _is_cross_source_blend(entry: Mapping[str, Any]) -> bool:
+    """True when ``entry['probability']`` blends multiple distinct venues."""
+    sm = entry.get("source_mark")
+    if not isinstance(sm, Mapping):
+        return False
+    return sm.get("state") == "blend" or len(sm.get("sources") or ()) > 1
+
+
+def _is_graded_outcome(outcome: Any) -> bool:
+    """True when a FuturesOutcome no longer needs an active quote in the field.
+
+    ``is_winner`` defaults to ``False`` for unsettled rows on ``futures_outcomes``
+    (see ``app.models.models.FuturesOutcome``), so only ``True`` or a non-empty,
+    non-retracted ``resolution_source`` marks a graded leg.
+    """
+    from app.utils.settlement_display import RETRACTED_SOURCE
+
+    if _row_field(outcome, "is_winner", 3) is True:
+        return True
+    res_src = _row_field(outcome, "resolution_source", 4)
+    if isinstance(res_src, str) and res_src not in ("", RETRACTED_SOURCE):
+        return True
+    return False
+
+
+def compute_comparable_1h_moves(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    market_by_id: Mapping[int, Any],
+    outcomes_by_market: Mapping[int, Sequence[Any]],
+    snapshot_rows: Sequence[Any],
+    cutoff: datetime | None = None,
+) -> dict[int, float]:
+    """Compute ``current_prob - historical_blended_prob`` on ONE normalized scale.
+
+    Reuses ``app.utils.futures_history_basis`` (``carry_forward_quotes`` +
+    ``devigged_consensus_by_time``) so vig-inclusive sportsbook snapshot rows are
+    NEVER subtracted directly from the current consensus blend (#16814 / #1844):
+
+    - Only single-venue current entries are compared to that market's snapshot
+      history; cross-source blended current entries are withheld.
+    - Each market's full outcome field is required to verify completeness.
+    - Snapshot rows are sorted deterministically by ``(captured_at, id,
+      bookmaker, outcome_id)`` so reversing row/source order never alters the
+      computed baseline or invents a fake move.
+    - For sportsbook (non-``_ALREADY_PROBABILITY_SOURCES``) books, any book
+      column missing an expected active outcome at an instant is excluded before
+      de-vigging so a partial book quote never gets divided by its partial sum.
+    - Incomplete instants, blanks/unclassified missing bookmakers, or instants
+      with no complete column cause the 1h move to be withheld rather than
+      falling back to a raw snapshot.
+    """
+    from app.routes.playoffs import _ALREADY_PROBABILITY_SOURCES
+    from app.utils.futures_history_basis import (
+        carry_forward_quotes,
+        devigged_consensus_by_time,
+    )
+
+    eligible: list[tuple[int, int, float]] = []
+    outcome_to_market: dict[int, int] = {}
+    market_meta: dict[int, tuple[dict[int, str], set[int], set[int], bool, str | None]] = {}
+
+    for cand in candidates:
+        oid = cand.get("outcome_id")
+        mid = cand.get("market_id")
+        cur = cand.get("probability")
+        if (
+            not isinstance(oid, int)
+            or isinstance(oid, bool)
+            or not isinstance(mid, int)
+            or isinstance(mid, bool)
+            or cur is None
+            or isinstance(cur, bool)
+            or _is_cross_source_blend(cand)
+        ):
+            continue
+        cur_f = float(cur)
+        if not math.isfinite(cur_f):
+            continue
+        market_outcomes = outcomes_by_market.get(mid)
+        if not market_outcomes:
+            continue
+        if mid not in market_meta:
+            names: dict[int, str] = {}
+            graded: set[int] = set()
+            for o in market_outcomes:
+                o_id = _row_field(o, "id", 0)
+                if not isinstance(o_id, int) or isinstance(o_id, bool):
+                    continue
+                o_name = str(_row_field(o, "name", 2) or "")
+                names[o_id] = o_name
+                outcome_to_market[o_id] = mid
+                if _is_graded_outcome(o):
+                    graded.add(o_id)
+            expected = set(names) - graded
+            if not expected:
+                continue
+            mkt = market_by_id.get(mid)
+            mx = getattr(mkt, "mutually_exclusive", True) if mkt is not None else True
+            if mx is None:
+                mx = True
+            q_name = getattr(mkt, "name", None) if mkt is not None else None
+            market_meta[mid] = (names, graded, expected, bool(mx), q_name)
+        if oid not in market_meta[mid][0]:
+            continue
+        eligible.append((mid, oid, cur_f))
+
+    if not eligible or not snapshot_rows:
+        return {}
+
+    parsed_rows: list[tuple[datetime, int, int, str, int, float]] = []
+    bad_times_by_market: dict[int, set[datetime]] = {}
+    for row in snapshot_rows:
+        snap_id = _row_field(row, "id", 0)
+        o_id = _row_field(row, "outcome_id", 1)
+        book = _row_field(row, "bookmaker", 2)
+        prob = _row_field(row, "probability", 3)
+        captured_at = _row_field(row, "captured_at", 4)
+        if (
+            not isinstance(o_id, int)
+            or isinstance(o_id, bool)
+            or o_id not in outcome_to_market
+        ):
+            continue
+        mid = outcome_to_market[o_id]
+        ts = _parse_iso_utc(captured_at)
+        if ts is None:
+            continue
+        if cutoff is not None and ts > cutoff:
+            continue
+        book_key = str(book).strip().lower() if book is not None else ""
+        if not book_key or prob is None or isinstance(prob, bool):
+            bad_times_by_market.setdefault(mid, set()).add(ts)
+            continue
+        prob_f = float(prob)
+        if not math.isfinite(prob_f) or prob_f < 0.0:
+            bad_times_by_market.setdefault(mid, set()).add(ts)
+            continue
+        sid = int(snap_id) if isinstance(snap_id, int) and not isinstance(snap_id, bool) else 0
+        parsed_rows.append((ts, sid, mid, book_key, o_id, prob_f))
+
+    if not parsed_rows:
+        return {}
+
+    # Deterministic order independent of SQL return order or flipped source inserts.
+    parsed_rows.sort(key=lambda item: (item[0], item[1], item[3], item[4]))
+
+    raw_by_market: dict[int, dict[datetime, dict[str, dict[int, float]]]] = {}
+    for ts, _sid, mid, book_key, o_id, prob_f in parsed_rows:
+        raw_by_market.setdefault(mid, {}).setdefault(ts, {}).setdefault(book_key, {})[o_id] = prob_f
+
+    baselines_by_market: dict[int, dict[int, float]] = {}
+    for mid in {m for m, _o, _c in eligible}:
+        raw_by_time = raw_by_market.get(mid)
+        if not raw_by_time:
+            continue
+        names, graded, expected, mutually_exclusive, question = market_meta[mid]
+        completed = carry_forward_quotes(raw_by_time, do_not_carry=graded)
+        bad_times = bad_times_by_market.get(mid, set())
+
+        # For vig-inclusive sportsbook columns, keep only books quoting the full
+        # active field at instant `ts` so a partial book row is never divided by
+        # its own partial sum.
+        filtered_by_time: dict[datetime, dict[str, dict[int, float]]] = {}
+        for ts, books in completed.items():
+            if ts in bad_times:
+                continue
+            usable_books: dict[str, dict[int, float]] = {}
+            for book_key, col in books.items():
+                if book_key in _ALREADY_PROBABILITY_SOURCES:
+                    if col:
+                        usable_books[book_key] = col
+                elif expected <= col.keys():
+                    usable_books[book_key] = col
+            if usable_books:
+                filtered_by_time[ts] = usable_books
+        if not filtered_by_time:
+            continue
+
+        incomplete_times: set[datetime] = set()
+        devigged = devigged_consensus_by_time(
+            filtered_by_time,
+            mutually_exclusive=mutually_exclusive,
+            field_complete=True,
+            incomplete_times=incomplete_times,
+            graded_outcome_ids=graded,
+            outcome_names=names,
+            question=question,
+        )
+        for ts in sorted(devigged, reverse=True):
+            if ts in incomplete_times:
+                continue
+            point = devigged[ts]
+            if point and expected <= point.keys():
+                baselines_by_market[mid] = point
+                break
+
+    moves: dict[int, float] = {}
+    for mid, oid, cur_f in eligible:
+        point = baselines_by_market.get(mid)
+        if point is not None and oid in point:
+            base_f = float(point[oid])
+            if math.isfinite(base_f):
+                moves[oid] = cur_f - base_f
+    return moves
