@@ -18,9 +18,9 @@ import math
 import os
 import random
 import re
-from collections import Counter
 import statistics
 import unicodedata
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import lru_cache
@@ -47,7 +47,9 @@ from app.utils.guess_daily_templates import (
     template_family_key,
 )
 from app.utils.guess_day_rules import (
-    LEADER_PROMPT_ACCEPTED_PHRASES,  # noqa: F401 - public compatibility
+    LEADER_PROMPT_ACCEPTED_PHRASES as _LEADER_PHRASES,
+)
+from app.utils.guess_day_rules import (
     MAX_AWARDS_SHOW_CARDS,
     CardRules,
     card_rules,
@@ -92,6 +94,8 @@ REAL_PLAYERS_CURVE_THRESHOLD = 30
 GROUP_CODE_RE = re.compile(r"^[a-z0-9]{8,24}$")
 
 _TAP_KINDS = frozenset({"side", "versus", "four", "leader"})
+# Preserve the original public import path for callers of guess_daily.
+LEADER_PROMPT_ACCEPTED_PHRASES = _LEADER_PHRASES
 VERSUS_REQUIRED_PROMPT: str = "Which is more likely?"
 
 

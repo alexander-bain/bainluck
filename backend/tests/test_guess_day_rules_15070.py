@@ -26,6 +26,12 @@ BRIEF = Path(__file__).resolve().parents[1] / "data" / "guess" / "writer_brief.m
 IN_FORCE_FROM = date(2026, 12, 17)
 
 
+def test_daily_reexports_the_shared_leader_phrases():
+    from app.utils import guess_daily, guess_day_rules
+
+    assert guess_daily.LEADER_PROMPT_ACCEPTED_PHRASES is guess_day_rules.LEADER_PROMPT_ACCEPTED_PHRASES
+
+
 def _card(slot: str, kind: str, topic: str, prompt: str, **more) -> dict:
     number = "emh".index(slot[0]) * 5 + int(slot[1:])
     card = {
