@@ -10,8 +10,8 @@ import pytest
 from app.utils import guess_daily_writer as writer
 from app.utils.guess_daily import build_daily_pack
 
-NOW = datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc)
-DAY = date(2027, 1, 2)
+NOW = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+DAY = date(2024, 1, 2)
 DODGERS, SPURS, CUBS, OPENAI, LANTERN, BRIDGE = 7001, 7002, 7003, 7004, 7005, 7006
 
 
@@ -33,12 +33,12 @@ def _market(mid: int, name: str, pct: int, *, category: str, closes: str) -> dic
 
 def _markets() -> dict[int, dict]:
     return {
-        DODGERS: _market(DODGERS, "Will the Dodgers win the 2027 World Series?", 24, category="baseball", closes="2027-11-05"),
-        SPURS: _market(SPURS, "Will the Spurs win the 2027 NBA championship?", 41, category="basketball", closes="2027-06-25"),
-        CUBS: _market(CUBS, "Will the Cubs win the 2027 World Series?", 12, category="baseball", closes="2027-11-05"),
-        OPENAI: _market(OPENAI, "Will OpenAI file for bankruptcy in 2027?", 30, category="tech", closes="2027-12-31"),
-        LANTERN: _market(LANTERN, "Will Copper Lantern release a vinyl?", 40, category="music", closes="2027-11-05"),
-        BRIDGE: _market(BRIDGE, "Will North Bridge hold a parade?", 60, category="local", closes="2027-11-05"),
+        DODGERS: _market(DODGERS, "Will the Dodgers win the 2024 World Series?", 24, category="baseball", closes="2024-11-05"),
+        SPURS: _market(SPURS, "Will the Spurs win the 2024 NBA championship?", 41, category="basketball", closes="2024-06-25"),
+        CUBS: _market(CUBS, "Will the Cubs win the 2024 World Series?", 12, category="baseball", closes="2024-11-05"),
+        OPENAI: _market(OPENAI, "Will OpenAI file for bankruptcy in 2024?", 30, category="tech", closes="2024-12-31"),
+        LANTERN: _market(LANTERN, "Will Copper Lantern release a vinyl?", 40, category="music", closes="2024-11-05"),
+        BRIDGE: _market(BRIDGE, "Will North Bridge hold a parade?", 60, category="local", closes="2024-11-05"),
     }
 
 
@@ -62,8 +62,8 @@ def _dodgers_spurs() -> dict:
     return _pair_card(
         DODGERS,
         SPURS,
-        ("Dodgers win the 2027 World Series", "Spurs win the 2027 NBA championship"),
-        "The basketball market closes June 25, 2027 and the baseball market closes November 5, 2027.",
+        ("Dodgers win the 2024 World Series", "Spurs win the 2024 NBA championship"),
+        "The basketball market closes June 25, 2024 and the baseball market closes November 5, 2024.",
     )
 
 
@@ -107,8 +107,8 @@ def test_two_worlds_needs_two_household_claims_from_different_worlds(left, right
 def test_the_choose_step_is_offered_two_worlds_pairs_first(monkeypatch):
     monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
     candidates = [
-        {"id": DODGERS, "t": "Sports", "q": "Will the Dodgers win the 2027 World Series?", "o": [["Yes", 24]]},
-        {"id": SPURS, "t": "Sports", "q": "Will the Spurs win the 2027 NBA championship?", "o": [["Yes", 41]]},
+        {"id": DODGERS, "t": "Sports", "q": "Will the Dodgers win the 2024 World Series?", "o": [["Yes", 24]]},
+        {"id": SPURS, "t": "Sports", "q": "Will the Spurs win the 2024 NBA championship?", "o": [["Yes", 41]]},
         {"id": 7010, "t": "Odd stuff", "q": "Will Apple announce a foldable phone?", "o": [["Yes", 40]]},
         {"id": 7011, "t": "Odd stuff", "q": "Will Apple announce new headset hardware?", "o": [["Yes", 58]]},
     ]
@@ -143,9 +143,9 @@ def test_many_two_worlds_pairs_leave_room_for_the_other_kinds():
 
 def test_a_two_worlds_card_needs_no_shared_story_but_keeps_every_other_check():
     markets = _markets()
-    labels = ("Cubs win the 2027 World Series", "OpenAI files for bankruptcy in 2027")
+    labels = ("Cubs win the 2024 World Series", "OpenAI files for bankruptcy in 2024")
     stated = _pair_card(
-        CUBS, OPENAI, labels, "Baseball closes November 5, 2027 and the filing window closes December 31, 2027."
+        CUBS, OPENAI, labels, "Baseball closes November 5, 2024 and the filing window closes December 31, 2024."
     )
     assert not [r for r in _refusals(stated, markets) if r.startswith("pair_") or ":" in r]
 
