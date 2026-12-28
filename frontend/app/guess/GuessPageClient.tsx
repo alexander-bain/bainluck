@@ -37,7 +37,7 @@ interface ResolvedEdition {
   isLegacyPack: boolean;
   isToday: boolean;
   autoStartFromDoor: boolean;
-  betCheckAfterFirstCard: boolean;
+  startedFromAd: boolean;
   initialGroupError: string | null;
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
@@ -91,7 +91,7 @@ export default function GuessPage({
     const rawDay = params.get("day");
     const legacyPack = !rawGroup && !rawDay ? packForHash(window.location.hash) : null;
     const plainVisit = !rawGroup && !rawDay && !legacyPack;
-    // An ad shows a card, so its link opens on one. The bet check waits for card 2.
+    // An ad shows a card, so its link opens on one, and it is told there is no betting instead of asked.
     const fromPaidAd = plainVisit && isPaidAdLink(params);
     const fromStartDoor = plainVisit && (params.get("from") === "start" || fromPaidAd);
 
@@ -102,7 +102,7 @@ export default function GuessPage({
         isLegacyPack: true,
         isToday: true,
         autoStartFromDoor: false,
-        betCheckAfterFirstCard: false,
+        startedFromAd: false,
         initialGroupError: null,
         earlierDayNotice: null,
         expiredDayNotice: null,
@@ -168,7 +168,7 @@ export default function GuessPage({
         isLegacyPack: false,
         isToday,
         autoStartFromDoor: fromStartDoor && !effectiveGroup && isToday,
-        betCheckAfterFirstCard: fromPaidAd && !effectiveGroup && isToday,
+        startedFromAd: fromPaidAd && !effectiveGroup && isToday,
         initialGroupError: groupErr,
         earlierDayNotice: earlierNotice,
         expiredDayNotice: null,
@@ -193,7 +193,7 @@ export default function GuessPage({
             isLegacyPack: false,
             isToday: todayResp.is_today !== false,
             autoStartFromDoor: false,
-            betCheckAfterFirstCard: false,
+            startedFromAd: false,
             initialGroupError: null,
             earlierDayNotice: null,
             expiredDayNotice: openedLabel
@@ -212,7 +212,7 @@ export default function GuessPage({
             isLegacyPack: true,
             isToday: true,
             autoStartFromDoor: false,
-            betCheckAfterFirstCard: false,
+            startedFromAd: false,
             initialGroupError: null,
             earlierDayNotice: null,
             expiredDayNotice: null,
@@ -230,7 +230,7 @@ export default function GuessPage({
         isLegacyPack: true,
         isToday: true,
         autoStartFromDoor: fromStartDoor,
-        betCheckAfterFirstCard: fromPaidAd,
+        startedFromAd: fromPaidAd,
         initialGroupError: null,
         earlierDayNotice: null,
         expiredDayNotice: null,
@@ -310,7 +310,7 @@ export default function GuessPage({
           isLegacyPack={edition.isLegacyPack}
           isToday={edition.isToday && !previousEdition}
           autoStartFromDoor={edition.autoStartFromDoor}
-          betCheckAfterFirstCard={edition.betCheckAfterFirstCard}
+          startedFromAd={edition.startedFromAd}
           initialGroupError={edition.initialGroupError}
           earlierDayNotice={edition.earlierDayNotice}
           expiredDayNotice={edition.expiredDayNotice}
