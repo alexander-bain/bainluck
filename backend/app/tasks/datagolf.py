@@ -1232,6 +1232,10 @@ async def _poll_datagolf_live() -> dict:
     from app.services.datagolf_api import DataGolfAPIService
     from app.models.models import FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
     from app.tasks.redis_state import get_redis_client
+    from app.utils.golf_live_leaderboard import (
+        is_active_resume_play_status,
+        is_confirmed_golf_finish,
+    )
 
     service = DataGolfAPIService()
     stats = {"tours_polled": 0, "live_events": 0, "snapshots_written": 0, "skipped": 0}
@@ -1670,7 +1674,8 @@ async def _poll_datagolf_live() -> dict:
                                 })
                                 market.market_metadata = {**market.market_metadata, "round_history": round_history}
 
-                        # Build leaderboard from in-play data
+                        # Build leaderboard from in-play data (#16769: preserve optional
+                        # finish probabilities and cut status as explicit None when absent).
                         leaderboard = []
                         for player in players:
                             entry = {
@@ -1681,16 +1686,71 @@ async def _poll_datagolf_live() -> dict:
                                 "today_score": player.today_score,
                                 "thru": player.thru,
                                 "current_round": player.current_round,
+                                "is_cut": getattr(player, "is_cut", None),
+                                "win": player.win,
+                                "top_5": player.top_5,
+                                "top_10": player.top_10,
+                                "top_20": player.top_20,
+                                "make_cut": player.make_cut,
                             }
                             leaderboard.append(entry)
 
-                        market.market_metadata = {
-                            **(market.market_metadata or {}),
+                        info_dict = in_play_info if isinstance(in_play_info, dict) else {}
+                        raw_cut_score = None
+                        for cut_key in (
+                            "cut_line_score",
+                            "projected_cut_score",
+                            "projected_cut",
+                            "cut_line",
+                            "cut_score",
+                            "projected_cut_line",
+                        ):
+                            if info_dict.get(cut_key) is not None:
+                                raw_cut_score = info_dict.get(cut_key)
+                                break
+                        raw_play_status = info_dict.get("play_status") or info_dict.get("status")
+                        is_delayed_flag = info_dict.get("is_delayed")
+                        if raw_play_status is None and is_delayed_flag is True:
+                            raw_play_status = "delayed"
+                        live_meta_update: dict = {
                             "leaderboard": leaderboard,
                             # L2-66: honest freshness stamp for the event-page live
                             # leaderboard "as of Xs ago" chip / stale detection.
                             "leaderboard_updated_at": now.isoformat(),
                         }
+                        if current_round is not None:
+                            live_meta_update["current_round"] = current_round
+                        elif info_dict.get("current_round") is not None:
+                            live_meta_update["current_round"] = info_dict.get("current_round")
+                        if raw_cut_score is not None:
+                            live_meta_update["cut_line_score"] = raw_cut_score
+                            if info_dict.get("cut_line_status") is not None:
+                                live_meta_update["cut_line_status"] = info_dict.get("cut_line_status")
+                        if isinstance(is_delayed_flag, bool):
+                            live_meta_update["is_delayed"] = is_delayed_flag
+                        if raw_play_status is not None:
+                            live_meta_update["play_status"] = raw_play_status
+                        if info_dict.get("delay_reason") is not None:
+                            live_meta_update["delay_reason"] = info_dict.get("delay_reason")
+
+                        merged_meta = {
+                            **(market.market_metadata or {}),
+                            **live_meta_update,
+                        }
+                        # Explicit resume (is_delayed=false) OR an active/in-play status
+                        # without is_delayed=true clears any carried-over delay flag and
+                        # stale delay reason instead of preserving prior poll metadata (#16769).
+                        explicit_resume = (is_delayed_flag is False) or (
+                            is_delayed_flag is None
+                            and is_active_resume_play_status(raw_play_status)
+                        )
+                        if explicit_resume:
+                            merged_meta["is_delayed"] = False
+                            if raw_play_status is None:
+                                merged_meta.pop("play_status", None)
+                            if info_dict.get("delay_reason") is None:
+                                merged_meta.pop("delay_reason", None)
+                        market.market_metadata = merged_meta
 
                         # Update outcomes + write snapshots.
                         # Allow prob=0.0 (eliminated) and prob=1.0 (winner) — these are
@@ -1794,9 +1854,19 @@ async def _poll_datagolf_live() -> dict:
                                 tour, market_type, players_written, players_skipped_none,
                             )
 
-                        # Null out stale outcomes not in the current in-play
-                        # field. See pre-tournament poll above for rationale.
-                        fresh_ext_ids = {f"dg_{p.dg_id}" for p in players}
+                        # Null out stale outcomes missing a live price on this tick so
+                        # card/detail views never mix an earlier reading with a current one
+                        # (#16769). Keep the full field list when players_written == 0 so
+                        # secondary markets absent from this payload are not wiped.
+                        fresh_ext_ids = (
+                            {
+                                f"dg_{p.dg_id}"
+                                for p in players
+                                if _get_prob(p, market_type) is not None
+                            }
+                            if players_written > 0
+                            else {f"dg_{p.dg_id}" for p in players}
+                        )
                         stale_result = await session.execute(
                             select(FuturesOutcome).where(
                                 FuturesOutcome.market_id == market.id,
@@ -1871,15 +1941,12 @@ async def _poll_datagolf_live() -> dict:
                                 sorted({m.external_id for m in markets})[:6],
                             )
 
-                    # Detect tournament completion: if ALL players in the "win"
-                    # market have prob exactly 0.0 or 1.0, the event is finished.
-                    # Resolve ONLY the markets we actually matched & wrote this tick
-                    # so a completed next-week board cannot resolve a skipped event.
-                    win_probs = [
-                        _get_prob(p, "win") for p in players
-                        if _get_prob(p, "win") is not None
-                    ]
-                    if win_probs and all(p in (0.0, 1.0) for p in win_probs):
+                    # Detect tournament completion strictly on raw unrounded win probs:
+                    # every player must have an explicit 0.0 or 1.0 and one must be 1.0.
+                    # Omitted values, all-zero fields, and near-finish values like
+                    # 0.9996/0.0004 must never close an undecided market (#16769).
+                    raw_win_probs = [_get_prob(p, "win") for p in players]
+                    if is_confirmed_golf_finish(raw_win_probs):
                         resolved = 0
                         skipped_future = 0
                         for market in written_markets:
