@@ -93,6 +93,16 @@ def _refusals(card: dict, markets: dict[int, dict]) -> list[str]:
         (("Taylor Swift wins at the Grammys", "Stars"), ("Super Bowl goes to overtime", "Sports"), True),
         # One sport, and one topic.
         (("Cubs win the World Series", "Sports"), ("Dodgers win the World Series", "Sports"), False),
+        # Two competitions in one sport are still one sport.
+        (("Lakers win the NBA championship", "Sports"), ("Duke wins March Madness", "Sports"), False),
+        (("Celtics win the NBA title", "Sports"), ("Curry coaches the WNBA champions", "Sports"), False),
+        (("Chiefs win the Super Bowl", "Sports"), ("A freshman wins the Heisman", "Sports"), False),
+        (("Messi wins the World Cup", "Sports"), ("Messi wins the MLS title", "Sports"), False),
+        (("Lakers win the NBA championship", "Sports"), ("LeBron wins Olympic basketball gold", "Sports"), False),
+        (("Chiefs win the Super Bowl", "Sports"), ("Super Bowl ad stars Beyoncé", "Stars"), False),
+        # Two sports in one claim say nothing about its world.
+        (("Dodgers win the World Series", "Sports"), ("LeBron plays golf at the Masters", "Sports"), False),
+        (("Dodgers win the World Series", "Sports"), ("Duke wins March Madness", "Sports"), True),
         (("Apple ships a foldable", "Odd stuff"), ("OpenAI files for bankruptcy", "Odd stuff"), False),
         # A side that a casual fan would have to look up.
         (("Dodgers win the World Series", "Sports"), ("Copper Lantern releases a vinyl", "Stars"), False),
@@ -460,3 +470,17 @@ async def test_a_great_pair_goes_from_the_choice_to_the_finished_set(monkeypatch
     assert [by_id[cid] for cid in final if by_id[cid]] == [(900005, 900006) if graded else (DODGERS, SPURS)]
     if not graded:
         assert by_id[final[0]] == (DODGERS, SPURS)
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_two_leagues_of_one_sport_are_refused_and_never_lead(flip):
+    by_step, markets = _day_with_pair()
+    markets[DODGERS]["name"] = "Will the Lakers win the NBA championship?"
+    markets[SPURS]["name"] = "Will Duke win March Madness?"
+    one_sport = ("Lakers win the NBA championship", "Duke wins March Madness")
+    card = _pair_card(DODGERS, SPURS, one_sport, _dodgers_spurs()["context"])
+    by_step["easy"][-1] = card
+    assert _refusals(card, markets) == ["pair_no_valid_relation"]
+    if flip:
+        by_step["easy"].reverse()
+    assert _assemble(by_step, markets)["step_cards"]["easy"][0]["id"] != card["id"]

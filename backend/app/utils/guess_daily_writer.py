@@ -499,17 +499,18 @@ _DAILY_CITY_FRANCHISE_TOKENS = frozenset(
 _DAILY_PROPER_ENTITY_RE = re.compile(r"\b[A-Z][a-zA-Z]{2,}(?:\s+[A-Z][a-zA-Z]{2,})?\b")
 
 
-# Which sport a claim belongs to, read from the words a casual fan would use. The first match wins,
-# so the college lines stand before the leagues whose words they share.
+# Which sport a claim belongs to, read from the words a casual fan would use. A league, a college
+# game and a women's league of one sport are one world, so they need a real link like any other pair.
 _DAILY_SPORT_WORLDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (world, re.compile(rf"\b(?:{words})\b", re.IGNORECASE))
     for world, words in (
-        ("college", r"march\s+madness|ncaa|college\s+(?:football|basketball)|heisman|final\s+four"),
         ("baseball", r"world\s+series|mlb|baseball|home\s+runs?|cy\s+young|yankees|dodgers|ohtani"),
         ("hockey", r"stanley\s+cup|nhl|hockey"),
-        ("womens_basketball", r"wnba"),
-        ("basketball", r"nba|basketball|lakers|celtics|lebron|wembanyama|jokic"),
-        ("football", r"super\s+bowl|nfl|touchdowns?|mahomes|chiefs|cowboys"),
+        (
+            "basketball",
+            r"w?nba|basketball|march\s+madness|final\s+four|lakers|celtics|lebron|wembanyama|jokic|curry",
+        ),
+        ("football", r"super\s+bowl|nfl|football|heisman|touchdowns?|mahomes|chiefs|cowboys"),
         ("soccer", r"world\s+cup|champions\s+league|premier\s+league|soccer|messi|mls"),
         ("golf", r"golf|pga|masters|ryder\s+cup"),
         ("tennis", r"tennis|wimbledon"),
@@ -531,15 +532,21 @@ def _is_household_claim(text_str: str) -> bool:
     return bool(_DAILY_MARQUEE_HOOK_RE.search(text_str) or _DAILY_MARQUEE_PRIZE_RE.search(text_str))
 
 
-def _daily_pair_world(text_str: str, topic: str) -> str:
-    """Name the world a claim lives in: its sport for Sports, else its Daily topic ("" when unclear)."""
-    if topic != "Sports":
-        return topic
-    return next((world for world, pattern in _DAILY_SPORT_WORLDS if pattern.search(text_str)), "")
+def _daily_sport_world(text_str: str) -> str:
+    """Name the one sport a claim is about, or "" when its words name none or several.
+
+    An Olympic event is its own sport: Olympic basketball is basketball.
+    """
+    worlds = {world for world, pattern in _DAILY_SPORT_WORLDS if pattern.search(text_str)}
+    if len(worlds) > 1:
+        worlds.discard("olympics")
+    return worlds.pop() if len(worlds) == 1 else ""
 
 
 def is_two_worlds_pair(text_a: str, topic_a: str, text_b: str, topic_b: str) -> bool:
     """True for two household claims from different worlds: two sports, or two Daily topics.
+
+    Two competitions in one sport are one world, whatever topics their markets were filed under.
 
     ``Dodgers win the World Series`` beside ``Spurs win the NBA championship``, or either beside
     ``OpenAI files for bankruptcy``. These need no shared test or story; every other pair does.
@@ -548,10 +555,10 @@ def is_two_worlds_pair(text_a: str, topic_a: str, text_b: str, topic_b: str) -> 
         return False
     if not (_is_household_claim(text_a) and _is_household_claim(text_b)):
         return False
+    sport_a, sport_b = _daily_sport_world(text_a), _daily_sport_world(text_b)
     if topic_a != topic_b:
-        return True
-    world_a, world_b = _daily_pair_world(text_a, topic_a), _daily_pair_world(text_b, topic_b)
-    return bool(world_a and world_b and world_a != world_b)
+        return not sport_a or sport_a != sport_b
+    return topic_a == "Sports" and bool(sport_a and sport_b and sport_a != sport_b)
 
 
 def _extract_outcome_pct(outcome: Mapping[str, Any]) -> Optional[float]:
