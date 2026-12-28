@@ -520,7 +520,7 @@ _DAY_FIRST_RANGE = re.compile(
     re.IGNORECASE,
 )
 _DAY_FIRST_CUE = re.compile(
-    r"(\b(?:on|by|before|until|till|after|since|through|thru|from|to|dated|as\s+of"
+    r"(\b(?:on(?:\s+(?:either|both))?|by|before|until|till|after|since|through|thru|from|to|dated|as\s+of"
     r"|end(?:s|ed|ing)|start(?:s|ed|ing)|begin(?:s|ning)|effective|expires?(?:\s+on)?)"
     rf"\s+){_DAY_FIRST_DATE_ATOM}"
     rf"(?:{_DAY_FIRST_LIST_SEP}{_DAY_FIRST_DATE_ATOM}{_COUNTED_NOUN_AFTER})*",

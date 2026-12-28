@@ -548,6 +548,16 @@ async def test_slash_season_before_unit_rejects_suffix_across_writers_and_reader
             ("5", "15", "25", "2033"),
             "75",
         ),
+        (
+            "Will Lakehaven reach 75 points on either 5 March or 25 March 2033?",
+            ("5", "25", "2033"),
+            "75",
+        ),
+        (
+            "Will Lakehaven reach 75 points on both 5 March and 25 March 2033?",
+            ("5", "25", "2033"),
+            "75",
+        ),
     ],
 )
 def test_paired_and_mid_sentence_day_ranges_reject_endpoints_and_keep_threshold(
@@ -575,6 +585,8 @@ def test_paired_and_mid_sentence_day_ranges_reject_endpoints_and_keep_threshold(
         ("Will Lakehaven record March 1 - 25 wins?", ("25",), "wins"),
         ("Will Lakehaven reach 75 points on 5 March and 25 April games?", ("25",), None),
         ("Will Lakehaven reach 75 points on 5 March and win 25 April games?", ("25",), None),
+        ("Will Lakehaven reach 75 points on either 5 March or 25 April games?", ("25",), None),
+        ("Will Lakehaven reach 75 points on both 5 March and 25 April games?", ("25",), None),
     ],
 )
 def test_counts_next_to_month_and_quantities_after_date_dash_are_preserved(
@@ -592,6 +604,8 @@ def test_counts_next_to_month_and_quantities_after_date_dash_are_preserved(
         ("Will {name} reach 75 points between 5 March and 25 March 2033?", ("5", "25")),
         ("Will {name} reach 75 points during March 1 - 25 in league play?", ("1", "25")),
         ("Will {name} reach 75 points on 5 March and 25 March 2033?", ("5", "25")),
+        ("Will {name} reach 75 points on either 5 March or 25 March 2033?", ("5", "25")),
+        ("Will {name} reach 75 points on both 5 March and 25 March 2033?", ("5", "25")),
     ],
 )
 async def test_between_and_during_date_ranges_reject_days_across_writers_and_reader(
