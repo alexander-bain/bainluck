@@ -15,6 +15,7 @@ review database. Nothing here writes to the Rodeo bank or authorizes release.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import re
@@ -472,8 +473,6 @@ def main(argv=None):
             markets = snapshot["markets"]
         result = stage(markets, catalog, include_rodeo=args.review_batch)
         if args.review_batch:
-            import asyncio
-
             from scripts.local_review_inbox import validate_batch
 
             limit = args.max_derived_per_run if args.max_derived_per_run is not None else 30

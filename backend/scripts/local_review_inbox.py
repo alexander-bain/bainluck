@@ -10,19 +10,21 @@ import json
 import os
 from pathlib import Path
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException
+from starlette.requests import Request as ASGIRequest
 
 from app.services import private_card_drafts as drafts
 from app.utils import unified_labeling as labels
 
 
-def _request(batch: dict) -> Request:
+def _request(batch: dict) -> ASGIRequest:
+    """Feed an in-memory ASGI body to the inbox parser without an HTTP client."""
     payload = json.dumps(batch, ensure_ascii=False, allow_nan=False).encode()
 
     async def receive():
         return {"type": "http.request", "body": payload, "more_body": False}
 
-    return Request({"type": "http", "method": "POST"}, receive)
+    return ASGIRequest({"type": "http", "method": "POST"}, receive)
 
 
 async def validate_batch(batch: dict) -> list[dict]:

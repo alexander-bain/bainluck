@@ -126,6 +126,26 @@ def test_cli_default_is_a_new_private_file_only(tmp_path, monkeypatch, capsys, c
     assert json.loads(target.read_text()) == _batch(cards)
 
 
+def test_evidence_export_cannot_use_the_local_inbox(tmp_path, monkeypatch, capsys):
+    save = AsyncMock()
+    monkeypatch.setattr(inbox, "save_and_verify", save)
+    target = tmp_path / "private.json"
+    with pytest.raises(SystemExit) as stopped:
+        stage.main(
+            [
+                str(tmp_path / "snapshot.json"),
+                "--output",
+                str(target),
+                "--local-inbox-socket",
+                str(tmp_path),
+            ]
+        )
+    assert stopped.value.code == 2
+    assert "require --review-batch" in capsys.readouterr().err
+    assert not target.exists()
+    save.assert_not_awaited()
+
+
 def test_cli_sends_only_the_capped_preview_to_the_requested_socket(
     tmp_path, monkeypatch, capsys, cards
 ):
