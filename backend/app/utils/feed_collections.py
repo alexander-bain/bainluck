@@ -12,12 +12,14 @@ import json
 import logging
 import math
 import time
+from contextvars import ContextVar
 from typing import Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import container_discovery
+from app.utils import event_relations
 from app.utils import request_cache as _rc
 from app.utils.container_corrections import PUBLICATION_COLUMN, REVISION_COLUMN
 
@@ -229,7 +231,39 @@ def get_fingerprint_cache_status(*, now: Optional[float] = None) -> dict:
     }
 
 
+# The fingerprint and the placement must use the same publication read, even
+# if the worker replaces the index mid-request. Never reuse an old hub on error.
+_event_cards: ContextVar[tuple[dict, ...] | None] = ContextVar("event_cards", default=None)
+
+
+async def _event_cards_for_feed(budget):
+    reader = event_relations.hub_reader
+    if reader is None:
+        return ()
+    return tuple(
+        {**reader.summary(page), "matched_market_ids": page["covered_market_ids"]}
+        for page in await reader.published_hubs(budget=min(0.25, budget))
+    )
+
+
 async def feed_collections_cache_fingerprint(
+    db, *, max_age_seconds=0.0, budget_seconds: float = FINGERPRINT_READ_BUDGET_SECONDS
+):
+    _event_cards.set(None)
+    started = time.monotonic()
+    base = await _stored_collections_fingerprint(
+        db, max_age_seconds=max_age_seconds, budget_seconds=budget_seconds
+    )
+    remaining = budget_seconds - (time.monotonic() - started)
+    cards = await _event_cards_for_feed(remaining) if base is not None else ()
+    _event_cards.set(cards)
+    if not cards:
+        return base
+    encoded = json.dumps(cards, sort_keys=True).encode()
+    return f"{base}:events:{hashlib.sha256(encoded).hexdigest()[:20]}"
+
+
+async def _stored_collections_fingerprint(
     db, *, max_age_seconds=0.0, budget_seconds: float = FINGERPRINT_READ_BUDGET_SECONDS
 ):
     """The publication state a collection-bearing page may be cached under, or None.
@@ -476,6 +510,17 @@ async def add_feed_collections(
     nothing here.
     """
     games = _page_games(items, page_window)
+    hubs = _event_cards.get()
+    _event_cards.set(None)
+    if hubs is None and budget_seconds > 0:
+        hubs = await _event_cards_for_feed(budget_seconds)
+    reader = event_relations.hub_reader
+    if hubs and (reader is None or not reader.enabled()):
+        hubs = ()
+    if hubs and not games and budget_seconds > 0:
+        if observe is not None:
+            observe(COLLECTIONS_READ, list(hubs))
+        return insert_feed_collections(items, hubs, rank_key=rank_key, page_window=page_window)
     if not games or budget_seconds <= 0:
         if observe is not None:
             observe(
@@ -528,14 +573,19 @@ async def add_feed_collections(
         logger.warning(
             "Discover collection read failed; keeping ordinary cards", exc_info=True
         )
+        if hubs:
+            if observe is not None:
+                observe(COLLECTIONS_READ, list(hubs))
+            return insert_feed_collections(items, hubs, rank_key=rank_key, page_window=page_window)
         if observe is not None:
             observe(COLLECTIONS_READ_FAILED, None)
         return items
 
+    cards = [*read.collections, *hubs] if hubs else read.collections
     if observe is not None:
-        observe(COLLECTIONS_READ, read.collections)
+        observe(COLLECTIONS_READ, cards)
     return insert_feed_collections(
-        items, read.collections, rank_key=rank_key, page_window=page_window
+        items, cards, rank_key=rank_key, page_window=page_window
     )
 
 
@@ -554,9 +604,22 @@ def insert_feed_collections(items, collections, *, rank_key, page_window=20):
     running this, not a copy. No I/O and no clock; ``items`` is not mutated.
     """
     games = _page_games(items, page_window)
+    markets = {}
+    collections = tuple(collections)
+    if any((card.get("edition") or {}).get("kind") == "event_hub" for card in collections):
+        from app.utils.feed_served_markets import market_ids_in_feed_payload
+
+        for item in items[:page_window]:
+            if item.get("type") in ("futures", "bundle"):
+                for mid in market_ids_in_feed_payload({"items": [item]}):
+                    if mid not in markets or rank_key(item) > rank_key(markets[mid]):
+                        markets[mid] = item
     additions = []
     for card in collections:
-        members = [games[i] for i in card["matched_event_ids"] if i in games]
+        if (card.get("edition") or {}).get("kind") == "event_hub":
+            members = [markets[i] for i in card["matched_market_ids"] if i in markets]
+        else:
+            members = [games[i] for i in card["matched_event_ids"] if i in games]
         if not members:
             continue
         strongest = max(members, key=rank_key)
