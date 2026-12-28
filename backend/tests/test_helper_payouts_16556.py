@@ -3365,6 +3365,7 @@ def test_unreadable_prior_settlement_record_fails_closed_on_display_and_writes_a
     complete=False and direct status='incomplete'), unavailable, and storage exceptions,
     followed by healthy recovery confirming the already-settled item remains closed.
     """
+    from dataclasses import asdict
     from app.utils.durable_state import decode_envelope
 
     helper = SimpleNamespace(
@@ -3430,46 +3431,77 @@ def test_unreadable_prior_settlement_record_fails_closed_on_display_and_writes_a
     )
     store[label_identity] = healthy_env
 
+    # Build and assert decoder fixtures OUTSIDE the service exception handler so a
+    # broken fixture can never masquerade as a valid 503 refusal.
+    raw_corrupt_dict: dict | None = None
+    expected_outcome: tuple[str, str | None]
+    if failure_mode == "wrong_version":
+        raw_corrupt_dict = asdict(
+            DurableEnvelope.build(
+                identity=label_identity,
+                schema_version="cu-inbox/v999",
+                payload=healthy_book,
+                generated_at=FROZEN_UTC,
+                generation=11,
+                source="labeling",
+            )
+        )
+        preflight = decode_envelope(
+            raw_corrupt_dict,
+            tier="durable",
+            expected_version=cu_label_inbox.SCHEMA,
+            max_age_s=float("inf"),
+            now=FROZEN_UTC,
+        )
+        assert preflight.status == "wrong_version"
+        assert preflight.error_class == "VersionMismatch"
+        expected_outcome = ("wrong_version", "VersionMismatch")
+    elif failure_mode == "incomplete_decoded":
+        raw_corrupt_dict = asdict(healthy_env)
+        raw_corrupt_dict["complete"] = False
+        preflight = decode_envelope(
+            raw_corrupt_dict,
+            tier="durable",
+            expected_version=cu_label_inbox.SCHEMA,
+            max_age_s=float("inf"),
+            now=FROZEN_UTC,
+        )
+        assert preflight.status == "malformed"
+        assert preflight.error_class == "IncompleteArtifact"
+        expected_outcome = ("malformed", "IncompleteArtifact")
+    elif failure_mode == "incomplete_status":
+        expected_outcome = ("incomplete", None)
+    elif failure_mode == "unavailable":
+        expected_outcome = ("unavailable", None)
+    else:
+        expected_outcome = ("exception", "RuntimeError")
+
     corrupt_active = {"on": False}
+    observed_outcomes: list[tuple[str, str | None]] = []
 
     async def _faulty_read(db_arg, identity, *, expected_version=None, max_age_s=0, now=None):
         if corrupt_active["on"] and identity == label_identity:
-            if failure_mode == "wrong_version":
-                raw = DurableEnvelope.build(
-                    identity=label_identity,
-                    schema_version="cu-inbox/v999",
-                    payload=healthy_book,
-                    generated_at=FROZEN_UTC,
-                    generation=11,
-                    source="labeling",
-                ).to_dict()
+            if failure_mode in ("wrong_version", "incomplete_decoded"):
+                assert raw_corrupt_dict is not None
                 res = decode_envelope(
-                    raw,
+                    raw_corrupt_dict,
                     tier="durable",
                     expected_version=expected_version,
                     max_age_s=max_age_s,
                     now=FROZEN_UTC,
                 )
-                assert res.status == "wrong_version"
-                return res
-            if failure_mode == "incomplete_decoded":
-                raw = healthy_env.to_dict()
-                raw["complete"] = False
-                res = decode_envelope(
-                    raw,
-                    tier="durable",
-                    expected_version=expected_version,
-                    max_age_s=max_age_s,
-                    now=FROZEN_UTC,
-                )
-                assert res.status == "malformed"
-                assert res.error_class == "IncompleteArtifact"
+                observed_outcomes.append((res.status, res.error_class))
                 return res
             if failure_mode == "incomplete_status":
-                return EnvelopeRead(status="incomplete", tier="durable")
+                res = EnvelopeRead(status="incomplete", tier="durable")
+                observed_outcomes.append((res.status, res.error_class))
+                return res
             if failure_mode == "unavailable":
-                return EnvelopeRead(status="unavailable", tier="durable")
+                res = EnvelopeRead(status="unavailable", tier="durable")
+                observed_outcomes.append((res.status, res.error_class))
+                return res
             if failure_mode == "read_exception":
+                observed_outcomes.append(("exception", "RuntimeError"))
                 raise RuntimeError("synthetic storage read failure")
         return await fake_read(
             db_arg,
@@ -3533,6 +3565,9 @@ def test_unreadable_prior_settlement_record_fails_closed_on_display_and_writes_a
             json={"user_id": SYNTH_HELPER_ID, "rate_cents": 30},
         )
         assert rate_resp.status_code == 503, rate_resp.text
+
+        # Confirm all 6 requests actually exercised the real decoder / expected failure outcome.
+        assert observed_outcomes == [expected_outcome] * 6
 
         # Zero state mutation happened during unreadable window.
         assert store.get(arena_key) is profile_before
