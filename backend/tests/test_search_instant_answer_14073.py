@@ -298,3 +298,177 @@ def test_it_reads_no_database_and_calls_no_model():
     src = inspect.getsource(rules)
     for word in ("await ", "async def", "session", "execute(", "httpx", "anthropic", "openai"):
         assert word not in src.split('"""', 2)[2], word
+
+
+# --- another thing whose name holds the option's name -------------------------------------------------
+#
+# Checker's replay. A board lists Marlow and, separately, Marlow State: two schools. A
+# yes-or-no market about Marlow State holds every word of "Marlow", and its Yes was set
+# under Marlow's name. The title has to name the option ITSELF: the run of its words, not
+# part of a longer name.
+
+SPORT = ["marlow", "basketball"]
+
+
+def board(market_id, title, named, others, *, entity_id=None):
+    """A board as Search serves it: the named option first, then the other options."""
+    top = [
+        {
+            "id": market_id * 10,
+            "name": named,
+            "probability": 0.2,
+            "query_match": True,
+            "matched_rank": 2,
+            "is_winner": False,
+            "resolution_source": None,
+        },
+        *(
+            {"id": market_id * 10 + at + 1, "name": name, "probability": price}
+            for at, (name, price) in enumerate(others)
+        ),
+    ]
+    return {
+        "id": market_id,
+        "name": title,
+        "status": "open",
+        "top_outcomes": top,
+        "matched_outcome": {
+            "id": top[0]["id"],
+            "name": named,
+            "probability": 0.2,
+            "rank": 2,
+            "entity_id": entity_id,
+        },
+    }
+
+
+def _rows(cards, words):
+    answer = instant_answer(cards, words)
+    return None if answer is None else [row["market_id"] for row in answer["rows"]]
+
+
+@pytest.mark.parametrize("named", ["Marlow", "Port Marlow"])
+@pytest.mark.parametrize("suffix", ["State", "Tech"])
+@pytest.mark.parametrize("sport", ["basketball", "football"])
+@pytest.mark.parametrize("entity_id", [None, 77])
+@pytest.mark.parametrize("yes_first", [False, True])
+def test_another_schools_yes_is_not_set_under_this_school(
+    named, suffix, sport, entity_id, yes_first
+):
+    words = [*named.lower().split(), sport]
+    other = f"{named} {suffix}"
+    champion = board(
+        1,
+        f"Men's 2030 College {sport.title()} Champion",
+        named,
+        [("Lakeside", 0.3), (other, 0.15)],
+        entity_id=entity_id,
+    )
+    women = board(
+        2,
+        f"Women's 2030 College {sport.title()} Champion",
+        named,
+        [("Lakeside", 0.3)],
+        entity_id=entity_id,
+    )
+    theirs = yes_no(7, f"Will {other} reach the {sport} semifinals?")
+    ours = yes_no(8, f"Will {named} reach the {sport} semifinals?")
+    unrelated = yes_no(9, f"Will Lakeside reach the {sport} semifinals?")
+    elsewhere = yes_no(10, f"Will {named} reach the hockey semifinals?")
+
+    def page(*binaries):
+        return (
+            [*binaries, champion, women] if yes_first else [champion, women, *binaries]
+        )
+
+    # The other school's market is never a row; this school's own is.
+    assert _rows(page(theirs), words) == [1, 2]
+    assert sorted(_rows(page(theirs, ours), words)) == [1, 2, 8]
+    assert sorted(_rows(page(ours), words)) == [1, 2, 8]
+    # And the controls that were already right stay right.
+    assert _rows(page(unrelated), words) == [1, 2]
+    assert _rows(page(elsewhere), words) == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Will Marlow State make the NCAA Tournament?",  # a longer name, after
+        "Will North Marlow make the NCAA Tournament?",  # a longer name, before
+        "Will Marlow (W) make the NCAA Tournament?",  # the women's side, as the venues mark it
+        "Will Marlow A&M make the NCAA Tournament?",
+        "Marlow State: make the NCAA Tournament?",
+        "North Marlow to make the NCAA Tournament?",  # the longer name opens the title
+        "Will Marlow-Reed make the NCAA Tournament?",  # one written word, a longer name
+        "Will Reed-Marlow make the NCAA Tournament?",
+        "Marlow Tech To Make The NCAA Tournament",  # Title Case: still a longer name
+        "NCAA Tournament: will Marlow State make it?",
+    ],
+)
+def test_a_title_that_names_a_longer_name_is_not_about_the_option(title):
+    """No board lists the other name here: the title alone has to say so."""
+    assert _rows([CHAMPION, yes_no(7, title), FOUR], WORDS) == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Will Marlow make the NCAA Tournament?",
+        "Will Marlow's men make the NCAA Tournament?",
+        "NCAA Tournament: will Marlow make it?",
+        "NCAA Tournament: Will Marlow make it?",
+        "NCAA Tournament - Will Marlow make it?",
+        "NCAA Tournament \u2014 Will Marlow make it?",
+        "Marlow to make the NCAA Tournament?",
+        "Marlow: NCAA Tournament bid?",
+        "Will the NCAA Tournament include Marlow?",
+        "Will Marlow, a twelve seed, make the NCAA Tournament?",
+        "Marlow To Make The NCAA Tournament",  # Title Case: a verb is no part of a name
+        "Will Marlow Win A Game In The NCAA Tournament?",
+        "NCAA Tournament, Marlow to make it?",
+        "Will (Marlow) make the NCAA Tournament?",
+    ],
+)
+def test_a_title_that_names_the_option_itself_is_a_row(title):
+    assert _rows([CHAMPION, yes_no(7, title), FOUR], WORDS) == [1, 7, 2]
+
+
+def test_a_word_the_reader_typed_after_the_name_is_the_topic_not_a_longer_name():
+    """`marlow final four`: "Marlow Final Four appearance?" is Marlow, and what was asked."""
+    words = ["marlow", "final", "four"]
+    appearance = yes_no(7, "Marlow Final Four appearance?")
+    assert _rows([FOUR, appearance, CHAMPION], words) == [2, 7, 1]
+    # A capital after the name that the reader did not type is read as part of a name.
+    assert _rows(
+        [FOUR, yes_no(7, "Marlow Tech Final Four appearance?"), CHAMPION], words
+    ) == [2, 1]
+
+
+def test_a_longer_name_any_card_of_the_page_lists_is_known_even_in_a_title_that_does_not_show_it():
+    """A title in one case gives no sign of where a name ends. The page's own options do."""
+    lower = yes_no(7, "will marlow state make the ncaa tournament?")
+    assert _rows([CHAMPION, lower, FOUR], WORDS) == [
+        1,
+        7,
+        2,
+    ], "nothing on the page lists Marlow State"
+    lists_it = board(
+        3, "Big Harbor 2030 regular season winner", "Lakeside", [("Marlow State", 0.2)]
+    )
+    lists_it["top_outcomes"][0]["query_match"] = False
+    assert _rows([CHAMPION, lower, FOUR, lists_it], WORDS) == [1, 2]
+    # An option that merely shares a word is not a longer name of this one.
+    shares = board(
+        3, "Big Harbor 2030 regular season winner", "Lakeside", [("Marlowe State", 0.2)]
+    )
+    shares["top_outcomes"][0]["query_match"] = False
+    assert _rows([CHAMPION, lower, FOUR, shares], WORDS) == [1, 7, 2]
+
+
+def test_an_option_of_two_words_is_named_by_the_two_together():
+    words = ["dara", "vane", "masters"]
+    champion = card(1, "2030 The Masters Champion", option="Dara Vane")
+    apart = yes_no(7, "Will Vane beat Dara at the Masters?")
+    junior = yes_no(8, "Will Dara Vane Jr. make the cut at the Masters?")
+    cut = yes_no(9, "Will Dara Vane make the cut at the Masters?")
+    assert _rows([champion, apart, junior, cut], words) == [1, 9]

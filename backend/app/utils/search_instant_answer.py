@@ -39,9 +39,24 @@ There are two kinds of row:
   with a number it may print that the venue has not graded. The row's number is that
   option's. These rows say which option the answer is about.
 * A YES-OR-NO MARKET about that option: exactly a "Yes" and a "No", and a title that
-  holds every word of the option's name ("Will Stanford make the NCAA Tournament?").
-  The row's number is the "Yes". Its title has to answer a word of the search other
-  than the option's own name. It is only ever added to an answer a board began.
+  names the option ("Will Stanford make the NCAA Tournament?"). The row's number is
+  the "Yes". Its title has to answer a word of the search other than the option's own
+  name. It is only ever added to an answer a board began.
+
+  NAMES THE OPTION means the option ITSELF, not another thing whose name holds its
+  name. "Will Michigan State make the tournament?" holds every word of "Michigan" and
+  is about another school; its Yes under Michigan's name would be a wrong number. So
+  the option's words have to stand together in the title, and the run must not be part
+  of a longer name. A name is taken to run on when the word beside it is capitalised
+  ("Marlow State", "North Marlow", "Marlow (W)") unless that word stands across the
+  end of a clause, is a plain opener or verb ("Will", "The", "Win"), or is a word the
+  reader typed ("Marlow Final Four" for `marlow final four`); and when one written
+  word holds more than the name ("Marlow-Reed"). And it runs on, whatever the title's
+  case, when any card of the page lists an option by that longer name. Every test
+  leans the same way: a title that cannot be told to be about the option adds no row.
+  What that costs is known: a title that follows the name with a capitalised word
+  that is not part of it and that the reader did not type ("Marlow Mustangs to win",
+  "Marlow NCAA Tournament bid" for `marlow march madness`) adds no row either.
 
 THERE IS AN INSTANT ANSWER when the first page, unfiltered, has at least
 ``FEWEST_ROWS`` rows, one of them a board, and every board names the same option (by
@@ -65,6 +80,93 @@ from app.utils.search_matched_outcome import _starts_a_word, topic_word_places
 
 FEWEST_ROWS = 2
 MOST_ROWS = 4
+
+#: Words a title capitalises that are no part of a name: what opens a question or joins
+#: its parts, and the verbs a title in Title Case puts after a name ("Marlow To Win").
+_NOT_A_NAME = frozenset(
+    "will can could does do did is are was has have should would may might who what "
+    "which when where how if the a an and or of in at to for on by vs v "
+    "make makes win wins reach reaches advance advances qualify qualifies be finish "
+    "finishes get gets earn earns play plays go goes lose loses beat beats defeat "
+    "defeats clinch clinches appear appears remain remains become becomes".split()
+)
+#: A clause ends at one of these: the word after it is capitalised by grammar.
+_CLAUSE_ENDS = (":", "?", "!", ".", ";", ",", "\u2014", "\u2013", "-")
+
+
+def _runs_on(token: str | None, typed: set[str]) -> bool:
+    """Is this word, beside the option's name in a title, part of a longer name?
+
+    A capitalised word that is not a plain opener or verb and not a word the reader
+    typed. "Will" before the name and "make" after it are not; "State" after it is.
+    """
+    if not token:
+        return False
+    bare = token.lstrip("([{\"'\u201c\u2018")
+    if not bare[:1].isupper():
+        return False
+    words = normalize_alias(bare).split()
+    if not words or set(words) <= typed:
+        return False
+    return not (len(words) == 1 and words[0] in _NOT_A_NAME)
+
+
+def _names_it_alone(
+    title: str,
+    option: tuple[str, ...],
+    typed: set[str],
+    longer_names: Sequence[frozenset[str]],
+) -> bool:
+    """Does the title name the option itself, and not a longer name that holds it?"""
+    raw = title.split()
+    flat = [
+        (word, at)
+        for at, token in enumerate(raw)
+        for word in normalize_alias(token).split()
+    ]
+    words = [word for word, _at in flat]
+    if any(other <= set(words) for other in longer_names):
+        return False
+    for start in range(len(words) - len(option) + 1):
+        end = start + len(option)
+        if tuple(words[start:end]) != option:
+            continue
+        first, last = flat[start][1], flat[end - 1][1]
+        # One written word that holds more than the name ("Marlow-Reed") is a longer
+        # name. A possessive is not: "Marlow's" is keyed "marlow s".
+        if start and flat[start - 1][1] == first:
+            continue
+        if end < len(flat) and flat[end][1] == last and flat[end][0] != "s":
+            continue
+        before = raw[first - 1] if first else None
+        after = raw[last + 1] if last + 1 < len(raw) else None
+        # Across the end of a clause a capital is grammar's, not a name's.
+        if before and before.rstrip("\"')]}").endswith(_CLAUSE_ENDS):
+            before = None
+        if raw[last].rstrip("\"')]}").endswith(_CLAUSE_ENDS):
+            after = None
+        if _runs_on(after, typed) or _runs_on(before, typed):
+            continue
+        return True
+    return False
+
+
+def _longer_names(
+    cards: Sequence[Any], option: tuple[str, ...]
+) -> list[frozenset[str]]:
+    """The names, on any card of the page, of other options that hold the option's name."""
+    own, out = frozenset(option), []
+    for card in cards:
+        for leg in (card.get("top_outcomes") or []) if isinstance(card, dict) else []:
+            name = leg.get("name") if isinstance(leg, dict) else None
+            words = (
+                frozenset(normalize_alias(name).split())
+                if isinstance(name, str)
+                else frozenset()
+            )
+            if own < words and words not in out:
+                out.append(words)
+    return out
 
 
 def _title_answers_a_word(title: str | None, words: Sequence[str]) -> bool:
@@ -124,8 +226,14 @@ def _row_of(card: Any, words: Sequence[str]) -> tuple[Any, dict] | None:
     }
 
 
-def _yes_row_of(card: Any, words: Sequence[str], option_words: set[str]) -> dict | None:
-    """The row of a yes-or-no market whose title names the option, else None."""
+def _yes_row_of(
+    card: Any,
+    words: Sequence[str],
+    option: tuple[str, ...],
+    longer_names: Sequence[frozenset[str]],
+) -> dict | None:
+    """The row of a yes-or-no market whose title names the option itself, else None."""
+    option_words = set(option)
     if not _prints_prices(card):
         return None
     top = [leg for leg in card.get("top_outcomes") or [] if isinstance(leg, dict)]
@@ -141,6 +249,9 @@ def _yes_row_of(card: Any, words: Sequence[str], option_words: set[str]) -> dict
     ):
         return None
     if not option_words or not option_words <= set(normalize_alias(title).split()):
+        return None
+    typed = {normalize_alias(word) for word in words} - option_words
+    if not _names_it_alone(title, option, typed, longer_names):
         return None
     # The title holds the option's name by the test above. What it has to answer is one
     # of the OTHER words: "Will Marlow win the ACC?" is not about March Madness.
@@ -165,10 +276,11 @@ def instant_answer(cards: Sequence[Any] | None, words: Sequence[str]) -> dict | 
     # board at all there is no name, so yes-or-no markets alone begin no answer.)
     if len(by_name) != 1 or len(things) > 1:
         return None
-    option_words = set(next(iter(by_name)).split())
+    option = tuple(next(iter(by_name)).split())
+    longer_names = _longer_names(cards, option)
     placed = {at: row for at, (_named, row) in boards.items()}
     for at, card in enumerate(cards):
-        if at not in placed and (row := _yes_row_of(card, words, option_words)):
+        if at not in placed and (row := _yes_row_of(card, words, option, longer_names)):
             placed[at] = row
     rows, titles = [], set()
     for at in sorted(placed):
