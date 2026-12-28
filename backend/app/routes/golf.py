@@ -84,6 +84,7 @@ from app.utils.odds_math import probability_to_american
 from app.utils.golf_source_mark import golfer_price_mark, golfer_result_mark
 from app.utils.golf_live_leaderboard import (
     _canonical_player_key,
+    _without_shared_name_moves,
     compute_1h_movement_from_timeline,
     enrich_leaderboard_payload,
     enrich_tournament_live_payload,
@@ -7027,6 +7028,7 @@ def _build_timeline_market_specs(
     market_list = list(tourn_markets)
     team_winner_ids = {m.id for m in market_list if _is_three_way_team_winner(m)}
     has_datagolf = any((getattr(m, "source", None) or "unknown") == "datagolf" for m in market_list)
+    colliding_base_keys, colliding_canonical_keys = _colliding_player_keys_for_markets(market_list)
 
     market_specs: list[tuple] = []
     has_abbreviated_key = False
@@ -7090,28 +7092,43 @@ def _build_timeline_market_specs(
             out_match_key = ""
             name_rank = (False, 0, ())
 
+            is_colliding = False
             if (is_overflow and not include_overflow) or (is_prop and not team_side):
                 skip_agg = True
             else:
-                display_name = (
-                    raw_name if (is_overflow or team_side) else _normalize_golfer_name(raw_name)
-                )
-                if is_overflow:
-                    agg_key = sys.intern(f"overflow:{raw_name.casefold()}")
-                elif team_side:
-                    agg_key = sys.intern(f"team:{canonical_team_side_name(raw_name)}")
+                if is_overflow or team_side:
+                    display_name = raw_name
+                    if is_overflow:
+                        agg_key = sys.intern(f"overflow:{raw_name.casefold()}")
+                    else:
+                        agg_key = sys.intern(f"team:{canonical_team_side_name(raw_name)}")
                 else:
                     mk = _match_key(raw_name)
                     if not mk:
                         skip_agg = True
+                    elif mk in colliding_base_keys:
+                        is_colliding = True
+                        display_name = normalize_golfer_display_name_with_suffix(raw_name)
+                        canon_key = _canonical_player_key(raw_name) or mk
+                        outcome_dg_id = (
+                            parse_datagolf_player_id(getattr(o, "external_id", None))
+                            if is_datagolf
+                            else None
+                        )
+                        if canon_key in colliding_canonical_keys and outcome_dg_id is not None:
+                            agg_key = sys.intern(f"{canon_key}::dg:{outcome_dg_id}")
+                        else:
+                            agg_key = sys.intern(canon_key)
+                        out_match_key = agg_key
                     else:
+                        display_name = _normalize_golfer_name(raw_name)
                         agg_key = sys.intern(mk)
                         parts = agg_key.split()
                         first = " ".join(parts[:-1])
                         if first and len(first) == 1 and first.isalpha():
                             has_abbreviated_key = True
                 if not skip_agg:
-                    if not is_overflow:
+                    if not is_overflow and not is_colliding:
                         out_match_key = sys.intern(_match_key(display_name))
                     name_rank = (is_datagolf, len(display_name), tuple(-ord(c) for c in display_name))
 
@@ -7330,9 +7347,13 @@ def _evaluate_golfer_rows(
         vals = d["sources"].values()
         avg_prob = sum(vals) / len(vals) if vals else 0.0
         out_key = (
-            _match_key(d["name"])
-            if has_abbreviated_key
-            else (d.get("_out_key") or _match_key(d["name"]))
+            d["_out_key"]
+            if ("::dg:" in agg_key or d.get("_out_key") == agg_key)
+            else (
+                _match_key(d["name"])
+                if has_abbreviated_key
+                else (d.get("_out_key") or _match_key(d["name"]))
+            )
         )
         rows.append({
             "_key": agg_key,
@@ -9522,6 +9543,9 @@ async def get_golf_tournament_probability_timeline(
             _deltas_1h, _movers_1h = compute_1h_movement_from_timeline(
                 payload.get("timeline") or [],
                 golfers_list,
+            )
+            _, _movers_1h = _without_shared_name_moves(
+                golfers_list, _deltas_1h, _movers_1h
             )
             payload["movers_1h"] = _movers_1h
         return payload, is_live, is_completed
