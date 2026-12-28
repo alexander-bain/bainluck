@@ -25,6 +25,7 @@ final class DailyGameChallengeLink639ATests: XCTestCase {
             groupCode: nil
         )
         let unnamedComponents = try XCTUnwrap(URLComponents(url: unnamed, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(unnamedComponents.host, "www.bainluck.com")
         let unnamedItems = Dictionary(
             uniqueKeysWithValues: (unnamedComponents.queryItems ?? []).compactMap { item in
                 item.value.map { (item.name, $0) }
@@ -44,6 +45,7 @@ final class DailyGameChallengeLink639ATests: XCTestCase {
             groupCode: "crew-8f2a"
         )
         let namedComponents = try XCTUnwrap(URLComponents(url: namedWithGroup, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(namedComponents.host, "www.bainluck.com")
         XCTAssertEqual(
             namedComponents.queryItems?.map(\.name),
             ["group", "day", "n", "s", "utm_source", "utm_medium", "utm_campaign", "content_type", "item_id"]
@@ -100,7 +102,7 @@ final class DailyGameChallengeLink639ATests: XCTestCase {
             groupCode: "crew-8f2a"
         )
         XCTAssertTrue(namedText.contains("I scored 165 / 225 on Oddly Fun. Think you can beat it?"))
-        XCTAssertTrue(namedText.contains("https://bainluck.com/guess?group=crew-8f2a&day=2026-12-04&n=Sam&s=165&utm_source=share&utm_medium=native&utm_campaign=game&content_type=game&item_id=2026-12-04"))
+        XCTAssertTrue(namedText.contains("https://www.bainluck.com/guess?group=crew-8f2a&day=2026-12-04&n=Sam&s=165&utm_source=share&utm_medium=native&utm_campaign=game&content_type=game&item_id=2026-12-04"))
 
         let unnamedText = DailyGameCopy12619.challengeShareText(
             score: 140,
@@ -109,7 +111,7 @@ final class DailyGameChallengeLink639ATests: XCTestCase {
             day: "2026-12-04"
         )
         XCTAssertTrue(unnamedText.contains("I scored 140 / 225 on Oddly Fun. Think you can beat it?"))
-        XCTAssertTrue(unnamedText.contains("https://bainluck.com/guess?day=2026-12-04&s=140&utm_source=share&utm_medium=native&utm_campaign=game&content_type=game&item_id=2026-12-04"))
+        XCTAssertTrue(unnamedText.contains("https://www.bainluck.com/guess?day=2026-12-04&s=140&utm_source=share&utm_medium=native&utm_campaign=game&content_type=game&item_id=2026-12-04"))
         XCTAssertFalse(unnamedText.contains("?n=") || unnamedText.contains("&n="))
     }
 }
