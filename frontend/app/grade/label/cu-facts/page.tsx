@@ -78,6 +78,26 @@ function hasSavedServerLabel(item: CuFactQueueItem): boolean {
   );
 }
 
+function hasAnswerChanged(
+  prior: CuFactQueueItem["own_label"],
+  nextBody: Record<string, unknown>,
+): boolean {
+  if (!prior) return false;
+  const keys = [
+    "subjects_answer",
+    "event_date_answer",
+    "no_single_day",
+    "geography_answer",
+    "structure_answer",
+    "claim_frame",
+    "stakes",
+    "breadth",
+  ] as const;
+  return keys.some(
+    (k) => JSON.stringify(prior[k] ?? null) !== JSON.stringify(nextBody[k] ?? null),
+  );
+}
+
 function Chip({
   active,
   onClick,
@@ -141,6 +161,10 @@ function CuFactsSession() {
   const [savedDraftsByMarket, setSavedDraftsByMarket] = useState<Record<number, CuFactDraft>>({});
   const [completedMarketIds, setCompletedMarketIds] = useState<number[]>([]);
   const [priorCompletedCount, setPriorCompletedCount] = useState(0);
+  const [unsureMarketIds, setUnsureMarketIds] = useState<number[]>([]);
+  const [priorUnsureCount, setPriorUnsureCount] = useState(0);
+  const [revisedMarketIds, setRevisedMarketIds] = useState<number[]>([]);
+  const [priorRevisedCount, setPriorRevisedCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -171,11 +195,33 @@ function CuFactsSession() {
       const nextItems = Array.isArray(res.items) ? res.items : [];
       const initialCompletedIds =
         (res.completed_by_rater ?? 0) > 0
-          ? nextItems.filter((it) => hasSavedServerLabel(it)).map((it) => it.market_id)
+          ? nextItems
+              .filter((it) => hasSavedServerLabel(it) || Boolean(it.is_retry))
+              .map((it) => it.market_id)
           : [];
       setCompletedMarketIds(initialCompletedIds);
       setPriorCompletedCount(
         Math.max(0, (res.completed_by_rater ?? 0) - initialCompletedIds.length),
+      );
+      const initialUnsureIds = nextItems
+        .filter((it) => Boolean(it.own_label?.flagged_unsure))
+        .map((it) => it.market_id);
+      setUnsureMarketIds(initialUnsureIds);
+      setPriorUnsureCount(
+        Math.max(
+          0,
+          (res.own_revision_summary?.flagged_unsure_count ?? 0) - initialUnsureIds.length,
+        ),
+      );
+      const initialRevisedIds = nextItems
+        .filter((it) => (it.own_label?.revision_count ?? 0) > 0)
+        .map((it) => it.market_id);
+      setRevisedMarketIds(initialRevisedIds);
+      setPriorRevisedCount(
+        Math.max(
+          0,
+          (res.own_revision_summary?.cards_revised ?? 0) - initialRevisedIds.length,
+        ),
       );
       setSavedDraftsByMarket({});
       setQueue(nextItems);
@@ -196,6 +242,8 @@ function CuFactsSession() {
   const currentItem = queue[index] ?? null;
   const totalInScope = queueData?.total_in_scope ?? queue.length;
   const completedCount = priorCompletedCount + completedMarketIds.length;
+  const unsureCount = priorUnsureCount + unsureMarketIds.length;
+  const revisedCount = priorRevisedCount + revisedMarketIds.length;
   const measureChoices =
     queueData?.claim_vocabulary?.measures?.length
       ? queueData.claim_vocabulary.measures
@@ -261,7 +309,9 @@ function CuFactsSession() {
     setFormError(null);
     setNotice(null);
     const alreadyCompleted =
-      completedMarketIds.includes(currentItem.market_id) || hasSavedServerLabel(currentItem);
+      completedMarketIds.includes(currentItem.market_id) ||
+      hasSavedServerLabel(currentItem) ||
+      Boolean(currentItem.is_retry);
     const body = buildCuLabelPayload({
       split,
       role,
@@ -270,14 +320,18 @@ function CuFactsSession() {
       draft,
     });
     try {
-      await adminFetchJSON("/api/admin/cu-labeling/label", secret, {
+      const saveRes = await adminFetchJSON<{
+        saved?: boolean;
+        label?: CuFactQueueItem["own_label"];
+      }>("/api/admin/cu-labeling/label", secret, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      const savedLabel = saveRes?.label ?? (body as CuFactQueueItem["own_label"]);
       const updatedItem: CuFactQueueItem = {
         ...currentItem,
-        own_label: body as CuFactQueueItem["own_label"],
+        own_label: savedLabel,
       };
       const nextQueue = queue.map((it) =>
         it.market_id === currentItem.market_id ? updatedItem : it,
@@ -290,6 +344,29 @@ function CuFactsSession() {
         ? completedMarketIds
         : [...completedMarketIds, currentItem.market_id];
       const nextCompletedTotal = priorCompletedCount + nextCompletedIds.length;
+      const nextIsUnsure =
+        typeof saveRes?.label?.flagged_unsure === "boolean"
+          ? saveRes.label.flagged_unsure
+          : Boolean(body.flagged_unsure);
+      const nextUnsureIds = nextIsUnsure
+        ? unsureMarketIds.includes(currentItem.market_id)
+          ? unsureMarketIds
+          : [...unsureMarketIds, currentItem.market_id]
+        : unsureMarketIds.filter((id) => id !== currentItem.market_id);
+      const nextUnsureTotal = priorUnsureCount + nextUnsureIds.length;
+      const nextIsRevised =
+        typeof saveRes?.label?.revision_count === "number"
+          ? saveRes.label.revision_count > 0
+          : revisedMarketIds.includes(currentItem.market_id) ||
+            (alreadyCompleted &&
+              (Boolean(currentItem.is_retry) ||
+                hasAnswerChanged(currentItem.own_label, body)));
+      const nextRevisedIds = nextIsRevised
+        ? revisedMarketIds.includes(currentItem.market_id)
+          ? revisedMarketIds
+          : [...revisedMarketIds, currentItem.market_id]
+        : revisedMarketIds.filter((id) => id !== currentItem.market_id);
+      const nextRevisedTotal = priorRevisedCount + nextRevisedIds.length;
       const entry: CuFactHistoryEntry = {
         marketId: currentItem.market_id,
         item: updatedItem,
@@ -300,6 +377,8 @@ function CuFactsSession() {
       setQueue(nextQueue);
       setSavedDraftsByMarket(nextSavedDrafts);
       setCompletedMarketIds(nextCompletedIds);
+      setUnsureMarketIds(nextUnsureIds);
+      setRevisedMarketIds(nextRevisedIds);
       setHistory((prev) => [...prev, entry]);
       setNotice(alreadyCompleted ? "Revised." : "Saved.");
       const nextIdx = index + 1;
@@ -309,6 +388,12 @@ function CuFactsSession() {
               ...prev,
               completed_by_rater: nextCompletedTotal,
               remaining: Math.max(0, (prev.total_in_scope ?? nextQueue.length) - nextCompletedTotal),
+              own_revision_summary: {
+                total_finished: nextCompletedTotal,
+                flagged_unsure_count: nextUnsureTotal,
+                cards_revised: nextRevisedTotal,
+                answers_changed: prev.own_revision_summary?.answers_changed ?? 0,
+              },
             }
           : prev,
       );
@@ -505,20 +590,29 @@ function CuFactsSession() {
               </p>
               <div className="grid grid-cols-3 gap-2 text-center">
                 <div className="rounded-lg border border-surface-border bg-surface-card p-2">
-                  <div className="text-lg font-bold tabular-nums text-text-primary">
+                  <div
+                    data-testid="cu-summary-finished"
+                    className="text-lg font-bold tabular-nums text-text-primary"
+                  >
                     {completedCount}
                   </div>
                   <div className="text-[11px] text-text-secondary-strong">Finished</div>
                 </div>
                 <div className="rounded-lg border border-surface-border bg-surface-card p-2">
-                  <div className="text-lg font-bold tabular-nums text-text-primary">
-                    {queueData.own_revision_summary?.flagged_unsure_count ?? 0}
+                  <div
+                    data-testid="cu-summary-unsure"
+                    className="text-lg font-bold tabular-nums text-text-primary"
+                  >
+                    {unsureCount}
                   </div>
                   <div className="text-[11px] text-text-secondary-strong">Unsure</div>
                 </div>
                 <div className="rounded-lg border border-surface-border bg-surface-card p-2">
-                  <div className="text-lg font-bold tabular-nums text-text-primary">
-                    {queueData.own_revision_summary?.cards_revised ?? 0}
+                  <div
+                    data-testid="cu-summary-revised"
+                    className="text-lg font-bold tabular-nums text-text-primary"
+                  >
+                    {revisedCount}
                   </div>
                   <div className="text-[11px] text-text-secondary-strong">Revised</div>
                 </div>

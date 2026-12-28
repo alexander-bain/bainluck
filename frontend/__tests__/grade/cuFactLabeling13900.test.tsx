@@ -713,4 +713,190 @@ describe("CuFactsLabelPage", () => {
     expect(pressed("cu-geo-global")).toBe("true");
     expect(pressed("cu-verdict-subject-right")).toBe("true");
   });
+
+  test("counts hidden Practice retries once (stays 10 of 10) and refreshes Unsure and Revised on save", async () => {
+    const retryItems: CuFactQueueItem[] = [
+      { ...INVENTED_ITEM_1, market_id: 900201, own_label: null, is_retry: true },
+      { ...INVENTED_ITEM_2, market_id: 900202, own_label: null, is_retry: true },
+      {
+        ...INVENTED_ITEM_1,
+        market_id: 900203,
+        title: "Cedar Bay bridge tolls change in 2024?",
+        own_label: null,
+        is_retry: true,
+      },
+    ];
+
+    mockAdminFetchJSON.mockImplementation(async (path: string, _secret: string, init?: RequestInit) => {
+      if (path.includes("/cu-labeling/queue")) {
+        return queuePayload({
+          split: "practice",
+          scope: "all",
+          total_in_scope: 10,
+          completed_by_rater: 10,
+          remaining: 3,
+          own_revision_summary: {
+            total_finished: 10,
+            flagged_unsure_count: 0,
+            cards_revised: 0,
+            answers_changed: 0,
+          },
+          items: retryItems,
+        });
+      }
+      if (path.includes("/cu-labeling/label")) {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return {
+          saved: true,
+          label: {
+            ...body,
+            revision_count: 1,
+          },
+        };
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<CuFactsLabelPage />));
+    await flush();
+
+    const click = async (testId: string) => {
+      const btn = host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+      if (!btn) throw new Error(`Missing button ${testId}`);
+      await act(async () => btn.click());
+    };
+
+    expect(host.textContent).toContain("10 of 10 done");
+
+    // Submit all 3 hidden retries (flagging the 2nd unsure) -> stays 10 of 10 throughout
+    await click("cu-subject-Harbor City");
+    await click("cu-date-2024-06-10");
+    await click("cu-geo-local");
+    await click("cu-stakes-2");
+    await click("cu-breadth-3");
+    await click("cu-facts-save");
+    await flush();
+    expect(host.textContent).toContain("10 of 10 done");
+    expect(host.textContent).not.toContain("11 of 10 done");
+
+    await click("cu-subject-Port Lark");
+    await click("cu-date-2024-06-10");
+    await click("cu-geo-us");
+    await click("cu-stakes-3");
+    await click("cu-breadth-4");
+    await click("cu-flag-unsure");
+    await click("cu-facts-save");
+    await flush();
+    expect(host.textContent).toContain("10 of 10 done");
+    expect(host.textContent).not.toContain("12 of 10 done");
+
+    await click("cu-subject-Harbor City");
+    await click("cu-date-2024-06-10");
+    await click("cu-geo-global");
+    await click("cu-stakes-4");
+    await click("cu-breadth-4");
+    await click("cu-facts-save");
+    await flush();
+
+    expect(host.querySelector('[data-testid="cu-facts-summary"]')).not.toBeNull();
+    expect(host.textContent).toContain("10 of 10 done");
+    expect(host.textContent).not.toContain("13 of 10 done");
+    expect(host.querySelector('[data-testid="cu-summary-finished"]')?.textContent).toBe("10");
+    expect(host.querySelector('[data-testid="cu-summary-unsure"]')?.textContent).toBe("1");
+    expect(host.querySelector('[data-testid="cu-summary-revised"]')?.textContent).toBe("3");
+  });
+
+  test("refreshes Unsure and Revised on summary to match fresh reopen after Back edit and unsure flag", async () => {
+    const savedByMarket = new Map<number, CuFactQueueItem["own_label"]>();
+    const revCounts = new Map<number, number>();
+
+    mockAdminFetchJSON.mockImplementation(async (path: string, _secret: string, init?: RequestInit) => {
+      if (path.includes("/cu-labeling/queue")) {
+        const isReview = path.includes("include_completed=true");
+        const baseItems = [INVENTED_ITEM_1, INVENTED_ITEM_2].map((it) => ({
+          ...it,
+          own_label: savedByMarket.get(it.market_id) ?? null,
+        }));
+        const allSaved = Array.from(savedByMarket.values());
+        return queuePayload({
+          total_in_scope: 2,
+          completed_by_rater: savedByMarket.size,
+          remaining: Math.max(0, 2 - savedByMarket.size),
+          own_revision_summary: {
+            total_finished: savedByMarket.size,
+            flagged_unsure_count: allSaved.filter((r) => Boolean(r?.flagged_unsure)).length,
+            cards_revised: allSaved.filter((r) => (r?.revision_count ?? 0) > 0).length,
+            answers_changed: 0,
+          },
+          items: isReview
+            ? baseItems
+            : baseItems.filter((it) => !savedByMarket.has(it.market_id)),
+        });
+      }
+      if (path.includes("/cu-labeling/label")) {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const mid = Number(body.market_id);
+        const prior = savedByMarket.get(mid);
+        const prevRev = revCounts.get(mid) ?? 0;
+        const nextRev =
+          prior && prior.geography_answer !== body.geography_answer ? prevRev + 1 : prevRev;
+        revCounts.set(mid, nextRev);
+        const stored: CuFactQueueItem["own_label"] = {
+          ...(body as CuFactQueueItem["own_label"]),
+          revision_count: nextRev,
+        };
+        savedByMarket.set(mid, stored);
+        return { saved: true, label: stored };
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<CuFactsLabelPage />));
+    await flush();
+
+    const click = async (testId: string) => {
+      const btn = host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+      if (!btn) throw new Error(`Missing button ${testId}`);
+      await act(async () => btn.click());
+    };
+
+    // Save item 1, go Back, change region, save again (revised = 1)
+    await click("cu-subject-Harbor City");
+    await click("cu-date-2024-06-10");
+    await click("cu-geo-local");
+    await click("cu-stakes-2");
+    await click("cu-breadth-3");
+    await click("cu-facts-save");
+    await flush();
+
+    await click("cu-facts-back");
+    await flush();
+    await click("cu-geo-us");
+    await click("cu-facts-save");
+    await flush();
+
+    // Fill item 2, flag unsure, save (unsure = 1)
+    await click("cu-subject-Port Lark");
+    await click("cu-date-2024-06-10");
+    await click("cu-geo-global");
+    await click("cu-stakes-4");
+    await click("cu-breadth-4");
+    await click("cu-flag-unsure");
+    await click("cu-facts-save");
+    await flush();
+
+    expect(host.querySelector('[data-testid="cu-summary-finished"]')?.textContent).toBe("2");
+    expect(host.querySelector('[data-testid="cu-summary-unsure"]')?.textContent).toBe("1");
+    expect(host.querySelector('[data-testid="cu-summary-revised"]')?.textContent).toBe("1");
+
+    // Fresh mount without edits shows the exact same 2, 1, 1 summary
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<CuFactsLabelPage />));
+    await flush();
+
+    expect(host.querySelector('[data-testid="cu-summary-finished"]')?.textContent).toBe("2");
+    expect(host.querySelector('[data-testid="cu-summary-unsure"]')?.textContent).toBe("1");
+    expect(host.querySelector('[data-testid="cu-summary-revised"]')?.textContent).toBe("1");
+  });
 });
