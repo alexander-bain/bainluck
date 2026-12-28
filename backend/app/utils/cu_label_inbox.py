@@ -19,6 +19,17 @@ from app.utils.label_wording import has_label_text
 
 PT = ZoneInfo("America/Los_Angeles")
 ROOT = "label-inbox:"
+SCHEMA = "cu-inbox/v1"
+PLAN_KEY = "label-inbox:shared-terms"
+PLAN_VERSION = "label-plan/v1"
+SURFACE_TO_LEDGER_KIND = {
+    "label_triage": "triage",
+    "label_compare": "compare",
+    "label_claim": "claim",
+    "label_outside_100": "discover",
+    "discover": "discover",
+    "discover_groupings": "group",
+}
 PREFIX = "label-cu-"
 SURFACE = "label_cu"
 PASS = "label_cu_abstain"

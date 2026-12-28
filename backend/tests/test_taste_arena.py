@@ -190,7 +190,7 @@ def test_clover_evolution_stages():
 def _patch_store(fake_read, fake_publish, fake_publish_cas):
     from contextlib import ExitStack
 
-    from app.services import cu_label_inbox
+    from app.services import cu_label_inbox, helper_payouts
 
     stack = ExitStack()
     # A staged pair also stamps the inbox's first-shown record (#16355), which
@@ -199,6 +199,7 @@ def _patch_store(fake_read, fake_publish, fake_publish_cas):
     stack.enter_context(
         patch.object(cu_label_inbox, "publish_cas_snapshot_in_txn", fake_publish_cas)
     )
+    stack.enter_context(patch.object(helper_payouts, "read_snapshot", fake_read))
     stack.enter_context(patch.object(svc, "read_snapshot", fake_read))
     stack.enter_context(patch.object(svc, "publish_snapshot", fake_publish))
     stack.enter_context(patch.object(svc, "publish_cas_snapshot", fake_publish_cas))
