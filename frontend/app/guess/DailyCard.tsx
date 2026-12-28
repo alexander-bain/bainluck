@@ -15,7 +15,7 @@ import {
 import type { RoastFaceVote } from "@/lib/guess/api";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { shareMessage } from "@/lib/guess/link";
-import { comparePicks, questionShareText, TODAYS_GAME_AFTER_QUESTION } from "@/lib/guess/oneQuestion";
+import { comparePicks, questionShareText, todaysGameAfterQuestion } from "@/lib/guess/oneQuestion";
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { recordFunnelStep } from "@/lib/funnelCount";
 
@@ -412,7 +412,7 @@ export function dailyCard(daily: Daily) {
             )}
             <div className={GAME_STICKY_CTA_CLASS} data-testid="next-button-sticky">
               {onToToday ? (
-                <a className={`${PRIMARY} flex items-center justify-center shadow-lg`} href={TODAYS_GAME_AFTER_QUESTION} data-testid="todays-game-link">
+                <a className={`${PRIMARY} flex items-center justify-center shadow-lg`} href={todaysGameAfterQuestion()} data-testid="todays-game-link">
                   Play today&apos;s game
                 </a>
               ) : (

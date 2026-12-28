@@ -24,7 +24,7 @@ import {
 } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
-import { friendPickFrom, returningFriendSearch } from "@/lib/guess/oneQuestion";
+import { alreadyAnsweredSearch, friendPickFrom } from "@/lib/guess/oneQuestion";
 
 import DailyGame from "./DailyGame";
 import GameLoading from "./GameLoading";
@@ -138,7 +138,7 @@ export default function GuessPage({
       if (isToday || askedPick !== null) {
         recordDailyFunnelStep("landing", {
           roundKey: resp.pack.id,
-          search: earlierPick === null ? window.location.search : returningFriendSearch(window.location.search),
+          search: earlierPick === null ? window.location.search : alreadyAnsweredSearch(window.location.search),
         });
       }
       if (validGroup) {

@@ -16,7 +16,7 @@ import {
   friendPickFrom,
   questionInWords,
   questionShareText,
-  TODAYS_GAME_AFTER_QUESTION,
+  todaysGameAfterQuestion,
 } from "@/lib/guess/oneQuestion";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { buildGuessShareMetadata, ONE_QUESTION_DESCRIPTION } from "@/lib/guess/sharePreview";
@@ -215,7 +215,17 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     await click(find("tap-0"));
     expect(find("friend-compare")?.textContent).toBe("You and your friend both got it.");
     expect(find("next-button")).toBeNull();
-    expect(find("todays-game-link")?.getAttribute("href")).toBe(TODAYS_GAME_AFTER_QUESTION);
+    expect(find("todays-game-link")?.getAttribute("href")).toBe(todaysGameAfterQuestion());
+    const next = new URL(todaysGameAfterQuestion(), "https://example.test");
+    expect(next.host).toBe("example.test");
+    expect(next.pathname).toBe("/guess");
+    expect(Object.fromEntries(next.searchParams)).toMatchObject({
+      from: "start",
+      c: "invite",
+      utm_source: "share",
+      utm_campaign: "game",
+      utm_content: "one_question_next",
+    });
     expect(steps()).toEqual(["landing", "card_1_tap", "card_1"]);
   });
 

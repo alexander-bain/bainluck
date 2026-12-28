@@ -5,6 +5,7 @@
 // the sender tapped (`ask`), and nothing else about them: no name, no score, none of their other
 // answers.
 
+import { buildOutgoingShareUrl } from "../share";
 import { guessLabel, isTap, isValidGuess } from "./engine";
 import type { GamePack, PackCard } from "./types";
 
@@ -58,9 +59,22 @@ export function questionShareText(card: PackCard, pick: number): string {
   return `${questionInWords(card)} I said ${pickInWords(card, pick)} What do you think?`;
 }
 
-/** Where a friend goes on to when the question they were sent was from an earlier day. */
-export const TODAYS_GAME_AFTER_QUESTION =
-  `/guess?from=start&c=invite&utm_source=share&utm_medium=web&utm_campaign=game&utm_content=${ONE_QUESTION_NEXT_TAG}`;
+/**
+ * Where a friend goes on to when the question they were sent was from an earlier day. It carries
+ * the tags of any link we hand out, and stays on the site they are already on.
+ */
+export function todaysGameAfterQuestion(): string {
+  const { pathname, search } = new URL(
+    buildOutgoingShareUrl({
+      path: "/guess",
+      surface: "game",
+      contentType: "game",
+      itemId: "today",
+      params: { from: "start", c: "invite", utm_content: ONE_QUESTION_NEXT_TAG },
+    }),
+  );
+  return `${pathname}${search}`;
+}
 
 /** `ask` as a link carries it: one small whole number, or null for anything else. */
 export function readAsk(raw: string | null | undefined): number | null {
@@ -79,7 +93,7 @@ export function friendPickFrom(params: URLSearchParams, pack: GamePack): number 
 }
 
 /** The link's own tags, moved to the row for friends who had already answered. */
-export function returningFriendSearch(search: string): string {
+export function alreadyAnsweredSearch(search: string): string {
   const params = new URLSearchParams(search);
   params.set("utm_content", ONE_QUESTION_BACK_TAG);
   return `?${params}`;
