@@ -2450,3 +2450,228 @@ def test_distinct_father_and_son_never_merge_in_same_field():
     assert by_name_partial["Davis Harbor"]["probability"] == pytest.approx(0.05)
     assert by_name_partial["Davis Harbor Jr."]["position"] == "1"
     assert by_name_partial["Davis Harbor Jr."]["probability"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "leader_name",
+    [
+        "Harbor Jr., Cam",
+        "Harbor, Cam Jr.",
+        "Harbor III, Cam",
+        "Harbor, Cam III",
+    ],
+)
+@pytest.mark.parametrize("reverse_order", [False, True])
+@pytest.mark.parametrize("missing_side", ["runner_up", "leader"])
+async def test_two_distinct_same_base_name_through_poll_and_detail_never_swap(
+    monkeypatch, leader_name, reverse_order, missing_side
+):
+    """Checker #8129665466: two distinct golfers sharing a base name keep their own
+    provider identity (dg_id), position, score, and win reading across Poll 1
+    (65%/35%), Poll 2 delay (80%/None or None/80%), and Poll 3 resume (40%/60%)
+    through _poll_datagolf_live -> _build_one_tournament -> get_golf_tournament.
+    """
+    import contextlib
+    import app.tasks.datagolf as datagolf_task
+    import app.tasks.redis_state as redis_state
+
+    class _FakeRedis:
+        def __init__(self):
+            self.store = {}
+
+        def get(self, k):
+            return self.store.get(k)
+
+        def set(self, k, v, ex=None):
+            self.store[k] = v
+
+        def setex(self, k, ttl, v):
+            self.store[k] = v
+
+        def delete(self, *keys):
+            for k in keys:
+                self.store.pop(k, None)
+
+        def sadd(self, k, *vals):
+            self.store.setdefault(k, set()).update(vals)
+
+        def expire(self, k, ttl):
+            return True
+
+    class _PollResult:
+        def __init__(self, rows):
+            self._rows = list(rows)
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return list(self._rows)
+
+        def scalar_one_or_none(self):
+            return self._rows[0] if self._rows else None
+
+        @property
+        def rowcount(self):
+            return 0
+
+    bare_runner_up = "Harbor, Cam"
+    market = FuturesMarket(
+        id=801,
+        source="datagolf",
+        external_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        status="open",
+        mutually_exclusive=True,
+        commence_time=FIXED_NOW - timedelta(days=1),
+        resolution_date=FIXED_NOW + timedelta(days=2),
+        market_metadata={"datagolf_event_id": "14", "tour": "pga"},
+    )
+    outcomes_by_ext: dict[str, FuturesOutcome] = {
+        "dg_7001": FuturesOutcome(
+            id=81, market_id=801, external_id="dg_7001",
+            name=leader_name, current_probability=0.65,
+        ),
+        "dg_7002": FuturesOutcome(
+            id=82, market_id=801, external_id="dg_7002",
+            name=bare_runner_up, current_probability=0.35,
+        ),
+    }
+    ordered_outcomes = list(outcomes_by_ext.values())
+    if reverse_order:
+        ordered_outcomes.reverse()
+    market.outcomes = ordered_outcomes
+
+    class _PollSession:
+        async def execute(self, stmt):
+            sql = str(stmt)
+            if "FROM futures_markets" in sql:
+                return _PollResult([market])
+            if "FROM futures_outcomes" in sql:
+                params = stmt.compile().params
+                if "NOT IN" in sql:
+                    fresh = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set, frozenset)):
+                            fresh.update(v)
+                    return _PollResult(
+                        [
+                            o
+                            for o in ordered_outcomes
+                            if o.external_id not in fresh and o.current_probability is not None
+                        ]
+                    )
+                for v in params.values():
+                    if isinstance(v, str) and v.startswith("dg_"):
+                        row = outcomes_by_ext.get(v)
+                        return _PollResult([row] if row else [])
+                return _PollResult(ordered_outcomes)
+            return _PollResult([])
+
+        def add(self, obj):
+            return None
+
+        async def flush(self):
+            return None
+
+        async def commit(self):
+            return None
+
+    @contextlib.asynccontextmanager
+    async def _fake_session_ctx():
+        yield _PollSession()
+
+    _freeze_golf_clock(monkeypatch)
+    monkeypatch.setattr(datagolf_task, "datetime", _FrozenDatetime)
+    monkeypatch.setattr(datagolf_task, "POLL_TOURS", ["pga"])
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: _FakeRedis())
+    monkeypatch.setattr(datagolf_task, "get_task_session", _fake_session_ctx)
+
+    poll_state = {"players": [], "info": {}}
+
+    class _FakeDGService:
+        async def get_in_play_with_info(self, tour="pga"):
+            return poll_state["players"], dict(poll_state["info"])
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(datagolf_api, "DataGolfAPIService", lambda: _FakeDGService())
+    monkeypatch.setattr(golf_route, "_leaderboard_cache", {})
+    monkeypatch.setattr(database, "async_session_maker", lambda: (_ for _ in ()).throw(RuntimeError("offline")))
+
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market_row(
+            sync_db, mid=801, source="datagolf",
+            ext_id="datagolf:pga:14:win", name="Masters Tournament - Winner",
+        )
+        sync_db.commit()
+
+        async def _run_poll(leader_win, runner_win, info):
+            players = [
+                datagolf_api.DataGolfPlayer(
+                    dg_id=7001, player_name=leader_name, win=leader_win,
+                    position="1", total_score=-7, today_score=-3, thru="10", current_round=2,
+                ),
+                datagolf_api.DataGolfPlayer(
+                    dg_id=7002, player_name=bare_runner_up, win=runner_win,
+                    position="2", total_score=-6, today_score=-2, thru="9", current_round=2,
+                ),
+            ]
+            if reverse_order:
+                players.reverse()
+            poll_state["players"] = players
+            poll_state["info"] = {
+                "event_name": "Masters Tournament",
+                "event_id": "14",
+                "current_round": 2,
+                **info,
+            }
+            await datagolf_task._poll_datagolf_live()
+            card_entry = golf_route._build_one_tournament("masters", [market], {})
+            assert card_entry is not None
+            return await golf_route.get_golf_tournament(
+                slug="the-masters",
+                db=_AsyncSessionShim(sync_db),
+                golf_data={"tournaments": [card_entry], "biggest_movers": [], "pga_schedule": []},
+            )
+
+        def _check_pair(detail, exp_leader_prob, exp_runner_prob):
+            assert len(detail["golfers"]) == 2
+            by_dg = {g["dg_id"]: g for g in detail["golfers"]}
+            assert set(by_dg) == {7001, 7002}
+            leader = by_dg[7001]
+            runner = by_dg[7002]
+            assert leader["position"] == "1" and leader["total_score"] == -7
+            assert runner["position"] == "2" and runner["total_score"] == -6
+            if exp_leader_prob is None:
+                assert leader["probability"] is None and leader["win_prob"] is None
+            else:
+                assert leader["probability"] == pytest.approx(exp_leader_prob)
+                assert leader["win_prob"] == pytest.approx(exp_leader_prob * 100.0)
+            if exp_runner_prob is None:
+                assert runner["probability"] is None and runner["win_prob"] is None
+            else:
+                assert runner["probability"] == pytest.approx(exp_runner_prob)
+                assert runner["win_prob"] == pytest.approx(exp_runner_prob * 100.0)
+
+        # Poll 1: both priced 65% / 35%
+        d1 = await _run_poll(0.65, 0.35, {"play_status": "in-play"})
+        _check_pair(d1, 0.65, 0.35)
+
+        # Poll 2: delay with one player missing and the other at 80%
+        if missing_side == "runner_up":
+            d2 = await _run_poll(0.80, None, {"play_status": "rain_delay", "delay_reason": "Rain"})
+            _check_pair(d2, 0.80, None)
+        else:
+            d2 = await _run_poll(None, 0.80, {"play_status": "rain_delay", "delay_reason": "Rain"})
+            _check_pair(d2, None, 0.80)
+
+        # Poll 3: restart/resume at 40% / 60%
+        d3 = await _run_poll(0.40, 0.60, {"play_status": "in-play"})
+        _check_pair(d3, 0.40, 0.60)
+    finally:
+        sync_db.close()
+        engine.dispose()

@@ -83,11 +83,14 @@ from app.utils.majors_calendar import _as_utc_date  # one parser for the calenda
 from app.utils.odds_math import probability_to_american
 from app.utils.golf_source_mark import golfer_price_mark, golfer_result_mark
 from app.utils.golf_live_leaderboard import (
+    _canonical_player_key,
     compute_1h_movement_from_timeline,
     enrich_leaderboard_payload,
     enrich_tournament_live_payload,
     extract_live_metadata_from_markets,
     is_confirmed_golf_finish,
+    normalize_golfer_display_name_with_suffix,
+    parse_datagolf_player_id,
     resolve_golf_tournament_state,
 )
 from app.utils.futures_source_mark import futures_outcome_source_mark
@@ -1762,6 +1765,8 @@ def _merge_abbreviated_golfers(golfer_data: dict[str, dict]) -> dict[str, dict]:
             continue
 
         for key in keys:
+            if "::dg:" in key:
+                continue
             parts = key.split()
             first = " ".join(parts[:-1])
 
@@ -1773,8 +1778,14 @@ def _merge_abbreviated_golfers(golfer_data: dict[str, dict]) -> dict[str, dict]:
             candidates = [
                 k for k in keys
                 if k != key
+                and "::dg:" not in k
                 and len(k.split()[0]) > 1
                 and _first_chars_match(first, k.split()[0])
+                and not (
+                    golfer_data[key].get("dg_id") is not None
+                    and golfer_data[k].get("dg_id") is not None
+                    and golfer_data[key]["dg_id"] != golfer_data[k]["dg_id"]
+                )
             ]
 
             if len(candidates) == 1:
@@ -2623,10 +2634,70 @@ def _set_blend_movement(entry: dict) -> None:
     entry["movement_is_dated"] = False
 
 
+def _colliding_player_keys_for_markets(
+    markets: list,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Return ``(colliding_base_keys, colliding_canonical_keys)`` across all outcomes.
+
+    Inspects EVERY outcome (including ``current_probability is None``) so two
+    distinct golfers sharing a base name — e.g. ``"Harbor Jr., Cam"`` (``dg_1``)
+    and ``"Harbor, Cam"`` (``dg_2``) — stay separate even when one player's win
+    price is missing on a delayed poll. Only flags a base name as colliding when
+    either (a) two distinct DataGolf ``dg_id``s map to it, OR (b) at least one
+    outcome carries a generational suffix and distinct suffix-bearing vs bare
+    canonical keys exist (so cross-venue legal/playing-name aliases like
+    ``"Jeeno Thitikul"`` / ``"Atthaya Thitikul"`` continue to merge).
+    """
+    from collections import defaultdict
+
+    from app.utils.golf_live_leaderboard import _base_player_key
+
+    canons_by_base: dict[str, set[str]] = defaultdict(set)
+    has_suffix_base: set[str] = set()
+    dg_ids_by_base: dict[str, set[int]] = defaultdict(set)
+    dg_ids_by_canon: dict[str, set[int]] = defaultdict(set)
+    for market in markets or ():
+        for outcome in getattr(market, "outcomes", None) or ():
+            raw_name = (getattr(outcome, "name", None) or "").strip()
+            if not raw_name:
+                continue
+            if raw_name.lower() in ("tie", "field", "other", "the field"):
+                continue
+            if _PROP_OUTCOME_RE.search(raw_name):
+                continue
+            base = _match_key(raw_name)
+            canon = _canonical_player_key(raw_name)
+            base_canon = _base_player_key(raw_name)
+            if not base:
+                continue
+            if canon:
+                canons_by_base[base].add(canon)
+                if base_canon and canon != base_canon:
+                    has_suffix_base.add(base)
+            dg_id = parse_datagolf_player_id(getattr(outcome, "external_id", None))
+            if dg_id is not None:
+                dg_ids_by_base[base].add(dg_id)
+                if canon:
+                    dg_ids_by_canon[canon].add(dg_id)
+
+    colliding_bases = frozenset(
+        base
+        for base in set(canons_by_base) | set(dg_ids_by_base)
+        if len(dg_ids_by_base.get(base, ())) > 1
+        or (base in has_suffix_base and len(canons_by_base.get(base, ())) > 1)
+    )
+    colliding_canons = frozenset(
+        canon for canon, ids in dg_ids_by_canon.items() if len(ids) > 1
+    )
+    return colliding_bases, colliding_canons
+
+
 def _aggregate_golfer_outcome(
     outcome, source_label: str, golfer_data: dict[str, dict],
     prob_24h_ago: dict[int, float], prob_scale: float = 1.0,
     *, include_overflow: bool = False, market=None, team_match_play: bool = False,
+    colliding_base_keys: frozenset[str] = frozenset(),
+    colliding_canonical_keys: frozenset[str] = frozenset(),
 ) -> None:
     """Aggregate a single outcome into golfer_data, tracking sources and movement.
 
@@ -2670,22 +2741,39 @@ def _aggregate_golfer_outcome(
     if _PROP_OUTCOME_RE.search(raw_name) and not team_side:
         return
 
-    display_name = raw_name if is_overflow or team_side else _normalize_golfer_name(raw_name)
+    is_datagolf = source_label == "datagolf_model"
+    outcome_dg_id = (
+        parse_datagolf_player_id(getattr(outcome, "external_id", None))
+        if is_datagolf
+        else None
+    )
     if is_overflow:
+        display_name = raw_name
         key = f"overflow:{raw_name.casefold()}"
     elif team_side:
+        display_name = raw_name
         key = f"team:{canonical_team_side_name(raw_name)}"
     else:
-        key = _match_key(raw_name)
+        base_key = _match_key(raw_name)
+        if base_key and base_key in colliding_base_keys:
+            display_name = normalize_golfer_display_name_with_suffix(raw_name)
+            canon_key = _canonical_player_key(raw_name) or base_key
+            if canon_key in colliding_canonical_keys and outcome_dg_id is not None:
+                key = f"{canon_key}::dg:{outcome_dg_id}"
+            else:
+                key = canon_key
+        else:
+            display_name = _normalize_golfer_name(raw_name)
+            key = base_key
     if not key:
         return
 
-    is_datagolf = source_label == "datagolf_model"
     if key not in golfer_data:
         golfer_data[key] = {
             "name": display_name,
             "is_field": is_overflow,
             "name_from_datagolf": is_datagolf,
+            **({"dg_id": outcome_dg_id} if outcome_dg_id is not None else {}),
             "sources": {},
             "movement_24h": None,
             # False until an arm sets `movement_24h`, so "no movement" and "an
@@ -2701,6 +2789,8 @@ def _aggregate_golfer_outcome(
         }
     else:
         _pin_golfer_name(golfer_data[key], display_name, is_datagolf)
+        if outcome_dg_id is not None and golfer_data[key].get("dg_id") is None:
+            golfer_data[key]["dg_id"] = outcome_dg_id
 
     entry = golfer_data[key]
     entry["sources"][source_label] = prob
@@ -2773,6 +2863,7 @@ def _build_tournament_entry(
         golfers.append({
             "_source_group": key,  # The normalizer may remove placeholder rows.
             "name": data["name"],
+            **({"dg_id": data["dg_id"]} if data.get("dg_id") is not None else {}),
             "is_field": bool(data.get("is_field")),
             "probability": avg_prob,
             "movement_24h": data["movement_24h"],
@@ -3671,6 +3762,7 @@ def _build_one_tournament(tourn_key: str, tourn_markets: list, prob_24h_ago: dic
     winner_field_complete = True
 
     source_best, dedup_candidates = _dedup_winner_markets(tourn_key, tourn_markets)
+    colliding_base_keys, colliding_canonical_keys = _colliding_player_keys_for_markets(tourn_markets)
 
     for market in tourn_markets:
         market_ids.append(market.id)
@@ -3832,6 +3924,8 @@ def _build_one_tournament(tourn_key: str, tourn_markets: list, prob_24h_ago: dic
                 include_overflow=getattr(market, "mutually_exclusive", None) is True,
                 market=market,
                 team_match_play=team_match_play,
+                colliding_base_keys=colliding_base_keys,
+                colliding_canonical_keys=colliding_canonical_keys,
             )
         if withheld:
             logger.debug(
@@ -5778,18 +5872,51 @@ async def get_golf_tournament(
         # placeholders (compressed ~0.5), flattening Bubble Watch to ~50% for
         # everyone (#954). Prefer DataGolf when present; otherwise keep the
         # prior pairwise-average behavior across non-DataGolf sources.
+        from app.utils.golf_live_leaderboard import _base_player_key as _pl_base_player_key
+
         placement_probs: dict[str, dict[str, float]] = defaultdict(dict)
         _from_datagolf: dict[str, dict[str, bool]] = defaultdict(dict)
+        placement_colliding_bases: set[str] = set()
+        _pl_dg_by_base: dict[str, set[int]] = defaultdict(set)
+        _pl_canon_by_base: dict[str, set[str]] = defaultdict(set)
+        _pl_has_suffix_base: set[str] = set()
+        for o in placement_outcomes:
+            base = _match_key(o.name)
+            canon = _canonical_player_key(o.name)
+            base_canon = _pl_base_player_key(o.name)
+            if base:
+                if canon:
+                    _pl_canon_by_base[base].add(canon)
+                    if base_canon and canon != base_canon:
+                        _pl_has_suffix_base.add(base)
+                o_dg = parse_datagolf_player_id(getattr(o, "external_id", None))
+                if o_dg is not None:
+                    _pl_dg_by_base[base].add(o_dg)
+        for base in set(_pl_canon_by_base) | set(_pl_dg_by_base):
+            if len(_pl_dg_by_base.get(base, ())) > 1 or (
+                base in _pl_has_suffix_base and len(_pl_canon_by_base.get(base, ())) > 1
+            ):
+                placement_colliding_bases.add(base)
+
+        def _placement_lookup_key(name: str | None, dg_id: int | None) -> str:
+            base = _match_key(name or "")
+            if base and base in placement_colliding_bases:
+                if dg_id is not None:
+                    return f"dg:{dg_id}"
+                return _canonical_player_key(name or "") or base
+            return base
+
         for o in placement_outcomes:
             type_key = mid_to_type.get(o.market_id)
             if not type_key:
                 continue
-            key = _match_key(o.name)
+            src_key = mid_to_source.get(o.market_id) or "unknown"
+            is_dg = src_key == "datagolf"
+            o_dg = parse_datagolf_player_id(getattr(o, "external_id", None)) if is_dg else None
+            key = _placement_lookup_key(o.name, o_dg)
             if not key:
                 continue
             prob = float(o.current_probability)
-            src_key = mid_to_source.get(o.market_id) or "unknown"
-            is_dg = src_key == "datagolf"
             was_dg = _from_datagolf[key].get(type_key, False)
             val, val_dg = _prefer_datagolf_merge(
                 placement_probs[key].get(type_key),
@@ -5804,9 +5931,19 @@ async def get_golf_tournament(
             elif not was_dg and src_key != "unknown":
                 placement_sources[key][type_key][src_key] = prob
 
-        # Merge into golfers
+        # Merge into golfers (dg_id first, then canonical key for colliding bases)
+        def _resolve_golfer_placement_key(g: dict) -> str:
+            g_dg = g.get("dg_id")
+            if isinstance(g_dg, int) and not isinstance(g_dg, bool) and f"dg:{g_dg}" in placement_probs:
+                return f"dg:{g_dg}"
+            base = _match_key(g.get("name") or "")
+            if base and base in placement_colliding_bases:
+                canon = _canonical_player_key(g.get("name") or "")
+                return canon if canon in placement_probs else ""
+            return base if base in placement_probs else ""
+
         for g in golfers:
-            key = _match_key(g["name"])
+            key = _resolve_golfer_placement_key(g)
             if key and key in placement_probs:
                 probs = placement_probs[key]
                 g["top_5_prob"] = round(probs["top_5"] * 100, 1) if "top_5" in probs else None
@@ -6139,14 +6276,26 @@ async def get_golf_tournament(
             live_meta=live_meta,
             db=db,
         )
-    # Normalize placement_sources keys to `_norm_player_name` for matching in the builder.
+    # Pass placement_sources keyed by dg_id, canonical name, and norm name
+    # so colliding base names never borrow another golfer's placement marks.
     from app.utils.event_concept import _norm_player_name as _norm_lb_name
 
-    norm_placement_sources = {
-        _norm_lb_name(g["name"]): dict(placement_sources.get(_match_key(g["name"]), {}))
-        for g in golfers
-        if g.get("name")
-    }
+    norm_placement_sources: dict[str, dict] = {}
+    for g in golfers:
+        g_name = g.get("name")
+        if not g_name:
+            continue
+        g_dg = g.get("dg_id")
+        if isinstance(g_dg, int) and not isinstance(g_dg, bool) and f"dg:{g_dg}" in placement_sources:
+            norm_placement_sources[f"dg:{g_dg}"] = dict(placement_sources[f"dg:{g_dg}"])
+        else:
+            canon = _canonical_player_key(g_name)
+            if canon and canon in placement_sources:
+                norm_placement_sources[canon] = dict(placement_sources[canon])
+            else:
+                norm_placement_sources[_norm_lb_name(g_name)] = dict(
+                    placement_sources.get(_match_key(g_name), {})
+                )
     live_summary = enrich_tournament_live_payload(
         tournament,
         golfers,
