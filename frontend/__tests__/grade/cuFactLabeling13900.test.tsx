@@ -12,6 +12,7 @@ import {
   buildCuLabelPayload,
   buildInitialDraft,
   draftCompletionMissing,
+  parseEvidenceNoteAndVerdicts,
   type CuFactQueueItem,
   type CuFactQueueResponse,
 } from "@/app/grade/label/cuFactsModel";
@@ -256,6 +257,67 @@ describe("cuFactsModel", () => {
     expect(customReopened.subjectMode).toBe("candidate");
     expect(customReopened.selectedSubjects).toEqual(["Metro Authority"]);
   });
+
+  test("restores saved verdict chips alongside free text and rebuilds facts= cleanly", () => {
+    const rawNote = "Checked rules | mentions facts=2 already | facts=subject:right,threshold:wrong";
+    const parsed = parseEvidenceNoteAndVerdicts(rawNote);
+    expect(parsed.evidenceNote).toBe("Checked rules | mentions facts=2 already");
+    expect(parsed.factVerdicts).toEqual({
+      subject: "right",
+      measure: null,
+      window: null,
+      threshold: "wrong",
+    });
+
+    const reopened = buildInitialDraft({
+      ...INVENTED_ITEM_1,
+      own_label: {
+        subjects_answer: { selection_kind: "candidate", selected: ["Harbor City"] },
+        event_date_answer: "2024-06-10",
+        geography_answer: "local",
+        stakes: 2,
+        breadth: 3,
+        evidence_note: rawNote,
+      },
+    });
+    expect(reopened.evidenceNote).toBe("Checked rules | mentions facts=2 already");
+    expect(reopened.factVerdicts).toEqual({
+      subject: "right",
+      measure: null,
+      window: null,
+      threshold: "wrong",
+    });
+
+    // Updating one chip keeps free text + untouched chip and never duplicates facts=.
+    const updated = buildCuLabelPayload({
+      split: "sealed",
+      role: "helper",
+      rater: "Maya",
+      marketId: INVENTED_ITEM_1.market_id,
+      draft: {
+        ...reopened,
+        factVerdicts: { ...reopened.factVerdicts, threshold: "right" },
+      },
+    });
+    expect(updated.evidence_note).toBe(
+      "Checked rules | mentions facts=2 already | facts=subject:right,threshold:right",
+    );
+    expect(String(updated.evidence_note).match(/facts=subject:/g)).toHaveLength(1);
+
+    // Clearing all chips preserves free text and omits serialized facts=.
+    const cleared = buildCuLabelPayload({
+      split: "sealed",
+      role: "helper",
+      rater: "Maya",
+      marketId: INVENTED_ITEM_1.market_id,
+      draft: {
+        ...reopened,
+        evidenceNote: rawNote,
+        factVerdicts: { subject: null, measure: null, window: null, threshold: null },
+      },
+    });
+    expect(cleared.evidence_note).toBe("Checked rules | mentions facts=2 already");
+  });
 });
 
 describe("CuFactLabelCard", () => {
@@ -361,5 +423,97 @@ describe("CuFactsLabelPage", () => {
 
     expect(host.querySelector('[data-testid="cu-sealed-locked"]')).not.toBeNull();
     expect(host.textContent).toContain("Start practice round");
+  });
+
+  test("preserves free text and saves verdict edits through two Review completed reopens", async () => {
+    let savedLabel: CuFactQueueItem["own_label"] = {
+      evidence_note: "Checked rules text",
+    };
+    const queuePaths: string[] = [];
+    const savedBodies: Array<Record<string, unknown>> = [];
+
+    mockAdminFetchJSON.mockImplementation(async (path: string, _secret: string, init?: RequestInit) => {
+      if (path.includes("/cu-labeling/queue")) {
+        queuePaths.push(path);
+        const isReview = path.includes("include_completed=true");
+        const items =
+          isReview || savedBodies.length === 0
+            ? [{ ...INVENTED_ITEM_1, own_label: savedLabel }]
+            : [];
+        return queuePayload({
+          total_in_scope: 1,
+          completed_by_rater: savedBodies.length === 0 ? 0 : 1,
+          remaining: savedBodies.length === 0 ? 1 : 0,
+          items,
+        });
+      }
+      if (path.includes("/cu-labeling/label")) {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        savedBodies.push(body);
+        savedLabel = body as CuFactQueueItem["own_label"];
+        return { ok: true };
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<CuFactsLabelPage />));
+    await flush();
+
+    const click = async (testId: string) => {
+      const btn = host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+      if (!btn) throw new Error(`Missing button ${testId}`);
+      await act(async () => btn.click());
+    };
+    const pressed = (testId: string) =>
+      host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)?.getAttribute("aria-pressed");
+
+    // 1. Initial save with free text + two verdict chips.
+    await click("cu-subject-Harbor City");
+    await click("cu-date-2024-06-10");
+    await click("cu-geo-local");
+    await click("cu-verdict-subject-right");
+    await click("cu-verdict-threshold-wrong");
+    await click("cu-stakes-2");
+    await click("cu-breadth-3");
+    await click("cu-facts-save");
+    await flush();
+
+    expect(savedBodies).toHaveLength(1);
+    expect(savedBodies[0].evidence_note).toBe(
+      "Checked rules text | facts=subject:right,threshold:wrong",
+    );
+    expect(host.querySelector('[data-testid="cu-facts-summary"]')).not.toBeNull();
+
+    // 2. Reopen #1 via Review completed: both chips restored.
+    await click("cu-facts-review-completed");
+    await flush();
+
+    const reviewFetchesAfterFirst = queuePaths.filter((p) => p.includes("include_completed=true"));
+    expect(reviewFetchesAfterFirst).toHaveLength(1);
+    expect(pressed("cu-verdict-subject-right")).toBe("true");
+    expect(pressed("cu-verdict-threshold-wrong")).toBe("true");
+    expect(pressed("cu-verdict-threshold-right")).toBe("false");
+
+    // 3. Edit threshold verdict only and save again.
+    await click("cu-verdict-threshold-right");
+    await click("cu-facts-save");
+    await flush();
+
+    expect(savedBodies).toHaveLength(2);
+    expect(savedBodies[1].evidence_note).toBe(
+      "Checked rules text | facts=subject:right,threshold:right",
+    );
+    expect(String(savedBodies[1].evidence_note).match(/facts=/g)).toHaveLength(1);
+    expect(host.querySelector('[data-testid="cu-facts-summary"]')).not.toBeNull();
+
+    // 4. Reopen #2 via Review completed: MUST re-fetch queue and show updated chip.
+    await click("cu-facts-review-completed");
+    await flush();
+
+    const reviewFetchesAfterSecond = queuePaths.filter((p) => p.includes("include_completed=true"));
+    expect(reviewFetchesAfterSecond).toHaveLength(2);
+    expect(pressed("cu-verdict-subject-right")).toBe("true");
+    expect(pressed("cu-verdict-threshold-right")).toBe("true");
+    expect(pressed("cu-verdict-threshold-wrong")).toBe("false");
   });
 });

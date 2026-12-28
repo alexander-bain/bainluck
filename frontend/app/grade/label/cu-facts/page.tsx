@@ -205,6 +205,14 @@ function CuFactsSession() {
     });
   };
 
+  const handleReviewCompleted = () => {
+    if (includeCompleted) {
+      void loadQueue();
+    } else {
+      setIncludeCompleted(true);
+    }
+  };
+
   const handleBack = () => {
     if (saving || history.length === 0) return;
     const prevEntry = history[history.length - 1];
@@ -493,7 +501,8 @@ function CuFactsSession() {
                 )}
                 <button
                   type="button"
-                  onClick={() => setIncludeCompleted(true)}
+                  data-testid="cu-facts-review-completed"
+                  onClick={handleReviewCompleted}
                   className="min-h-[44px] rounded-lg border border-surface-border bg-surface-card px-3 text-xs font-semibold text-accent-brand"
                 >
                   Review completed

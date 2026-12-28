@@ -172,6 +172,50 @@ export function plainVocabLabel(raw: string): string {
     .replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
 }
 
+const FACT_VERDICT_SLOTS: ReadonlyArray<keyof CuFactDraft["factVerdicts"]> = [
+  "subject",
+  "measure",
+  "window",
+  "threshold",
+];
+
+const FACT_VERDICT_SEGMENT_RE =
+  /^facts=((?:subject|measure|window|threshold):(?:right|wrong|abstain)(?:,(?:subject|measure|window|threshold):(?:right|wrong|abstain))*)$/;
+
+export function parseEvidenceNoteAndVerdicts(rawNote: string | null | undefined): {
+  evidenceNote: string;
+  factVerdicts: CuFactDraft["factVerdicts"];
+} {
+  const factVerdicts: CuFactDraft["factVerdicts"] = {
+    subject: null,
+    measure: null,
+    window: null,
+    threshold: null,
+  };
+  const freeTextParts: string[] = [];
+  const trimmed = String(rawNote ?? "").trim();
+  if (trimmed) {
+    for (const part of trimmed.split("|").map((s) => s.trim()).filter(Boolean)) {
+      const match = FACT_VERDICT_SEGMENT_RE.exec(part);
+      if (match) {
+        for (const pair of match[1].split(",")) {
+          const [slot, verdict] = pair.split(":") as [
+            keyof CuFactDraft["factVerdicts"],
+            CuFactVerdict,
+          ];
+          factVerdicts[slot] = verdict;
+        }
+      } else {
+        freeTextParts.push(part);
+      }
+    }
+  }
+  return {
+    evidenceNote: freeTextParts.join(" | "),
+    factVerdicts,
+  };
+}
+
 export function emptyDraft(): CuFactDraft {
   return {
     subjectMode: null,
@@ -261,7 +305,9 @@ export function buildInitialDraft(item: CuFactQueueItem): CuFactDraft {
   if (typeof own.stakes === "number") draft.stakes = own.stakes;
   if (typeof own.breadth === "number") draft.breadth = own.breadth;
   draft.flaggedUnsure = Boolean(own.flagged_unsure);
-  draft.evidenceNote = own.evidence_note ?? "";
+  const parsedNote = parseEvidenceNoteAndVerdicts(own.evidence_note);
+  draft.evidenceNote = parsedNote.evidenceNote;
+  draft.factVerdicts = parsedNote.factVerdicts;
   return draft;
 }
 
@@ -339,14 +385,12 @@ export function buildCuLabelPayload({
     : null;
 
   const hasAbstainVerdict = Object.values(draft.factVerdicts).some((v) => v === "abstain");
-  const verdictNotes = (
-    Object.entries(draft.factVerdicts) as Array<[string, CuFactVerdict | null]>
-  )
-    .filter(([, v]) => v !== null)
-    .map(([k, v]) => `${k}:${v}`);
-  const cleanNote = draft.evidenceNote.trim();
+  const verdictNotes = FACT_VERDICT_SLOTS.filter((k) => draft.factVerdicts[k] !== null).map(
+    (k) => `${k}:${draft.factVerdicts[k]}`,
+  );
+  const { evidenceNote: cleanNote } = parseEvidenceNoteAndVerdicts(draft.evidenceNote);
   const mergedNote =
-    verdictNotes.length > 0 && !cleanNote.includes("facts=")
+    verdictNotes.length > 0
       ? [cleanNote, `facts=${verdictNotes.join(",")}`].filter(Boolean).join(" | ")
       : cleanNote;
 
