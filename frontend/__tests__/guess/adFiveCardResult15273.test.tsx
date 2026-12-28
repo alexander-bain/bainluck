@@ -193,7 +193,7 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(host.textContent).not.toContain("cards to go");
     expect(find("five-card-result")?.textContent).not.toMatch(/\b(bet|odds|books?|bookmakers?|markets?)\b/i);
     // Five cards are not a finish.
-    expect(steps()).toEqual(["landing", "card_1_tap", "card_1", "card_5", "five_card_result"]);
+    expect(steps()).toEqual(["landing", "card_1_tap", "card_1", "card_2", "card_5", "five_card_result"]);
 
     expect(find("round-button")?.textContent).toBe("Play 10 more to rank");
     await click(find("round-button"));
@@ -283,7 +283,7 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(find("five-card-share")).toBeNull();
     expect(find("step-headline")?.textContent).toContain("10 cards to go.");
     expect(find("round-button")?.textContent).toBe("On to Medium");
-    expect(steps()).toEqual(["landing", "card_1_tap", "card_1", "card_5"]);
+    expect(steps()).toEqual(["landing", "card_1_tap", "card_1", "card_2", "card_5"]);
   });
 
   it("sends the score with a link to the same cards, and counts only a share that went out", async () => {
