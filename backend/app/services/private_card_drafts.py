@@ -19,6 +19,7 @@ from app.routes import admin_utils
 from app.services import cu_label_inbox as inbox
 from app.utils import game_cards_label_batch as game
 from app.utils import unified_labeling as labels
+from app.utils.derived_cu_review import BATCH_PREFIX as DERIVED_CU_PREFIX
 from app.utils.durable_state import DurableEnvelope, checksum_payload, generation_for
 from app.utils.label_inbox_order import DRAFTS as PREFIX
 from app.utils.ranking_grade_card import build_ranking_grade
@@ -559,7 +560,10 @@ async def _seal_in_txn(
 def _spec(batch: str, items: list[dict]) -> dict:
     spec = game.build_game_cards_triage_spec(items)
     sources = {(it.get("card") or {}).get("source") or "guess" for it in items}
-    if sources == {"discover"}:
+    if batch.startswith(DERIVED_CU_PREFIX) and sources == {"guess"}:
+        title = short_label = "Rodeo and duel drafts"
+        intro = "Would you play this card? Grade each one on its own. Grading never publishes it."
+    elif sources == {"discover"}:
         title = "Discover drafts"
         short_label = "Discover drafts"
         intro = (
