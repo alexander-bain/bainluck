@@ -1693,3 +1693,377 @@ async def remove_catalog_batch(
     await session.commit()
     result["removed"] = True
     return result
+
+
+# ---------------------------------------------------------------------------
+# Joining a catalog copy into the older row of the same thing (#13903)
+# ---------------------------------------------------------------------------
+#
+# A catalog load makes a row for a public item under the item's own name, and it never loads a
+# name an entity already carries. So when the registry already held the thing under the name
+# people type, the load made a second row beside it: "Manchester City F.C." (the public id, and
+# every market tie) beside the older "Manchester City" (the name a search is typed in). A typed
+# name then leads to a row with no ties.
+#
+# ``join_catalog_copy`` joins one such pair. The OLDER row stays, with its id. It takes the
+# public id and the copy's names; the copy goes. Market ties are held by entity id on the
+# markets, so the link file is run once more afterwards (``backfill_entity_links``): its refs
+# now lead to the older row, and each tie follows. Nothing else stores an entity id.
+#
+# WHAT IT REFUSES. A pair is joined only as it was graded: both ids, both names, the kind and
+# the public id are stated in the pair and compared with the rows. It refuses a copy no catalog
+# load made, a keeper a catalog load made, a keeper that already holds a public id, a copy that
+# bridges to a team row or has taken copies in itself, and any join that would lose a name
+# (one another entity also carries). A keeper with same-name copies in its sport family WAITS:
+# the cleanup pass keeps the lowest id of those and has to run first.
+#
+# UNDO. What the copy was is written on the keeper (``entity_metadata.joined_copies``) under the
+# batch's tag before the copy is deleted. ``undo_catalog_join`` gives the keeper its former ref
+# back, removes the names the join added and makes each copy again under its OWN id, so running
+# the link file once more puts every tie back where it was.
+#
+# Dry run is the default. Nothing here is scheduled or exposed by a route.
+JOINED_KEY = "joined_copies"
+JOIN_PAIR_FIELDS = ("keep_id", "copy_id", "ref", "kind", "keep_name", "copy_name")
+
+JOIN_WOULD = "would_join"
+JOIN_DONE = "joined"
+JOIN_ALREADY = "already_joined"
+JOIN_WAITS = "waits"
+JOIN_REFUSED = "refused"
+JOIN_NOT_FOUND = "not_found"
+
+_ENTITY_COLUMNS = (
+    "id",
+    "kind",
+    "canonical_name",
+    "slug",
+    "sport_id",
+    "sport_key",
+    "source_team_id",
+    "date_window_start",
+    "date_window_end",
+    "external_ref",
+    "entity_metadata",
+    "confidence",
+    "created_at",
+)
+
+
+def _join_pair_problem(pair: Any) -> Optional[str]:
+    """Why this pair cannot be read, or None. Pure."""
+    if not isinstance(pair, dict):
+        return "a pair is an object"
+    for key in ("keep_id", "copy_id"):
+        value = pair.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            return f"{key} is a positive whole number"
+    if pair["keep_id"] == pair["copy_id"]:
+        return "a row is not joined into itself"
+    for key in ("ref", "kind", "keep_name", "copy_name"):
+        if not isinstance(pair.get(key), str) or not pair[key].strip():
+            return f"{key} is missing"
+    if not _PUBLIC_REF.match(pair["ref"]):
+        return "ref is a public id, e.g. 'wikidata:Q42'"
+    if pair["kind"] not in CATALOG_KINDS:
+        return f"kind {pair['kind']!r} is not a registry kind"
+    return None
+
+
+def _plain(value: Any) -> Any:
+    """A column value as JSON can hold it."""
+    if value is None or isinstance(value, (bool, int, str, dict, list)):
+        return value
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return float(value)
+
+
+async def _whole_entity(session: AsyncSession, entity_id: int) -> Optional[dict[str, Any]]:
+    """One entity and its names as plain values: enough to make the row again."""
+    row = (
+        await session.execute(
+            select(*(getattr(Entity, name) for name in _ENTITY_COLUMNS)).where(
+                Entity.id == entity_id
+            )
+        )
+    ).first()
+    if row is None:
+        return None
+    entity = {name: _plain(value) for name, value in zip(_ENTITY_COLUMNS, row)}
+    names = [
+        {
+            "alias": alias,
+            "alias_type": alias_type,
+            "source": source,
+            "confidence": _plain(confidence),
+        }
+        for alias, alias_type, source, confidence in await session.execute(
+            select(
+                EntityAlias.alias,
+                EntityAlias.alias_type,
+                EntityAlias.source,
+                EntityAlias.confidence,
+            )
+            .where(EntityAlias.entity_id == entity_id)
+            .order_by(EntityAlias.id)
+        )
+    ]
+    return {"entity": entity, "names": names}
+
+
+def _join_refusal(
+    pair: dict[str, Any], keep: dict[str, Any], copy: dict[str, Any]
+) -> Optional[str]:
+    """Why these two rows are not the pair that was graded, or may not be joined. Pure."""
+    kept, gone = keep["entity"], copy["entity"]
+    kept_notes = kept["entity_metadata"] if isinstance(kept["entity_metadata"], dict) else {}
+    gone_notes = gone["entity_metadata"] if isinstance(gone["entity_metadata"], dict) else {}
+    if kept["kind"] != pair["kind"] or gone["kind"] != pair["kind"]:
+        return "the two rows are not both of the kind that was graded"
+    if kept["canonical_name"] != pair["keep_name"] or gone["canonical_name"] != pair["copy_name"]:
+        return "a row's name is not the name that was graded"
+    if gone["external_ref"] != pair["ref"]:
+        return "the copy does not hold the public id that was graded"
+    if not str(gone_notes.get("loaded_by") or "").startswith(f"{CATALOG_TAG_PREFIX}:"):
+        return "only a copy a catalog load made is joined away"
+    if kept_notes.get("loaded_by"):
+        return "the row that stays is the older one, not one a catalog load made"
+    if gone["source_team_id"] is not None:
+        return "the copy bridges to a team row"
+    if gone_notes.get(JOINED_KEY):
+        return "the copy has taken copies in itself: join those back first"
+    return None
+
+
+async def join_catalog_copy(
+    session: AsyncSession,
+    pair: dict[str, Any],
+    *,
+    batch: str,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Join one catalog copy into the older row of the same thing. Dry run unless told otherwise.
+
+    ``pair`` states what was graded: ``keep_id``, ``copy_id``, ``ref`` (the public id the copy
+    holds), ``kind``, ``keep_name`` and ``copy_name``. Returns the decision. A dry run asks the
+    same question of the same code a real run does (the copy is deleted inside a savepoint,
+    ``promote`` is asked, the savepoint is rolled back) and writes nothing.
+    """
+    from sqlalchemy import delete, update
+
+    tag = catalog_tag(batch)
+    problem = _join_pair_problem(pair)
+    if problem:
+        return {"status": JOIN_REFUSED, "why": problem, "dry_run": dry_run}
+    keep_id, copy_id, ref = int(pair["keep_id"]), int(pair["copy_id"]), pair["ref"]
+    result: dict[str, Any] = {"keep_id": keep_id, "copy_id": copy_id, "dry_run": dry_run}
+    keep = await _whole_entity(session, keep_id)
+    copy = await _whole_entity(session, copy_id)
+    if keep is None:
+        return {**result, "status": JOIN_NOT_FOUND, "why": "the row that stays is not there"}
+    if copy is None:
+        notes = keep["entity"]["entity_metadata"] or {}
+        taken = any(
+            isinstance(record, dict) and (record.get("entity") or {}).get("id") == copy_id
+            for record in notes.get(JOINED_KEY) or []
+        )
+        if taken and keep["entity"]["external_ref"] == ref:
+            return {**result, "status": JOIN_ALREADY}
+        return {**result, "status": JOIN_NOT_FOUND, "why": "the copy is not there"}
+    refusal = _join_refusal(pair, keep, copy)
+    if refusal:
+        return {**result, "status": JOIN_REFUSED, "why": refusal}
+    names = [name["alias"] for name in copy["names"]]
+
+    # Ask ``promote`` with the copy out of the way, and take that back.
+    trial = await session.begin_nested()
+    try:
+        await session.execute(delete(Entity).where(Entity.id == copy_id))
+        asked = await promote(session, keep_id, ref, batch=batch, names=names)
+    finally:
+        await trial.rollback()
+    if asked["status"] != "would_promote":
+        waits = bool(asked.get("copies"))
+        return {
+            **result,
+            "status": JOIN_WAITS if waits else JOIN_REFUSED,
+            "why": asked.get("why") or f"promote says {asked['status']}",
+            **({"copies": asked["copies"]} if waits else {}),
+        }
+    if asked["names_dropped"]:
+        return {
+            **result,
+            "status": JOIN_REFUSED,
+            "why": "a name of the copy would be lost: another entity carries it too",
+            "names_dropped": asked["names_dropped"],
+        }
+    result.update({"names_to_add": asked["names_to_add"], "former_ref": asked["former_ref"]})
+    if dry_run:
+        return {**result, "status": JOIN_WOULD}
+
+    notes = dict(keep["entity"]["entity_metadata"] or {})
+    records = [r for r in notes.get(JOINED_KEY) or [] if isinstance(r, dict)]
+    notes[JOINED_KEY] = [*records, {"batch": tag, **copy}]
+    # Core update with the whole JSON value (gotcha #4: no ORM assignment for JSONB).
+    await session.execute(update(Entity).where(Entity.id == keep_id).values(entity_metadata=notes))
+    await session.execute(delete(Entity).where(Entity.id == copy_id))
+    done = await promote(session, keep_id, ref, batch=batch, names=names, dry_run=False)
+    if done["status"] != "promoted":
+        # ``promote`` commits only when it promotes; a refusal has written nothing, so the
+        # note on the keeper and the delete go back with this.
+        await session.rollback()
+        return {
+            **result,
+            "status": JOIN_REFUSED,
+            "why": done.get("why") or f"promote says {done['status']}",
+        }
+    return {
+        **result,
+        "status": JOIN_DONE,
+        "names_added": done["names_added"],
+        "names_dropped": done["names_dropped"],
+    }
+
+
+async def join_catalog_copies(
+    session: AsyncSession,
+    pairs: Iterable[Any],
+    *,
+    batch: str,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Join every pair of a graded list, one transaction each. Counts by outcome, and every
+    pair that was not joined with the reason."""
+    by_status: dict[str, int] = {}
+    not_joined: list[dict[str, Any]] = []
+    names = 0
+    read = 0
+    for pair in pairs:
+        read += 1
+        one = await join_catalog_copy(session, pair, batch=batch, dry_run=dry_run)
+        by_status[one["status"]] = by_status.get(one["status"], 0) + 1
+        if one["status"] in (JOIN_WOULD, JOIN_DONE):
+            names += len(one["names_to_add"])
+        elif one["status"] != JOIN_ALREADY:
+            not_joined.append(one)
+    return {
+        "batch": catalog_tag(batch),
+        "dry_run": dry_run,
+        "pairs_read": read,
+        "pairs_by_outcome": dict(sorted(by_status.items())),
+        "names_that_move": names,
+        "not_joined": not_joined,
+    }
+
+
+def _joined_records(metadata: Any, tag: str) -> list[dict[str, Any]]:
+    """The copies this batch joined into one keeper, as they were recorded. Pure."""
+    records = (metadata or {}).get(JOINED_KEY) if isinstance(metadata, dict) else None
+    return [
+        record
+        for record in records or []
+        if isinstance(record, dict)
+        and record.get("batch") == tag
+        and isinstance(record.get("entity"), dict)
+        and isinstance(record["entity"].get("id"), int)
+    ]
+
+
+async def undo_catalog_join(
+    session: AsyncSession, *, batch: str, dry_run: bool = True
+) -> dict[str, Any]:
+    """Take one join batch back: every keeper as it was, every copy made again under its own id.
+
+    ``remove_catalog_batch`` gives each keeper its former ref and confidence back and removes
+    the names the join added. Then each copy is made again from what was written on its keeper:
+    the same id, ref, fields and names. A copy whose id or public id is in use by now is left
+    out and listed; running this again finishes a run that stopped half way. Run the link file
+    once more afterwards, as after the join. Counts only, unless ``dry_run=False``.
+    """
+    from datetime import date, datetime
+
+    from sqlalchemy import update
+
+    tag = catalog_tag(batch)
+
+    async def keepers() -> list[tuple[int, dict[str, Any]]]:
+        rows = await session.execute(
+            select(Entity.id, Entity.entity_metadata).where(
+                Entity.entity_metadata.has_key(JOINED_KEY)  # noqa: W601 (JSONB ?)
+            )
+        )
+        return [(int(i), dict(md)) for i, md in rows if _joined_records(md, tag)]
+
+    held = await keepers()
+    copies = sum(len(_joined_records(md, tag)) for _, md in held)
+    result: dict[str, Any] = {
+        "batch": tag,
+        "dry_run": dry_run,
+        "keepers": len(held),
+        "copies_to_make_again": copies,
+    }
+    removal = await remove_catalog_batch(session, batch=batch, dry_run=dry_run)
+    result["promotions_by_batch"] = removal["promotions_by_batch"]
+    result["names_the_join_added"] = removal["names_added_to_other_entities"]
+    result["promotions_not_restored"] = removal["promotions_not_restored"]
+    if dry_run:
+        return result
+
+    made = 0
+    left_out: list[dict[str, Any]] = []
+    for keep_id, metadata in await keepers():
+        mine = _joined_records(metadata, tag)
+        remaining = [r for r in metadata.get(JOINED_KEY) or [] if r not in mine]
+        for record in mine:
+            entity = record["entity"]
+            clash = (
+                await session.execute(
+                    select(Entity.id).where(
+                        (Entity.id == entity["id"])
+                        | (
+                            (Entity.kind == entity["kind"])
+                            & (Entity.external_ref == entity["external_ref"])
+                        )
+                    )
+                )
+            ).scalars().first()
+            if clash is not None:
+                remaining.append(record)
+                left_out.append(
+                    {"copy_id": entity["id"], "keep_id": keep_id, "in_the_way": int(clash)}
+                )
+                continue
+            values = dict(entity)
+            for key in ("date_window_start", "date_window_end"):
+                if values.get(key):
+                    values[key] = date.fromisoformat(values[key])
+            if values.get("created_at"):
+                values["created_at"] = datetime.fromisoformat(values["created_at"])
+            else:
+                values.pop("created_at", None)
+            await session.execute(pg_insert(Entity).values(**values))
+            for name in record.get("names") or []:
+                norm = normalize_alias(name["alias"])
+                await session.execute(
+                    pg_insert(EntityAlias).values(
+                        entity_id=entity["id"],
+                        alias=name["alias"],
+                        alias_norm=norm[:300],
+                        alias_type=name["alias_type"],
+                        source=name["source"],
+                        confidence=name["confidence"],
+                    )
+                )
+            made += 1
+        notes = dict(metadata)
+        if remaining:
+            notes[JOINED_KEY] = remaining
+        else:
+            notes.pop(JOINED_KEY, None)
+        await session.execute(
+            update(Entity).where(Entity.id == keep_id).values(entity_metadata=notes or None)
+        )
+    await session.commit()
+    result.update({"copies_made_again": made, "copies_left_out": left_out})
+    return result

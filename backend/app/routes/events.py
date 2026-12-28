@@ -625,7 +625,10 @@ _PLACEHOLDER_TEAM_RE = re.compile(
 # 38-item ladder to the 3 meaningful lines on event 14961907).
 _SPREAD_DEEP_OTM_FLOOR = 0.02
 from app.utils.event_twin_fold import fold_twin_events, team_name_fold_key
-from app.utils.team_search_dedupe import dedupe_generic_womens_team_rows
+from app.utils.team_search_dedupe import (
+    dedupe_generic_womens_team_rows,
+    drop_generic_copies_of_college_rows,
+)
 from app.utils.kalshi_expiration_start import (
     KALSHI_EXPIRATION_RECOVERY_STAMP,
     recover_kalshi_expiration_starts,
@@ -3620,6 +3623,13 @@ def _team_card_keyed(
         get_logo=lambda row: (
             getattr(row, "logo_url_small", None) or getattr(row, "logo_url", None)
         ),
+    )
+    # #14073: a catch-all row that repeats a college row of this list says nothing the
+    # college row does not (`basketball_other` "X (W)" beside the women's "X").
+    filtered_rows = drop_generic_copies_of_college_rows(
+        filtered_rows,
+        get_name=lambda row: getattr(row, "name", None),
+        get_sport_key=lambda row: getattr(row, "sport_key", None),
     )
     rows = sorted(
         _pick_team_row_per_name(_sort_matched_team_rows(

@@ -9,6 +9,7 @@ jest.mock("@/hooks", () => ({
 }));
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
+import { withoutMarketWord } from "@/app/guess/DailyCard";
 import { GAME_STICKY_CTA_CLASS } from "@/app/guess/playStyles";
 import { isPaidAdLink } from "@/lib/guess/adLink";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
@@ -30,7 +31,14 @@ function reply(status: number, body: unknown): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => body } as unknown as Response;
 }
 
-const FREE_GAME_LINE = "Free guessing game, nothing to bet";
+const BACK_TOMORROW_RULES = {
+  base_pct: 24,
+  base_basis: "Made up.",
+  deltas: {},
+  observed_bases: {
+    plain: { key: "plain", n: 200, returned: 75, pct: 38, margin_pct: null, sentence: "Of 200 players on their first day, 75 came back the next day." },
+  },
+};
 const NO_BETTING_NOTE = "There's no betting here: nothing to bet, nothing to buy. You just guess.";
 const AD_PURE_LUCK_LINE = "Pure Luck is a pretend player that picks at random. Try to beat its score.";
 
@@ -170,13 +178,62 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
 
   it("says what the game is above an ad visitor's first card, and only there", async () => {
     await open(`/guess${META_AD}`);
-    expect(find("free-game-line")?.textContent).toBe(FREE_GAME_LINE);
-    expect(comesBefore(find("free-game-line"), find("card"))).toBe(true);
+    const identity = find("ad-visitor-identity");
+    expect(comesBefore(identity, find("card"))).toBe(true);
+    expect(identity?.querySelector('[data-testid="identity-row-not-gambling"] .sr-only')?.textContent).toBe("Not gambling");
+    expect(identity?.querySelector('[data-testid="identity-row-not-market"] .sr-only')?.textContent).toBe(
+      "Not a prediction market",
+    );
+    // One line through each crossed-out word, and none through what the game is.
+    expect(identity?.querySelectorAll('[data-testid="identity-strike-line"]')).toHaveLength(4);
+    const isGame = identity?.querySelector('[data-testid="identity-row-guessing-game"]');
+    expect(isGame?.textContent).toBe("A free daily guessing game");
+    expect(isGame?.querySelector('[data-testid="identity-strike-line"]')).toBeNull();
+    expect(find("ad-visitor-tagline")?.textContent).toBe("Guess what the world thinks will happen.");
+    // On a short phone these two give way to the answers.
+    expect(find("ad-visitor-tagline")?.className).toContain("[@media(max-height:599px)]:hidden");
+    expect(find("card-head-row")?.className).toContain("[@media(max-height:599px)]:hidden");
 
     await answerCardOne();
-    expect(find("free-game-line")).toBeNull();
+    expect(find("ad-visitor-identity")).toBeNull();
     await click(find("next-button"));
-    expect(find("free-game-line")).toBeNull();
+    expect(find("ad-visitor-identity")).toBeNull();
+    expect(find("card-head-row")?.className).not.toContain("hidden");
+  });
+
+  it("shows the chance of coming back from card 2 on for an ad visitor, and on card 1 for everyone else", async () => {
+    const otherReplies = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes("/api/guess/return-forecast")
+        ? reply(200, { mode: "session", stage: "first_session", day: DAY, base_pct: 38, basis: "Made up.", rules: BACK_TOMORROW_RULES, yesterday: null })
+        : otherReplies(input, init),
+    ) as typeof fetch;
+
+    await open(`/guess${META_AD}`);
+    await settle(() => false);
+    expect(find("return-forecast-card")).toBeNull();
+    await answerCardOne();
+    await click(find("next-button"));
+    expect(find("return-forecast-pct")?.textContent).toBe("38%");
+    await close();
+    window.localStorage.clear();
+
+    await open("/guess?from=start");
+    await settle(() => false);
+    await click(find("bet-check-no"));
+    expect(find("return-forecast-pct")?.textContent).toBe("38%");
+  });
+
+  test.each([
+    ["The Mets are also in this market, which runs through November 1.", "The Mets are also in this group, which runs through November 1."],
+    ["Both markets close on March 1.", "Both close on March 1."],
+    ["This market closes on March 1.", "This card closes on March 1."],
+    ["Each market needs an official result.", "Each one needs an official result."],
+    ["The stock market has to close higher.", "The stock market has to close higher."],
+    ["This market cap has to pass $5 trillion.", "This market cap has to pass $5 trillion."],
+    ["", ""],
+  ])("card 1 reads %s as %s", (written, shown) => {
+    expect(withoutMarketWord(written)).toBe(shown);
   });
 
   it("explains Pure Luck to an ad visitor under card 1 and beside its first score", async () => {
@@ -229,7 +286,8 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     expect(comesBefore(board(), find("card"))).toBe(true);
     expect(comesBefore(find("pure-luck-intro"), find("card"))).toBe(true);
     expect(find("pure-luck-intro")?.textContent).toBe("You're up against Pure Luck, which picks at random. Beat it.");
-    expect(find("free-game-line")).toBeNull();
+    expect(find("ad-visitor-identity")).toBeNull();
+    expect(find("card-head-row")?.className).not.toContain("hidden");
     expect(find("one-tap-hint")).toBeNull();
     expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
     await click(firstTap());

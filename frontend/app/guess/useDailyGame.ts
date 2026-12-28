@@ -2314,6 +2314,8 @@ export function useDailyGame({
         if (!isLegacyPack && isToday) {
           recordDailyFunnelStep("card_1", { roundKey: pack.id });
         }
+      } else if (game.index === 1 && !isLegacyPack && isToday) {
+        recordDailyFunnelStep("card_2", { roundKey: pack.id });
       } else if (game.index === 4 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_5", { roundKey: pack.id });
       } else if (game.index === 9 && !isLegacyPack && isToday) {

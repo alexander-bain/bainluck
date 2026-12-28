@@ -75,7 +75,19 @@ def test_post_records_aggregate_counts_without_pii():
          patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
          patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas):
         client = TestClient(app)
-        for step in ("landing", "card_1_tap", "card_1", "card_5", "five_card_result", "five_card_share", "card_10", "card_15_finish", "board_posted"):
+        for step in (
+            "landing",
+            "card_1_tap",
+            "card_1",
+            "card_2",
+            "card_5",
+            "five_card_result",
+            "five_card_share",
+            "card_10",
+            "card_15_finish",
+            "board_posted",
+            "share",
+        ):
             res = client.post(
                 "/api/guess/funnel/event",
                 json={
@@ -106,12 +118,14 @@ def test_post_records_aggregate_counts_without_pii():
         "landing": 1,
         "card_1_tap": 1,
         "card_1": 1,
+        "card_2": 1,
         "card_5": 1,
         "five_card_result": 1,
         "five_card_share": 1,
         "card_10": 1,
         "card_15_finish": 1,
         "board_posted": 1,
+        "share": 1,
     }
 
 
@@ -271,13 +285,13 @@ def test_each_stored_count_logs_running_totals_per_ad_without_pii(caplog):
     assert lines[1] == (
         "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_b device=mobile step=landing "
-        "landing=1 card_1_tap=0 card_1=0 card_5=0 five_card_result=0 five_card_share=0 card_10=0 card_15_finish=0 board_posted=0"
+        "landing=1 card_1_tap=0 card_1=0 card_2=0 card_5=0 five_card_result=0 five_card_share=0 card_10=0 card_15_finish=0 board_posted=0 share=0"
     )
-    assert " step=card_1_tap landing=2 card_1_tap=1 card_1=0 " in lines[3]
+    assert " step=card_1_tap landing=2 card_1_tap=1 card_1=0 card_2=0 " in lines[3]
     assert lines[4] == (
         "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_a device=mobile step=card_1 "
-        "landing=2 card_1_tap=1 card_1=1 card_5=0 five_card_result=0 five_card_share=0 card_10=0 card_15_finish=0 board_posted=0"
+        "landing=2 card_1_tap=1 card_1=1 card_2=0 card_5=0 five_card_result=0 five_card_share=0 card_10=0 card_15_finish=0 board_posted=0 share=0"
     )
     assert "SecretBrowser" not in " ".join(lines)
     assert "203.0.113.42" not in " ".join(lines)
@@ -361,8 +375,20 @@ def test_admin_read_requires_auth_refuses_query_secret_and_filters_correctly():
          patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas), \
          patch.object(guess_funnel, "_check_admin_secret", return_value=None):
         client = TestClient(app)
-        # Seed meta (2 landing -> 1 card_1 -> 1 finish -> 1 board) and reddit (1 landing -> 1 card_1)
-        for step in ("landing", "card_1_tap", "card_1", "card_5", "five_card_result", "five_card_share", "card_10", "card_15_finish", "board_posted"):
+        # Seed meta (2 landing -> 1 card_1 -> 1 card_2 -> ... -> 1 finish -> 1 board -> 1 share) and reddit (1 landing)
+        for step in (
+            "landing",
+            "card_1_tap",
+            "card_1",
+            "card_2",
+            "card_5",
+            "five_card_result",
+            "five_card_share",
+            "card_10",
+            "card_15_finish",
+            "board_posted",
+            "share",
+        ):
             client.post(
                 "/api/guess/funnel/event",
                 json={
@@ -414,8 +440,21 @@ def test_admin_read_requires_auth_refuses_query_secret_and_filters_correctly():
         assert filtered["summary_totals"]["card_1"] == 1
         assert filtered["conversion_rates"]["landing_to_card_1_tap"] == 50.0
         assert filtered["conversion_rates"]["landing_to_card_1"] == 50.0
+        assert filtered["conversion_rates"]["card_1_to_card_2"] == 100.0
+        assert filtered["conversion_rates"]["card_2_to_card_5"] == 100.0
+        assert filtered["conversion_rates"]["finish_to_share"] == 100.0
         assert filtered["conversion_rates"]["landing_to_finish"] == 50.0
         assert filtered["conversion_rates"]["finish_to_board"] == 100.0
+        assert filtered["conversion_rates"]["landing_to_share"] == 50.0
+        assert filtered["per_card_dropoff"]["steps"] == [
+            "card_1",
+            "card_2",
+            "card_5",
+            "card_10",
+            "card_15_finish",
+            "share",
+        ]
+        assert filtered["per_card_dropoff"]["biggest_drop"] is None
         assert len(filtered["rows"]) == 1
         assert filtered["rows"][0]["utm_source"] == "meta"
 
@@ -491,3 +530,528 @@ def test_write_path_logs_malformed_snapshot_status_and_preserves_generation(capl
     assert captured["expected_generation"] == 42
     assert captured["generation"] > 42
     assert any("write read returned status=malformed" in rec.message for rec in caplog.records)
+
+
+def test_compute_per_card_dropoff_picks_largest_adjacent_drop_and_skips_zero_denominators():
+    dropoff = guess_funnel.compute_per_card_dropoff(
+        {
+            "card_1": 100,
+            "card_2": 58,   # -42.0% (42 dropped) -> biggest
+            "card_5": 46,   # -20.7% (12 dropped)
+            "card_10": 38,  # -17.4% (8 dropped)
+            "card_15_finish": 30,  # -21.1% (8 dropped)
+            "share": 21,    # -30.0% (9 dropped)
+        }
+    )
+    assert dropoff["steps"] == [
+        "card_1",
+        "card_2",
+        "card_5",
+        "card_10",
+        "card_15_finish",
+        "share",
+    ]
+    assert len(dropoff["transitions"]) == 5
+    assert dropoff["biggest_drop"] == {
+        "from_step": "card_1",
+        "to_step": "card_2",
+        "from_count": 100,
+        "to_count": 58,
+        "drop_count": 42,
+        "retain_pct": 58.0,
+        "drop_pct": 42.0,
+        "available": True,
+        "measured_days": 1,
+        "excluded_days": 0,
+    }
+
+    # Zero denominators are skipped without dividing by zero.
+    empty = guess_funnel.compute_per_card_dropoff(
+        {"card_1": 0, "card_2": 0, "card_5": 0, "card_10": 0, "card_15_finish": 0, "share": 0}
+    )
+    assert empty["biggest_drop"] is None
+    assert all(t["retain_pct"] is None and t["drop_pct"] is None for t in empty["transitions"])
+
+
+def _seed_day_snapshot(store: dict, day: date, rows: dict, *, tracked_steps=None):
+    payload: dict = {
+        "day_pt": day.isoformat(),
+        "distinct_keys": len(rows),
+        "capped": False,
+        "rows": rows,
+    }
+    if tracked_steps is not None:
+        payload["tracked_steps"] = list(tracked_steps)
+    identity = guess_funnel.snapshot_identity_for_day(day)
+    store[identity] = DurableEnvelope.build(
+        identity=identity,
+        schema_version=guess_funnel.DAILY_FUNNEL_SCHEMA_VERSION,
+        payload=payload,
+        generated_at=FIXED_UTC,
+        generation=10,
+        complete=True,
+        source="guess_funnel",
+    )
+
+
+def test_mixed_period_keeps_raw_totals_and_matches_measured_day_priority():
+    """Coordinator #16854 repro: 1 measured day + 6 pre-tracking days (paid only, excluding direct)."""
+    from datetime import timedelta
+
+    store, fake_read, fake_publish_cas, _ = _make_fake_store()
+    # Measured day (FIXED_PT_DAY): C2 -> C5 (-50.0%) is the largest paid drop.
+    _seed_day_snapshot(
+        store,
+        FIXED_PT_DAY,
+        {
+            "meta|paid_social|winter_test|video_a|mobile": {
+                "landing": 120,
+                "card_1_tap": 110,
+                "card_1": 100,
+                "card_2": 90,   # -10.0%
+                "card_5": 45,   # -50.0% -> BIGGEST
+                "card_10": 40,  # -11.1%
+                "card_15_finish": 36,  # -10.0%
+                "board_posted": 18,
+                "share": 28,    # -22.2%
+            },
+            # Direct traffic on the same day would skew things if filter broke.
+            "direct|none|none|none|mobile": {
+                "landing": 500,
+                "card_1_tap": 450,
+                "card_1": 400,
+                "card_2": 100,
+                "card_5": 95,
+                "card_10": 90,
+                "card_15_finish": 85,
+                "board_posted": 40,
+                "share": 80,
+            },
+        },
+        tracked_steps=guess_funnel.DAILY_FUNNEL_STEPS,
+    )
+    # Six pre-tracking days (no tracked_steps, no card_2 or share keys):
+    # Naive 7-day pooling would show C1=700 -> C2=90 (-87.1%) and falsely pick C1 -> C2!
+    for offset in range(1, 7):
+        pre_day = FIXED_PT_DAY - timedelta(days=offset)
+        _seed_day_snapshot(
+            store,
+            pre_day,
+            {
+                "meta|paid_social|winter_test|video_a|mobile": {
+                    "landing": 120,
+                    "card_1_tap": 110,
+                    "card_1": 100,
+                    "card_5": 80,
+                    "card_10": 20,  # Huge older drop must NOT beat common measured day
+                    "card_15_finish": 18,
+                    "board_posted": 9,
+                },
+            },
+        )
+
+    app = _build_app(admin_ok=True)
+    with patch.object(guess_funnel, "_now_utc", return_value=FIXED_UTC), \
+         patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
+         patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas), \
+         patch.object(guess_funnel, "_check_admin_secret", return_value=None):
+        client = TestClient(app)
+        one_day = client.get(
+            f"/api/admin/analytics/daily-funnel?days=1&end_day={FIXED_PT_DAY.isoformat()}&utm_source=meta"
+        ).json()
+        seven_day = client.get(
+            f"/api/admin/analytics/daily-funnel?days=7&end_day={FIXED_PT_DAY.isoformat()}&utm_source=meta"
+        ).json()
+
+    # Raw 7-day totals remain intact (no silent data loss).
+    assert seven_day["summary_totals"]["card_1"] == 700
+    assert seven_day["summary_totals"]["card_2"] == 90
+    assert seven_day["summary_totals"]["card_5"] == 525
+    assert seven_day["summary_totals"]["share"] == 28
+
+    # Priority ranking matches the 1 measured day (C2 -> C5, NOT C1 -> C2).
+    assert one_day["per_card_dropoff"]["biggest_drop"]["from_step"] == "card_2"
+    assert one_day["per_card_dropoff"]["biggest_drop"]["to_step"] == "card_5"
+    assert seven_day["per_card_dropoff"]["comparison_scope"] == "common_window"
+    assert seven_day["per_card_dropoff"]["measured_days"] == 1
+    assert seven_day["per_card_dropoff"]["excluded_days"] == 6
+    assert seven_day["per_card_dropoff"]["has_unmeasured_days"] is True
+    for key in ("from_step", "to_step", "from_count", "to_count", "drop_count", "retain_pct", "drop_pct", "available", "measured_days"):
+        assert seven_day["per_card_dropoff"]["biggest_drop"][key] == one_day["per_card_dropoff"]["biggest_drop"][key]
+    assert seven_day["per_card_dropoff"]["biggest_drop"]["excluded_days"] == 6
+    assert one_day["per_card_dropoff"]["biggest_drop"]["excluded_days"] == 0
+    assert seven_day["conversion_rates"]["card_1_to_card_2"] == 90.0
+    assert seven_day["conversion_rates"]["card_2_to_card_5"] == 50.0
+    assert seven_day["conversion_rates"]["finish_to_share"] == 77.8
+
+
+def test_old_snapshots_exclude_untracked_steps_from_ranking_while_preserving_totals():
+    store, fake_read, fake_publish_cas, _ = _make_fake_store()
+    # Old day stored strictly before card_2 / share existed (no keys, no tracked_steps).
+    _seed_day_snapshot(
+        store,
+        FIXED_PT_DAY,
+        {
+            "meta|paid_social|legacy_campaign|video_a|mobile": {
+                "landing": 100,
+                "card_1": 80,
+                "card_5": 60,
+                "card_10": 30,  # -50.0% -> BIGGEST among tracked steps
+                "card_15_finish": 27,  # -10.0%
+                "board_posted": 12,
+            }
+        },
+    )
+
+    app = _build_app(admin_ok=True)
+    with patch.object(guess_funnel, "_now_utc", return_value=FIXED_UTC), \
+         patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
+         patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas), \
+         patch.object(guess_funnel, "_check_admin_secret", return_value=None):
+        body = TestClient(app).get(
+            f"/api/admin/analytics/daily-funnel?days=1&end_day={FIXED_PT_DAY.isoformat()}&utm_source=meta"
+        ).json()
+
+    assert body["summary_totals"]["card_1"] == 80
+    assert body["summary_totals"]["card_2"] == 0
+    assert body["summary_totals"]["share"] == 0
+    assert body["conversion_rates"]["card_1_to_card_2"] is None
+    assert body["conversion_rates"]["finish_to_share"] is None
+
+    dropoff = body["per_card_dropoff"]
+    assert dropoff["comparison_scope"] == "available_pairs"
+    assert dropoff["has_unmeasured_days"] is True
+    by_pair = {(t["from_step"], t["to_step"]): t for t in dropoff["transitions"]}
+    assert by_pair[("card_1", "card_2")]["available"] is False
+    assert by_pair[("card_2", "card_5")]["available"] is False
+    assert by_pair[("card_15_finish", "share")]["available"] is False
+    assert by_pair[("card_5", "card_10")]["available"] is True
+    assert dropoff["biggest_drop"]["from_step"] == "card_5"
+    assert dropoff["biggest_drop"]["to_step"] == "card_10"
+    assert dropoff["biggest_drop"]["drop_pct"] == 50.0
+
+
+def test_measured_zero_on_tracked_day_counts_as_100_percent_drop():
+    store, fake_read, fake_publish_cas, _ = _make_fake_store()
+    # Explicitly tracked day (even without tracked_steps list, keys present with value 0).
+    _seed_day_snapshot(
+        store,
+        FIXED_PT_DAY,
+        {
+            "meta|paid_social|launch_zero|video_a|mobile": {
+                "landing": 60,
+                "card_1_tap": 55,
+                "card_1": 50,
+                "card_2": 40,
+                "card_5": 35,
+                "card_10": 30,
+                "card_15_finish": 25,
+                "board_posted": 10,
+                "share": 0,  # Genuine measured zero on a tracked day!
+            }
+        },
+    )
+
+    app = _build_app(admin_ok=True)
+    with patch.object(guess_funnel, "_now_utc", return_value=FIXED_UTC), \
+         patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
+         patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas), \
+         patch.object(guess_funnel, "_check_admin_secret", return_value=None):
+        body = TestClient(app).get(
+            f"/api/admin/analytics/daily-funnel?days=1&end_day={FIXED_PT_DAY.isoformat()}&utm_source=meta"
+        ).json()
+
+    dropoff = body["per_card_dropoff"]
+    assert dropoff["comparison_scope"] == "common_window"
+    assert dropoff["has_unmeasured_days"] is False
+    assert dropoff["excluded_days"] == 0
+    assert body["conversion_rates"]["finish_to_share"] == 0.0
+    assert dropoff["biggest_drop"] == {
+        "from_step": "card_15_finish",
+        "to_step": "share",
+        "from_count": 25,
+        "to_count": 0,
+        "drop_count": 25,
+        "retain_pct": 0.0,
+        "drop_pct": 100.0,
+        "available": True,
+        "measured_days": 1,
+        "excluded_days": 0,
+    }
+
+
+def test_transition_day_post_upgrade_direct_landing_does_not_contaminate_paid_ranking():
+    """Checker #16854 transition-day repro across writer, summary, and grouped rates."""
+    from datetime import timedelta
+
+    day1 = FIXED_PT_DAY - timedelta(days=1)
+    day2 = FIXED_PT_DAY
+    store, fake_read, fake_publish_cas, _ = _make_fake_store()
+
+    # Day 1 starts pre-upgrade (paid mobile row lacks card_2 & share; no tracked_steps).
+    pre_upgrade_paid = {
+        "landing": 120,
+        "card_1_tap": 110,
+        "card_1": 100,
+        "card_5": 80,
+        "card_10": 60,
+        "card_15_finish": 50,
+        "board_posted": 20,
+    }
+    _seed_day_snapshot(
+        store,
+        day1,
+        {"meta|paid_social|winter_test|video_a|mobile": dict(pre_upgrade_paid)},
+    )
+
+    # Day 2 is fully measured by the PR writer (largest paid drop is Card 2 -> Card 5).
+    _seed_day_snapshot(
+        store,
+        day2,
+        {
+            "meta|paid_social|winter_test|video_a|mobile": {
+                "landing": 120,
+                "card_1_tap": 110,
+                "card_1": 100,
+                "card_2": 90,   # -10.0%
+                "card_5": 45,   # -50.0% -> BIGGEST
+                "card_10": 40,  # -11.1%
+                "card_15_finish": 36,  # -10.0%
+                "board_posted": 18,
+                "share": 28,    # -22.2%
+            }
+        },
+        tracked_steps=guess_funnel.DAILY_FUNNEL_STEPS,
+    )
+
+    app = _build_app(admin_ok=True)
+    with patch.object(guess_funnel, "_now_utc", return_value=FIXED_UTC), \
+         patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
+         patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas), \
+         patch.object(guess_funnel, "_check_admin_secret", return_value=None):
+        client = TestClient(app)
+
+        # Baseline before unrelated post-upgrade direct desktop landing on Day 1.
+        before_two_day = client.get(
+            f"/api/admin/analytics/daily-funnel?days=2&end_day={day2.isoformat()}&utm_source=meta"
+        ).json()
+        assert before_two_day["per_card_dropoff"]["biggest_drop"]["from_step"] == "card_2"
+        assert before_two_day["per_card_dropoff"]["biggest_drop"]["to_step"] == "card_5"
+        assert before_two_day["per_card_dropoff"]["excluded_days"] == 1
+        assert before_two_day["per_card_dropoff"]["has_unmeasured_days"] is True
+
+        # Post-upgrade unrelated event: direct desktop landing on Day 1!
+        res = client.post(
+            "/api/guess/funnel/event",
+            json={
+                "step": "landing",
+                "utm_source": "direct",
+                "device_class": "desktop",
+                "day_pt": day1.isoformat(),
+            },
+        )
+        assert res.status_code == 202, res.text
+
+        # Pre-upgrade paid row MUST NOT be backfilled with card_2:0 or share:0.
+        upgraded_day1 = store[guess_funnel.snapshot_identity_for_day(day1)].payload
+        paid_row = upgraded_day1["rows"]["meta|paid_social|winter_test|video_a|mobile"]
+        assert "card_2" not in paid_row
+        assert "share" not in paid_row
+        assert "card_2" not in upgraded_day1["tracked_steps"]
+        assert "share" not in upgraded_day1["tracked_steps"]
+        # Newly created direct row has all tracked steps initialized.
+        direct_row = upgraded_day1["rows"]["direct|none|none|none|desktop"]
+        assert direct_row["landing"] == 1
+        assert direct_row["card_2"] == 0
+        assert direct_row["share"] == 0
+
+        # 2-day paid-only view MUST remain identical to before the direct visit.
+        after_two_day = client.get(
+            f"/api/admin/analytics/daily-funnel?days=2&end_day={day2.isoformat()}&utm_source=meta"
+        ).json()
+        assert after_two_day["per_card_dropoff"] == before_two_day["per_card_dropoff"]
+        assert after_two_day["summary_totals"]["card_1"] == 200
+        assert after_two_day["summary_totals"]["card_2"] == 90
+        assert after_two_day["summary_totals"]["share"] == 28
+        assert after_two_day["conversion_rates"] == before_two_day["conversion_rates"]
+        # Single grouped row rates MUST match filtered summary conversion_rates.
+        assert len(after_two_day["rows"]) == 1
+        assert after_two_day["rows"][0]["rates"] == after_two_day["conversion_rates"]
+
+        # Day 1 alone (paid-only): card_1 -> card_2 and finish -> share stay unavailable.
+        after_day1_paid = client.get(
+            f"/api/admin/analytics/daily-funnel?days=1&end_day={day1.isoformat()}&utm_source=meta"
+        ).json()
+        d1_pairs = {
+            (t["from_step"], t["to_step"]): t
+            for t in after_day1_paid["per_card_dropoff"]["transitions"]
+        }
+        assert d1_pairs[("card_1", "card_2")]["available"] is False
+        assert d1_pairs[("card_2", "card_5")]["available"] is False
+        assert d1_pairs[("card_15_finish", "share")]["available"] is False
+        assert after_day1_paid["per_card_dropoff"]["has_unmeasured_days"] is True
+        assert after_day1_paid["rows"][0]["rates"] == after_day1_paid["conversion_rates"]
+
+        # Day 1 unfiltered: intersection across [meta, direct] still protects meta from fake 100% loss.
+        after_day1_all = client.get(
+            f"/api/admin/analytics/daily-funnel?days=1&end_day={day1.isoformat()}"
+        ).json()
+        all_pairs = {
+            (t["from_step"], t["to_step"]): t
+            for t in after_day1_all["per_card_dropoff"]["transitions"]
+        }
+        assert all_pairs[("card_1", "card_2")]["available"] is False
+        assert all_pairs[("card_15_finish", "share")]["available"] is False
+
+
+def test_same_group_post_upgrade_completion_through_share_keeps_day_partial():
+    """Checker #16854 repro: same-group post-upgrade visit through card_2 and share."""
+    from datetime import timedelta
+
+    day1 = FIXED_PT_DAY - timedelta(days=1)
+    day2 = FIXED_PT_DAY
+    paid_key = "meta|paid_social|winter_test|video_a|mobile"
+    store, fake_read, fake_publish_cas, _ = _make_fake_store()
+
+    # Day 1 starts pre-upgrade (paid mobile completions lack card_2 & share).
+    _seed_day_snapshot(
+        store,
+        day1,
+        {
+            paid_key: {
+                "landing": 120,
+                "card_1_tap": 110,
+                "card_1": 100,
+                "card_5": 80,
+                "card_10": 60,
+                "card_15_finish": 50,
+                "board_posted": 20,
+            }
+        },
+    )
+    # Day 2 is fully measured post-upgrade (biggest drop is Card 2 -> Card 5).
+    _seed_day_snapshot(
+        store,
+        day2,
+        {
+            paid_key: {
+                "landing": 120,
+                "card_1_tap": 110,
+                "card_1": 100,
+                "card_2": 90,   # -10.0%
+                "card_5": 45,   # -50.0% -> BIGGEST
+                "card_10": 40,  # -11.1%
+                "card_15_finish": 36,  # -10.0%
+                "board_posted": 18,
+                "share": 28,    # -22.2%
+            }
+        },
+        tracked_steps=guess_funnel.DAILY_FUNNEL_STEPS,
+    )
+
+    app = _build_app(admin_ok=True)
+    with patch.object(guess_funnel, "_now_utc", return_value=FIXED_UTC), \
+         patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
+         patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas), \
+         patch.object(guess_funnel, "_check_admin_secret", return_value=None):
+        client = TestClient(app)
+        before_two_day = client.get(
+            f"/api/admin/analytics/daily-funnel?days=2&end_day={day2.isoformat()}&utm_source=meta"
+        ).json()
+
+        # Replay a complete post-upgrade paid visit through Share in the EXACT SAME group.
+        for step in (
+            "landing",
+            "card_1_tap",
+            "card_1",
+            "card_2",
+            "card_5",
+            "card_10",
+            "card_15_finish",
+            "board_posted",
+            "share",
+        ):
+            res = client.post(
+                "/api/guess/funnel/event",
+                json={
+                    "step": step,
+                    "utm_source": "meta",
+                    "utm_medium": "paid_social",
+                    "utm_campaign": "winter_test",
+                    "utm_content": "video_a",
+                    "device_class": "mobile",
+                    "day_pt": day1.isoformat(),
+                },
+            )
+            assert res.status_code == 202, res.text
+
+        # Raw increments ARE recorded accurately on Day 1's existing row dict,
+        # while row_tracked_steps stays frozen to the pre-upgrade steps.
+        upgraded_day1 = store[guess_funnel.snapshot_identity_for_day(day1)].payload
+        assert upgraded_day1["rows"][paid_key]["card_2"] == 1
+        assert upgraded_day1["rows"][paid_key]["share"] == 1
+        assert upgraded_day1["rows"][paid_key]["card_5"] == 81
+        assert "card_2" not in upgraded_day1["row_tracked_steps"][paid_key]
+        assert "share" not in upgraded_day1["row_tracked_steps"][paid_key]
+        assert "card_2" not in upgraded_day1["tracked_steps"]
+        assert "share" not in upgraded_day1["tracked_steps"]
+
+        # 2-day paid-only view: raw totals reflect the new visit, while priority,
+        # warning, excluded_days, and matched conversion_rates stay strictly on Day 2!
+        after_two_day = client.get(
+            f"/api/admin/analytics/daily-funnel?days=2&end_day={day2.isoformat()}&utm_source=meta"
+        ).json()
+        assert after_two_day["summary_totals"]["card_1"] == 201
+        assert after_two_day["summary_totals"]["card_2"] == 91
+        assert after_two_day["summary_totals"]["card_5"] == 126
+        assert after_two_day["summary_totals"]["share"] == 29
+        assert after_two_day["per_card_dropoff"] == before_two_day["per_card_dropoff"]
+        assert after_two_day["per_card_dropoff"]["biggest_drop"]["from_step"] == "card_2"
+        assert after_two_day["per_card_dropoff"]["biggest_drop"]["to_step"] == "card_5"
+        assert after_two_day["per_card_dropoff"]["has_unmeasured_days"] is True
+        assert after_two_day["per_card_dropoff"]["excluded_days"] == 1
+        assert after_two_day["conversion_rates"]["card_1_to_card_2"] == 90.0
+        assert after_two_day["conversion_rates"]["card_2_to_card_5"] == 50.0
+        assert after_two_day["conversion_rates"]["finish_to_share"] == 77.8
+        assert after_two_day["rows"][0]["rates"] == after_two_day["conversion_rates"]
+
+        # Day 1 alone (paid-only): raw card_2=1 and share=1 are visible, yet
+        # card_1 -> card_2, card_2 -> card_5, and finish -> share stay unavailable.
+        after_day1_paid = client.get(
+            f"/api/admin/analytics/daily-funnel?days=1&end_day={day1.isoformat()}&utm_source=meta"
+        ).json()
+        assert after_day1_paid["summary_totals"]["card_2"] == 1
+        assert after_day1_paid["summary_totals"]["share"] == 1
+        assert after_day1_paid["conversion_rates"]["card_1_to_card_2"] is None
+        assert after_day1_paid["conversion_rates"]["card_2_to_card_5"] is None
+        assert after_day1_paid["conversion_rates"]["finish_to_share"] is None
+        d1_pairs = {
+            (t["from_step"], t["to_step"]): t
+            for t in after_day1_paid["per_card_dropoff"]["transitions"]
+        }
+        assert d1_pairs[("card_1", "card_2")]["available"] is False
+        assert d1_pairs[("card_2", "card_5")]["available"] is False
+        assert d1_pairs[("card_15_finish", "share")]["available"] is False
+        assert after_day1_paid["per_card_dropoff"]["has_unmeasured_days"] is True
+        assert after_day1_paid["rows"][0]["rates"] == after_day1_paid["conversion_rates"]
+
+        # A brand-new desktop row on Day 1 starts from zero post-upgrade and IS fully tracked.
+        res_desktop = client.post(
+            "/api/guess/funnel/event",
+            json={
+                "step": "landing",
+                "utm_source": "meta",
+                "utm_medium": "paid_social",
+                "utm_campaign": "winter_test",
+                "utm_content": "video_a",
+                "device_class": "desktop",
+                "day_pt": day1.isoformat(),
+            },
+        )
+        assert res_desktop.status_code == 202
+        desktop_key = "meta|paid_social|winter_test|video_a|desktop"
+        upgraded_again = store[guess_funnel.snapshot_identity_for_day(day1)].payload
+        assert "card_2" in upgraded_again["row_tracked_steps"][desktop_key]
+        assert "share" in upgraded_again["row_tracked_steps"][desktop_key]
+        assert "card_2" not in upgraded_again["row_tracked_steps"][paid_key]
+        assert "share" not in upgraded_again["row_tracked_steps"][paid_key]
