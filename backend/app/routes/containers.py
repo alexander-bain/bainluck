@@ -85,6 +85,7 @@ from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.services import get_db
+from app.utils import event_relations
 from app.services.midterms_collection import load_midterms_cards
 from app.utils.midterms_collection import MANIFEST, MARKET_IDS, SECTION_CLASSES, SLUG as MIDTERMS_SLUG, midterms_children, midterms_pin, present_midterms_sections
 from app.utils.container_corrections import (
@@ -1428,6 +1429,13 @@ async def _get_container(
 
     if slug in ROUNDUP_PRODUCERS:
         return await serve_roundup(slug, db, include_children=include_children)
+
+    if event_relations.EVENT_HUB_SLUG.fullmatch(slug):
+        reader = event_relations.hub_reader
+        pages = await reader.published_hubs(slug=slug, budget=0.65) if reader is not None else []
+        if not pages:
+            raise HTTPException(status_code=404, detail="Not found")
+        return pages[0]
 
     edition = edition_for_slug(slug)
     compact = compact and (edition or {}).get("kind") == EDITION_NFL_WEEK

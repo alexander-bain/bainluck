@@ -34,6 +34,7 @@ from app.utils.music_image_guard import (
     sanitize_market_image_fields,
 )
 from app.utils.nation_flags import flag_url as nation_flag_url
+from app.utils.nation_flags import is_nation
 
 logger = logging.getLogger(__name__)
 
@@ -541,10 +542,13 @@ _PARTY_OR_BUCKET_OUTCOME_RE = re.compile(
     r")$",
     re.IGNORECASE,
 )
-_PERSON_TOKEN = r"(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-ÞĀ-Ž](?:[^\W\d_]|[.\-'’])*)"
+_PERSON_TOKEN = r"(?:de|der|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-ÞĀ-Ž](?:[^\W\d_]|[.\-'’])*)"
+_IMPEACH_NAMES = r"Trump|Biden|Macron|Lula|Yoon"
+_LEADER_NAMES = r"Trump|Putin|Netanyahu|Zelenskyy?|Xi\s+Jinping|Modi"
+_KNOWN_LEADER = re.compile(rf"\b(?:{_IMPEACH_NAMES}|{_LEADER_NAMES})\b", re.IGNORECASE)
 _PERSON_HEADLINE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        rf"^Will\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ](?:[^\W\d_]|[\-'’])*(?:\s+{_PERSON_TOKEN}){{1,4}}?)\s+"
+        rf"^Will\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ](?:[^\W\d_]|[\-'’])*(?:\s+{_PERSON_TOKEN}){{1,4}}?(?:,\s+(?i:jr|sr|ii|iii|iv|junior|senior)\.?)?)\s+"
         r"(?i:join|attend|testify|publicly\s+testify|resign|step\s+down|win|beat|divorce|leave|endorse|pardon|visit|meet|release|announce|confirm|perform|host|star\s+in|be\s+(?:time\s+person|named|cast|elected|appointed|impeached|arrested))\b"
     ),
     re.compile(
@@ -552,21 +556,21 @@ _PERSON_HEADLINE_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(?i:release|perform|headline|win|tour|drop|attend|announce)\b"
     ),
     re.compile(
-        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,3}}?)\s+"
+        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,3}}?(?:,\s+(?i:jr|sr|ii|iii|iv|junior|senior)\.?)?)\s+"
         r"(?i:out\s+as|divorce|announces?|impeached|pardoned|arrested|confirmed\s+as)\b"
     ),
     re.compile(
-        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?)\s+and\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?\s+"
+        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?(?:,\s+(?i:jr|sr|ii|iii|iv|junior|senior)\.?)?)\s+and\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?(?:,\s+(?i:jr|sr|ii|iii|iv|junior|senior)\.?)?\s+"
         r"(?i:engaged|married|confirm\s+relationship|break\s+up|divorce|dating)\b"
     ),
     re.compile(
-        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?)\s+as\s+[A-Z][A-Za-z0-9\s\-']+\??$"
+        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?(?:,\s+(?i:jr|sr|ii|iii|iv|junior|senior)\.?)?)\s+as\s+[A-Z][A-Za-z0-9\s\-']+\??$"
     ),
     re.compile(
-        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?)(?::\s+.+\b(?i:sale\s+price)\b|['’]s\s+[“\"].+[”\"]\s+(?i:sale\s+price)\b|\s+baby:)"
+        rf"^([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,2}}?(?:,\s+(?i:jr|sr|ii|iii|iv|junior|senior)\.?)?)(?::\s+.+\b(?i:sale\s+price)\b|['’]s\s+[“\"].+[”\"]\s+(?i:sale\s+price)\b|\s+baby:)"
     ),
-    re.compile(r"\bimpeach\s+(Trump|Biden|Macron|Lula|Yoon)\b", re.IGNORECASE),
-    re.compile(r"\bWill\s+(Trump|Putin|Netanyahu|Zelenskyy?|Xi\s+Jinping|Modi)\s+be\b", re.IGNORECASE),
+    re.compile(rf"\bimpeach\s+({_IMPEACH_NAMES})\b", re.IGNORECASE),
+    re.compile(rf"\bWill\s+({_LEADER_NAMES})\s+be\b", re.IGNORECASE),
 )
 _PERSON_ELECTION_OR_ROLE_RE = re.compile(
     r"\b("
@@ -604,7 +608,7 @@ _REGISTER_CACHE: list[dict[str, dict[str, str]]] = []
 def _url_host_matches(url: str | None, *domains: str) -> bool:
     if not url:
         return False
-    host = (urlparse(url).hostname or "").lower()
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
     if not host:
         return False
     return any(host == d or host.endswith(f".{d}") for d in domains)
@@ -627,7 +631,7 @@ def normalize_archive_image_url(url: str | None) -> str | None:
     if not raw:
         return None
     parsed = urlparse(raw)
-    host = (parsed.hostname or "").lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
     if host.endswith(".archive.org") and host != "archive.org":
         mbid_match = _ARCHIVE_MBID_THUMB_RE.match(parsed.path or "")
         if mbid_match:
@@ -656,7 +660,7 @@ def _load_verified_register() -> dict[str, dict[str, str]]:
             continue
         url = str(entry.get("url") or "").strip()
         verified = str(entry.get("verified_subject") or "").strip()
-        if not url or not verified:
+        if not url or not verified or is_stock_photo_url(url):
             continue
         parsed = urlparse(url)
         if parsed.scheme != "https" or (parsed.hostname or "") not in allowed:
@@ -678,6 +682,9 @@ def _load_verified_register() -> dict[str, dict[str, str]]:
             norm = _fold_ascii(str(alias))
             if norm and norm not in index:
                 index[norm] = record
+                # A second pass can label a cached domain backdrop as a photo.
+                if norm.startswith("domain fallback ") and record["presentation"] == "photo":
+                    index[f"backdrop:{url}"] = record
         if record["kind"] == "person":
             # Reverse lookup for an already illustrated card re-entering the feed.
             index[f"portrait:{url}"] = record
@@ -690,6 +697,10 @@ def _load_verified_register() -> dict[str, dict[str, str]]:
 
 def is_pexels_url(url: str | None) -> bool:
     return _url_host_matches(url, "pexels.com")
+
+
+def is_stock_photo_url(url: str | None) -> bool:
+    return _url_host_matches(url, "pexels.com", "unsplash.com", "pixabay.com", "istockphoto.com", "shutterstock.com")
 
 
 def is_tmdb_url(url: str | None) -> bool:
@@ -818,7 +829,7 @@ def _looks_like_person_name(text: str | None) -> bool:
 _PERSON_SUFFIX = re.compile(r"\b(?:jr|sr|ii|iii|iv|junior|senior)\b", re.IGNORECASE)
 _QUESTION_NAME = re.compile(
     rf"^Will\s+({_PERSON_TOKEN}(?:\s+{_PERSON_TOKEN}){{1,5}}"
-    rf"(?:\s+(?i:{_PERSON_SUFFIX.pattern})\.?(?:['’]s)?)?)(?=\s+[a-z]|\?)"
+    rf"(?:,?\s+(?i:{_PERSON_SUFFIX.pattern})\.?(?:['’]s)?)?)(?=\s+[a-z]|\?)"
 )
 
 
@@ -872,6 +883,14 @@ def classify_market_visual_subject(
                 person_raw = "Vladimir Putin"
             bg, acc = _palette_for(person_raw, "person")
             return VisualSubject("person", person_raw, compute_initials(person_raw, ticker_ok=False), bg, acc)
+
+    # Count questions put the name in front of a noun rather than a verb.
+    if title.lower().startswith("how many "):
+        match = _NAME_SPAN.match(title, len("how many "))
+        if match and _possible_name(match[0], tail=title[match.end():]):
+            label = match[0].removesuffix("'s").removesuffix("’s")
+            bg, acc = _palette_for(label, "person")
+            return VisualSubject("person", label, compute_initials(label, ticker_ok=False), bg, acc)
 
     # A name in the question outranks the leading outcome.
     if named := _question_named_subject(title):
@@ -1291,10 +1310,183 @@ def _presentation_for_url(url: str, fallback: str = "photo") -> str:
     return fallback
 
 
+# A stock veto is deliberately weaker evidence than an identity match. A
+# possible name can withhold a photograph, never select somebody's portrait.
+_NAME_SPAN = re.compile(
+    rf"(?<![\w'’]){_PERSON_TOKEN}(?:\s+{_PERSON_TOKEN}){{1,5}}"
+    rf"(?:,\s+(?i:{_PERSON_SUFFIX.pattern})\.?(?:['’]s)?)?(?!\w)"
+)
+_NAME_PREFIXES = frozenset([
+    "how", "will", "does", "did", "is", "are", "was", "can", "could", "would", "should", "what", "who", "which", "when", "where", "why",
+    "next", "first", "last", "best", "most", "many", "before", "after", "the", "this", "president", "senator", "governor",
+    "prime", "minister", "mr", "mrs", "ms", "dr", "ceo",
+])
+_NON_NAME_WORDS = frozenset([
+    "new", "election", "presidential", "senate", "house", "governor", "mayor", "minister", "prime", "president",
+    "federal", "state", "national", "central", "bank", "reserve", "power", "balance", "annual", "monthly",
+    "inflation", "price", "oil", "rate", "rates", "high", "low", "winner", "championship", "cup", "finals", "open",
+    "tour", "prize", "tennis", "market", "series", "league", "champion", "top", "grand", "prix", "airport", "holdings",
+    "secretary", "government", "drought", "dozen", "season", "model", "flight", "technologies", "to", "reach", "searched",
+    "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december",
+    "aerospace", "labs", "lab", "fest", "festival", "mining", "robotics", "airlines", "motors", "studios",
+    "industries", "ventures", "systems", "compute", "corp", "inc", "llc", "ltd",
+])
+_DIRECTION_PREFIX_WORDS = frozenset([
+    "north", "south", "east", "west", "northern", "southern", "eastern", "western",
+])
+
+
+_TOPIC_SURNAME_WORDS = frozenset(["price"])
+_NON_PERSON_PRICE_PREFIX = frozenset([
+    "bitcoin", "btc", "ethereum", "eth", "solana", "sol", "crypto", "gold", "silver",
+    "copper", "oil", "crude", "gas", "diesel", "wheat", "corn", "sugar", "coffee",
+    "egg", "eggs", "stock", "share", "sale", "spot", "target", "housing", "home",
+    "house", "rent", "ticket", "closing", "opening", "average", "retail", "wholesale",
+    "floor", "ceiling", "list", "ask", "bid", "strike", "median", "gasoline",
+])
+_PRICE_QUOTE_TAIL = re.compile(
+    r"^\s*(?:above|below|over|under|on|at|by|for|to\s+(?:reach|hit|close|end))\b.*?(?:\$\s*\d|\d)",
+    re.IGNORECASE,
+)
+
+
+def _possible_name(span: str, *, tail: str = "") -> bool:
+    tokens = span.split()
+    # Validate the name without mistaking a final Roman suffix for an
+    # acronym. Keep the full span for all identity and portrait lookups.
+    has_suffix = False
+    if len(tokens) >= 3 and _PERSON_SUFFIX.fullmatch(tokens[-1].rstrip(".")):
+        tokens.pop()
+        tokens[-1] = tokens[-1].rstrip(",")
+        has_suffix = True
+    if len(tokens) < 2:
+        return False
+    # Check the verified register BEFORE rejecting topic words so a registered
+    # person whose name overlaps a topic word (e.g. "Price") is never dropped.
+    entry = _load_verified_register().get(_fold_ascii(span))
+    if entry:
+        return entry["kind"] == "person"
+    if any(t.isupper() and len(t) > 1 and "." not in t for t in tokens):
+        return False
+    if any(t.lower() in _NON_NAME_WORDS for t in tokens[:-1]):
+        return False
+    if tokens[0].lower() in _DIRECTION_PREFIX_WORDS:
+        return False
+    last_low = tokens[-1].lower()
+    if last_low in _NON_NAME_WORDS and not has_suffix:
+        if last_low not in _TOPIC_SURNAME_WORDS:
+            return False
+        if tokens[0].lower() in _NON_PERSON_PRICE_PREFIX or _PRICE_QUOTE_TAIL.match(tail):
+            return False
+    return not is_nation(span) and _looks_like_person_name(f"{tokens[0]} {tokens[-1]}")
+
+
+def _mentions_person(title: str | None) -> bool:
+    """Catch names anywhere in a question, independently of the governing verb."""
+    if not title:
+        return False
+    if _KNOWN_LEADER.search(title):
+        return True
+    registry = _load_verified_register()
+    for word in title.split():
+        label = word.strip(".,!?")
+        if label and label[0].isupper():
+            alias = registry.get(label.casefold())
+            if alias and alias["kind"] == "person":
+                return True
+    # Case-insensitive multiword aliases, including punctuation and rewrites.
+    words = _fold_ascii(title).split()
+    for start in range(len(words)):
+        for size in range(2, min(6, len(words) - start) + 1):
+            entry = registry.get(" ".join(words[start:start + size]))
+            if entry and entry["kind"] == "person":
+                return True
+
+    for match in _NAME_SPAN.finditer(title):
+        tokens = match[0].split()
+        while len(tokens) >= 2 and tokens[0].lower().rstrip(".") in _NAME_PREFIXES:
+            prefix = tokens.pop(0)
+            if tokens[0] == prefix:  # "Will Will Smith …"
+                break
+        if title[:match.start()].lower().endswith(" in ") and _WEATHER_KEYWORD_RE.search(title):
+            continue
+        if re.match(r"\s+\d{4}\s+Winner\b", title[match.end():]):
+            continue
+        if _possible_name(" ".join(tokens), tail=title[match.end():]):
+            return True
+    return False
+
+
+async def linked_person_market_ids(db, links_by_market: dict[int, Any]) -> set[int]:
+    """Resolve #13903 title and option IDs in bulk. Wikidata imports, like
+    local people, have kind=person. A Wikidata QID alone proves no such thing.
+    """
+    from sqlalchemy import select
+
+    from app.models.models import Entity
+
+    by_entity: dict[int, set[int]] = {}
+    for market_id, links in links_by_market.items():
+        if not isinstance(links, dict):
+            continue
+        for slot in ("title", "options"):
+            ids = links.get(slot)
+            if isinstance(ids, list):
+                for key in ids:
+                    if type(key) is int and 0 < key < 2**31:
+                        by_entity.setdefault(key, set()).add(market_id)
+    protected: set[int] = set()
+    ids = list(by_entity)
+    for offset in range(0, len(ids), 5000):
+        person_rows = await db.execute(
+            select(Entity.id).where(Entity.kind == "person", Entity.id.in_(ids[offset:offset + 5000]))
+        )
+        for key in person_rows.scalars():
+            protected.update(by_entity[key])
+    return protected
+
+
+async def _protected_stock_ids(db, market_ids: set[int]) -> set[int]:
+    """Recheck only surviving stock photos, including cache hits whose public
+    payload has neither the source title nor the entity links. No per-card SQL.
+    """
+    if not market_ids:
+        return set()
+    from sqlalchemy import select
+
+    from app.models.models import FuturesMarket
+    from app.utils.futures_liveness import ENTITY_LINKS_METADATA_KEY
+
+    try:
+        statement = select(
+            FuturesMarket.id,
+            FuturesMarket.name,
+            FuturesMarket.market_metadata[ENTITY_LINKS_METADATA_KEY],
+        ).where(FuturesMarket.id.in_(market_ids))
+        rows = (await db.execute(statement)).all()
+        links = {mid: stored for mid, _, stored in rows}
+        protected = await linked_person_market_ids(db, links)
+        protected.update(mid for mid, title, _ in rows if person_stock_veto(title))
+        return protected | (market_ids - links.keys())
+    except Exception:
+        logger.warning("Could not verify Discover stock subjects, withholding stock", exc_info=True)
+        return market_ids
+
+
+def _is_domain_backdrop(url: str | None) -> bool:
+    return bool(url and f"backdrop:{url}" in _load_verified_register())
+
+
+def person_stock_veto(name: str | None, category: str | None = None) -> bool:
+    if not name:
+        return False
+    return classify_market_visual_subject(name, category).kind == "person" or _mentions_person(name)
+
+
 def should_skip_pexels_enrichment(name: str | None, category: str | None = None) -> bool:
     """Return True when a market must NEVER receive a Pexels stock photo."""
     subj = classify_market_visual_subject(name, category, None)
-    return subj.kind in {"person", "team", "film", "song", "organization"}
+    return subj.kind != "topic" or _mentions_person(name)
 
 
 def resolve_discover_market_image(
@@ -1306,6 +1498,7 @@ def resolve_discover_market_image(
     image_width: int | None = None,
     image_height: int | None = None,
     allow_domain_fallback: bool = False,
+    has_person_link: bool = False,
 ) -> dict[str, Any]:
     """Return resolved `{image_url, image_width, image_height, image_presentation, image_monogram, image_credit}`."""
     subject = classify_market_visual_subject(name, category, top_outcomes)
@@ -1313,6 +1506,14 @@ def resolve_discover_market_image(
     existing, image_width, image_height = sanitize_market_image_fields(
         existing, image_width, image_height, name
     )
+
+    person = has_person_link or subject.kind == "person" or (
+        subject.kind == "topic" and _mentions_person(name)
+    )
+    if (person or subject.kind != "topic") and is_stock_photo_url(existing):
+        existing = None
+    if person and _is_domain_backdrop(existing):
+        existing = None
 
     # A cached registered portrait has to pass the same name check on replay.
     # Otherwise a previous leader or a shorter family name can bypass it.
@@ -1458,10 +1659,10 @@ def resolve_discover_market_image(
                     "image_monogram": None,
                 }
         fallback_match = _lookup_domain_fallback_entry(name, category, subject)
-        if fallback_match:
-            fallback_entry, is_ceremony_art = fallback_match
-            if is_ceremony_art:
-                return _entry_to_resolved_dict(fallback_entry)
+        if fallback_match and fallback_match[1]:  # dedicated ceremony art
+            return _entry_to_resolved_dict(fallback_match[0])
+        if fallback_match and not person:
+            fallback_entry = fallback_match[0]
             url = normalize_archive_image_url(fallback_entry["url"]) or fallback_entry["url"]
             return {
                 "image_url": url,
@@ -1476,7 +1677,7 @@ def resolve_discover_market_image(
     initials = subject.initials
     parts = subject.label.split()
     if subject.kind == "person" and len(parts) >= 3 and _PERSON_SUFFIX.fullmatch(parts[-1].rstrip(".")):
-        initials = compute_initials(" ".join(parts[:-1]), ticker_ok=False)
+        initials = compute_initials(" ".join(parts[:-1]).rstrip(","), ticker_ok=False)
     return {
         "image_url": None,
         "image_width": None,
@@ -1572,6 +1773,7 @@ def resolve_tournament_discover_image(data: dict[str, Any]) -> dict[str, Any]:
         top_outcomes=[{"name": leader_name}] if leader_name else None,
         image_url=out.get("image_url"),
         allow_domain_fallback=not bool(leader_name),
+        has_person_link=bool(leader_name),
     )
     if leader_name and resolved.get("image_url") is None:
         bg, acc = ("#14532d", "#16a34a")
@@ -1588,6 +1790,8 @@ def resolve_tournament_discover_image(data: dict[str, Any]) -> dict[str, Any]:
     for meta_key in ("image_credit", "image_author", "image_license", "image_source_page"):
         if resolved.get(meta_key):
             out[meta_key] = resolved[meta_key]
+        elif out["image_url"] != data.get("image_url"):
+            out.pop(meta_key, None)
     return out
 
 
@@ -1607,6 +1811,7 @@ def resolve_concept_discover_image(data: dict[str, Any]) -> dict[str, Any]:
         category="mma" if "ufc" in str(out.get("domain") or "").lower() else str(out.get("domain") or ""),
         top_outcomes=[{"name": primary_name}] if primary_name else None,
         image_url=out.get("image_url"),
+        has_person_link=_mentions_person(primary_name),
         allow_domain_fallback=True,
     )
     out["image_url"] = resolved["image_url"]
@@ -1615,6 +1820,8 @@ def resolve_concept_discover_image(data: dict[str, Any]) -> dict[str, Any]:
     for meta_key in ("image_credit", "image_author", "image_license", "image_source_page"):
         if resolved.get(meta_key):
             out[meta_key] = resolved[meta_key]
+        elif out["image_url"] != data.get("image_url"):
+            out.pop(meta_key, None)
     return out
 
 
@@ -1779,7 +1986,12 @@ def _player_over_cached_backdrop(data: dict[str, Any], category: str | None) -> 
     return None
 
 
-def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
+def sanitize_discover_feed_item(
+    item: dict[str, Any],
+    *,
+    protected: frozenset[int] | set[int] = frozenset(),
+    withhold_stock: bool = False,
+) -> dict[str, Any]:
     """Return a shallow-copied feed item with Discover image policy applied."""
     if not isinstance(item, dict):
         return item
@@ -1801,6 +2013,10 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
             or _player_over_cached_backdrop(raw_data, category)
             or resolve_discover_market_image(
                 name=raw_data.get("name"),
+                has_person_link=withhold_stock or raw_data.get("id") in protected or (
+                    item.get("_raw_market_name") != raw_data.get("name")
+                    and person_stock_veto(item.get("_raw_market_name"))
+                ),
                 category=category,
                 top_outcomes=raw_data.get("top_outcomes"),
                 image_url=raw_data.get("image_url"),
@@ -1848,8 +2064,14 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
             or raw_data.get("image_url")
         ):
             return item
+        # A member can be rendered as the banner even if its own title is
+        # anonymous. Carry the bundle's veto down without guessing an identity.
+        title_str = str(raw_data.get("title") or "").strip()
+        named = withhold_stock or person_stock_veto(title_str) or person_stock_veto(
+            str(raw_data.get("shared_question") or "")
+        )
         sub_items = [
-            sanitize_discover_feed_item(sub) if isinstance(sub, dict) else sub
+            sanitize_discover_feed_item(sub, protected=protected, withhold_stock=named)
             for sub in (raw_data.get("items") or [])
         ]
         # Machinery groupings can explicitly suppress card photography (e.g. map-only
@@ -1862,6 +2084,15 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
             if isinstance(mc_meta, dict)
             else None
         )
+        veto = named or any(
+            isinstance(sub, dict) and (sub.get("data") or {}).get("id") in protected
+            for sub in sub_items
+        )
+        if veto and is_stock_photo_url(explicit_mc_image):
+            explicit_mc_image = None
+            mc_meta = {**mc_meta, "image_url": None, "image_credit": None, "image_author": None,
+                       "image_license": None, "image_source_page": None}
+            raw_data = {**raw_data, "roundup": {**roundup_meta, "machinery_card": mc_meta}}
         explicit_mc_credit = (
             str(mc_meta.get("image_credit") or "").strip() or None
             if isinstance(mc_meta, dict) and explicit_mc_image
@@ -1930,7 +2161,6 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
         # 1. Dedicated ceremony / story banner (e.g. TMDB widescreen trophy art for Grammys, Oscars, Emmys, Golden Globes)
         reg = _load_verified_register()
         story_key_raw = str(raw_data.get("story_key") or "").strip().lower()
-        title_str = str(raw_data.get("title") or "").strip()
         for story_probe in (story_key_raw, title_str.lower()):
             if story_probe in _DEDICATED_BUNDLE_STORY_ALIASES:
                 story_entry = reg.get(_fold_ascii(story_probe))
@@ -1949,6 +2179,10 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
                 if not isinstance(sub, dict):
                     continue
                 sd = sub.get("data") or {}
+                if veto and (
+                    is_stock_photo_url(sd.get("image_url")) or _is_domain_backdrop(sd.get("image_url"))
+                ):
+                    continue
                 if sd.get("image_url"):
                     bundle_img = sd["image_url"]
                     bundle_pres = sd.get("image_presentation")
@@ -1957,7 +2191,9 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
                     bundle_license = sd.get("image_license")
                     bundle_source_page = sd.get("image_source_page")
                     break
-                if bundle_mono is None and sd.get("image_monogram"):
+                # The native banner also falls back to the first member.
+                # Use the named bundle's initials over an anonymous member's.
+                if not named and bundle_mono is None and sd.get("image_monogram"):
                     bundle_mono = sd["image_monogram"]
 
         if not bundle_img:
@@ -1982,6 +2218,7 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
                     first_sub_cat = first_sd.get("llm_sport_category") or first_sd.get("category")
                 fallback_res = resolve_discover_market_image(
                     name=title_str,
+                    has_person_link=veto,
                     category=first_sub_cat,
                     top_outcomes=row_outcomes,
                     image_url=raw_data.get("image_url"),
@@ -2037,13 +2274,43 @@ def sanitize_feed_response_images(payload: dict[str, Any] | None) -> dict[str, A
     }
 
 
-def _sanitize_ent_node(node: Any) -> Any:
+async def guard_feed_stock_images(db, items: list[dict]) -> list[dict]:
+    """Limit evidence checks to displayed stock or generic domain photos."""
+    def stock_ids(item, promoted=False):
+        if not isinstance(item, dict):
+            return
+        data = item.get("data")
+        if not isinstance(data, dict):
+            return
+        url = data.get("image_url")
+        generic = promoted or is_stock_photo_url(url) or (
+            not data.get("image_credit") and _is_domain_backdrop(url)
+        )
+        if item.get("type") == "futures" and generic:
+            if type(data.get("id")) is int:
+                yield data["id"]
+        elif item.get("type") == "bundle":
+            for sub in data.get("items") or []:
+                yield from stock_ids(sub, generic)
+
+    ids = [set(stock_ids(item)) for item in items]
+    protected = await _protected_stock_ids(db, set().union(*ids))
+    if not protected:
+        return items
+    return [
+        sanitize_discover_feed_item(item, protected=protected) if mids & protected else item
+        for item, mids in zip(items, ids)
+    ]
+
+
+def _sanitize_ent_node(node: Any, protected: set[int] | frozenset[int] = frozenset()) -> Any:
     if isinstance(node, list):
-        return [_sanitize_ent_node(item) for item in node]
+        return [_sanitize_ent_node(item, protected) for item in node]
     if isinstance(node, dict):
         if "q" in node and "market_id" in node:
             resolved = resolve_discover_market_image(
                 name=node.get("q"),
+                has_person_link=node["market_id"] in protected,
                 category="entertainment",
                 top_outcomes=node.get("top_outcomes"),
                 image_url=node.get("image_url"),
@@ -2072,7 +2339,7 @@ def _sanitize_ent_node(node: Any) -> Any:
                 "image_monogram": resolved["image_monogram"],
                 "image_credit": resolved.get("image_credit"),
             }
-        return {k: _sanitize_ent_node(v) for k, v in node.items()}
+        return {k: _sanitize_ent_node(v, protected) for k, v in node.items()}
     return node
 
 
@@ -2081,3 +2348,19 @@ def sanitize_entertainment_response_images(payload: dict[str, Any] | None) -> di
     if not isinstance(payload, dict):
         return payload
     return _sanitize_ent_node(payload)
+
+
+async def guard_entertainment_stock_images(db, payload: dict) -> dict:
+    def stock_ids(node):
+        if isinstance(node, list):
+            for child in node:
+                yield from stock_ids(child)
+        elif isinstance(node, dict):
+            if "q" in node and type(node.get("market_id")) is int and is_stock_photo_url(node.get("image_url")):
+                yield node["market_id"]
+            else:
+                for child in node.values():
+                    yield from stock_ids(child)
+
+    protected = await _protected_stock_ids(db, set(stock_ids(payload)))
+    return _sanitize_ent_node(payload, protected) if protected else payload

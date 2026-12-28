@@ -59,6 +59,8 @@ __all__ = [
     "pattern_token_spans",
     "pattern_matches_token",
     "any_pattern_matches_token",
+    "CompiledTokenPatterns",
+    "compile_token_patterns",
 ]
 
 
@@ -132,3 +134,42 @@ def any_pattern_matches_token(label: str, patterns: list[str]) -> bool:
         if pattern_matches_token(label, p):
             return True
     return False
+
+
+class CompiledTokenPatterns:
+    """Pre-unescaped, pre-lowercased token matchers with exact ``isalnum`` parity."""
+
+    __slots__ = ("_entries",)
+
+    def __init__(self, patterns: list[str] | tuple[str, ...]) -> None:
+        entries: list[tuple[str, bool, bool]] = []
+        for p in patterns:
+            if not p:
+                continue
+            needle = unescape_like_pattern(p).lower()
+            if not needle:
+                continue
+            entries.append((needle, needle[0].isalnum(), needle[-1].isalnum()))
+        self._entries = tuple(entries)
+
+    def matches(self, label: str | None) -> bool:
+        if not label or not self._entries:
+            return False
+        hay = label.lower()
+        hay_len = len(hay)
+        for needle, need_left, need_right in self._entries:
+            nlen = len(needle)
+            start = hay.find(needle)
+            while start != -1:
+                end = start + nlen
+                left_ok = (not need_left) or start == 0 or not hay[start - 1].isalnum()
+                right_ok = (not need_right) or end == hay_len or not hay[end].isalnum()
+                if left_ok and right_ok:
+                    return True
+                start = hay.find(needle, start + 1)
+        return False
+
+
+def compile_token_patterns(patterns: list[str] | tuple[str, ...]) -> CompiledTokenPatterns:
+    """Compile an ILIKE-escaped pattern sequence once for repeated token matching."""
+    return CompiledTokenPatterns(patterns)

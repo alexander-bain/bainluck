@@ -8,6 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
+import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
@@ -17,6 +18,7 @@ import {
   coinEntry,
   COIN_NAME,
   emptyEntry,
+  isTap,
   isValidGuess,
   MAX_CARD_SECONDS,
   pointsFor,
@@ -262,6 +264,9 @@ function replaceGroupShareAddress(group: string, day: string, includeDay: boolea
   window.history.replaceState(null, "", `${pathname}${search}${hash}`);
 }
 
+/** Two taps closer together than this are one double tap. */
+const DOUBLE_TAP_MS = 500;
+
 /** What the page hands the game. */
 export interface DailyGameProps {
   pack: GamePack;
@@ -271,6 +276,8 @@ export interface DailyGameProps {
   isLegacyPack?: boolean;
   isToday?: boolean;
   autoStartFromDoor?: boolean;
+  /** Ad visitors meet the bet check before card 2, not card 1 (#15273). */
+  betCheckAfterFirstCard?: boolean;
   initialGroupError?: string | null;
   earlierDayNotice?: string | null;
   expiredDayNotice?: string | null;
@@ -287,6 +294,7 @@ export function useDailyGame({
   isLegacyPack = false,
   isToday = true,
   autoStartFromDoor = false,
+  betCheckAfterFirstCard = false,
   initialGroupError = null,
   earlierDayNotice = null,
   expiredDayNotice = null,
@@ -438,6 +446,7 @@ export function useDailyGame({
   const returnActivityRef = useRef<Set<string>>(new Set());
   // When the card in front of the current player was shown, to time the decision.
   const shownAt = useRef<{ at: string; time: number }>({ at: "", time: 0 });
+  const oneTapAnsweredAt = useRef(0);
   const savedKeysRef = useRef<Set<string>>(new Set());
   const boardRecoveryGenRef = useRef(0);
   const autoSubmittedRef = useRef<string | null>(null);
@@ -736,6 +745,9 @@ export function useDailyGame({
   initialGroupCodeRef.current = initialGroupCode;
   const [betCheckStage, setBetCheckStage] = useState<"hidden" | "ask">("hidden");
   const [betCheckAnswer, setBetCheckAnswer] = useState<"yes" | "no" | null>(null);
+  // The card the bet check stands in front of. It is up only once that card is reached.
+  const [betCheckIndex, setBetCheckIndex] = useState(0);
+  const betCheckUp = betCheckStage === "ask" && game.phase === "play" && game.index === betCheckIndex;
   const [boardGraphsOpen, setBoardGraphsOpen] = useState(false);
 
   useEffect(() => {
@@ -1557,6 +1569,7 @@ export function useDailyGame({
         setSuppressAutoSubmitAfterExit(false);
         setBetCheckAnswer(null);
         setBetCheckStage(hasAnsweredBetCheck() ? "hidden" : "ask");
+        setBetCheckIndex(betCheckAfterFirstCard ? 1 : 0);
         if (!autoStartedRef.current) {
           autoStartedRef.current = true;
           trackGuessGameStart({
@@ -1580,7 +1593,7 @@ export function useDailyGame({
     }
     setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
     setHydrated(true);
-  }, [pack, packVersion, initialGroupCode, isLegacyPack, loadBoard, autoStartFromDoor]);
+  }, [pack, packVersion, initialGroupCode, isLegacyPack, loadBoard, autoStartFromDoor, betCheckAfterFirstCard]);
 
   useEffect(() => {
     if (
@@ -1607,6 +1620,7 @@ export function useDailyGame({
           packId: pack.id,
           ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
           ...(packChanged ? { packChanged: true } : {}),
+          ...(betCheckIndex === 1 ? { betCheckBeforeCardTwo: true } : {}),
           groupCode: pendingJoinBoard || unconfirmedResultsGroup ? (joinedGroups[0] ?? null) : groupCode,
           joinedGroups,
           groupEntries,
@@ -1624,7 +1638,7 @@ export function useDailyGame({
     } else {
       setBrowserSaved(false);
     }
-  }, [game, pack.id, packChanged, groupCode, joinedGroups, groupEntries, resultOwnerUid, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId]);
+  }, [game, pack.id, packChanged, groupCode, joinedGroups, groupEntries, resultOwnerUid, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId, betCheckIndex]);
 
   const card: PackCard = pack.cards[Math.min(game.index, total - 1)];
   const step = stepOf(pack, Math.min(game.index, total - 1));
@@ -1958,12 +1972,17 @@ export function useDailyGame({
   // never inherits the last one.
   const draftAt = `${card.id}:${game.turn}`;
   const draft = draftState.at === draftAt ? draftState.value : startGuess(card);
-  const setDraft = useCallback((value: number) => setDraftState({ at: draftAt, value }), [draftAt]);
+  const setDraft = useCallback((value: number) => {
+    if (game.index === 0 && !isLegacyPack && isToday) {
+      recordDailyFunnelStep("card_1_tap", { roundKey: pack.id });
+    }
+    setDraftState({ at: draftAt, value });
+  }, [draftAt, game.index, isLegacyPack, isToday, pack.id]);
   const ready = isValidGuess(card, draft);
   // There while a card is up to be answered. One that arrives after the card did waits for the
   // next card, so no answer moves under a finger. Signing in or out is a new start.
   const chanceUp = useRef<{ at: string; chance: ShownChance | null }>({ at: "", chance: null });
-  const cardUp = game.phase === "play" && betCheckStage === "hidden" ? `${authUserKey ?? ""}:${draftAt}` : "";
+  const cardUp = game.phase === "play" && !betCheckUp ? `${authUserKey ?? ""}:${draftAt}` : "";
   if (chanceUp.current.at !== cardUp) {
     chanceUp.current = { at: cardUp, chance: cardUp ? chanceOnCard(myChances, card.id) : null };
   }
@@ -1971,10 +1990,10 @@ export function useDailyGame({
 
   // The clock for a decision starts when the card is in front of the player.
   useEffect(() => {
-    if (game.phase === "play" && betCheckStage === "hidden" && shownAt.current.at !== draftAt) {
+    if (game.phase === "play" && !betCheckUp && shownAt.current.at !== draftAt) {
       shownAt.current = { at: draftAt, time: Date.now() };
     }
-  }, [game.phase, betCheckStage, draftAt]);
+  }, [game.phase, betCheckUp, draftAt]);
 
   // ---- actions -------------------------------------------------------------
 
@@ -2080,6 +2099,7 @@ export function useDailyGame({
     setSuppressAutoSubmitAfterExit(false);
     setSaveStatus("idle");
     setSaveError(null);
+    setBetCheckIndex(betCheckAfterFirstCard ? 1 : 0);
     if (!hasAnsweredBetCheck()) {
       setBetCheckAnswer(null);
       setBetCheckStage("ask");
@@ -2093,7 +2113,7 @@ export function useDailyGame({
       is_legacy_pack: isLegacyPack,
     });
     setGame((g) => ({ phase: "play", index: 0, turn: 0, here: all.map((n) => emptyEntry(pack, n, "here")), link: g.link }));
-  }, [cleanDraftName, nameDraft, names, storedEntries, game.link, pack, groupCode, isLegacyPack, effectiveReturnStage, rememberOwnedGroupReceipt]);
+  }, [cleanDraftName, nameDraft, names, storedEntries, game.link, pack, groupCode, isLegacyPack, effectiveReturnStage, rememberOwnedGroupReceipt, betCheckAfterFirstCard]);
 
   const carryOn = useCallback(() => {
     if (!saved) return;
@@ -2122,7 +2142,14 @@ export function useDailyGame({
       suppressAutoSubmitAfterExitRef.current = false;
       setSuppressAutoSubmitAfterExit(false);
     }
-    if (saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
+    // The saved game decides where its check stands, not the link it was reopened from.
+    const savedBetCheckIndex = saved.betCheckBeforeCardTwo ? 1 : 0;
+    setBetCheckIndex(savedBetCheckIndex);
+    const beforeBetCheck =
+      saved.phase === "play"
+        ? saved.index <= savedBetCheckIndex
+        : saved.phase === "reveal" && saved.index < savedBetCheckIndex;
+    if (beforeBetCheck && !hasAnsweredBetCheck()) {
       setBetCheckAnswer(null);
       setBetCheckStage("ask");
     } else {
@@ -2270,14 +2297,21 @@ export function useDailyGame({
     window.scrollTo(0, 0);
   }, [isToday, isLegacyPack, boardNickname, boardEntryId, game.here, rememberOwnEntryIds, rememberOwnedGroupReceipt, pack.id, packVersion, restartAfterPackChange]);
 
-  const lockIn = useCallback(() => {
-    if (draft === null || !isValidGuess(card, draft)) return;
+  const answerCard = useCallback((guess: number | null) => {
+    if (guess === null || !isValidGuess(card, guess)) return;
     localInteractionGenRef.current += 1;
     const waited = shownAt.current.at === draftAt ? (Date.now() - shownAt.current.time) / 1000 : 0;
     const seconds = Math.max(0, Math.min(MAX_CARD_SECONDS, Math.round(waited * 10) / 10));
     if (game.turn === game.here.length - 1) {
       if (game.index === 0) {
         recordFunnelStep("G", "first_card_answered");
+        if (!isLegacyPack && isToday) {
+          recordDailyFunnelStep("card_1", { roundKey: pack.id });
+        }
+      } else if (game.index === 4 && !isLegacyPack && isToday) {
+        recordDailyFunnelStep("card_5", { roundKey: pack.id });
+      } else if (game.index === 9 && !isLegacyPack && isToday) {
+        recordDailyFunnelStep("card_10", { roundKey: pack.id });
       }
       trackGuessStepCardAnswer({
         guess_day: pack.id,
@@ -2289,7 +2323,7 @@ export function useDailyGame({
         is_legacy_pack: isLegacyPack,
       });
     }
-    if (game.index === 0 && game.turn >= game.here.length - 1) {
+    if (game.turn >= game.here.length - 1) {
       setBetCheckAnswer(null);
     }
     setGame((g) => {
@@ -2298,7 +2332,7 @@ export function useDailyGame({
         i === g.turn
           ? {
               ...p,
-              guesses: p.guesses.map((v, c) => (c === g.index ? draft : v)),
+              guesses: p.guesses.map((v, c) => (c === g.index ? guess : v)),
               times: p.times.map((t, s) => (s === inStep ? t + seconds : t)),
             }
           : p,
@@ -2306,7 +2340,18 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [draft, card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack]);
+  }, [card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack, isToday]);
+
+  const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
+
+  // On an ad visitor's first card (its bet check waits for card 2) the tap is the answer. A slider
+  // still needs its button, and so does a phone being passed around.
+  const answersInOneTap = game.index === 0 && betCheckIndex === 1 && isTap(card) && game.here.length === 1;
+  const answerInOneTap = useCallback((value: number) => {
+    setDraft(value);
+    oneTapAnsweredAt.current = Date.now();
+    answerCard(value);
+  }, [answerCard, setDraft]);
 
   const voteKey = useCallback((cardId: string, target: CardRatingTarget) => `${pack.id}:${cardId}:${target}`, [pack.id]);
 
@@ -2364,6 +2409,9 @@ export function useDailyGame({
     const totalSeconds = primary ? Math.round(primary.times.reduce((sum, t) => sum + t, 0)) : 0;
     justFinishedRef.current = true;
     recordFunnelStep("G", "all_fifteen_finished", { flushImmediately: true });
+    if (!isLegacyPack && isToday) {
+      recordDailyFunnelStep("card_15_finish", { roundKey: pack.id });
+    }
     trackGuessGameFinish({
       guess_day: pack.id,
       total_cards: total,
@@ -2373,10 +2421,12 @@ export function useDailyGame({
       has_group: Boolean(groupCode),
       is_legacy_pack: isLegacyPack,
     });
-  }, [total, game.here, pack, groupCode, isLegacyPack]);
+  }, [total, game.here, pack, groupCode, isLegacyPack, isToday]);
 
   const next = useCallback(
     (rating: number) => {
+      // The second half of a double tap on the answer must not skip past the result.
+      if (Math.abs(Date.now() - oneTapAnsweredAt.current) < DOUBLE_TAP_MS) return;
       localInteractionGenRef.current += 1;
       if (game.index + 1 === pack.perRound) {
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
@@ -3320,6 +3370,9 @@ export function useDailyGame({
         }
         setPendingJoinBoard(false);
         setSaveStatus("saved");
+        if (!isLegacyPack && isTodayRef.current) {
+          recordDailyFunnelStep("board_posted", { roundKey: pack.id });
+        }
         setPublicRefreshTick((t) => t + 1);
       } finally {
         if (reqGen === submitGenRef.current) {
@@ -5149,13 +5202,14 @@ export function useDailyGame({
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
     setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
-    dailyAccountSyncPending, returnForecastSyncPending, betCheckStage, betCheckAnswer, boardGraphsOpen,
+    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, betCheckIndex, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,
     answerNotifyChannel, answerDailyCheckIn, skipDailyCheckIn, handleGetAppTap, loadBoard, leaveFailedGroup,
     card, step, isUnnamedSolo, accountMatchedOwnNames, ownEntryIdSet, visiblePeople, hiddenGroupBlockedNames,
-    coinOn, board, done, dotOf, boardSkills, rows, stepRows, line, draft, setDraft, ready, myChance, addName,
+    coinOn, board, done, dotOf, boardSkills, rows, stepRows, line, draft, setDraft, ready, answersInOneTap,
+    answerInOneTap, myChance, addName,
     firstNameSuggestion, acceptFirstNameSuggestion, start, carryOn, startOver, restartAfterPackChange,
     playAgain, lockIn, submitRating, submitDownReason, next, leaveRound, isResultOwnerMismatchForCurrentAuth,
     submitFinishedPlayers, primaryEntryId, myEntryIds, foreignOrPendingJoinedOwner, handleUnhideEntry,

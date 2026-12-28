@@ -178,12 +178,23 @@ def devig_consensus(
     """
     if len(book_columns) == 1:
         only_book, only_column = next(iter(book_columns.items()))
-        if only_column and only_book in already_normalized:
+        if not only_column:
+            return {}
+        if only_book in already_normalized:
             return {
                 key: value
                 for key, value in only_column.items()
                 if value is not None and 0 <= value <= 1
             }
+        keys = list(only_column.keys())
+        normalized = remove_vig_nway([only_column[k] for k in keys])
+        if normalized is None:
+            return {}
+        return {
+            key: value
+            for key, value in zip(keys, normalized)
+            if value is not None and 0 <= value <= 1
+        }
 
     per_outcome: Dict[str, List[float]] = {}
 

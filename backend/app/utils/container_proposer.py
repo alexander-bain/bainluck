@@ -1,10 +1,8 @@
 """Uncovered-family container proposer (Decision 386: A, #12221 Item 10).
 
 Discovers uncovered prediction-market families using ``grouping_families`` plus
-frame/stem fallback clustering, scores them by reader interest rather than raw
-market count (putting entertainment/culture/oddities ahead of macro/politics per
-Condition 3), and emits up to N ``preview`` Kit container pages plus an audit
-trail of evaluated top candidates and refusals (Condition 2).
+frame/stem fallback clustering, ranks by interest, breadth and visual diversity,
+and emits preview Kit pages plus a refusal audit.
 """
 
 from __future__ import annotations
@@ -30,6 +28,7 @@ from app.utils.kit_container_page_builder import (
     resolve_kicker,
 )
 from app.utils.market_interestingness import score_market_interestingness
+from app.utils.market_shape import classify_market_shape
 from app.utils.question_template_miner import (
     extract_question_shape,
     filter_podium_bundling,
@@ -37,25 +36,6 @@ from app.utils.question_template_miner import (
     podium_contest_and_place,
     split_podium_contests,
 )
-
-_CATEGORY_MIX_BONUS: dict[str, float] = {
-    "entertainment": 18.0,
-    "movies": 18.0,
-    "music": 18.0,
-    "tv": 18.0,
-    "culture": 18.0,
-    "pop_culture": 18.0,
-    "tech": 14.0,
-    "science": 14.0,
-    "ai": 14.0,
-    "weather": 10.0,
-    "crypto": 4.0,
-    "economics": 0.0,
-    "politics": 0.0,
-    "geopolitics": 0.0,
-    "sports": -10.0,
-    "awards": -4.0,
-}
 
 _QUESTION_STARTERS = frozenset({
     "will", "who", "what", "which", "when", "where", "why", "how",
@@ -150,6 +130,9 @@ def normalize_market_record(row: Any) -> dict[str, Any]:
                     if getattr(o, "current_probability", None) is not None
                     else None
                 ),
+                "is_winner": getattr(o, "is_winner", None),
+                "resolution_source": getattr(o, "resolution_source", None),
+                "last_updated": o.last_updated.isoformat() if hasattr(getattr(o, "last_updated", None), "isoformat") else getattr(o, "last_updated", None),
                 "probability_change_24h": getattr(o, "probability_change_24h", None),
             }
             for o in outcomes_raw
@@ -158,6 +141,11 @@ def normalize_market_record(row: Any) -> dict[str, Any]:
             "id": getattr(row, "id", None),
             "source": getattr(row, "source", "") or "",
             "external_id": getattr(row, "external_id", "") or "",
+            "event_id": getattr(row, "event_id", None),
+            "market_type": getattr(row, "market_type", None),
+            "canonical_market_key": getattr(row, "canonical_market_key", None),
+            "commence_time": getattr(row, "commence_time", None),
+            "expiration_time": getattr(row, "expiration_time", None),
             "group_id": getattr(row, "group_id", None),
             "name": getattr(row, "name", "") or "",
             "description": getattr(row, "description", None),
@@ -197,6 +185,9 @@ def normalize_market_record(row: Any) -> dict[str, Any]:
                 "id": outcome.get("id"),
                 "name": str(outcome.get("name") or ""),
                 "current_probability": float(prob) if prob is not None else None,
+                "is_winner": outcome.get("is_winner"),
+                "resolution_source": outcome.get("resolution_source"),
+                "last_updated": outcome.get("last_updated"),
                 "probability_change_24h": float(move) if move is not None else None,
             })
         if mapped_outcomes:
@@ -1407,6 +1398,27 @@ def discover_candidate_families(
     return guarded_candidates, normalized
 
 
+def display_shape(market: dict) -> str:
+    """Use the same shape for variety scoring and rendering."""
+    meta = market.get("market_metadata")
+    contract = meta.get("shape") if isinstance(meta, dict) else None
+    winners = market.get("expected_winners")
+    if isinstance(contract, dict) and winners is None:
+        winners = contract.get("expected_winners")
+    shape, _ = classify_market_shape(
+        outcome_names=[
+            str(o.get("name") or "") for o in market.get("outcomes") or () if isinstance(o, dict)
+        ],
+        expected_winners=winners if isinstance(winners, int) else None,
+        source_kind=str(market.get("source_kind") or ""),
+    )
+    if shape in ("field", "duel") and (
+        market.get("mutually_exclusive") is False or market.get("market_type") == "participation"
+    ):
+        return "participation"
+    return shape
+
+
 def score_family_interest(
     family: Family,
     markets_by_id: Mapping[int, Mapping[str, Any]],
@@ -1414,7 +1426,7 @@ def score_family_interest(
     now: datetime | None = None,
     dismissed_keys: Iterable[str] = (),
 ) -> float:
-    """Score a family by top-5 reader interest (NEVER raw market count above floor)."""
+    """Interest leads. Cap the rewards for breadth and distinct visual forms."""
     ref_now = _parse_iso_dt(now) or datetime.now(timezone.utc)
     members = [markets_by_id[mid] for mid in family.member_ids if mid in markets_by_id]
     if not members:
@@ -1448,8 +1460,9 @@ def score_family_interest(
     move_bonus = min(12.0, (max_move * 100.0 if max_move <= 1.0 else max_move) * 0.8)
     catalyst_bonus = 6.0 if near_catalyst else 0.0
 
-    kicker_low = resolve_kicker(members, default="markets").lower()
-    mix_bonus = _CATEGORY_MIX_BONUS.get(kicker_low, 4.0)
+    shapes = {display_shape(m) for m in members} - {"unshaped"}
+    breadth = min(8, len(members)) * 0.75
+    variety = min(3, max(0, len(shapes) - 1)) * 3.0
     cross_event_bonus = 18.0 if family.kind in ("question_kind", "question_template") else 0.0
 
     dismissed = {str(k).strip().lower() for k in dismissed_keys if k}
@@ -1464,7 +1477,8 @@ def score_family_interest(
         + cross_venue_bonus
         + move_bonus
         + catalyst_bonus
-        + mix_bonus
+        + breadth
+        + variety
         + cross_event_bonus
         + dismiss_penalty
     )

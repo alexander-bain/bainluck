@@ -520,10 +520,18 @@ async def test_the_later_page_stays_whoever_finishes_last(
     redis = _SharedStore()
     build_is_newer = "newer build" in order
     build_chance = NEW_CHANCE if build_is_newer else OLD_CHANCE
+    # The build stamps wall time minus input age at save time. Fix both so a
+    # delay cannot change the gap between the two writers.
+    build_origin = time.time()
+    monkeypatch.setattr(time, "time", lambda: build_origin)
+    monkeypatch.setattr(
+        "app.utils.principal_independent_cache.oldest_consumed_artifact_age_s",
+        lambda _origins: 0.0,
+    )
 
     def the_job():
         chance = OLD_CHANCE if build_is_newer else NEW_CHANCE
-        origin = time.time() + (-gap_s if build_is_newer else gap_s)
+        origin = build_origin + (-gap_s if build_is_newer else gap_s)
         result = _run_the_job(
             redis.job,
             _questions(10),
@@ -534,7 +542,7 @@ async def test_the_later_page_stays_whoever_finishes_last(
         assert result["outcome"] == "ok"
 
     async def the_build():
-        grouping = json.loads(_stored_grouping(SLUG, time.time(), build_chance))[
+        grouping = json.loads(_stored_grouping(SLUG, build_origin, build_chance))[
             "feed_item"
         ]
 

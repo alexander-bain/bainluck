@@ -1,8 +1,9 @@
 """Nightly uncovered-family container proposer task (Decision 386: A, #12221 Item 10).
 
 Reads uncovered open futures markets, runs interest-ranked ``propose_top_containers``,
-persists up to ``max_proposals`` (default 22) **preview-only** Kit container pages
-idempotently by ``family_fingerprint`` in Redis, and never auto-publishes.
+persists Kit previews by family fingerprint, and separately indexes verified
+event hubs only when licensed and opted in. Existing collections keep their
+own publication rules.
 """
 
 from __future__ import annotations
@@ -35,6 +36,12 @@ def _container_proposer_utils() -> Any:
 
 def _roundup_containers_module() -> Any:
     return importlib.import_module("app.utils.roundup_containers")
+
+
+def _event_hubs_module() -> Any:
+    # Like the other two builders, load this only when the job runs. The
+    # renderer uses routes whose preview endpoint needs the Celery registry.
+    return importlib.import_module("app.utils.event_hubs")
 
 
 def compute_deck_id(pages: list[dict[str, Any]], *, snapshot_captured_at: str) -> str:
@@ -319,6 +326,10 @@ def merge_preview_store(
         by_fp[fp] = clean_page
 
     for prev_page in prev_pages:
+        # A generated edition belongs only to the snapshot that proved it.
+        # Prior immutable preview decks are left intact.
+        if prev_page.get("kind") == "event_hub":
+            continue
         if _is_excluded_preview_page(prev_page, excluded_set):
             continue
         fp = str(prev_page.get("family_fingerprint") or prev_page.get("slug") or "")
@@ -481,10 +492,13 @@ def _name_word_regex_clause(column: Any, pg_pattern: str, dialect_name: str) -> 
     return column.op("~*")(pg_pattern)
 
 
+_SNAPSHOT_LIMIT = 2500
+
+
 async def load_open_markets_snapshot(
     session: Any,
     *,
-    limit: int = 2500,
+    limit: int = _SNAPSHOT_LIMIT,
 ) -> list[dict[str, Any]]:
     """Bounded read of top-volume open FuturesMarket rows plus per-kind candidates."""
     stmt = (
@@ -565,7 +579,16 @@ async def run_nightly_container_proposer(
     redis_client: Any | None = None,
     session_factory: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
-    """Run one nightly uncovered-family proposal pass (preview only, never auto-published)."""
+    """Stage proposals and replace the licensed event index from a complete DB pass."""
+    event_hubs = _event_hubs_module()
+
+    # Replays with supplied data may stage previews, never publish or withdraw.
+    worker_pass = all(value is None for value in (
+        markets, covered_ids, covered_public_set_names, answered_keys, kept_keys,
+    ))
+    hub_markets = None
+    hub_feedback = (frozenset(), {}, True, False)
+    hub_failures: list[str] = []
     t_total_start = time.perf_counter()
     ref_now = now if now is not None else datetime.now(timezone.utc)
     if ref_now.tzinfo is None:
@@ -589,7 +612,7 @@ async def run_nightly_container_proposer(
     )
 
     async def _load_from_session(db_sess: Any) -> tuple[list[dict[str, Any]] | None, set[int] | frozenset[int], set[str] | tuple[str, ...], set[str], set[str]]:
-        nonlocal snapshot_load_ms, coverage_load_ms
+        nonlocal snapshot_load_ms, coverage_load_ms, hub_markets, hub_feedback
         loaded_markets = markets
         loaded_covered = resolved_covered
         loaded_names: set[str] | tuple[str, ...] = resolved_set_names
@@ -609,6 +632,18 @@ async def run_nightly_container_proposer(
             loaded_answered = await load_answered_machinery_proposal_keys(db_sess, failed_reads=answer_failed_reads)
         if kept_keys is None:
             loaded_kept = await load_kept_machinery_proposal_keys(db_sess, failed_reads=answer_failed_reads)
+        if markets is None:
+            # Only the topic-neutral volume scan, never per-kind supplements.
+            hub_markets = [dict(m) for m in loaded_markets[:_SNAPSHOT_LIMIT]]
+            try:
+                await event_hubs.enrich_event_relations(db_sess, hub_markets)
+                hub_feedback = await event_hubs._query_killed_machinery_state(db_sess)
+                if not all(hub_feedback[2:]):
+                    hub_failures.append("event_feedback")
+            except Exception:
+                logger.warning("Event hub identity read failed", exc_info=True)
+                hub_failures.append("event_identity")
+                hub_markets = []
         return loaded_markets, loaded_covered, loaded_names, loaded_answered, loaded_kept
 
     if markets is None or covered_ids is None or answered_keys is None or kept_keys is None:
@@ -666,6 +701,29 @@ async def run_nightly_container_proposer(
         now=ref_now,
     )
 
+    already_shown = set(resolved_covered)
+    for collection in live_payload["collections"]:
+        already_shown.update(collection.get("covered_market_ids", ()))
+    try:
+        hubs = event_hubs.propose_event_hubs(
+            hub_markets if hub_markets is not None else (markets or ()),
+            now=ref_now, covered=already_shown, feedback=hub_feedback,
+            excluded=(*resolved_set_names, *dismissed_keys, *resolved_answered),
+        )[:max(0, max_proposals)]
+    except Exception:
+        logger.warning("Event hub verification failed", exc_info=True)
+        hub_failures.append("event_verification")
+        hubs = []
+    if hubs:
+        result["pages"] = sorted(
+            [*hubs, *result["pages"]],
+            key=lambda p: -float(p.get("interest_score") or 0),
+        )[:max_proposals]
+        result["count"] = len(result["pages"])
+        hubs = [p for p in result["pages"] if p.get("kind") == "event_hub"]
+    timings_ms["total_ms"] = total_ms = round((time.perf_counter() - t_total_start) * 1000, 2)
+
+    hubs_published = 0
     stored_payload: dict[str, Any] | None = None
     live_refresh, live_stored = "no_store", None
     if redis_client is not None:
@@ -711,6 +769,13 @@ async def run_nightly_container_proposer(
                 snapshot_absent,
             )
 
+        if worker_pass:
+            hubs_published = event_hubs.write_index(
+                redis_client, hubs, now=ref_now,
+                complete=bool(markets) and all(hub_feedback[2:])
+                and not (coverage_partial or answer_failed_reads or hub_failures),
+            )
+
     logger.info(
         "[container-proposer] uncovered_families=%d proposed=%d audited=%d live_refilled=%d covered_ids=%d coverage_partial=%s failed_reads=%s total_ms=%.2f",
         result["uncovered_family_count"],
@@ -722,7 +787,7 @@ async def run_nightly_container_proposer(
         failed_list,
         total_ms,
     )
-    missed_reads = [*failed_list, *dict.fromkeys(answer_failed_reads)]
+    missed_reads = [*failed_list, *dict.fromkeys(answer_failed_reads), *hub_failures]
     return {
         "status": "partial_coverage" if missed_reads else "complete",
         "failed_reads": missed_reads,
@@ -734,6 +799,8 @@ async def run_nightly_container_proposer(
         "timings_ms": timings_ms,
         "uncovered_family_count": result["uncovered_family_count"],
         "proposed_count": result["count"],
+        "event_hubs_staged": len(hubs),
+        "event_hubs_published": hubs_published,
         "pages": result["pages"],
         "ranked_audit": result["ranked_audit"],
         "store": stored_payload,

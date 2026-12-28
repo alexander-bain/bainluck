@@ -23,10 +23,11 @@ from app.utils.guess_daily import (
     _STEP_KEYS,
     PT_TZ,
     GuessEditionUnavailableError,
+    _build_stock_pack,
     _collect_bank_resolution_report,
     _is_draft_edition,
     _recent_frozen_bank_fps,
-    _repair_auto_bank_entry,
+    _repair_written_pack,
     _schedule_market_ids,
     build_daily_pack,
     load_daily_schedule,
@@ -140,33 +141,6 @@ def _step_summary(
             "short_by": max(0, _STEP_PLAYABLE_FLOOR - total_ok),
         }
     return out
-
-
-def _why_midnight_cannot_serve(
-    day_pt: date,
-    entry: Mapping[str, Any],
-    market_details: Mapping[int, Mapping[str, Any]],
-    freeze_at: datetime,
-) -> Optional[str]:
-    """``None`` when midnight can serve ``entry`` as a backup set, else the builder's reason.
-
-    Midnight builds a backup set, swaps spares in when the set breaks a rule, and
-    builds it again (``_repair_or_raise_auto_bank_pack``, ``_try_freeze_written_draft``).
-    Without the swap this check called a set failing that players then got (#16579).
-    """
-    try:
-        build_daily_pack(day_pt, entry, market_details, freeze_at)
-        return None
-    except GuessEditionUnavailableError as exc:
-        first_error = str(exc)
-    repaired = _repair_auto_bank_entry(day_pt, entry, market_details, freeze_at)
-    if repaired is None:
-        return first_error
-    try:
-        build_daily_pack(day_pt, repaired, market_details, freeze_at)
-        return None
-    except GuessEditionUnavailableError as exc:
-        return str(exc)
 
 
 def _format_issue_body(
@@ -302,6 +276,42 @@ async def precheck_tomorrow_daily_pack(
         if isinstance(raw_draft, Mapping):
             kept_draft_entry = raw_draft
 
+    selected: dict[str, list[Mapping[str, Any]]] = {}
+
+    async def _build_error(
+        candidate: Mapping[str, Any],
+        candidate_details: dict[int, Mapping[str, Any]],
+        kind: str,
+    ) -> Optional[str]:
+        """Apply the same repairs as freeze and retain the winning templates for the rule count."""
+        try:
+            if kind == "stock_bank":
+                await _build_stock_pack(
+                    db, day, candidate, candidate_details, freeze_at, selected
+                )
+            else:
+                build_daily_pack(day, candidate, candidate_details, freeze_at, selected)
+            return None
+        except GuessEditionUnavailableError as exc:
+            if kind == "written_draft":
+                result = await _repair_written_pack(
+                    db,
+                    day,
+                    candidate,
+                    sched,
+                    candidate_details,
+                    freeze_at,
+                    failure=exc,
+                    load_missing=market_details is None,
+                    selected_out=selected,
+                )
+                if result is not None:
+                    return None
+            return str(exc.__cause__ or exc)
+
+    def _served(original: Mapping[str, Any]) -> Mapping[str, Any]:
+        return {"step_cards": selected} if selected else original
+
     entry: Optional[Mapping[str, Any]]
     source: str
     if isinstance(raw_day_entry, Mapping):
@@ -338,26 +348,21 @@ async def precheck_tomorrow_daily_pack(
     else:
         market_ids = _schedule_market_ids(entry)
         details = (
-            market_details
+            dict(market_details)
             if market_details is not None
             else await load_site_market_details(db, market_ids)
         )
-        try:
-            build_daily_pack(day, entry, details, freeze_at)
-            red = False
-            error = ""
-            refusals = {}
-            step_counts = _step_summary(day, entry, details, freeze_at)
-        except GuessEditionUnavailableError as exc:
-            red = True
-            error = str(exc)
+        error = await _build_error(entry, details, source) or ""
+        red = bool(error)
+        refusals = {}
+        if red:
             _, raw_refusals = _collect_bank_resolution_report(day, entry, details, freeze_at)
             refusals = {cid: _sanitize_refusal_reason(r) for cid, r in raw_refusals.items()}
-            step_counts = _step_summary(day, entry, details, freeze_at)
+        step_counts = _step_summary(day, entry, details, freeze_at)
 
     rule_faults: list[str] = []
     if not red:
-        rule_faults = _broken_day_rules(day_str, source, entry, details)
+        rule_faults = _broken_day_rules(day_str, source, _served(entry), details)
         filing = (
             reconcile_issue(
                 red=False,
@@ -385,11 +390,11 @@ async def precheck_tomorrow_daily_pack(
     fallback_error: Optional[str] = None
     if source == "schedule" and kept_draft_entry is not None:
         draft_details = (
-            market_details
+            dict(market_details)
             if market_details is not None
             else await load_site_market_details(db, _schedule_market_ids(kept_draft_entry))
         )
-        draft_error = _why_midnight_cannot_serve(day, kept_draft_entry, draft_details, freeze_at)
+        draft_error = await _build_error(kept_draft_entry, draft_details, "written_draft")
         if draft_error is None:
             fallback_ready = True
         else:
@@ -411,11 +416,11 @@ async def precheck_tomorrow_daily_pack(
             fallback_error = "stock_bank_insufficient"
         else:
             bank_details = (
-                market_details
+                dict(market_details)
                 if market_details is not None
                 else await load_site_market_details(db, _schedule_market_ids(bank_entry))
             )
-            bank_error = _why_midnight_cannot_serve(day, bank_entry, bank_details, freeze_at)
+            bank_error = await _build_error(bank_entry, bank_details, "stock_bank")
             fallback_ready = bank_error is None
             if bank_error is not None:
                 fallback_error = bank_error
@@ -424,9 +429,9 @@ async def precheck_tomorrow_daily_pack(
         # Midnight takes the writer's set when it builds, else the stock's.
         from_draft = kept_draft_entry is not None and source == "schedule"
         rule_faults = (
-            _broken_day_rules(day_str, "written_draft", kept_draft_entry, draft_details)
+            _broken_day_rules(day_str, "written_draft", _served(kept_draft_entry), draft_details)
             if from_draft and fallback_error is None
-            else _broken_day_rules(day_str, "stock_bank", bank_entry, bank_details)
+            else _broken_day_rules(day_str, "stock_bank", _served(bank_entry), bank_details)
         )
 
     builder_step = _step_from_builder_error(error)

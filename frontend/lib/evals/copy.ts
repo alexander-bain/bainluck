@@ -89,6 +89,29 @@ export const TOP_COPY = {
   watchersUnknown: "faint has no result on record since",
   watchersChartLabel: "One alarm per program that watches the site, marked by what its newest run found.",
   fold: "Show the details",
+  rigorHeading: "How we keep our numbers honest",
+  rigorItems: [
+    {
+      label: "Checked against reality",
+      body: "Finished outcomes score the source probabilities we show across the whole scale.",
+    },
+    {
+      label: "Testing the testers",
+      body: "We plant bugs in our own code and require the test suite to catch them.",
+    },
+    {
+      label: "Unseen sets and hidden decoys",
+      body: "The matching exam holds pairs back, and the AI reviewer study slips in harmless decoys.",
+    },
+    {
+      label: "Fixed rules first, AI second",
+      body: "Rules handle what code can verify, and recorded AI evaluations publish what they cost.",
+    },
+    {
+      label: "No green mark on trust",
+      body: "Missing records stay blank, planned checks stay unmarked, and overdue watchers lose green.",
+    },
+  ],
 } as const;
 
 /**
@@ -353,6 +376,7 @@ export const STORY_COPY = {
   jumpLabel: "Jump to a step",
   jumpLinks: {
     sources: "Sources",
+    understanding: "Understanding",
     matching: "Matching",
     combining: "Combining",
     curating: "Picking cards",
@@ -369,8 +393,16 @@ export const STORY_COPY = {
       "Every site uses its own shorthand, so we turn each one into a simple chance out of a hundred that anyone can read.",
     ],
   },
-  matching: {
+  understanding: {
     step: "Step two",
+    title: "Knowing who and what each market is about",
+    paragraphs: [
+      "Markets arrive as plain titles from source sites. For profiled markets, a background pass of fixed rules and AI reads who and what each title names, what it measures, and what time window it covers, while markets without a profile still search and rank on their own.",
+      "Per-field accuracy is still waiting on two-person labels, so the visible checks below cover how many markets have been profiled, how often a second try changes, and permanent checks that run with no AI call.",
+    ],
+  },
+  matching: {
+    step: "Step three",
     title: "Spotting the same thing on different sites",
     paragraphs: [
       "The same game often shows up with slightly different names or start times. We match games by teams, start time, and each site's ID — and if we aren't sure, we keep them apart.",
@@ -378,7 +410,7 @@ export const STORY_COPY = {
     ],
   },
   combining: {
-    step: "Step three",
+    step: "Step four",
     title: "One number instead of many",
     paragraphs: [
       "When several sources cover the same outcome, we merge them into one probability. Before a game, odds sites count most, then ESPN, then our statistical model, then the prediction markets and MLB's forecast; during a game, fast prediction markets match odds sites and fresher reads count more.",
@@ -386,7 +418,7 @@ export const STORY_COPY = {
     ],
   },
   curating: {
-    step: "Step four",
+    step: "Step five",
     title: "Finding and pairing markets worth playing",
     paragraphs: [
       "Some markets are much more fun to read and guess on than others, and some separate markets become far stronger when paired side by side. Blind grading rounds and head-to-head play in Taste Arena let real people judge cards without knowing which idea made them, keeping Great and Keep grades distinct.",
@@ -394,7 +426,7 @@ export const STORY_COPY = {
     ],
   },
   comingTrue: {
-    step: "Step five",
+    step: "Step six",
     title: "When we say 70%, does it happen 70% of the time?",
     paragraphs: [
       "Every market finishes: the team wins or loses, the bill passes or fails. We save finished outcomes and check whether things given a 70% chance happen about 70% of the time, across the whole scale.",
@@ -402,7 +434,7 @@ export const STORY_COPY = {
     ],
   },
   code: {
-    step: "Step six",
+    step: "Step seven",
     title: "Checking the code before it reaches you",
     paragraphs: [
       // Decide 43-J1 (Alex, Nov 5): say plainly that AI agents write most of the code.
@@ -411,7 +443,7 @@ export const STORY_COPY = {
     ],
   },
   liveChecks: {
-    step: "Step seven",
+    step: "Step eight",
     title: "Watching the live site",
     paragraphs: [
       "Small programs watch the live site day and night like smoke alarms — checking league schedules, big event pages, and everyday actions like search. Anything broken goes straight onto our work list.",
@@ -593,6 +625,21 @@ export const TOPIC_COPY = {
       stopped: "found problems it could not report",
       unknown: "with no result on record since",
     },
+  },
+  understanding: {
+    heading: "Market understanding on record",
+    coverageLabel: "Markets profiled",
+    coverageOf: "of",
+    coverageChecked: "checked",
+    repeatLabel: "Changed on a second try",
+    repeatOf: "of",
+    repeatMarkets: "markets",
+    faultLabel: "Permanent mistake checks",
+    faultExamples: "examples across",
+    faultGroups: "rule groups",
+    faultAiCalls: "AI calls",
+    plannedNote: "Per-field accuracy, rules-versus-AI splits, and run cost wait on two-person labels in the full record below.",
+    measuredNote: "Per-field scores, rules-versus-AI splits, and run cost sit in the full record below.",
   },
 } as const;
 
@@ -1210,8 +1257,19 @@ export const CU_SCORECARD_COPY = {
   fieldCol: "Field",
   rulesCol: "Fixed rules",
   aiCol: "AI",
-  countsLegend: "right / wrong / blank / said it did not know",
+  countsLegend: "right / wrong / blank / abstained (said it did not know)",
   sliceMarkets: "markets",
+  faultLibraryHeading: "Fault library",
+  faultLibraryBeforeCases: "Fixed rules are checked in CI against",
+  faultLibraryMiddleGroups: "frozen grading cases across",
+  faultLibraryAfterGroups: "rule groups with zero AI calls. Checked",
+  faultLibraryLink: "See the fault-library tests",
+  faultLibraryCaseWord: "cases",
+  totalsRowLabel: "All fields combined",
+  perMarketLabel: "per market",
+  sliceRulesLabel: "rules",
+  sliceAiLabel: "AI",
+  sliceRightOf: "right of",
 } as const;
 
 export const RESULT_CHIP_MEANING = {

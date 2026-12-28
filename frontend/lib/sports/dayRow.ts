@@ -96,11 +96,15 @@ const BIG_LEAGUES = [
 /** Then these sports, by the start of the key. Every other league comes after them. */
 const THEN_SPORTS = ["soccer", "tennis_atp", "tennis_wta", "tennis", "golf", "mma", "boxing"];
 
-function leagueRank(sport: string): number {
+export function sportsLeagueRank(sport: string): number {
   const big = BIG_LEAGUES.indexOf(sport);
   if (big >= 0) return big;
   const family = THEN_SPORTS.findIndex((prefix) => sport.startsWith(prefix));
   return BIG_LEAGUES.length + (family >= 0 ? family : THEN_SPORTS.length);
+}
+
+function leagueRank(sport: string): number {
+  return sportsLeagueRank(sport);
 }
 
 export interface SportsDayLeague {
