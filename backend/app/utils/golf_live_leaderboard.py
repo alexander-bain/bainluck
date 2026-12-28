@@ -465,6 +465,24 @@ def _point_probs_by_name(point: Mapping[str, Any]) -> dict[str, float]:
     return out
 
 
+def _point_probs_by_canonical(point: Mapping[str, Any]) -> dict[str, float]:
+    raw_map = (
+        point.get("outcomes")
+        or point.get("probabilities")
+        or point.get("values")
+        or point.get("probs")
+    )
+    out: dict[str, float] = {}
+    if isinstance(raw_map, Mapping):
+        for name, val in raw_map.items():
+            p = _safe_finite_prob(val)
+            if name and p is not None:
+                canon = _canonical_player_key(str(name))
+                if canon:
+                    out[canon] = p
+    return out
+
+
 def compute_1h_movement_from_timeline(
     timeline_points: Sequence[Mapping[str, Any]] | None,
     golfers: Sequence[Mapping[str, Any]] | None,
@@ -482,7 +500,7 @@ def compute_1h_movement_from_timeline(
     returns ``({}, [])`` so callers serve explicit ``None`` deltas rather than
     fabricating ``0.0`` (#16769).
     """
-    parsed: list[tuple[datetime, dict[str, float]]] = []
+    parsed: list[tuple[datetime, dict[str, float], dict[str, float]]] = []
     for pt in timeline_points or ():
         if not isinstance(pt, Mapping):
             continue
@@ -490,30 +508,32 @@ def compute_1h_movement_from_timeline(
         if ts is None:
             continue
         probs = _point_probs_by_name(pt)
-        if probs:
-            parsed.append((ts, probs))
+        canon_probs = _point_probs_by_canonical(pt)
+        if probs or canon_probs:
+            parsed.append((ts, probs, canon_probs))
 
     if len(parsed) < 2:
         return {}, []
 
     parsed.sort(key=lambda item: item[0])
-    latest_ts, latest_probs = parsed[-1]
+    latest_ts, latest_probs, latest_canon = parsed[-1]
     target_ts_s = latest_ts.timestamp() - window_minutes * 60.0
     min_age_s = min_window_minutes * 60.0
     max_age_s = max_window_minutes * 60.0
 
-    best_ref: tuple[float, dict[str, float]] | None = None
-    for ts, probs in parsed[:-1]:
+    best_ref: tuple[float, dict[str, float], dict[str, float]] | None = None
+    for ts, probs, canon_probs in parsed[:-1]:
         age_s = (latest_ts - ts).total_seconds()
         if min_age_s <= age_s <= max_age_s:
             dist = abs(ts.timestamp() - target_ts_s)
             if best_ref is None or dist < best_ref[0]:
-                best_ref = (dist, probs)
+                best_ref = (dist, probs, canon_probs)
 
     if best_ref is None:
         return {}, []
 
     ref_probs = best_ref[1]
+    ref_canon = best_ref[2]
     deltas_by_name: dict[str, dict[str, float | None]] = {}
     movers: list[dict[str, Any]] = []
 
@@ -524,16 +544,19 @@ def compute_1h_movement_from_timeline(
         if not name:
             continue
         norm = _norm_player_name(name)
-        cur_p = latest_probs.get(norm)
-        prev_p = ref_probs.get(norm)
+        canon = _canonical_player_key(name)
+        cur_p = latest_canon.get(canon) if canon in latest_canon else latest_probs.get(norm)
+        prev_p = ref_canon.get(canon) if canon in ref_canon else ref_probs.get(norm)
         if cur_p is None or prev_p is None:
             continue
         delta = round(cur_p - prev_p, 4)
         delta_pts = round(delta * 100.0, 1)
-        deltas_by_name[norm] = {
+        deltas_by_name[canon or norm] = {
             "movement_1h": delta,
             "movement_1h_points": delta_pts,
         }
+        if norm and norm != canon and norm not in deltas_by_name:
+            deltas_by_name[norm] = deltas_by_name[canon or norm]
         if abs(delta) >= min_abs_delta:
             movers.append(
                 {
@@ -780,7 +803,9 @@ def _without_shared_name_moves(
         for row in rows
         if isinstance(row, Mapping) and _base_player_key(str(row.get("name") or "")) in shared
     }
-    norms = {_norm_player_name(name) for name in names}
+    norms = {_norm_player_name(name) for name in names} | {
+        _canonical_player_key(name) for name in names if _canonical_player_key(name)
+    }
     return (
         {norm: delta for norm, delta in deltas_1h.items() if norm not in norms},
         [m for m in movers_1h if str(m.get("name") or "").strip() not in names],
@@ -1092,12 +1117,17 @@ def enrich_tournament_live_payload(
         g["finish_source_marks"] = finish_marks
 
         # 3. 1-hour movement deltas (explicit None when unavailable or settled)
-        if is_settled or norm not in deltas_1h:
+        delta_key = (
+            canon_name
+            if canon_name and canon_name in deltas_1h
+            else (norm if norm in deltas_1h else None)
+        )
+        if is_settled or delta_key is None:
             g["movement_1h"] = None
             g["movement_1h_points"] = None
         else:
-            g["movement_1h"] = deltas_1h[norm]["movement_1h"]
-            g["movement_1h_points"] = deltas_1h[norm]["movement_1h_points"]
+            g["movement_1h"] = deltas_1h[delta_key]["movement_1h"]
+            g["movement_1h_points"] = deltas_1h[delta_key]["movement_1h_points"]
 
         # 4. Verified golfer headshot (no stock-photo fallback)
         g.update(resolve_golfer_headshot(name))
