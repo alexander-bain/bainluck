@@ -165,6 +165,68 @@ class TestComputeCalibrationPricesBounds:
         assert not _timeout_values_ms(session.statements)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "elapsed_before_reset_s,expected_timeout_ms,expect_reset_ran",
+        [
+            (0.0, 50_000, True),   # 200s left -> 50s allowed above 150s reserve
+            (48.0, 2_000, True),   # 152s left -> capped to 2s (never 5s floor!)
+            (50.0, None, False),   # 150s left -> skipped cleanly
+        ],
+    )
+    async def test_reset_a2_never_spends_into_150s_refill_reserve(
+        self, elapsed_before_reset_s: float, expected_timeout_ms: int | None, expect_reset_ran: bool
+    ):
+        """#16638 Coordinator #8139843135 / reserve test: 200s -> 48s elapsed -> 152s left."""
+        base = 1000.0
+        state = {"now": base}
+
+        class _ReserveSession(_RecordingSession):
+            async def execute(self, statement, params=None):
+                sql = str(statement)
+                if "fm.source = 'datagolf'" in sql:
+                    state["now"] = base + elapsed_before_reset_s
+                    return _FakeResult(rowcount=0)
+                if "WITH targets AS" in sql:
+                    # Record statement then simulate hitting the armed timeout.
+                    self.statements.append(sql)
+                    raise QueryCanceledError("statement timeout")
+                return await super().execute(statement, params)
+
+        session = _ReserveSession()
+        with patch.object(bw, "get_task_session", _fake_session_cm(session)), patch(
+            "time.monotonic", side_effect=lambda: state["now"]
+        ):
+            stats = await bw._compute_calibration_prices(deadline=base + 200.0)
+
+        reset_indices = [i for i, s in enumerate(session.statements) if "WITH targets AS" in s]
+        if expect_reset_ran:
+            assert reset_indices, "expected reset_a2 to run when remaining > 150s"
+            timeout_ms = _timeout_values_ms([session.statements[reset_indices[0] - 1]])[0]
+            assert timeout_ms == expected_timeout_ms
+            # Simulated timeout consumes at most timeout_ms, leaving >= 150s for refill.
+            remaining_after_timeout = (base + 200.0) - (state["now"] + timeout_ms / 1000.0)
+            assert remaining_after_timeout >= 150.0
+            assert "reset_a2" in stats.get("timed_out_parts", [])
+        else:
+            assert not reset_indices, "expected reset_a2 to skip when remaining <= 150s"
+            assert "reset_a2" not in stats.get("timed_out_parts", [])
+
+    @pytest.mark.asyncio
+    async def test_ordinary_path_with_2s_left_skips_instead_of_5s_tail_timeout(self):
+        """#16638: with 2s remaining (< 10s ordinary reserve), issue no 5_000 ms timeout."""
+        base = 2000.0
+        session = _RecordingSession()
+        with patch.object(bw, "get_task_session", _fake_session_cm(session)), patch(
+            "time.monotonic", return_value=base
+        ):
+            stats = await bw._compute_calibration_prices(deadline=base + 2.0)
+
+        assert stats["terminal"] == "partial"
+        assert stats["errors"] == []
+        assert not _timeout_values_ms(session.statements)
+        assert not any("UPDATE futures_outcomes" in s for s in session.statements)
+
+    @pytest.mark.asyncio
     async def test_part_d_skipped_when_budget_exhausted_mid_run(self):
         # Advance monotonic clock by 600s once Part C runs so Part D sees remaining <= 0.
         base = 1000.0

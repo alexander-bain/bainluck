@@ -13521,8 +13521,8 @@ async def _compute_calibration_prices(deadline: float | None = None):
     def _cal_remaining() -> float:
         return _cal_stop_at - _cal_time.monotonic()
 
-    async def _bound_next_statement(session, reserve_s: float = 10.0) -> None:
-        """Cap the NEXT statement at what is actually left of the budget.
+    async def _bound_next_statement(session, reserve_s: float = 10.0) -> int | None:
+        """Cap the NEXT statement at what is actually left after reserve_s.
 
         Queue 300: the wall-clock deadline was checked BETWEEN batches only, so
         a single long statement could — and did — sail past it. The last
@@ -13532,9 +13532,15 @@ async def _compute_calibration_prices(deadline: float | None = None):
         soft limit. Bounding the loop is not bounding the work (the
         budget-guard-inner-op lesson); this bounds the longest single
         uninterrupted op, which is the thing that was overrunning.
+        #16638: never impose a floor above ``remaining - reserve_s``; a 5s floor
+        spends into the promised 150s refill reserve (e.g. 152s left -> 5s timeout
+        leaves 147s) and fires tail queries with 2s left on the ordinary path.
         """
-        budget_ms = max(int((_cal_remaining() - reserve_s) * 1000), 5_000)
+        budget_ms = int((_cal_remaining() - reserve_s) * 1000)
+        if budget_ms <= 0:
+            return None
         await session.execute(text(f"SET LOCAL statement_timeout = {budget_ms}"))
+        return budget_ms
 
     async def _run_bounded(
         session, sql, params, part: str, *, reserve_s: float = 10.0
@@ -13550,11 +13556,14 @@ async def _compute_calibration_prices(deadline: float | None = None):
         another costume). A timed-out batch now ends its own Part, records
         where it stopped, and lets the rest of the run proceed.
         """
-        if _cal_remaining() <= 0:
+        if _cal_remaining() <= reserve_s:
             stats["stopped_at"] = stats.get("stopped_at") or part
             return None
         try:
-            await _bound_next_statement(session, reserve_s=reserve_s)
+            armed = await _bound_next_statement(session, reserve_s=reserve_s)
+            if armed is None:
+                stats["stopped_at"] = stats.get("stopped_at") or part
+                return None
             return await session.execute(sql, params)
         except Exception as exc:  # noqa: BLE001 — classified, then contained
             await session.rollback()
