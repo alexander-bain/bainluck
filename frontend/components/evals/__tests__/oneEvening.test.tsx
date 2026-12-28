@@ -7,7 +7,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 
-import TopScreen from "@/components/evals/TopScreen";
+import { EarlySnapshotsSection } from "@/components/evals/TopScreen";
 import { ALL_COPY_BANS, SUPPLIER_PROSE_BANS, VENUE_BANS, findBannedCopy } from "@/lib/copyBans";
 import { EVALS_COPY_RULES } from "@/lib/evals/copyRules";
 import RECORD from "@/lib/evals/data/surface-readings-2026-12-23.json";
@@ -27,7 +27,7 @@ function shown(): { block: Element; text: (row: string) => string; done: () => v
   const el = document.createElement("div");
   document.body.appendChild(el);
   const root = createRoot(el);
-  act(() => root.render(<TopScreen forward={{ status: "unavailable" }} study={null} results={null} watchers={null} />));
+  act(() => root.render(<EarlySnapshotsSection />));
   const block = el.querySelector('[data-evals-observation="one-evening"]')!;
   return {
     block,

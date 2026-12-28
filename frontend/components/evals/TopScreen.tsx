@@ -698,96 +698,6 @@ function ProgramTopSection({
         </li>
       </ol>
 
-      <div
-        data-evals-posted-observations=""
-        className="rounded-xl border border-surface-border bg-surface-deep/30 p-3.5 space-y-3"
-      >
-        <h3 className="text-caption font-semibold text-text-primary">
-          {PROGRAM_TOP_COPY.observationsHeading}
-        </h3>
-        <div data-evals-observation="discover-mix" data-truth-scope={DISCOVER_MIX_OBSERVATION.truth.kind} className="space-y-1">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-caption font-semibold text-text-primary">{PROGRAM_TOP_COPY.mixSnapshotTitle}</span>
-            <TruthChip truth={DISCOVER_MIX_OBSERVATION.truth} />
-          </div>
-          <p className="text-caption text-text-secondary">
-            {PROGRAM_TOP_COPY.mixSnapshotBeforePolitics}{" "}
-            <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.politicsAndWorldCount)} className="font-semibold text-text-primary">
-              {String(DISCOVER_MIX_OBSERVATION.politicsAndWorldCount)}
-            </Figure>{" "}
-            {PROGRAM_TOP_COPY.codeOf}{" "}
-            <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.cardsChecked)} className="font-semibold text-text-primary">
-              {String(DISCOVER_MIX_OBSERVATION.cardsChecked)}
-            </Figure>{" "}
-            {PROGRAM_TOP_COPY.mixSnapshotAfterPolitics}{" "}
-            <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.politicsAndWorldTarget)}>
-              {String(DISCOVER_MIX_OBSERVATION.politicsAndWorldTarget)}
-            </Figure>
-            );{" "}
-            <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.pastEndDate)} className="font-semibold text-text-primary">
-              {String(DISCOVER_MIX_OBSERVATION.pastEndDate)}
-            </Figure>{" "}
-            {PROGRAM_TOP_COPY.mixSnapshotEndDatesMiddle}{" "}
-            <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.settled)} className="font-semibold text-text-primary">
-              {String(DISCOVER_MIX_OBSERVATION.settled)}
-            </Figure>{" "}
-            {PROGRAM_TOP_COPY.mixSnapshotSettledAfter}{" "}
-            <RepoRefLink repoRef={issueRef(14075)} />
-          </p>
-          <p className="text-micro text-text-secondary">{PROGRAM_TOP_COPY.mixSnapshotNote}</p>
-        </div>
-
-        <div data-evals-observation="stored-age" data-truth-scope={STORED_AGE_OBSERVATION.truth.kind} className="space-y-1 border-t border-surface-border pt-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-caption font-semibold text-text-primary">{PROGRAM_TOP_COPY.storedAgeTitle}</span>
-            <TruthChip truth={STORED_AGE_OBSERVATION.truth} />
-          </div>
-          <p className="text-caption text-text-secondary">
-            {PROGRAM_TOP_COPY.storedAgeLiveBefore}{" "}
-            <Figure truth={STORED_AGE_OBSERVATION.truth} value={String(STORED_AGE_OBSERVATION.liveGamesChecked)} className="font-semibold text-text-primary">
-              {String(STORED_AGE_OBSERVATION.liveGamesChecked)}
-            </Figure>{" "}
-            {PROGRAM_TOP_COPY.storedAgeLiveAfter}{" "}
-            {PROGRAM_TOP_COPY.storedAgeFirstSiteLabel}{" "}
-            <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.kalshiLiveMedianSec}s`} className="font-semibold text-text-primary">
-              {`${STORED_AGE_OBSERVATION.kalshiLiveMedianSec}s`}
-            </Figure>
-            /
-            <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.kalshiLiveOldestSec}s`}>
-              {`${STORED_AGE_OBSERVATION.kalshiLiveOldestSec}s`}
-            </Figure>
-            , {PROGRAM_TOP_COPY.storedAgeSecondSiteLabel}{" "}
-            <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.polymarketLiveMedianSec}s`} className="font-semibold text-text-primary">
-              {`${STORED_AGE_OBSERVATION.polymarketLiveMedianSec}s`}
-            </Figure>
-            /
-            <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.polymarketLiveOldestSec}s`}>
-              {`${STORED_AGE_OBSERVATION.polymarketLiveOldestSec}s`}
-            </Figure>
-            ; {PROGRAM_TOP_COPY.storedAgeUpcomingLabel}{" "}
-            <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.polymarketUpcomingMedianHours.toFixed(1)}h`} className="font-semibold text-text-primary">
-              {`${STORED_AGE_OBSERVATION.polymarketUpcomingMedianHours.toFixed(1)}h`}
-            </Figure>{" "}
-            ({PROGRAM_TOP_COPY.storedAgeOldestLabel}{" "}
-            <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.polymarketUpcomingOldestDays.toFixed(1)}d`}>
-              {`${STORED_AGE_OBSERVATION.polymarketUpcomingOldestDays.toFixed(1)}d`}
-            </Figure>
-            ); {PROGRAM_TOP_COPY.storedAgeDiscoverLabel}{" "}
-            <Figure truth={STORED_AGE_OBSERVATION.truth} value={String(STORED_AGE_OBSERVATION.discoverOverOneDayCount)} className="font-semibold text-text-primary">
-              {String(STORED_AGE_OBSERVATION.discoverOverOneDayCount)}
-            </Figure>{" "}
-            {PROGRAM_TOP_COPY.codeOf} ~
-            <Figure truth={STORED_AGE_OBSERVATION.truth} value={String(STORED_AGE_OBSERVATION.discoverMarketsApprox)}>
-              {String(STORED_AGE_OBSERVATION.discoverMarketsApprox)}
-            </Figure>
-            . <RepoRefLink repoRef={issueRef(14076)} />
-          </p>
-          <p className="text-micro text-text-secondary">{PROGRAM_TOP_COPY.storedAgeNote}</p>
-        </div>
-
-        <OneEvening />
-      </div>
-
       <div className="pt-0.5">
         <a
           href="#gaps"
@@ -797,6 +707,129 @@ function ProgramTopSection({
           {PROGRAM_TOP_COPY.gapsLink} <span aria-hidden="true">↓</span>
         </a>
       </div>
+    </section>
+  );
+}
+
+/** Single-moment operational snapshots tucked inside the expandable full record so the top screen stays calm. */
+export function EarlySnapshotsSection() {
+  return (
+    <section
+      id="early-snapshots"
+      data-evals-posted-observations=""
+      aria-labelledby="evals-early-snapshots-heading"
+      className="rounded-xl border border-surface-border bg-surface-card p-4 sm:p-5 space-y-3"
+    >
+      <h2 id="evals-early-snapshots-heading" className="text-body-strong text-text-primary">
+        {PROGRAM_TOP_COPY.observationsHeading}
+      </h2>
+      <div data-evals-observation="discover-mix" data-truth-scope={DISCOVER_MIX_OBSERVATION.truth.kind} className="space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-caption font-semibold text-text-primary">{PROGRAM_TOP_COPY.mixSnapshotTitle}</span>
+          <TruthChip truth={DISCOVER_MIX_OBSERVATION.truth} />
+        </div>
+        <p className="text-caption text-text-secondary">
+          {PROGRAM_TOP_COPY.mixSnapshotBeforePolitics}{" "}
+          <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.politicsAndWorldCount)} className="font-semibold text-text-primary">
+            {String(DISCOVER_MIX_OBSERVATION.politicsAndWorldCount)}
+          </Figure>{" "}
+          {PROGRAM_TOP_COPY.codeOf}{" "}
+          <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.cardsChecked)} className="font-semibold text-text-primary">
+            {String(DISCOVER_MIX_OBSERVATION.cardsChecked)}
+          </Figure>{" "}
+          {PROGRAM_TOP_COPY.mixSnapshotAfterPolitics}{" "}
+          <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.politicsAndWorldTarget)}>
+            {String(DISCOVER_MIX_OBSERVATION.politicsAndWorldTarget)}
+          </Figure>
+          );{" "}
+          <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.pastEndDate)} className="font-semibold text-text-primary">
+            {String(DISCOVER_MIX_OBSERVATION.pastEndDate)}
+          </Figure>{" "}
+          {PROGRAM_TOP_COPY.mixSnapshotEndDatesMiddle}{" "}
+          <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.settled)} className="font-semibold text-text-primary">
+            {String(DISCOVER_MIX_OBSERVATION.settled)}
+          </Figure>{" "}
+          {PROGRAM_TOP_COPY.mixSnapshotSettledAfter}{" "}
+          <RepoRefLink repoRef={issueRef(14075)} />
+        </p>
+        <p className="text-micro text-text-secondary">{PROGRAM_TOP_COPY.mixSnapshotNote}</p>
+      </div>
+
+      <div data-evals-observation="stored-age" data-truth-scope={STORED_AGE_OBSERVATION.truth.kind} className="space-y-1 border-t border-surface-border pt-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-caption font-semibold text-text-primary">{PROGRAM_TOP_COPY.storedAgeTitle}</span>
+          <TruthChip truth={STORED_AGE_OBSERVATION.truth} />
+        </div>
+        <p className="text-caption text-text-secondary">
+          {PROGRAM_TOP_COPY.storedAgeLiveBefore}{" "}
+          <Figure truth={STORED_AGE_OBSERVATION.truth} value={String(STORED_AGE_OBSERVATION.liveGamesChecked)} className="font-semibold text-text-primary">
+            {String(STORED_AGE_OBSERVATION.liveGamesChecked)}
+          </Figure>{" "}
+          {PROGRAM_TOP_COPY.storedAgeLiveAfter}{" "}
+          {PROGRAM_TOP_COPY.storedAgeFirstSiteLabel}{" "}
+          <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.kalshiLiveMedianSec}s`} className="font-semibold text-text-primary">
+            {`${STORED_AGE_OBSERVATION.kalshiLiveMedianSec}s`}
+          </Figure>
+          /
+          <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.kalshiLiveOldestSec}s`}>
+            {`${STORED_AGE_OBSERVATION.kalshiLiveOldestSec}s`}
+          </Figure>
+          , {PROGRAM_TOP_COPY.storedAgeSecondSiteLabel}{" "}
+          <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.polymarketLiveMedianSec}s`} className="font-semibold text-text-primary">
+            {`${STORED_AGE_OBSERVATION.polymarketLiveMedianSec}s`}
+          </Figure>
+          /
+          <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.polymarketLiveOldestSec}s`}>
+            {`${STORED_AGE_OBSERVATION.polymarketLiveOldestSec}s`}
+          </Figure>
+          ; {PROGRAM_TOP_COPY.storedAgeUpcomingLabel}{" "}
+          <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.polymarketUpcomingMedianHours.toFixed(1)}h`} className="font-semibold text-text-primary">
+            {`${STORED_AGE_OBSERVATION.polymarketUpcomingMedianHours.toFixed(1)}h`}
+          </Figure>{" "}
+          ({PROGRAM_TOP_COPY.storedAgeOldestLabel}{" "}
+          <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.polymarketUpcomingOldestDays.toFixed(1)}d`}>
+            {`${STORED_AGE_OBSERVATION.polymarketUpcomingOldestDays.toFixed(1)}d`}
+          </Figure>
+          ); {PROGRAM_TOP_COPY.storedAgeDiscoverLabel}{" "}
+          <Figure truth={STORED_AGE_OBSERVATION.truth} value={String(STORED_AGE_OBSERVATION.discoverOverOneDayCount)} className="font-semibold text-text-primary">
+            {String(STORED_AGE_OBSERVATION.discoverOverOneDayCount)}
+          </Figure>{" "}
+          {PROGRAM_TOP_COPY.codeOf} ~
+          <Figure truth={STORED_AGE_OBSERVATION.truth} value={String(STORED_AGE_OBSERVATION.discoverMarketsApprox)}>
+            {String(STORED_AGE_OBSERVATION.discoverMarketsApprox)}
+          </Figure>
+          . <RepoRefLink repoRef={issueRef(14076)} />
+        </p>
+        <p className="text-micro text-text-secondary">{PROGRAM_TOP_COPY.storedAgeNote}</p>
+      </div>
+
+      <OneEvening />
+    </section>
+  );
+}
+
+function RigorStrip() {
+  return (
+    <section
+      data-evals-rigor-strip=""
+      aria-labelledby="evals-rigor-heading"
+      className="rounded-xl border border-surface-border bg-surface-card p-4 space-y-3"
+    >
+      <h2 id="evals-rigor-heading" className="text-body-strong text-text-primary">
+        {COPY.rigorHeading}
+      </h2>
+      <ul className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+        {COPY.rigorItems.map((item) => (
+          <li
+            key={item.label}
+            data-evals-rigor-item=""
+            className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1"
+          >
+            <p className="text-caption-strong text-text-primary">{item.label}</p>
+            <p className="text-micro text-text-secondary">{item.body}</p>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -828,6 +861,7 @@ export default function TopScreen({
         {results && study && <ReviewerCard results={results} study={study} />}
         {watchers && <WatchersCard list={watchers} />}
       </div>
+      <RigorStrip />
       <ProgramTopSection forward={forward} board={board} watchers={watchers} />
     </header>
   );

@@ -20,13 +20,20 @@ import {
   waveSixStudyTruth,
   type CombinationsStudy,
 } from "@/lib/evals/combinationsStudy";
+import {
+  cuCoverageTruth,
+  cuFaultLibraryTruth,
+  cuRepeatabilityTruth,
+  cuScorecardTruth,
+  type CuScorecard,
+} from "@/lib/evals/contentUnderstanding";
 import { FORWARD_COPY, STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
 import { EXAMPLE_AMERICAN_ODDS, EXAMPLE_CONTRACT_CENTS, americanOddsText, americanToPercent } from "@/lib/evals/example";
 import { UNGRADED_OUTCOMES_ISSUE, barPointsText } from "@/lib/evals/forwardRecord";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { biteTruth, type Scoreboard } from "@/lib/evals/scoreboard";
-import { issueRef, pacificClockLabel, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
+import { issueRef, pacificClockLabel, pacificDayLabel, type FigureTruth, type Truth } from "@/lib/evals/truth";
 import { acrossPasses, examTruth, type TwinExam } from "@/lib/evals/twinExam";
 import { watcherHealth, type WatcherList } from "@/lib/evals/watchers";
 
@@ -71,7 +78,7 @@ export function Chapter({
       id={`chapter-${id}`}
       data-evals-chapter={id}
       aria-labelledby={`chapter-${id}-title`}
-      className="rounded-2xl border border-surface-border bg-surface-card p-5 sm:p-6 space-y-3 scroll-mt-4"
+      className="rounded-2xl border border-surface-border bg-surface-card p-5 sm:p-6 space-y-3 scroll-mt-20"
     >
       {step && (
         <div
@@ -125,7 +132,7 @@ export function OddsExample() {
   );
 }
 
-function PictureCard({ name, scope, children, footer }: { name: string; scope: FigureTruth["kind"]; children: ReactNode; footer: ReactNode }) {
+function PictureCard({ name, scope, children, footer }: { name: string; scope: Truth["kind"]; children: ReactNode; footer: ReactNode }) {
   return (
     <div data-truth-scope={scope} data-chapter-picture={name} className="bg-surface-card rounded-xl border border-surface-border p-4 space-y-3">
       {children}
@@ -672,6 +679,109 @@ export function ReviewerPicture({ results, study }: { results: ReviewerResults; 
           </>
         )}
       </p>
+    </PictureCard>
+  );
+}
+
+/** Market Understanding chapter picture: committed checkpoints and zero-AI permanent checks. */
+export function UnderstandingPicture({ scorecard }: { scorecard: CuScorecard }) {
+  const C = TOPIC_COPY.understanding;
+  const cov = scorecard.coverage;
+  const rep = scorecard.repeatability;
+  const lib = scorecard.faultLibrary;
+  if (!cov && !rep && !lib) return null;
+  const scorecardTruth = cuScorecardTruth(scorecard);
+  const covTruth = cov ? cuCoverageTruth(cov) : null;
+  const repTruth = rep ? cuRepeatabilityTruth(rep) : null;
+  const libTruth = lib ? cuFaultLibraryTruth(lib) : null;
+  return (
+    <PictureCard
+      name="understanding"
+      scope={scorecardTruth.kind}
+      footer={<span>{scorecard.status === "measured" ? C.measuredNote : C.plannedNote}</span>}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-caption-strong text-text-primary">{C.heading}</p>
+        <TruthChip truth={scorecardTruth} />
+      </div>
+      <div className="grid gap-2.5 sm:grid-cols-3">
+        {cov && covTruth && (
+          <div
+            data-understanding-tile="coverage"
+            data-truth-scope={covTruth.kind}
+            className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-2"
+          >
+            <div className="space-y-1">
+              <p className="text-micro text-text-secondary">{C.coverageLabel}</p>
+              <p className="text-body text-text-primary">
+                <Figure truth={covTruth} value={String(cov.profiledMarkets)} className="text-title-3 font-semibold text-accent-brand">
+                  {cov.profiledMarkets.toLocaleString("en-US")}
+                </Figure>{" "}
+                <span className="text-caption text-text-secondary">
+                  {C.coverageOf}{" "}
+                  <Figure truth={covTruth} value={String(cov.checkedMarkets)}>
+                    {cov.checkedMarkets.toLocaleString("en-US")}
+                  </Figure>{" "}
+                  {C.coverageChecked}
+                </span>
+              </p>
+            </div>
+            <TruthChip truth={covTruth} />
+          </div>
+        )}
+        {rep && repTruth && (
+          <div
+            data-understanding-tile="repeatability"
+            data-truth-scope={repTruth.kind}
+            className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-2"
+          >
+            <div className="space-y-1">
+              <p className="text-micro text-text-secondary">{C.repeatLabel}</p>
+              <p className="text-body text-text-primary">
+                <Figure truth={repTruth} value={String(rep.changedMarkets)} className="text-title-3 font-semibold text-text-primary">
+                  {rep.changedMarkets.toLocaleString("en-US")}
+                </Figure>{" "}
+                <span className="text-caption text-text-secondary">
+                  {C.repeatOf}{" "}
+                  <Figure truth={repTruth} value={String(rep.totalMarkets)}>
+                    {rep.totalMarkets.toLocaleString("en-US")}
+                  </Figure>{" "}
+                  {C.repeatMarkets}
+                </span>
+              </p>
+            </div>
+            <TruthChip truth={repTruth} />
+          </div>
+        )}
+        {lib && libTruth && (
+          <div
+            data-understanding-tile="fault-library"
+            data-truth-scope={libTruth.kind}
+            className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-2"
+          >
+            <div className="space-y-1">
+              <p className="text-micro text-text-secondary">{C.faultLabel}</p>
+              <p className="text-body text-text-primary">
+                <Figure truth={libTruth} value={String(lib.totalCases)} className="text-title-3 font-semibold text-accent-brand">
+                  {lib.totalCases.toLocaleString("en-US")}
+                </Figure>{" "}
+                <span className="text-caption text-text-secondary">
+                  {C.faultExamples}{" "}
+                  <Figure truth={libTruth} value={String(lib.groupCount)}>
+                    {String(lib.groupCount)}
+                  </Figure>{" "}
+                  {C.faultGroups} (
+                  <Figure truth={libTruth} value={String(lib.modelCalls)}>
+                    {String(lib.modelCalls)}
+                  </Figure>{" "}
+                  {C.faultAiCalls})
+                </span>
+              </p>
+            </div>
+            <TruthChip truth={libTruth} />
+          </div>
+        )}
+      </div>
     </PictureCard>
   );
 }
