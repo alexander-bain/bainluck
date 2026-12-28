@@ -661,10 +661,11 @@ def compute_comparable_1h_moves(
 ) -> dict[int, float]:
     """Compute ``now_prob - baseline_prob`` on ONE matching normalized basis.
 
-    Uses ``app.utils.futures_history_basis.carry_forward_quotes`` together with
-    ``app.utils.odds_math.devig_consensus`` — the exact aggregation
-    ``app.tasks.futures`` stores in ``FuturesOutcome.current_probability`` — so
-    vig-inclusive rows and mismatched partial-field inputs NEVER manufacture a
+    Uses ``app.utils.odds_math.devig_consensus`` — the exact aggregation
+    ``app.tasks.futures`` stores in ``FuturesOutcome.current_probability`` — on
+    the outcomes ACTUALLY PRESENT at each poll (with NO carry-forward before
+    coverage verification), so vig-inclusive rows and coverage losses/recoveries
+    (e.g. ``8->8->7``, ``8->7->8``, or ``7->7->8`` quotes) NEVER manufacture a
     fake 1-hour move (#16814 / #1844):
 
     - Only single-venue current entries are compared to that market's snapshot
@@ -673,21 +674,19 @@ def compute_comparable_1h_moves(
     - Snapshot rows are sorted deterministically by ``(captured_at, id,
       bookmaker, outcome_id)`` so reversing row/source order never alters the
       computed baseline or invents a fake move.
-    - When post-cutoff snapshots (``captured_at > cutoff``) are present, BOTH
-      sides are computed from ``devig_consensus`` over the latest usable instant
-      in each window, and the move is withheld unless the exact
-      ``(bookmaker, frozenset(outcome_ids))`` coverage matches at both instants
-      (so a source missing an outcome throughout stays flat, and a source that
-      gains/loses an outcome is withheld instead of producing a fake swing).
-    - When no post-cutoff snapshot is present, the pre-cutoff baseline is
+    - When post-cutoff snapshots (``captured_at > cutoff``) are present, the
+      latest pre-cutoff poll and latest post-cutoff poll are compared using
+      their ACTUAL per-poll ``(bookmaker, frozenset(outcome_ids))`` coverage
+      sets (never backfilling dropped quotes from earlier polls). If coverage
+      differs, the move is withheld.
+    - When no post-cutoff snapshot is present, the latest pre-cutoff poll is
       compared to ``cand['probability']`` ONLY when every quoting book at that
-      instant covers the full active field; any partial book causes the move to
-      be withheld.
-    - Incomplete instants, blank/missing bookmakers, or unmatchable inputs
+      poll covers the full active field; any partial book causes the move to be
+      withheld.
+    - Incomplete polls, blank/missing bookmakers, or unmatchable inputs
       withhold the move rather than falling back to a raw snapshot.
     """
     from app.routes.playoffs import _ALREADY_PROBABILITY_SOURCES
-    from app.utils.futures_history_basis import carry_forward_quotes
     from app.utils.odds_math import devig_consensus
 
     eligible: list[tuple[int, int, float]] = []
@@ -806,53 +805,49 @@ def compute_comparable_1h_moves(
         raw_by_time = raw_by_market.get(mid)
         if not raw_by_time:
             continue
-        _names, graded, expected = market_meta[mid]
-        completed = carry_forward_quotes(raw_by_time, do_not_carry=graded)
+        _names, _graded, expected = market_meta[mid]
         bad_times = bad_times_by_market.get(mid, set())
+        all_times = set(raw_by_time) | bad_times
 
         pre_times = sorted(
-            (
-                ts
-                for ts in completed
-                if ts not in bad_times and (cutoff is None or ts <= cutoff)
-            ),
+            (ts for ts in all_times if cutoff is None or ts <= cutoff),
             reverse=True,
         )
         post_times = sorted(
-            (
-                ts
-                for ts in completed
-                if ts not in bad_times and cutoff is not None and ts > cutoff
-            ),
+            (ts for ts in all_times if cutoff is not None and ts > cutoff),
             reverse=True,
         )
-
-        # Pick the latest pre-cutoff instant covering the expected active field.
-        base_books: dict[str, dict[int, float]] | None = None
-        for ts in pre_times:
-            books = completed[ts]
-            if expected <= _union_ids(books):
-                base_books = books
-                break
-        if base_books is None:
+        if not pre_times:
             continue
 
-        # Pick the latest post-cutoff instant covering the expected active field.
-        now_books: dict[str, dict[int, float]] | None = None
-        for ts in post_times:
-            books = completed[ts]
-            if expected <= _union_ids(books):
-                now_books = books
-                break
+        # Inspect the ACTUAL outcomes present at the latest pre-cutoff poll
+        # (never carrying dropped quotes forward from earlier polls).
+        base_ts = pre_times[0]
+        if base_ts in bad_times or base_ts not in raw_by_time:
+            continue
+        base_books = raw_by_time[base_ts]
+        if not (expected <= _union_ids(base_books)):
+            continue
 
-        if now_books is not None:
-            # Require identical (bookmaker, outcome_set) coverage on both sides so
-            # neither a persistent partial source nor source churn manufactures a move.
+        if post_times:
+            now_ts = post_times[0]
+            if now_ts in bad_times or now_ts not in raw_by_time:
+                continue
+            now_books = raw_by_time[now_ts]
+            if not (expected <= _union_ids(now_books)):
+                continue
+            # Require identical ACTUAL (bookmaker, outcome_set) coverage at both
+            # polls so neither 8->8->7 drops nor 8->7->8 recoveries fabricate moves.
             if _coverage_sig(base_books) != _coverage_sig(now_books):
                 continue
             base_point = _consensus_for(base_books)
             now_point = _consensus_for(now_books)
-            if base_point and now_point and expected <= base_point.keys() and expected <= now_point.keys():
+            if (
+                base_point
+                and now_point
+                and expected <= base_point.keys()
+                and expected <= now_point.keys()
+            ):
                 baselines_by_market[mid] = (base_point, now_point)
             continue
 

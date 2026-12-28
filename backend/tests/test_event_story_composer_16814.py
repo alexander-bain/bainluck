@@ -940,3 +940,315 @@ def test_comparable_1h_moves_partial_source_stays_flat_across_all_12_cases():
     )
     # 0.5 * (0.48 + 0.48/0.90) - 0.5 * (0.40 + 0.40/0.90) = 0.08 * (1 + 1/0.9) / 2 = +0.084444
     assert moves_real[1] == pytest.approx(0.08 * (1.0 + 1.0 / 0.9) / 2.0, abs=1e-6)
+
+
+@pytest.mark.asyncio
+async def test_coverage_loss_8_8_7_and_recovery_8_7_8_stay_quiet_through_route(
+    monkeypatch,
+):
+    """Checker #8149425219 regression: compare ACTUAL per-poll outcome sets
+    BEFORE any carry-forward so 8->8->7 coverage loss, 8->7->8 coverage
+    recovery, and 7->7->8 recovery on flat probabilities (+125/+200/+350/+800
+    vs +125/+200/+200) withhold moves across all 4 book/row orders through
+    _build_related_futures, while complete 8->8->8 flat controls stay quiet
+    and genuine full/partial moves still emit.
+    """
+    from sqlalchemy import create_engine, event as sa_event, or_, text
+    from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+    from sqlalchemy.ext.compiler import compiles
+    from sqlalchemy.orm import Session
+
+    import app.utils.ilike_any as ilike_mod
+    from app.models.models import (
+        Base,
+        Event,
+        FuturesMarket,
+        FuturesOddsSnapshot,
+        FuturesOutcome,
+        Sport,
+        Team,
+    )
+    from app.routes import events as events_route
+    from app.utils.odds_math import american_to_probability, devig_consensus
+
+    @compiles(JSONB, "sqlite")
+    def _compile_jsonb_sq(_t, _c, **_k):
+        return "JSON"
+
+    @compiles(ARRAY, "sqlite")
+    def _compile_array_sq(_t, _c, **_k):
+        return "JSON"
+
+    monkeypatch.setattr(events_route, "datetime", _FrozenDatetime)
+
+    async def _no_withheld(*_a, **_kw):
+        return set()
+
+    async def _fake_season_ids(*_a, **_kw):
+        return [7001]
+
+    monkeypatch.setattr(events_route, "_related_futures_withheld_ids", _no_withheld)
+    monkeypatch.setattr(events_route, "_query_season_market_ids", _fake_season_ids)
+    monkeypatch.setattr(
+        ilike_mod,
+        "ilike_any_lowered_once",
+        lambda col, pats: or_(*(col.ilike(p) for p in pats)),
+    )
+
+    class _Nested:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    class _AsyncShim:
+        def __init__(self, s: Session):
+            self._s = s
+
+        async def execute(self, stmt, params=None):
+            if params and "outcome_ids" in params:
+                oids = [int(x) for x in params["outcome_ids"]]
+                if not oids:
+                    return type("R", (), {"all": staticmethod(lambda: [])})()
+                ph = ", ".join(str(x) for x in oids)
+                rows = self._s.execute(
+                    text(
+                        f"SELECT outcome_id, COUNT(DISTINCT bookmaker) AS bm_count "
+                        f"FROM futures_odds_snapshots WHERE outcome_id IN ({ph}) GROUP BY outcome_id"
+                    )
+                ).all()
+                return type("R", (), {"all": staticmethod(lambda: rows)})()
+            return self._s.execute(stmt, params or {})
+
+        async def scalar(self, stmt, params=None):
+            return self._s.scalar(stmt, params or {})
+
+        async def begin_nested(self):
+            return _Nested()
+
+    full_odds = {
+        8001: american_to_probability(125),
+        8002: american_to_probability(200),
+        8003: american_to_probability(350),
+        8004: american_to_probability(800),
+    }
+    partial_odds = {
+        8001: american_to_probability(125),
+        8002: american_to_probability(200),
+        8003: american_to_probability(200),
+    }
+    moved_full_odds = {
+        8001: 0.48 * 1.111111,
+        8002: 0.22 * 1.111111,
+        8003: 0.20 * 1.111111,
+        8004: 0.10 * 1.111111,
+    }
+    moved_partial_odds = {
+        8001: 0.48 * 1.111111,
+        8002: 0.22 * 1.111111,
+        8003: 0.20 * 1.111111,
+    }
+    poll_times = [
+        FIXED_NOW - timedelta(minutes=120),
+        FIXED_NOW - timedelta(minutes=65),
+        FIXED_NOW - timedelta(minutes=2),
+    ]
+    books = ("draftkings", "fanduel")
+    fresh_dt = datetime.fromisoformat(FRESH_GAME)
+
+    async def _run_sequence(
+        *,
+        pattern: tuple[str, str, str],
+        affected_book: str,
+        reverse_rows: bool,
+    ):
+        engine = create_engine("sqlite:///:memory:")
+
+        @sa_event.listens_for(engine, "connect")
+        def _fk_off(conn, _rec):
+            conn.execute("PRAGMA foreign_keys=OFF")
+
+        @sa_event.listens_for(Session, "loaded_as_persistent")
+        def _attach_utc(_sess, target):
+            for attr, val in list(target.__dict__.items()):
+                if isinstance(val, datetime) and val.tzinfo is None:
+                    target.__dict__[attr] = val.replace(tzinfo=timezone.utc)
+
+        tables = [
+            Sport.__table__,
+            Team.__table__,
+            Event.__table__,
+            FuturesMarket.__table__,
+            FuturesOutcome.__table__,
+            FuturesOddsSnapshot.__table__,
+        ]
+        Base.metadata.create_all(engine, tables=tables)
+
+        def _poll_cols(kind: str) -> dict[str, dict[int, float]]:
+            cols: dict[str, dict[int, float]] = {}
+            for bk in books:
+                if kind == "full":
+                    cols[bk] = dict(full_odds)
+                elif kind == "partial":
+                    cols[bk] = dict(partial_odds) if bk == affected_book else dict(full_odds)
+                elif kind == "moved_full":
+                    cols[bk] = dict(moved_full_odds)
+                elif kind == "moved_partial":
+                    cols[bk] = dict(moved_partial_odds) if bk == affected_book else dict(moved_full_odds)
+                else:
+                    raise ValueError(kind)
+            return cols
+
+        final_consensus = devig_consensus(_poll_cols(pattern[-1]), method="mean")
+
+        with Session(engine) as s:
+            s.add(Sport(id=1, key="americanfootball_nfl", name="NFL", active=True))
+            s.add_all([
+                Team(
+                    id=10,
+                    sport_id=1,
+                    name="Buffalo Bills",
+                    abbreviation="BUF",
+                    standings_data={"conference": "AFC", "division": "AFC East"},
+                ),
+                Team(
+                    id=11,
+                    sport_id=1,
+                    name="Miami Dolphins",
+                    abbreviation="MIA",
+                    standings_data={"conference": "AFC", "division": "AFC East"},
+                ),
+            ])
+            s.add(
+                Event(
+                    id=9001,
+                    sport_id=1,
+                    external_id="evt-16814-cov",
+                    home_team_id=10,
+                    away_team_id=11,
+                    home_team_name="Buffalo Bills",
+                    away_team_name="Miami Dolphins",
+                    commence_time=FIXED_NOW - timedelta(hours=1),
+                    status="live",
+                    period="2nd",
+                    game_clock="08:00",
+                    win_probability_sources={
+                        "draftkings": {"home": 0.62, "updated_at": FRESH_GAME},
+                    },
+                )
+            )
+            s.add(
+                FuturesMarket(
+                    id=7001,
+                    sport_id=1,
+                    name="AFC East Division Winner",
+                    source="odds_api",
+                    external_id="afc-east-winner",
+                    market_tier=2,
+                    category="division",
+                    llm_sport_category="football",
+                    llm_league="nfl",
+                    status="open",
+                    mutually_exclusive=True,
+                    updated_at=fresh_dt,
+                )
+            )
+            outcome_defs = [
+                (8001, "Buffalo Bills", 10),
+                (8002, "Miami Dolphins", 11),
+                (8003, "New York Jets", None),
+                (8004, "New England Patriots", None),
+            ]
+            for oid, name, tid in outcome_defs:
+                s.add(
+                    FuturesOutcome(
+                        id=oid,
+                        market_id=7001,
+                        name=name,
+                        external_id=f"ext-{oid}",
+                        team_id=tid,
+                        current_probability=final_consensus[oid],
+                        is_winner=False,
+                        last_updated=fresh_dt,
+                    )
+                )
+
+            rid = 1
+            for ts, kind in zip(poll_times, pattern):
+                cols = _poll_cols(kind)
+                book_order = list(reversed(books)) if reverse_rows else list(books)
+                for bk in book_order:
+                    items = list(cols[bk].items())
+                    if reverse_rows:
+                        items = list(reversed(items))
+                    for oid, prob in items:
+                        s.add(
+                            FuturesOddsSnapshot(
+                                id=rid,
+                                outcome_id=oid,
+                                bookmaker=bk,
+                                probability=prob,
+                                captured_at=ts,
+                            )
+                        )
+                        rid += 1
+            s.commit()
+            resp, _st, _mids, _c = await events_route._build_related_futures(
+                9001, _AsyncShim(s), debug=False
+            )
+        engine.dispose()
+        return resp["story_composition"]
+
+    # 1. Coverage loss (8 -> 8 -> 7), recovery (8 -> 7 -> 8), and 7 -> 7 -> 8 across all 4 orders.
+    for pattern in (
+        ("full", "full", "partial"),
+        ("full", "partial", "full"),
+        ("partial", "partial", "full"),
+    ):
+        for affected_book in books:
+            for reverse_rows in (False, True):
+                comp = await _run_sequence(
+                    pattern=pattern,
+                    affected_book=affected_book,
+                    reverse_rows=reverse_rows,
+                )
+                assert comp["phase"] == "in_play"
+                assert comp["ripples"] == [], (pattern, affected_book, reverse_rows, comp)
+
+    # 2. Complete flat control (8 -> 8 -> 8) stays quiet.
+    comp_flat = await _run_sequence(
+        pattern=("full", "full", "full"),
+        affected_book="fanduel",
+        reverse_rows=True,
+    )
+    assert comp_flat["ripples"] == []
+    assert comp_flat["ripple_context"]["withheld_unmoved_count"] == 2
+
+    # 3. Genuine +8.0 / -8.0 pt move (8 -> 8 -> moved_full) emits through the route.
+    comp_move = await _run_sequence(
+        pattern=("full", "full", "moved_full"),
+        affected_book="fanduel",
+        reverse_rows=True,
+    )
+    by_oid = {r["outcome_id"]: r["delta_1h_points"] for r in comp_move["ripples"]}
+    assert by_oid[8001] == pytest.approx(8.0, abs=0.1)
+    assert by_oid[8002] == pytest.approx(-8.0, abs=0.1)
+
+    # 4. Genuine partial-book move (7 -> 7 -> moved_partial) emits through the route.
+    comp_partial_move = await _run_sequence(
+        pattern=("partial", "partial", "moved_partial"),
+        affected_book="fanduel",
+        reverse_rows=True,
+    )
+    base_partial = devig_consensus(
+        {"draftkings": dict(full_odds), "fanduel": dict(partial_odds)},
+        method="mean",
+    )
+    now_partial = devig_consensus(
+        {"draftkings": dict(moved_full_odds), "fanduel": dict(moved_partial_odds)},
+        method="mean",
+    )
+    by_oid_p = {r["outcome_id"]: r["delta_1h_points"] for r in comp_partial_move["ripples"]}
+    assert by_oid_p[8001] == pytest.approx((now_partial[8001] - base_partial[8001]) * 100.0, abs=0.1)
+    assert by_oid_p[8002] == pytest.approx((now_partial[8002] - base_partial[8002]) * 100.0, abs=0.1)
