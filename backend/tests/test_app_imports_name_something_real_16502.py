@@ -23,11 +23,8 @@ from app.utils import withheld_trades_cache as trades
 
 BACKEND = Path(__file__).resolve().parents[1]
 
-#: Two repair jobs that are only started by hand. #16503 holds the choice.
-KNOWN = {
-    ("app/tasks/snapshot_sparsity.py", "app.tasks.redis_state.record_task_metric"),
-    ("app/tasks/game_state_backfill.py", "app.services.espn_api.ESPNApiClient"),
-}
+#: Emptied by #16503 — both manual repair jobs now import existing symbols.
+KNOWN: set[tuple[str, str]] = set()
 
 
 class _Redis:
