@@ -176,13 +176,32 @@ def _rates_for_counts(counts: Dict[str, int]) -> Dict[str, Optional[float]]:
     }
 
 
-def _tracked_steps_for_row(step_map: Dict[str, Any]) -> set[str]:
-    """Return the funnel steps explicitly present on a single stored row dict.
+def _tracked_steps_for_row(
+    step_map: Dict[str, Any],
+    *,
+    dim_key: Optional[str] = None,
+    payload: Optional[Dict[str, Any]] = None,
+) -> set[str]:
+    """Return full-window tracked funnel steps for a single stored row dict.
 
-    Using row key presence keeps a measured zero (key present with value ``0``)
-    distinct from a pre-tracking step (key absent), even on a transition day
-    where another source/campaign row was created after new steps shipped.
+    When a snapshot carries explicit ``row_tracked_steps`` (written whenever a
+    day snapshot is upgraded mid-day or created post-upgrade), trust the frozen
+    full-window list for ``dim_key`` so post-upgrade events added to a legacy
+    row never retroactively mark pre-upgrade steps fully measured.
+
+    For legacy snapshots without ``row_tracked_steps``, fall back to key
+    presence on ``step_map`` so a genuine measured zero (key present with value
+    ``0``) stays distinct from a pre-tracking step (key absent).
     """
+    raw_row_tracked = (
+        payload.get("row_tracked_steps") if isinstance(payload, dict) else None
+    )
+    if dim_key is not None and isinstance(raw_row_tracked, dict):
+        explicit = raw_row_tracked.get(dim_key)
+        if isinstance(explicit, list):
+            return {
+                s for s in explicit if isinstance(s, str) and s in DAILY_FUNNEL_STEPS
+            }
     return {s for s in DAILY_FUNNEL_STEPS if s in step_map}
 
 
@@ -462,7 +481,13 @@ def _apply_increment_to_payload(
 ) -> Tuple[Dict[str, Any], bool, str]:
     """Pure fold of one increment into a day's aggregate snapshot payload."""
     raw_rows = existing_payload.get("rows") if isinstance(existing_payload, dict) else None
+    raw_row_tracked = (
+        existing_payload.get("row_tracked_steps")
+        if isinstance(existing_payload, dict)
+        else None
+    )
     rows: Dict[str, Dict[str, int]] = {}
+    row_tracked_steps: Dict[str, List[str]] = {}
     if isinstance(raw_rows, dict):
         for k, v in raw_rows.items():
             if not isinstance(k, str) or not isinstance(v, dict):
@@ -475,6 +500,19 @@ def _apply_increment_to_payload(
                 for s in DAILY_FUNNEL_STEPS
                 if s in v
             }
+            # Freeze each pre-existing row's full-window coverage to what it
+            # already tracked BEFORE any new post-upgrade step key is added.
+            existing_tracked = (
+                raw_row_tracked.get(k) if isinstance(raw_row_tracked, dict) else None
+            )
+            if isinstance(existing_tracked, list):
+                row_tracked_steps[k] = [
+                    s for s in DAILY_FUNNEL_STEPS if s in existing_tracked
+                ]
+            else:
+                row_tracked_steps[k] = [
+                    s for s in DAILY_FUNNEL_STEPS if s in v
+                ]
 
     dim_key = _compose_dim_key(
         utm_source, utm_medium, utm_campaign, utm_content, device_class
@@ -488,12 +526,16 @@ def _apply_increment_to_payload(
 
     bucket = rows.get(dim_key)
     if bucket is None:
+        # Brand-new row initialized from zero post-upgrade tracks all steps.
         bucket = _empty_step_counts()
         rows[dim_key] = bucket
+        row_tracked_steps[dim_key] = list(DAILY_FUNNEL_STEPS)
     bucket[step] = bucket.get(step, 0) + 1
 
     common_tracked_steps = [
-        s for s in DAILY_FUNNEL_STEPS if rows and all(s in r for r in rows.values())
+        s
+        for s in DAILY_FUNNEL_STEPS
+        if row_tracked_steps and all(s in ts for ts in row_tracked_steps.values())
     ]
     prev_capped = bool(existing_payload.get("capped", False)) if isinstance(existing_payload, dict) else False
     return (
@@ -502,6 +544,7 @@ def _apply_increment_to_payload(
             "distinct_keys": len(rows),
             "capped": prev_capped or capped,
             "tracked_steps": common_tracked_steps,
+            "row_tracked_steps": row_tracked_steps,
             "rows": rows,
         },
         capped,
@@ -774,7 +817,9 @@ async def get_daily_funnel_summary(
                 # Evaluate step coverage strictly after filtering, intersecting
                 # across matching rows so an unrelated post-upgrade row (e.g.
                 # direct desktop) can never mark pre-upgrade paid rows tracked.
-                row_tracked = _tracked_steps_for_row(step_map)
+                row_tracked = _tracked_steps_for_row(
+                    step_map, dim_key=dim_key, payload=payload
+                )
                 if day_tracked_steps is None:
                     day_tracked_steps = set(row_tracked)
                 else:
