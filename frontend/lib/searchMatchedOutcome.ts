@@ -91,15 +91,33 @@ function pricesById(market: FuturesMarket): Map<number, number | null> {
   return prices;
 }
 
+/** How many of the rows on hand are priced strictly above `probability`. */
+function rowsAhead(prices: Map<number, number | null>, probability: number): number {
+  let ahead = 0;
+  for (const price of prices.values()) {
+    if (printable(price) && price > probability) ahead += 1;
+  }
+  return ahead;
+}
+
 /**
  * The option's place after a live re-price turned `before` into `after` (the same
  * card, some rows at newer prices), or null when it can no longer be known.
  *
- * With the whole board on the card it is counted afresh. With part of it, the
- * served place is corrected by the rows seen to cross the option's price, which is
- * exact while the option's own price stands: a row the card does not hold has not
- * moved. Once the option's own price moves, rows the card does not hold may lie
- * between the old price and the new, so the place is not known.
+ * With the whole board on the card it is counted afresh. With part of it, a row
+ * the card does not hold has not moved, and that leaves two cases where the place
+ * is still exact:
+ *
+ *   - the option's own price stands: the served place is corrected by the rows
+ *     seen to cross it;
+ *   - its own price rose, and every option that was ahead of it is on the card
+ *     (as many rows ahead as its place says there are): the rows the card does
+ *     not hold were all at or below its old price, so they are below its new one,
+ *     and its place is counted from the rows.
+ *
+ * Otherwise it is not known. A price that fell may have dropped past rows the card
+ * does not hold, and a price that rose with unseen options ahead may have passed
+ * some of them.
  */
 function placeAfterReprice(before: FuturesMarket, after: FuturesMarket, id: number): number | null {
   const now = pricesById(after);
@@ -112,7 +130,11 @@ function placeAfterReprice(before: FuturesMarket, after: FuturesMarket, id: numb
   if (typeof rank !== "number" || !Number.isInteger(rank) || rank < 1) return null;
   const was = pricesById(before);
   const ownBefore = was.has(id) ? was.get(id) : before.matched_outcome?.probability;
-  if (ownBefore !== own) return null;
+  if (!printable(ownBefore)) return null;
+  if (own > ownBefore) {
+    return rowsAhead(was, ownBefore) === rank - 1 ? 1 + rowsAhead(now, own) : null;
+  }
+  if (own < ownBefore) return null;
   let place = rank;
   for (const [other, price] of now) {
     if (other === id) continue;
@@ -130,7 +152,9 @@ function placeAfterReprice(before: FuturesMarket, after: FuturesMarket, id: numb
  * `after` with what the server stamped for the named option brought in step with
  * its re-priced rows: `matched_outcome.probability` is its row's number,
  * `matched_outcome.rank` its place now (null when that cannot be known), and the
- * row's own `matched_rank` follows a place that is known. Returns `after` itself
+ * row's own `matched_rank`, the digit `FuturesCard` badges the row with, is the
+ * same place or the same null. A row left holding the served digit beside a moved
+ * neighbour is how one card came to show two fourth places. Returns `after` itself
  * when the card names no option. Called by every live patch of a Search card
  * (`lib/searchFuturesStream`), which is where those stamps would go stale.
  */
@@ -142,7 +166,7 @@ export function matchedOutcomeRepriced(before: FuturesMarket, after: FuturesMark
   const probability = row ? row.probability ?? null : matched.probability;
   const rank = placeAfterReprice(before, after, id);
   const stamp = (rows: FuturesMarket["outcomes"]) => {
-    if (!rows || rank === null) return rows;
+    if (!rows) return rows;
     let changed = false;
     const next = rows.map((o) => {
       if (o.id !== id || !o.query_match || o.matched_rank === rank) return o;

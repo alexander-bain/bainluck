@@ -164,6 +164,24 @@ function page(flat: FuturesMarket[], families: FuturesFamily[], answers: Discove
       );
       return found ? text(found[1]) : null;
     },
+    /**
+     * The flat card's rows in screen order, each with the place badge it prints
+     * ("" when it prints none). Read off the badge span's class signature and
+     * bound to the row's own label, as #8863's suite does, so the right digits
+     * on the wrong rows cannot pass.
+     */
+    badges: (id: number): [string, string][] => {
+      const hit = drawn.find((r) => r.market.id === id && !r.family);
+      if (!hit) throw new Error(`no flat card for market ${id}`);
+      const html = renderToStaticMarkup(<FuturesCard market={hit.market} showSport />);
+      const found = [
+        ...html.matchAll(
+          /<span class="[^"]*w-5 h-5 flex items-center justify-center text-\[10px\][^"]*">(\d*)<\/span>[\s\S]*?data-outcome-label[^>]*>([^<]+)<\/span>/g,
+        ),
+      ].map(([, badge, label]) => [label, badge] as [string, string]);
+      if (found.length === 0) throw new Error("no badge rows rendered: the extractor is blind");
+      return found;
+    },
     /** The family card whose headline is this market. */
     card: (id: number) => {
       const hit = drawn.find((r) => r.market.id === id && r.family);
@@ -244,10 +262,32 @@ describe("#14073 — part of a board: the place is corrected when it can be, lef
     expect(page([field()], [], [answer(field(), [{ id: 2, p: null }])]).line(901)).toBe("Marlow · 7% #3 of 74");
   });
 
-  test("its own price moving leaves the place out: rows the card does not hold may lie between", () => {
-    const shown = page([field()], [], [answer(field(), [{ id: 7, p: 0.1 }])]);
-    expect(shown.line(901)).toBe("Marlow · 10%");
-    expect(shown.market(901).matched_outcome).toMatchObject({ probability: 0.1, rank: null });
+  test("its own price falling leaves the place out: rows the card does not hold may lie between", () => {
+    const shown = page([field()], [], [answer(field(), [{ id: 7, p: 0.06 }])]);
+    expect(shown.line(901)).toBe("Marlow · 6%");
+    expect(shown.market(901).matched_outcome).toMatchObject({ probability: 0.06, rank: null });
+    expect(shown.market(901).top_outcomes![0].matched_rank).toBeNull();
+  });
+
+  test("its own price rising is a known move when every option ahead of it is on the card", () => {
+    // Fourth, with three rows ahead of it on the card: nothing the card does not
+    // hold was above its old price, so nothing unseen is above its new one.
+    const third = page([field()], [], [answer(field(), [{ id: 7, p: 0.1 }])]);
+    expect(third.line(901)).toBe("Marlow · 10% #3 of 74");
+    expect(third.market(901).matched_outcome).toMatchObject({ probability: 0.1, rank: 3 });
+    expect(page([field()], [], [answer(field(), [{ id: 7, p: 0.12 }])]).line(901)).toBe("Marlow · 12% #2 of 74");
+    expect(page([field()], [], [answer(field(), [{ id: 7, p: 0.3 }])]).line(901)).toBe("Marlow · 30%");
+    // ... and with another row moving in the same answer.
+    expect(
+      page([field()], [], [answer(field(), [{ id: 7, p: 0.1 }, { id: 4, p: 0.2 }])]).line(901),
+    ).toBe("Marlow · 10% #4 of 74");
+  });
+
+  test("its own price rising with unseen options ahead of it leaves the place out", () => {
+    // Seventh of seven with four rows on the card ahead of it: two more are not held.
+    const shown = page([stamped()], [], [answer(stamped(), [{ id: 7, p: 0.12 }])]);
+    expect(shown.line(902)).toBe("Marlow · 12%");
+    expect(shown.market(902).matched_outcome).toMatchObject({ rank: null });
   });
 
   test("and it comes back when the price does: the place is read against the served answer", () => {
@@ -269,7 +309,149 @@ describe("#14073 — part of a board: the place is corrected when it can be, lef
       901: { source: "kalshi", legs: { "7": { p: 0.2, observedAt: AT(30), expiresAt: NOW + 60_000 } } },
     } as unknown as MarketPreviews;
     const moved = overlaySearchMarketPreview(committed.market(901), own, NOW, committed.book);
-    expect(text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={moved} />))).toBe("Marlow · 20%");
+    expect(text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={moved} />))).toBe("Marlow · 20% #2 of 74");
+    const fell = {
+      901: { source: "kalshi", legs: { "7": { p: 0.055, observedAt: AT(30), expiresAt: NOW + 60_000 } } },
+    } as unknown as MarketPreviews;
+    const lower = overlaySearchMarketPreview(committed.market(901), fell, NOW, committed.book);
+    expect(text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={lower} />))).toBe("Marlow · 6%");
+    expect(lower.top_outcomes![0].matched_rank).toBeNull();
+  });
+});
+
+describe("#14073 — the card's own place badges say what the line says", () => {
+  // The card sorts its rows by price and badges each with its index, except the
+  // named option's row, which it badges with `matched_rank`. A row left holding
+  // the served digit after its price moved sat third in the list badged "4",
+  // above a row badged "4" from its index: two fourth places on one card.
+  const digits = (rows: [string, string][]) => rows.map(([, badge]) => badge).filter((badge) => badge !== "");
+  const noPlaceTwice = (rows: [string, string][]) => expect(new Set(digits(rows)).size).toBe(digits(rows).length);
+
+  const SERVED: [string, string][] = [
+    ["Lakeside", "1"],
+    ["Hillside", "2"],
+    ["Eastmere", "3"],
+    ["Marlow", "4"],
+    ["Northgate", "5"],
+  ];
+
+  test("as served: fourth on the line and fourth on its row", () => {
+    const shown = page([field()], [], []);
+    expect(shown.line(901)).toBe("Marlow · 7% #4 of 74");
+    expect(shown.badges(901)).toEqual(SERVED);
+  });
+
+  test("its price rises past the row above: third on the line, third on its row, one fourth place", () => {
+    const shown = page([field()], [], [answer(field(), [{ id: 7, p: 0.1 }])]);
+    expect(shown.line(901)).toBe("Marlow · 10% #3 of 74");
+    expect(shown.badges(901)).toEqual([
+      ["Lakeside", "1"],
+      ["Hillside", "2"],
+      ["Marlow", "3"],
+      ["Eastmere", "4"],
+      ["Northgate", "5"],
+    ]);
+  });
+
+  test("and when the original order returns, so do the line and every badge", () => {
+    const shown = page([field()], [], [
+      answer(field(), [{ id: 7, p: 0.1, at: 11 }]),
+      answer(field(), [{ id: 7, p: 0.07, at: 12 }]),
+    ]);
+    expect(shown.line(901)).toBe("Marlow · 7% #4 of 74");
+    expect(shown.badges(901)).toEqual(SERVED);
+  });
+
+  test("its price rises to the top: no place on the line, a 1 on its row", () => {
+    const shown = page([field()], [], [answer(field(), [{ id: 7, p: 0.3 }])]);
+    expect(shown.line(901)).toBe("Marlow · 30%");
+    expect(shown.badges(901)).toEqual([
+      ["Marlow", "1"],
+      ["Lakeside", "2"],
+      ["Hillside", "3"],
+      ["Eastmere", "4"],
+      ["Northgate", "5"],
+    ]);
+  });
+
+  test.each([
+    [
+      "the row above it falls behind",
+      [{ id: 3, p: 0.06 }],
+      "Marlow · 7% #3 of 74",
+      [["Lakeside", "1"], ["Hillside", "2"], ["Marlow", "3"], ["Eastmere", "4"], ["Northgate", "5"]],
+    ],
+    [
+      "the row below it passes it",
+      [{ id: 4, p: 0.08 }],
+      "Marlow · 7% #5 of 74",
+      [["Lakeside", "1"], ["Hillside", "2"], ["Eastmere", "3"], ["Northgate", "4"], ["Marlow", "5"]],
+    ],
+  ] as [string, Leg[], string, [string, string][]][])(
+    "a known crossing by another row (%s) moves the line and the badge together",
+    (_why, legs, line, badges) => {
+      const shown = page([field()], [], [answer(field(), legs)]);
+      expect(shown.line(901)).toBe(line);
+      expect(shown.badges(901)).toEqual(badges);
+    },
+  );
+
+  test.each([0.06, 0.04])(
+    "its price falls to %s: the place is not known, so the line prints none and its row prints no digit",
+    (p) => {
+      const shown = page([field()], [], [answer(field(), [{ id: 7, p }])]);
+      expect(shown.line(901)).toBe(`Marlow · ${Math.round(p * 100)}%`);
+      const rows = shown.badges(901);
+      expect(rows.find(([name]) => name === "Marlow")).toEqual(["Marlow", ""]);
+      expect(rows.filter(([name]) => name !== "Marlow").every(([, badge]) => /^\d+$/.test(badge))).toBe(true);
+      noPlaceTwice(rows);
+    },
+  );
+
+  test("and when the original order returns from an unknown place, so do the line and every badge", () => {
+    const shown = page([field()], [], [
+      answer(field(), [{ id: 7, p: 0.04, at: 11 }]),
+      answer(field(), [{ id: 7, p: 0.07, at: 12 }]),
+    ]);
+    expect(shown.line(901)).toBe("Marlow · 7% #4 of 74");
+    expect(shown.badges(901)).toEqual(SERVED);
+  });
+
+  test("its price rises with unseen options ahead of it: no place above, no digit on its row", () => {
+    const shown = page([stamped()], [], [answer(stamped(), [{ id: 7, p: 0.12 }])]);
+    expect(shown.line(902)).toBe("Marlow · 12%");
+    const rows = shown.badges(902);
+    expect(rows.find(([name]) => name === "Marlow")).toEqual(["Marlow", ""]);
+    noPlaceTwice(rows);
+  });
+
+  test("a whole board: first, then last, the line and the badges move together", () => {
+    const first = page([three()], [], [answer(three(), [{ id: 7, p: 0.5, at: 11 }])]);
+    expect(first.line(900)).toBe("Marlow · 50%");
+    expect(first.badges(900)).toEqual([["Marlow", "1"], ["Lakeside", "2"], ["Hillside", "3"]]);
+    const last = page([three()], [], [
+      answer(three(), [{ id: 7, p: 0.5, at: 11 }]),
+      answer(three(), [{ id: 7, p: 0.1, at: 12 }]),
+    ]);
+    expect(last.line(900)).toBe("Marlow · 10% #3 of 3");
+    expect(last.badges(900)).toEqual([["Lakeside", "1"], ["Hillside", "2"], ["Marlow", "3"]]);
+  });
+
+  test("no card in any of these states prints one place on two rows", () => {
+    const moves: Leg[][] = [
+      [],
+      [{ id: 7, p: 0.1 }],
+      [{ id: 7, p: 0.12 }],
+      [{ id: 7, p: 0.3 }],
+      [{ id: 7, p: 0.06 }],
+      [{ id: 7, p: 0.04 }],
+      [{ id: 3, p: 0.06 }],
+      [{ id: 4, p: 0.08 }],
+      [{ id: 7, p: 0.1 }, { id: 4, p: 0.2 }],
+      [{ id: 7, p: 0.06 }, { id: 3, p: 0.05 }],
+      [{ id: 2, p: null }],
+    ];
+    for (const legs of moves) noPlaceTwice(page([field()], [], legs.length ? [answer(field(), legs)] : []).badges(901));
   });
 });
 

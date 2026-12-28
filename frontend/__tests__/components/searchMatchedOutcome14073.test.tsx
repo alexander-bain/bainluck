@@ -332,6 +332,37 @@ describe("#14073 — the line and the card under it print one number for the opt
   });
 });
 
+describe("#14073 — a pinned row whose place is not known prints no digit", () => {
+  /** [label, badge] per row of the card, in screen order; "" for a row with no digit. */
+  const badges = (market: FuturesMarket): [string, string][] =>
+    [
+      ...renderToStaticMarkup(<FuturesCard market={market} showSport />).matchAll(
+        /<span class="[^"]*w-5 h-5 flex items-center justify-center text-\[10px\][^"]*">(\d*)<\/span>[\s\S]*?data-outcome-label[^>]*>([^<]+)<\/span>/g,
+      ),
+    ].map(([, badge, label]) => [label, badge] as [string, string]);
+
+  const pinned = (more: object) =>
+    board({
+      top_outcomes: [row(1, "Lakeside", 0.265), row(2, "Hillside", 0.11), row(7, "Marlow", 0.1, more), row(3, "Eastmere", 0.09)],
+    });
+
+  test("null is 'print none', and the row's index is not a fallback for it", () => {
+    expect(badges(pinned({ query_match: true, matched_rank: null }))).toEqual([
+      ["Lakeside", "1"],
+      ["Hillside", "2"],
+      ["Marlow", ""],
+      ["Eastmere", "4"],
+    ]);
+  });
+
+  test("a known place is printed, and a row that was never stamped still counts its index", () => {
+    expect(badges(pinned({ query_match: true, matched_rank: 3 })).map(([, badge]) => badge)).toEqual(["1", "2", "3", "4"]);
+    expect(badges(pinned({ query_match: true })).map(([, badge]) => badge)).toEqual(["1", "2", "3", "4"]);
+    // Only the row that answered the search is ever withheld.
+    expect(badges(pinned({ matched_rank: null })).map(([, badge]) => badge)).toEqual(["1", "2", "3", "4"]);
+  });
+});
+
 describe("#14073 — the house rules these two surfaces keep", () => {
   const sources = ["components/SearchMatchedOutcomeLine.tsx", "lib/searchMatchedOutcome.ts"].map((file) =>
     readFileSync(join(__dirname, "../..", file), "utf8"),

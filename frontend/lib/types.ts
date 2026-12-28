@@ -1012,9 +1012,13 @@ export interface FuturesOutcome {
    * out, and stamps it `query_match: true` plus `matched_rank`: its place on the
    * whole board by price, not its row index. Absent on every other row and every
    * other payload.
+   *
+   * #14073 — a live price patch keeps `matched_rank` true, and sets it to null
+   * when the place can no longer be known (`matchedOutcomeRepriced`). Null means
+   * "print no place for this row", not "count the row's index".
    */
   query_match?: boolean;
-  matched_rank?: number;
+  matched_rank?: number | null;
   last_updated: string | null;
   /**
    * #9387/#10224 — `representation=verified_title` only. This outcome's actual
