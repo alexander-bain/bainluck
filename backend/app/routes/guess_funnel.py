@@ -176,29 +176,14 @@ def _rates_for_counts(counts: Dict[str, int]) -> Dict[str, Optional[float]]:
     }
 
 
-def _tracked_steps_for_payload(payload: Dict[str, Any]) -> set[str]:
-    """Infer which funnel steps were tracked on a stored day snapshot.
+def _tracked_steps_for_row(step_map: Dict[str, Any]) -> set[str]:
+    """Return the funnel steps explicitly present on a single stored row dict.
 
-    Snapshots written after ``card_2`` and ``share`` shipped record an explicit
-    ``tracked_steps`` list. Earlier snapshots without that list are inferred from
-    the keys present on their stored row dicts so a measured zero (key present
-    with value ``0``) stays distinct from a pre-tracking day (key absent).
+    Using row key presence keeps a measured zero (key present with value ``0``)
+    distinct from a pre-tracking step (key absent), even on a transition day
+    where another source/campaign row was created after new steps shipped.
     """
-    tracked: set[str] = set()
-    explicit = payload.get("tracked_steps")
-    if isinstance(explicit, list):
-        for s in explicit:
-            if isinstance(s, str) and s in DAILY_FUNNEL_STEPS:
-                tracked.add(s)
-    raw_rows = payload.get("rows")
-    if isinstance(raw_rows, dict):
-        for step_map in raw_rows.values():
-            if not isinstance(step_map, dict):
-                continue
-            for s in DAILY_FUNNEL_STEPS:
-                if s in step_map:
-                    tracked.add(s)
-    return tracked
+    return {s for s in DAILY_FUNNEL_STEPS if s in step_map}
 
 
 def _matched_pair_pct(
@@ -482,9 +467,13 @@ def _apply_increment_to_payload(
         for k, v in raw_rows.items():
             if not isinstance(k, str) or not isinstance(v, dict):
                 continue
+            # Preserve only the keys that existed on each pre-existing row so
+            # upgrading a snapshot mid-day never backfills 0 onto unmeasured
+            # pre-upgrade groups or marks them tracked.
             rows[k] = {
                 s: max(0, int(v.get(s, 0) or 0))
                 for s in DAILY_FUNNEL_STEPS
+                if s in v
             }
 
     dim_key = _compose_dim_key(
@@ -503,13 +492,16 @@ def _apply_increment_to_payload(
         rows[dim_key] = bucket
     bucket[step] = bucket.get(step, 0) + 1
 
+    common_tracked_steps = [
+        s for s in DAILY_FUNNEL_STEPS if rows and all(s in r for r in rows.values())
+    ]
     prev_capped = bool(existing_payload.get("capped", False)) if isinstance(existing_payload, dict) else False
     return (
         {
             "day_pt": day_pt.isoformat(),
             "distinct_keys": len(rows),
             "capped": prev_capped or capped,
-            "tracked_steps": list(DAILY_FUNNEL_STEPS),
+            "tracked_steps": common_tracked_steps,
             "rows": rows,
         },
         capped,
@@ -709,6 +701,9 @@ async def get_daily_funnel_summary(
     grouped_rows: Dict[Tuple[str, str, str, str, str], Dict[str, int]] = defaultdict(
         _empty_step_counts
     )
+    grouped_day_records: Dict[Tuple[str, str, str, str, str], List[Dict[str, Any]]] = defaultdict(
+        list
+    )
     by_day_rows: List[Dict[str, Any]] = []
     day_records: List[Dict[str, Any]] = []
 
@@ -753,11 +748,11 @@ async def get_daily_funnel_summary(
             )
 
         payload = read.envelope.payload
-        day_tracked_steps = _tracked_steps_for_payload(payload)
         day_capped = bool(payload.get("capped", False))
         if day_capped:
             capped_days.append(day.isoformat())
         raw_rows = payload.get("rows")
+        day_tracked_steps: Optional[set[str]] = None
         if isinstance(raw_rows, dict):
             for dim_key, step_map in raw_rows.items():
                 parsed = _parse_dim_key(dim_key)
@@ -776,20 +771,39 @@ async def get_daily_funnel_summary(
                 if dev_filter and dev != dev_filter:
                     continue
 
+                # Evaluate step coverage strictly after filtering, intersecting
+                # across matching rows so an unrelated post-upgrade row (e.g.
+                # direct desktop) can never mark pre-upgrade paid rows tracked.
+                row_tracked = _tracked_steps_for_row(step_map)
+                if day_tracked_steps is None:
+                    day_tracked_steps = set(row_tracked)
+                else:
+                    day_tracked_steps.intersection_update(row_tracked)
+
+                row_day_counts = _empty_step_counts()
                 agg_bucket = grouped_rows[parsed]
                 for step in DAILY_FUNNEL_STEPS:
                     val = max(0, int(step_map.get(step, 0) or 0))
                     if val == 0:
                         continue
+                    row_day_counts[step] = val
                     agg_bucket[step] += val
                     day_counts[step] += val
                     summary_totals[step] += val
+                grouped_day_records[parsed].append(
+                    {
+                        "day_pt": day.isoformat(),
+                        "counts": row_day_counts,
+                        "tracked_steps": row_tracked,
+                    }
+                )
 
+        resolved_day_tracked = day_tracked_steps if day_tracked_steps is not None else set()
         day_records.append(
             {
                 "day_pt": day.isoformat(),
                 "counts": day_counts,
-                "tracked_steps": day_tracked_steps,
+                "tracked_steps": resolved_day_tracked,
             }
         )
         by_day_rows.append(
@@ -797,7 +811,7 @@ async def get_daily_funnel_summary(
                 "day_pt": day.isoformat(),
                 "counts": day_counts,
                 "capped": day_capped,
-                "tracked_steps": [s for s in DAILY_FUNNEL_STEPS if s in day_tracked_steps],
+                "tracked_steps": [s for s in DAILY_FUNNEL_STEPS if s in resolved_day_tracked],
             }
         )
 
@@ -809,7 +823,9 @@ async def get_daily_funnel_summary(
             "utm_content": content,
             "device_class": dev,
             "counts": counts,
-            "rates": _rates_for_counts(counts),
+            "rates": _matched_rates_for_days(
+                grouped_day_records[(src, med, camp, content, dev)]
+            ),
         }
         for (src, med, camp, content, dev), counts in grouped_rows.items()
     ]
