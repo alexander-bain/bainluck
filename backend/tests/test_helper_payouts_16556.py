@@ -88,6 +88,7 @@ def _patch_stores(fake_read, fake_publish, fake_cas):
     stack.enter_context(patch.object(arena, "publish_cas_snapshot_in_txn", fake_cas))
     stack.enter_context(patch.object(cu_label_inbox, "read_snapshot", fake_read))
     stack.enter_context(patch.object(cu_label_inbox, "publish_cas_snapshot_in_txn", fake_cas))
+    stack.enter_context(patch.object(helper_payouts, "read_snapshot", fake_read))
     return stack
 
 

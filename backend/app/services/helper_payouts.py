@@ -32,8 +32,10 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import RankingGrade, User
-from app.routes.admin_utils import effective_access_level, normalize_access_level
+from app.models.models import RankingGrade
+from app.services import cu_label_terms as label_terms
+from app.services.durable_snapshots import read_snapshot
+from app.utils import cu_label_inbox as inbox
 from app.utils.unified_labeling import decode_label_grade
 
 logger = logging.getLogger(__name__)
@@ -425,16 +427,12 @@ def _label_cid_to_grade_key(payload: Mapping[str, Any]) -> dict[str, str]:
         batch = str(active.get("batch") or "")
         items = active.get("items")
         if batch and isinstance(items, list):
-            try:
-                from app.utils import cu_label_inbox as inbox
-            except Exception:  # noqa: BLE001
-                inbox = None
             for item in items:
                 if not isinstance(item, Mapping):
                     continue
                 ikey = str(item.get("key") or "")
                 task = item.get("task")
-                if not ikey or not isinstance(task, Mapping) or inbox is None:
+                if not ikey or not isinstance(task, Mapping):
                     continue
                 try:
                     cid = inbox.Exercise.model_validate(task).canonical_id()
@@ -511,15 +509,13 @@ def _legacy_entry_debit_cents(
     1. Explicit ``payment["schedule"]`` rates stored directly on the receipt.
     2. Frozen ``payment["legacy_plan_kind_rates"]`` stamped before any post-upgrade
        plan edit (keeps legacy receipts fixed across both raises and cuts).
-    3. Live ``plan["rates"]`` from ``cu_label_inbox.read_plan`` (when no plan edit
+    3. Live ``plan["rates"]`` from ``label-inbox:shared-terms`` (when no plan edit
        has occurred since the legacy receipt was recorded).
     4. Retained schedule rates from ``book["schedules"]`` (only when no plan exists).
     5. Caller-supplied fallback ``item_rate``.
     """
-    from app.services import cu_label_inbox
-
     surf = str(entry.get("surface") or "").strip().lower()
-    kind = cu_label_inbox._SURFACE_TO_LEDGER_KIND.get(surf)
+    kind = inbox.SURFACE_TO_LEDGER_KIND.get(surf)
     if kind:
         for source in (
             window.get("kind_rates"),
@@ -708,12 +704,10 @@ async def load_label_inbox_settlement_state(
 ) -> dict[str, Any]:
     """Read ``label-inbox:<uid>`` settlement metadata without mutating it."""
     try:
-        from app.services import cu_label_inbox
-
-        read = await cu_label_inbox.read_snapshot(
+        read = await read_snapshot(
             db,
-            f"{cu_label_inbox.ROOT}{int(user_id)}",
-            expected_version=cu_label_inbox.SCHEMA,
+            f"{inbox.ROOT}{int(user_id)}",
+            expected_version=inbox.SCHEMA,
             max_age_s=float("inf"),
         )
         if read.ok and read.envelope is not None:
@@ -725,7 +719,22 @@ async def load_label_inbox_settlement_state(
                 for w in windows
             ):
                 try:
-                    plan, _ = await cu_label_inbox.read_plan(db)
+                    plan_read = await read_snapshot(
+                        db,
+                        inbox.PLAN_KEY,
+                        expected_version=inbox.PLAN_VERSION,
+                        max_age_s=float("inf"),
+                    )
+                    plan = (
+                        plan_read.envelope.payload
+                        if (
+                            plan_read.ok
+                            and plan_read.envelope is not None
+                            and plan_read.envelope.identity == inbox.PLAN_KEY
+                            and label_terms.valid_plan(plan_read.envelope.payload)
+                        )
+                        else None
+                    )
                     if any(not w.get("start_day") for w in windows):
                         state["legacy_plan_start_day"] = str((plan or {}).get("start_day") or "")
                     state["legacy_plan_kind_rates"] = _schedule_kind_rates_cents(plan)
@@ -973,7 +982,7 @@ def compute_unified_balance(
 
     unpaid_arena_items = max(0, int(profile.get("unpaid_arena_items", 0) or 0))
     if base_unpaid > 0 and unpaid_arena_items == 0:
-        unpaid_arena_items = int(work.get("arena_booked_items", 0) or 0) or (1 if base_unpaid > 0 else 0)
+        unpaid_arena_items = int(work.get("arena_booked_items", 0) or 0) or 1
     items_since_last_paid = unpaid_arena_items + extra_unpaid_items
 
     return {
@@ -1021,142 +1030,3 @@ def format_by_surface(by_bucket: Mapping[str, int]) -> list[dict[str, Any]]:
     ]
     items.sort(key=lambda row: (order_rank.get(row["key"], 999), -row["count"], row["label"]))
     return items
-
-
-async def build_helper_row(
-    db: AsyncSession,
-    *,
-    user: User,
-    config: dict[str, Any],
-    work: Optional[dict[str, Any]],
-    today_pt_iso: str,
-) -> dict[str, Any]:
-    """Assemble one helper's unified record using ``taste_arena_service`` state + all grades."""
-    from app.services import taste_arena_service as arena
-
-    uid = int(user.id)
-    stored_level = normalize_access_level(getattr(user, "access_level", None))
-    eff_level = effective_access_level(user)
-    rate_cents = arena._rate_for_user(config, uid, stored_level)
-    profile = await arena.load_profile(db, uid, today_str=today_pt_iso)
-    label_state = await load_label_inbox_settlement_state(db, uid)
-    work_summary = work or _empty_work_summary()
-    balance = compute_unified_balance(
-        profile=profile,
-        work=work_summary,
-        rate_cents=rate_cents,
-        label_state=label_state,
-        earned_fallback_rate_cents=arena._fallback_earned_rate_for_user(config, uid, stored_level),
-    )
-
-    display_name = (getattr(user, "display_name", None) or "").strip() or (user.email or f"User {uid}")
-    daily_counts = profile.get("daily_counts") or {}
-    today_d = datetime.fromisoformat(today_pt_iso).date()
-    week_days = {(today_d - timedelta(days=i)).isoformat() for i in range(7)}
-    arena_7d = sum(int(v) for k, v in daily_counts.items() if k in week_days)
-    total_items = max(int(work_summary["total_items"]), int(profile.get("duels_total", 0)))
-    items_today = max(int(work_summary["items_today"]), int(profile.get("duels_today", 0)))
-    items_7d = max(int(work_summary["items_7d"]), arena_7d)
-
-    has_explicit_rate = str(uid) in (config.get("helper_rates") or {})
-    return {
-        "user_id": uid,
-        "display_name": display_name,
-        "email": user.email,
-        "access_level": stored_level,
-        "effective_level": eff_level,
-        "rate_cents": rate_cents,
-        "rate_is_custom": has_explicit_rate,
-        "owed_cents": balance["owed_cents"],
-        "lifetime_earned_cents": balance["lifetime_earned_cents"],
-        "lifetime_paid_cents": balance["lifetime_paid_cents"],
-        "last_paid_at": balance["last_paid_at"],
-        "last_active_at": balance["last_active_at"],
-        "total_items": total_items,
-        "items_today": items_today,
-        "items_7d": items_7d,
-        "items_since_last_paid": balance["items_since_last_paid"],
-        "arena_booked_items": int(work_summary["arena_booked_items"]),
-        "extra_items": int(work_summary["extra_items"]),
-        "free_items": int(work_summary.get("free_items", 0)),
-        "by_surface": format_by_surface(work_summary["by_bucket"]),
-        "recent_payouts": balance["recent_payouts"],
-    }
-
-
-async def list_unified_helpers(db: AsyncSession) -> dict[str, Any]:
-    """Return summary totals + unified helper rows for ``/admin/access``."""
-    from app.services import taste_arena_service as arena
-
-    day = arena.today_pt_str()
-    config = await arena.load_config(db)
-
-    users = list(
-        (await db.execute(select(User).order_by(User.id.asc()))).scalars().all()
-    )
-    user_levels: dict[int, str] = {}
-    free_keys_by_uid: dict[int, set[str]] = {}
-    paid_keys_by_uid: dict[int, set[str]] = {}
-    for user in users:
-        uid = int(user.id)
-        if effective_access_level(user) == "owner":
-            continue
-        user_levels[uid] = normalize_access_level(getattr(user, "access_level", None))
-        prof = await arena.load_profile(db, uid, today_str=day)
-        raw_free = prof.get("free_grade_keys") or []
-        if raw_free:
-            free_keys_by_uid[uid] = {str(k) for k in raw_free if k}
-        raw_paid = set(str(k) for k in (prof.get("paid_grade_keys") or []) if k)
-        raw_paid.update(str(k) for k in (prof.get("booked_extra_rates") or {}).keys() if k)
-        if raw_paid:
-            paid_keys_by_uid[uid] = raw_paid
-
-    work_by_uid = await load_work_summaries(
-        db,
-        user_levels=user_levels,
-        free_grade_keys_by_uid=free_keys_by_uid,
-        paid_grade_keys_by_uid=paid_keys_by_uid,
-        today_pt_iso=day,
-    )
-
-    helpers: list[dict[str, Any]] = []
-    for user in users:
-        uid = int(user.id)
-        eff_level = effective_access_level(user)
-        if eff_level == "owner":
-            continue
-        stored_level = user_levels[uid]
-        is_helper_role = stored_level in ("labeler", "admin", "friend") or eff_level in ("labeler", "admin", "friend")
-        has_work = uid in work_by_uid and work_by_uid[uid]["total_items"] > 0
-        if not (is_helper_role or has_work):
-            continue
-        row = await build_helper_row(
-            db,
-            user=user,
-            config=config,
-            work=work_by_uid.get(uid),
-            today_pt_iso=day,
-        )
-        # A removed friend (set to reader) with zero balance and zero paid history stays out of payouts.
-        if stored_level == "reader" and eff_level == "reader" and row["owed_cents"] == 0 and row["lifetime_paid_cents"] == 0:
-            continue
-        helpers.append(row)
-
-    helpers.sort(
-        key=lambda row: (
-            -(1 if row["owed_cents"] > 0 else 0),
-            -row["owed_cents"],
-            -row["total_items"],
-            row["user_id"],
-        )
-    )
-    return {
-        "summary": {
-            "total_owed_cents": sum(int(h["owed_cents"]) for h in helpers),
-            "total_paid_cents": sum(int(h["lifetime_paid_cents"]) for h in helpers),
-            "active_helpers_count": sum(1 for h in helpers if h["total_items"] > 0),
-            "helpers_count": len(helpers),
-        },
-        "helpers": helpers,
-        "default_helper_rate_cents": int(config.get("default_rate_cents", arena.DEFAULT_HELPER_RATE_CENTS)),
-    }

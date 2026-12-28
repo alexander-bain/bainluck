@@ -30,7 +30,7 @@ from app.utils.label_batch_mixing import score_labeler_checks
 from app.utils.unified_labeling import build_batch_payload, decode_label_grade, summarize_batch_rows
 
 ROOT = inbox.ROOT
-SCHEMA = "cu-inbox/v1"
+SCHEMA = inbox.SCHEMA
 # Closed until a separate storage decision. Only synthetic, isolated tests
 # exercise the note-writing path. Neither a client nor an operator can enable it.
 _TEXT_STORAGE_APPROVED = False
@@ -388,14 +388,7 @@ async def submit(
     )
 
 
-_SURFACE_TO_LEDGER_KIND = {
-    "label_triage": "triage",
-    "label_compare": "compare",
-    "label_claim": "claim",
-    "label_outside_100": "discover",
-    "discover": "discover",
-    "discover_groupings": "group",
-}
+_SURFACE_TO_LEDGER_KIND = inbox.SURFACE_TO_LEDGER_KIND
 
 
 def _utc_dt(value: Any) -> datetime:
@@ -1385,8 +1378,8 @@ async def review(db: AsyncSession, uid: int, *, offline_first=None) -> dict:
     )
 
 
-_PLAN_KEY = "label-inbox:shared-terms"
-_PLAN_VERSION = "label-plan/v1"
+_PLAN_KEY = inbox.PLAN_KEY
+_PLAN_VERSION = inbox.PLAN_VERSION
 
 
 async def read_plan(
