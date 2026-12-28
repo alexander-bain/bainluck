@@ -128,8 +128,8 @@ _PHASE_LABELS: dict[str, str] = {
 }
 
 
-def normalize_story_phase(phase: str | None) -> str:
-    """Map caller phase strings into one canonical phase."""
+def normalize_story_phase(phase: str | None) -> str | None:
+    """Map caller phase strings into one canonical phase, or ``None`` if unknown."""
     raw = (phase or "").strip().lower().replace("-", "_").replace(" ", "_")
     if raw in VALID_PHASES:
         return raw
@@ -143,7 +143,7 @@ def normalize_story_phase(phase: str | None) -> str:
         return "delayed"
     if raw in ("final", "completed", "closed", "resolved", "finished"):
         return "settled"
-    return "pre_event"
+    return None
 
 
 def _parse_utc(value: Any) -> datetime | None:
@@ -245,6 +245,29 @@ def rank_hero_modules(
       - ``reason`` (str, optional): short structured reason code
     """
     canonical_phase = normalize_story_phase(phase)
+    if canonical_phase is None:
+        withheld_unknown = sorted(
+            (
+                {
+                    "kind": str(mod.get("kind") or "").strip().lower(),
+                    "title": str(
+                        mod.get("title")
+                        or str(mod.get("kind") or "").strip().replace("_", " ").title()
+                    ).strip(),
+                    "reason": "unknown_phase",
+                }
+                for mod in (modules or ())
+                if isinstance(mod, Mapping) and str(mod.get("kind") or "").strip()
+            ),
+            key=lambda w: (str(w["kind"]), str(w["title"])),
+        )
+        return {
+            "schema_version": STORY_COMMENTARY_SCHEMA_VERSION,
+            "phase": None,
+            "phase_label": "Unknown",
+            "modules": [],
+            "withheld_modules": withheld_unknown,
+        }
     priorities = _PHASE_PRIORITIES[canonical_phase]
     limit = max(0, int(max_modules))
 
@@ -358,13 +381,16 @@ def build_grounded_commentary(
         return {
             "schema_version": STORY_COMMENTARY_SCHEMA_VERSION,
             "phase": canonical_phase,
-            "phase_label": _PHASE_LABELS[canonical_phase],
+            "phase_label": _PHASE_LABELS[canonical_phase] if canonical_phase else "Unknown",
             "status": "withheld",
             "withheld_reason": reason,
             "as_of": updated_ts.isoformat() if updated_ts is not None else None,
             "source_label": source,
             "lines": [],
         }
+
+    if canonical_phase is None:
+        return _withheld("unknown_phase")
 
     if not subject:
         return _withheld("missing_subject")
@@ -402,6 +428,9 @@ def build_grounded_commentary(
                 "metrics": {"baseline_pct": pct_str, "baseline_label": b_label},
             })
 
+        safe_settled = [line for line in lines if not contains_causal_language(line["text"])]
+        if not safe_settled:
+            return _withheld("filtered_causal_language")
         return {
             "schema_version": STORY_COMMENTARY_SCHEMA_VERSION,
             "phase": canonical_phase,
@@ -410,7 +439,7 @@ def build_grounded_commentary(
             "withheld_reason": None,
             "as_of": updated_ts.isoformat() if updated_ts is not None else None,
             "source_label": source,
-            "lines": lines,
+            "lines": safe_settled,
         }
 
     # Active and pre-game phases require a fresh timestamp and valid probability.
@@ -515,8 +544,10 @@ def build_grounded_commentary(
             },
         })
 
-    # Hard safety invariant: never return invented causal prose.
+    # Hard safety invariant: never return invented causal prose or an empty ready payload.
     safe_lines = [line for line in lines if not contains_causal_language(line["text"])]
+    if not safe_lines:
+        return _withheld("filtered_causal_language")
     return {
         "schema_version": STORY_COMMENTARY_SCHEMA_VERSION,
         "phase": canonical_phase,

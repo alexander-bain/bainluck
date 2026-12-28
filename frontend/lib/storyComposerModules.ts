@@ -29,7 +29,7 @@ export interface WithheldStoryModule {
 
 export interface StoryRankedModulesPayload {
   schema_version: number;
-  phase: StoryPhase;
+  phase: StoryPhase | null;
   phase_label: string;
   modules: StoryModuleItem[];
   withheld_modules: WithheldStoryModule[];
@@ -43,7 +43,7 @@ export interface GroundedCommentaryLine {
 
 export interface GroundedCommentaryPayload {
   schema_version: number;
-  phase: StoryPhase;
+  phase: StoryPhase | null;
   phase_label: string;
   status: "ready" | "withheld";
   withheld_reason: string | null;
@@ -65,6 +65,9 @@ export const WITHHELD_COPY: Record<string, string> = {
   missing_timestamp: "Commentary withheld — quote timestamp unavailable.",
   missing_probability: "Commentary withheld — no current probability reading.",
   missing_subject: "Commentary withheld — subject unavailable.",
+  unknown_phase: "Commentary withheld — event phase is unrecognized.",
+  filtered_causal_language:
+    "Commentary withheld — no observation-only lines passed safety checks.",
 };
 
 const PHASE_PRIORITIES: Record<StoryPhase, Record<string, number>> = {
@@ -128,11 +131,35 @@ export interface StoryModuleInput {
 
 /** Deterministic client mirror of `backend/app/utils/story_commentary.py`. */
 export function rankHeroModules(
-  phase: StoryPhase,
+  phase: StoryPhase | string | null | undefined,
   modules: readonly StoryModuleInput[],
   maxModules = 6,
 ): StoryRankedModulesPayload {
-  const priorities = PHASE_PRIORITIES[phase];
+  const priorities =
+    typeof phase === "string" && phase in PHASE_PRIORITIES
+      ? PHASE_PRIORITIES[phase as StoryPhase]
+      : null;
+  if (!priorities) {
+    const withheld = modules
+      .map((m) => ({
+        kind: m.kind.trim().toLowerCase(),
+        title: m.title.trim(),
+        reason: "unknown_phase",
+      }))
+      .sort((a, b) =>
+        a.kind !== b.kind
+          ? a.kind.localeCompare(b.kind)
+          : a.title.localeCompare(b.title),
+      );
+    return {
+      schema_version: 1,
+      phase: null,
+      phase_label: "Unknown",
+      modules: [],
+      withheld_modules: withheld,
+    };
+  }
+  const canonicalPhase = phase as StoryPhase;
   const eligible: Array<Omit<StoryModuleItem, "rank">> = [];
   const withheld: WithheldStoryModule[] = [];
 
@@ -166,7 +193,7 @@ export function rankHeroModules(
       title,
       score: Math.round((base + boost) * 100) / 100,
       item_count: Math.floor(mod.item_count),
-      reason: mod.reason ?? `phase_${phase}`,
+      reason: mod.reason ?? `phase_${canonicalPhase}`,
       summary: mod.summary,
     });
   }
@@ -198,8 +225,8 @@ export function rankHeroModules(
 
   return {
     schema_version: 1,
-    phase,
-    phase_label: PHASE_BADGE_LABELS[phase],
+    phase: canonicalPhase,
+    phase_label: PHASE_BADGE_LABELS[canonicalPhase],
     modules: ranked,
     withheld_modules: withheld,
   };

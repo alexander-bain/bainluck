@@ -47,11 +47,50 @@ def _freeze_story_commentary_clock(monkeypatch):
         ("suspended", "delayed"),
         ("completed", "settled"),
         ("final", "settled"),
-        (None, "pre_event"),
+        (None, None),
+        ("", None),
+        ("overtime_mystery", None),
     ],
 )
 def test_normalize_story_phase(raw, expected):
     assert normalize_story_phase(raw) == expected
+
+
+def test_unknown_phase_and_all_causal_filtered_are_withheld():
+    ranked = rank_hero_modules(
+        "overtime_mystery",
+        [{"kind": "live_swing", "title": "Swing", "item_count": 2}],
+    )
+    assert ranked["phase"] is None
+    assert ranked["phase_label"] == "Unknown"
+    assert ranked["modules"] == []
+    assert ranked["withheld_modules"] == [
+        {"kind": "live_swing", "title": "Swing", "reason": "unknown_phase"}
+    ]
+
+    comm_unknown = build_grounded_commentary(
+        phase="overtime_mystery",
+        subject_label="Buffalo Bills",
+        current_prob=0.64,
+        last_updated=FRESH_TS,
+        now=FIXED_NOW,
+    )
+    assert comm_unknown["status"] == "withheld"
+    assert comm_unknown["withheld_reason"] == "unknown_phase"
+    assert comm_unknown["phase"] is None
+    assert comm_unknown["lines"] == []
+
+    # If the causal filter drops every line, return withheld instead of ready+empty.
+    comm_filtered = build_grounded_commentary(
+        phase="in_play",
+        subject_label="Because FC",
+        current_prob=0.64,
+        last_updated=FRESH_TS,
+        now=FIXED_NOW,
+    )
+    assert comm_filtered["status"] == "withheld"
+    assert comm_filtered["withheld_reason"] == "filtered_causal_language"
+    assert comm_filtered["lines"] == []
 
 
 @pytest.mark.parametrize(

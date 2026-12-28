@@ -212,4 +212,33 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
       ["cross_event_ripple", 96.12],
     ]);
   });
+
+  it("withholds unrecognized phases instead of defaulting to pre_event and uses design tokens", () => {
+    const unknown = rankHeroModules("overtime_mystery", BASE_MODULES.slice(0, 1));
+    expect(unknown.phase).toBeNull();
+    expect(unknown.modules).toEqual([]);
+    expect(unknown.withheld_modules).toEqual([
+      { kind: "pre_game_outlook", title: "Matchup Preview", reason: "unknown_phase" },
+    ]);
+
+    const html = renderHtml(
+      <StoryModuleStack
+        rankedModules={unknown}
+        commentary={{
+          ...READY_COMMENTARY,
+          phase: null,
+          phase_label: "Unknown",
+          status: "withheld",
+          withheld_reason: "unknown_phase",
+          lines: [],
+        }}
+      />
+    );
+    expect(html).toContain('data-phase="unknown"');
+    expect(html).toContain("Unknown");
+    expect(html).toContain("Commentary withheld — event phase is unrecognized.");
+    expect(html).toContain("bg-surface-card");
+    expect(html).toContain("border-surface-border");
+    expect(html).not.toMatch(/\b(?:bg-white|(?:bg|text|border)-(?:stone|emerald|amber)-\d)/);
+  });
 });
