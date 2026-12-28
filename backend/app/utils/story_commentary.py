@@ -182,18 +182,31 @@ def _valid_prob(value: Any) -> float | None:
     return num
 
 
-def format_probability_pct(prob: float) -> str:
-    """Format a probability in ``[0, 1]`` using boundary-safe whole percents.
+def _round_half_up_2(value: float) -> float:
+    """Round ``value`` to 2 decimals half-up, matching JS ``Math.round(x * 100) / 100``."""
+    scaled = value * 100.0
+    if scaled >= 0.0:
+        return math.floor(scaled + 0.5) / 100.0
+    return -math.floor(-scaled + 0.5) / 100.0
 
-    Mirrors ``frontend/lib/probabilityDisplay.ts``: strictly inside ``(0, 1)``,
-    values that would round to ``0%`` or ``100%`` print ``<1%`` or ``>99%``.
+
+def format_probability_pct(prob: float) -> str:
+    """Format a probability in ``[0, 1]`` using the shared rendered-percent contract.
+
+    Reuses ``app.utils.graded_card.rendered_percent`` (half-up at 1000/10 scale,
+    matching ``frontend/lib/renderedPercent.ts`` and ``contracts/rendered_percent.json``)
+    so commentary and headline percentages never disagree on ``.xx5`` values.
+    Strictly inside ``(0, 1)``, values that round to ``0`` or ``100`` print
+    ``<1%`` or ``>99%``.
     """
+    from app.utils.graded_card import rendered_percent
+
     if prob <= 0.0:
         return "0%"
     if prob >= 1.0:
         return "100%"
-    pct = round(prob * 100.0)
-    if pct <= 0:
+    pct = rendered_percent(prob)
+    if pct is None or pct <= 0:
         return "<1%"
     if pct >= 100:
         return ">99%"
@@ -279,7 +292,7 @@ def rank_hero_modules(
 
         boost_raw = _finite_float(mod.get("signal_boost")) or 0.0
         boost = max(-20.0, min(20.0, boost_raw))
-        score = round(base_priority + boost, 2)
+        score = _round_half_up_2(base_priority + boost)
         eligible.append({
             "kind": kind,
             "title": title,
@@ -446,7 +459,7 @@ def build_grounded_commentary(
         b_label = (baseline_label or "opening").strip()
         delta_pts = (cur_p - base_p) * 100.0
         base_str = format_probability_pct(base_p)
-        if abs(delta_pts) >= min_delta_pts:
+        if abs(delta_pts) >= min_delta_pts or base_str != cur_str:
             signed = format_signed_pts(delta_pts)
             lines.append({
                 "kind": "baseline_delta",

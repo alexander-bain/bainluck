@@ -154,5 +154,62 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
     );
     expect(lowHtml).toContain("&lt;1%");
     expect(lowHtml).not.toContain(">0%<");
+
+    // Shared rendered-percent contract parity (0.525 -> 53%, 0.005 -> 1%, 0.584 -> 58%, 0.586 -> 59%).
+    for (const [p, expected] of [
+      [0.525, "53%"],
+      [0.005, "1%"],
+      [0.584, "58%"],
+      [0.586, "59%"],
+    ] as const) {
+      const h = renderHtml(
+        <StoryModuleStack
+          rankedModules={ranked}
+          commentary={staleCommentary}
+          headlineProbability={p}
+          headlineLabel="Team"
+        />
+      );
+      expect(h).toContain(`>${expected}<`);
+    }
+  });
+
+  it("matches Python half-up score rounding at the 0.125 vs 4.12 tie boundary", () => {
+    const swing: StoryModuleInput = {
+      kind: "live_swing",
+      title: "Biggest Swing",
+      item_count: 1,
+      signal_boost: 0.125,
+    };
+    const ripple: StoryModuleInput = {
+      kind: "cross_event_ripple",
+      title: "Season Ripples",
+      item_count: 1,
+      signal_boost: 4.12,
+    };
+
+    for (const items of [[swing, ripple], [ripple, swing]]) {
+      const full = rankHeroModules("in_play", items);
+      expect(full.modules.map((m) => [m.kind, m.score])).toEqual([
+        ["live_swing", 96.13],
+        ["cross_event_ripple", 96.12],
+      ]);
+      const capped = rankHeroModules("in_play", items, 1);
+      expect(capped.modules.map((m) => m.kind)).toEqual(["live_swing"]);
+      expect(capped.withheld_modules.map((w) => [w.kind, w.reason])).toEqual([
+        ["cross_event_ripple", "over_display_cap"],
+      ]);
+    }
+
+    const tieCtrl = rankHeroModules("in_play", [{ ...swing, signal_boost: 0.124 }, ripple]);
+    expect(tieCtrl.modules.map((m) => [m.kind, m.score])).toEqual([
+      ["cross_event_ripple", 96.12],
+      ["live_swing", 96.12],
+    ]);
+    const upCtrl = rankHeroModules("in_play", [{ ...swing, signal_boost: 0.126 }, ripple]);
+    expect(upCtrl.modules.map((m) => [m.kind, m.score])).toEqual([
+      ["live_swing", 96.13],
+      ["cross_event_ripple", 96.12],
+    ]);
   });
 });

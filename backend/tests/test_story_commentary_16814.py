@@ -60,7 +60,13 @@ def test_normalize_story_phase(raw, expected):
         (0.0, "0%"),
         (0.004, "<1%"),
         (0.0049, "<1%"),
+        (0.005, "1%"),
         (0.5, "50%"),
+        (0.525, "53%"),
+        (0.565, "57%"),
+        (0.584, "58%"),
+        (0.586, "59%"),
+        (0.994, "99%"),
         (0.995, ">99%"),
         (0.999, ">99%"),
         (1.0, "100%"),
@@ -68,6 +74,63 @@ def test_normalize_story_phase(raw, expected):
 )
 def test_format_probability_pct_preserves_boundaries(prob, expected):
     assert format_probability_pct(prob) == expected
+
+
+def test_commentary_never_calls_distinct_displayed_readings_unchanged():
+    """0.584 -> 0.586 displays 58% -> 59%; commentary must never say Unchanged."""
+    out = build_grounded_commentary(
+        phase="in_play",
+        subject_label="Buffalo Bills",
+        current_prob=0.586,
+        baseline_prob=0.584,
+        baseline_label="opening",
+        last_updated=FRESH_TS,
+        now=FIXED_NOW,
+    )
+    assert out["status"] == "ready"
+    assert out["lines"][0]["text"] == "Live: Buffalo Bills is priced at 59%."
+    assert out["lines"][1]["kind"] == "baseline_delta"
+    assert out["lines"][1]["text"] == "Compared with opening (58%), Buffalo Bills moved +0.2 pts."
+    assert "unchanged" not in out["lines"][1]["text"].lower()
+
+
+def test_rank_hero_modules_rounding_boundary_matches_typescript():
+    """Checker #8158585258: live_swing boost 0.125 (96.125 -> 96.13 half-up)
+    beats cross_event_ripple boost 4.12 (96.12) in both input orders and at
+    max_modules=1, while 0.124 ties (ripple wins by kind) and 0.126 puts swing first.
+    """
+    swing = {"kind": "live_swing", "title": "Biggest Swing", "item_count": 1, "signal_boost": 0.125}
+    ripple = {"kind": "cross_event_ripple", "title": "Season Ripples", "item_count": 1, "signal_boost": 4.12}
+
+    for items in ([swing, ripple], [ripple, swing]):
+        full = rank_hero_modules("in_play", items)
+        assert [(m["kind"], m["score"]) for m in full["modules"]] == [
+            ("live_swing", 96.13),
+            ("cross_event_ripple", 96.12),
+        ]
+        capped = rank_hero_modules("in_play", items, max_modules=1)
+        assert [m["kind"] for m in capped["modules"]] == ["live_swing"]
+        assert [(w["kind"], w["reason"]) for w in capped["withheld_modules"]] == [
+            ("cross_event_ripple", "over_display_cap")
+        ]
+
+    # Controls: 0.124 rounds down to 96.12 tie (cross_event_ripple sorts first alphabetically); 0.126 rounds up to 96.13.
+    tie_ctrl = rank_hero_modules(
+        "in_play",
+        [{**swing, "signal_boost": 0.124}, ripple],
+    )
+    assert [(m["kind"], m["score"]) for m in tie_ctrl["modules"]] == [
+        ("cross_event_ripple", 96.12),
+        ("live_swing", 96.12),
+    ]
+    up_ctrl = rank_hero_modules(
+        "in_play",
+        [{**swing, "signal_boost": 0.126}, ripple],
+    )
+    assert [(m["kind"], m["score"]) for m in up_ctrl["modules"]] == [
+        ("live_swing", 96.13),
+        ("cross_event_ripple", 96.12),
+    ]
 
 
 def test_rank_hero_modules_changes_order_and_expiry_by_phase():
