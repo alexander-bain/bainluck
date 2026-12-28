@@ -2675,3 +2675,621 @@ async def test_two_distinct_same_base_name_through_poll_and_detail_never_swap(
     finally:
         sync_db.close()
         engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Checker 8137338395: a namesake who loses every placement reading on one poll
+# must show them missing in detail, never the other namesake's four numbers.
+# ---------------------------------------------------------------------------
+
+_FINISH_KEYS = ("top_5", "top_10", "top_20", "make_cut")
+_FIELD_MARKETS = [
+    (901, "win", "Masters Tournament - Winner"),
+    (902, "top_5", "Masters Tournament - Top 5 Finish"),
+    (903, "top_10", "Masters Tournament - Top 10 Finish"),
+    (904, "top_20", "Masters Tournament - Top 20 Finish"),
+    (905, "make_cut", "Masters Tournament - Make the Cut"),
+]
+_NS_LEADER, _NS_OTHER = 7001, 7002
+
+
+def _invented_field(size: int) -> dict[int, str]:
+    """`size` invented players with distinct surnames, as DataGolf spells them."""
+    heads = ["Ald", "Bren", "Corr", "Dunn", "Ell", "Farr", "Gant", "Holt", "Ivel", "Jarr"]
+    tails = ["wick", "stone", "field", "by", "ham", "ton", "ley", "more", "worth", "dale"]
+    surnames = [h + t for h in heads for t in tails]
+    return {7100 + n: f"{surnames[n]}, Quill" for n in range(size)}
+
+
+class _FieldPollHarness:
+    """The live poll over win and four placement markets, then both readers.
+
+    `players` maps DataGolf's id to the raw name it sends. `poll` takes, per id,
+    a dict of this poll's readings (a key left out is a reading DataGolf did not
+    send), the provider's order and the stored row order, runs
+    `_poll_datagolf_live`, and returns ``(detail payload, leaderboard payload)``
+    built from what the poll stored.
+    """
+
+    def __init__(self, monkeypatch, players: dict[int, str]):
+        import contextlib
+
+        import app.tasks.datagolf as datagolf_task
+        import app.tasks.redis_state as redis_state
+
+        self._monkeypatch = monkeypatch
+        self._task = datagolf_task
+        self.names = {dg: datagolf_api.normalize_player_name(raw) for dg, raw in players.items()}
+        self.markets: list[FuturesMarket] = []
+        self.rows: dict[tuple[int, str], FuturesOutcome] = {}
+        next_id = iter(range(1, 100_000))
+        for mid, kind, name in _FIELD_MARKETS:
+            market = FuturesMarket(
+                id=mid,
+                source="datagolf",
+                external_id=f"datagolf:pga:14:{kind}",
+                name=name,
+                status="open",
+                mutually_exclusive=kind == "win",
+                commence_time=FIXED_NOW - timedelta(days=1),
+                resolution_date=FIXED_NOW + timedelta(days=2),
+                market_metadata={"datagolf_event_id": "14", "tour": "pga"},
+            )
+            market.outcomes = [
+                FuturesOutcome(
+                    id=next(next_id), market_id=mid, external_id=f"dg_{dg}", name=name_, current_probability=0.01
+                )
+                for dg, name_ in self.names.items()
+            ]
+            for outcome in market.outcomes:
+                self.rows[(mid, outcome.external_id)] = outcome
+            self.markets.append(market)
+        markets, rows = self.markets, self.rows
+        market_ids = {m.id for m in markets}
+        rows_of = {m.id: m.outcomes for m in markets}
+
+        class _Result:
+            def __init__(self, found):
+                self._found = list(found)
+
+            def scalars(self):
+                return self
+
+            def all(self):
+                return list(self._found)
+
+            def scalar_one_or_none(self):
+                return self._found[0] if self._found else None
+
+            @property
+            def rowcount(self):
+                return 0
+
+        from sqlalchemy.sql import operators, visitors
+        from sqlalchemy.sql.elements import BinaryExpression, BindParameter
+
+        class _PollSession:
+            """Answers the poll's queries from memory.
+
+            The poll issues some 1,500 statements per tick on a field of 102, so
+            the statement is read by walking it (which table it selects, the
+            values it binds, whether it says NOT IN) instead of compiling it to
+            SQL twice per call.
+            """
+
+            async def execute(self, stmt):
+                described = getattr(stmt, "column_descriptions", None) or [{}]
+                entity = described[0].get("entity") if getattr(stmt, "is_select", False) else None
+                if entity is FuturesMarket:
+                    return _Result(markets)
+                if entity is not FuturesOutcome:
+                    return _Result([])
+                values, excluded = [], False
+                for element in visitors.iterate(stmt):
+                    if isinstance(element, BindParameter):
+                        values.append(element.value)
+                    elif isinstance(element, BinaryExpression) and element.operator is operators.not_in_op:
+                        excluded = True
+                mid = next(
+                    (v for v in values if isinstance(v, int) and not isinstance(v, bool) and v in market_ids),
+                    None,
+                )
+                of_market = rows_of.get(mid, [])
+                if excluded:
+                    fresh = set()
+                    for v in values:
+                        if isinstance(v, (list, tuple, set, frozenset)):
+                            fresh.update(v)
+                    return _Result(
+                        [o for o in of_market if o.external_id not in fresh and o.current_probability is not None]
+                    )
+                for v in values:
+                    if isinstance(v, str) and v.startswith("dg_"):
+                        return _Result([rows[(mid, v)]] if (mid, v) in rows else [])
+                return _Result(of_market)
+
+            def add(self, obj):
+                return None
+
+            async def flush(self):
+                return None
+
+            async def commit(self):
+                return None
+
+        @contextlib.asynccontextmanager
+        async def _session_ctx():
+            yield _PollSession()
+
+        class _Redis:
+            def __init__(self):
+                self.store = {}
+
+            def get(self, k):
+                return self.store.get(k)
+
+            def set(self, k, v, ex=None):
+                self.store[k] = v
+
+            def setex(self, k, ttl, v):
+                self.store[k] = v
+
+            def delete(self, *keys):
+                for k in keys:
+                    self.store.pop(k, None)
+
+            def sadd(self, k, *vals):
+                self.store.setdefault(k, set()).update(vals)
+
+            def expire(self, k, ttl):
+                return True
+
+        self._state = {"players": [], "info": {}}
+        state = self._state
+
+        class _Service:
+            async def get_in_play_with_info(self, tour="pga"):
+                return state["players"], dict(state["info"])
+
+            async def close(self):
+                return None
+
+        _freeze_golf_clock(monkeypatch)
+        monkeypatch.setattr(datagolf_task, "datetime", _FrozenDatetime)
+        monkeypatch.setattr(datagolf_task, "POLL_TOURS", ["pga"])
+        redis = _Redis()
+        monkeypatch.setattr(redis_state, "get_redis_client", lambda: redis)
+        monkeypatch.setattr(datagolf_task, "get_task_session", _session_ctx)
+        monkeypatch.setattr(datagolf_api, "DataGolfAPIService", lambda: _Service())
+        monkeypatch.setattr(golf_route, "_leaderboard_cache", {})
+        monkeypatch.setattr(
+            database, "async_session_maker", lambda: (_ for _ in ()).throw(RuntimeError("offline"))
+        )
+        self.engine, self.sync_db = _create_sqlite_session()
+        for mid, kind, name in _FIELD_MARKETS:
+            _seed_market_row(
+                self.sync_db, mid=mid, source="datagolf", ext_id=f"datagolf:pga:14:{kind}", name=name
+            )
+        self.sync_db.commit()
+
+    def close(self):
+        self.sync_db.close()
+        self.engine.dispose()
+
+    def _store(self, stored_order: list[int]) -> None:
+        """Write the poll's rows to the database the detail route reads, in `stored_order`."""
+        rank = {f"dg_{dg}": n for n, dg in enumerate(stored_order)}
+        for market in self.markets:
+            market.outcomes.sort(key=lambda o: rank[o.external_id])
+        self.sync_db.execute(text("DELETE FROM futures_outcomes"))
+        self.sync_db.execute(
+            text(
+                "INSERT INTO futures_outcomes (id, market_id, external_id, name, current_probability) "
+                "VALUES (:id, :mid, :ext, :name, :prob)"
+            ),
+            [
+                {
+                    "id": n,
+                    "mid": o.market_id,
+                    "ext": o.external_id,
+                    "name": o.name,
+                    "prob": o.current_probability,
+                }
+                for n, o in enumerate((o for m in self.markets for o in m.outcomes), start=1)
+            ],
+        )
+        self.sync_db.commit()
+        self.sync_db.expire_all()
+
+    async def poll(self, readings, *, provider_order, stored_order, delayed=False):
+        self._state["players"] = [
+            datagolf_api.DataGolfPlayer(
+                dg_id=dg,
+                player_name=self.names[dg],
+                position=str(n + 1),
+                total_score=-10 + (dg % 17),
+                today_score=-1,
+                thru="9",
+                current_round=2,
+                **readings[dg],
+            )
+            for n, dg in enumerate(provider_order)
+        ]
+        self._state["info"] = {
+            "event_name": "Masters Tournament",
+            "event_id": "14",
+            "current_round": 2,
+            **({"play_status": "rain_delay", "delay_reason": "Rain"} if delayed else {"play_status": "in-play"}),
+        }
+        self._monkeypatch.setattr(golf_route, "_leaderboard_cache", {})
+        await self._task._poll_datagolf_live()
+        self._store(stored_order)
+        card = golf_route._build_one_tournament("masters", list(self.markets), {})
+        assert card is not None
+        detail = await golf_route.get_golf_tournament(
+            slug="the-masters",
+            db=_AsyncSessionShim(self.sync_db),
+            golf_data={"tournaments": [card], "biggest_movers": [], "pga_schedule": []},
+        )
+        self._monkeypatch.setattr(golf_route, "_leaderboard_cache", {})
+        board = await golf_route.get_golf_leaderboard("pga")
+        return detail, board
+
+
+def _finish(top_5, top_10, top_20, make_cut):
+    return {"top_5": top_5, "top_10": top_10, "top_20": top_20, "make_cut": make_cut}
+
+
+def _assert_own_finishes(detail, board, names: dict[int, str], expected: dict[int, dict | None]) -> None:
+    """Both readers show each player's own four finish readings, or all four missing."""
+    detail_rows = {g["dg_id"]: g for g in detail["golfers"]}
+    by_board_name = {r["name"]: r for r in board["players"]}
+    assert len(by_board_name) == len(board["players"]) == len(names)
+    board_rows = {dg: by_board_name[name] for dg, name in names.items()}
+    missing_mark = glb.no_source_mark("source_evidence_incomplete")
+    for dg, finishes in expected.items():
+        row, board_row = detail_rows[dg], board_rows[dg]
+        for key in _FINISH_KEYS:
+            if finishes is None:
+                assert row[f"{key}_prob"] is None, (dg, key, row["name"], row[f"{key}_prob"])
+                assert row["finish_probabilities"][key] is None, (dg, key)
+                assert row["finish_source_marks"][key] == missing_mark, (dg, key)
+                assert board_row["finish_probabilities"][key] is None, (dg, key)
+            else:
+                assert row[f"{key}_prob"] == pytest.approx(finishes[key] * 100), (dg, key, row["name"])
+                assert row["finish_probabilities"][key] == pytest.approx(finishes[key]), (dg, key)
+                mark = row["finish_source_marks"][key]
+                assert [s["key"] for s in mark["sources"]] == ["datagolf"], (dg, key, mark)
+                assert mark["sources"][0]["probability"] == pytest.approx(finishes[key]), (dg, key)
+                assert board_row["finish_probabilities"][key] == pytest.approx(finishes[key]), (dg, key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "suffixed", ["Harbor Jr., Cam", "Harbor, Cam Jr.", "Harbor III, Cam", "Harbor, Cam III"]
+)
+@pytest.mark.parametrize("stored_reversed", [False, True], ids=["stored", "stored-reversed"])
+@pytest.mark.parametrize("provider_reversed", [False, True], ids=["provider", "provider-reversed"])
+@pytest.mark.parametrize("missing", [_NS_LEADER, _NS_OTHER], ids=["suffixed-missing", "bare-missing"])
+async def test_a_namesake_with_no_placement_readings_shows_them_missing_in_a_field_of_102(
+    monkeypatch, suffixed, stored_reversed, provider_reversed, missing
+):
+    """A field of 102, two ids sharing a base name, win and four placement markets.
+
+    Poll 1 prices both. The delay poll keeps both win readings, keeps 93%, 96%,
+    98% and 99% on one namesake and sends no placement reading for the other.
+    Poll 3 restores distinct readings. Detail and the leaderboard agree on every
+    poll: the man with no reading shows four missing values and no source.
+    """
+    field = _invented_field(100)
+    players = {_NS_LEADER: suffixed, _NS_OTHER: "Harbor, Cam", **field}
+    harness = _FieldPollHarness(monkeypatch, players)
+    ids = list(players)
+    provider_order = list(reversed(ids)) if provider_reversed else ids
+    stored_order = list(reversed(ids)) if stored_reversed else ids
+    kept = _NS_OTHER if missing == _NS_LEADER else _NS_LEADER
+    others = {dg: {"win": 0.007, **_finish(0.05, 0.10, 0.20, 0.60)} for dg in field}
+
+    try:
+        first = {_NS_LEADER: _finish(0.60, 0.70, 0.80, 0.90), _NS_OTHER: _finish(0.30, 0.40, 0.50, 0.70)}
+        detail, board = await harness.poll(
+            {**others, _NS_LEADER: {"win": 0.20, **first[_NS_LEADER]}, _NS_OTHER: {"win": 0.10, **first[_NS_OTHER]}},
+            provider_order=provider_order,
+            stored_order=stored_order,
+        )
+        assert len(detail["golfers"]) == 102
+        _assert_own_finishes(detail, board, harness.names, first)
+
+        delay = {kept: _finish(0.93, 0.96, 0.98, 0.99), missing: None}
+        detail, board = await harness.poll(
+            {
+                **others,
+                kept: {"win": 0.25 if kept == _NS_LEADER else 0.05, **delay[kept]},
+                missing: {"win": 0.25 if missing == _NS_LEADER else 0.05},
+            },
+            provider_order=provider_order,
+            stored_order=stored_order,
+            delayed=True,
+        )
+        assert len(detail["golfers"]) == 102
+        _assert_own_finishes(detail, board, harness.names, delay)
+        wins = {g["dg_id"]: g["probability"] for g in detail["golfers"]}
+        assert wins[_NS_LEADER] == pytest.approx(0.25) and wins[_NS_OTHER] == pytest.approx(0.05)
+
+        restored = {_NS_LEADER: _finish(0.55, 0.65, 0.75, 0.85), _NS_OTHER: _finish(0.35, 0.45, 0.55, 0.75)}
+        detail, board = await harness.poll(
+            {
+                **others,
+                _NS_LEADER: {"win": 0.20, **restored[_NS_LEADER]},
+                _NS_OTHER: {"win": 0.10, **restored[_NS_OTHER]},
+            },
+            provider_order=provider_order,
+            stored_order=stored_order,
+        )
+        _assert_own_finishes(detail, board, harness.names, restored)
+    finally:
+        harness.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "golfers,venue_name,expected",
+    [
+        # Two ids, one with a suffix. The venue's bare "Cam Harbor" could be either man.
+        (
+            [("Cam Harbor Jr.", 1), ("Cam Harbor", 2)],
+            "Cam Harbor",
+            {1: 93.0, 2: None},
+        ),
+        # Two ids, one spelling. Nothing but the id can tell them apart.
+        (
+            [("Cam Harbor", 1), ("Cam Harbor", 2)],
+            "Cam Harbor",
+            {1: 93.0, 2: None},
+        ),
+        # A row with no id (a card built before ids were kept) beside two priced ids
+        # that share its spelling: it is not known to be either of them.
+        (
+            [("Cam Harbor", None)],
+            "Cam Harbor",
+            {None: None},
+        ),
+        # A row with no id still reads a venue row that spells its suffix; the
+        # man with an id and no DataGolf placement of his own reads nothing.
+        (
+            [("Cam Harbor Jr.", None), ("Cam Harbor", 2)],
+            "Cam Harbor Jr.",
+            {None: 50.0, 2: None},
+        ),
+    ],
+    ids=["suffix-and-bare", "one-spelling", "row-without-id", "venue-spells-the-suffix"],
+)
+async def test_a_namesake_never_reads_a_placement_filed_under_a_shared_name(
+    monkeypatch, golfers, venue_name, expected
+):
+    """On a shared base name a row reads its own DataGolf id's placements or none."""
+    _freeze_golf_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market_row(sync_db, mid=101, source="datagolf", ext_id="datagolf:pga:14:win", name="Masters Tournament - Winner")
+        _seed_market_row(sync_db, mid=102, source="datagolf", ext_id="datagolf:pga:14:top_5", name="Masters Tournament - Top 5 Finish")
+        _seed_market_row(sync_db, mid=106, source="polymarket", ext_id="pm-masters-top5", name="Masters Tournament - Top 5 Finish")
+        names = {dg: name for name, dg in golfers}
+        rows = [
+            # DataGolf prices only player 1's Top 5 on this poll.
+            FuturesOutcome(id=1, market_id=102, external_id="dg_1", name=names.get(1, "Cam Harbor"), current_probability=0.93),
+            # A venue lists one "Cam Harbor", spelled as this case says.
+            FuturesOutcome(id=2, market_id=106, external_id="pm-1", name=venue_name, current_probability=0.50),
+        ]
+        if None in names and 2 not in names:
+            rows.append(
+                FuturesOutcome(id=3, market_id=102, external_id="dg_2", name="Cam Harbor", current_probability=0.11)
+            )
+        sync_db.add_all(rows)
+        sync_db.commit()
+        tourn = _base_tournament(
+            schedule_status="upcoming",
+            start_offset_days=2,
+            end_offset_days=5,
+            golfers=[
+                {"name": name, **({"dg_id": dg} if dg is not None else {}), "probability": 0.3, "rank": n, "sources": {"datagolf_model": 0.3}}
+                for n, (name, dg) in enumerate(golfers, start=1)
+            ],
+            market_ids=[101, 102, 106],
+            market_names=[
+                "Masters Tournament - Winner",
+                "Masters Tournament - Top 5 Finish",
+                "Masters Tournament - Top 5 Finish",
+            ],
+        )
+        tourn["market_sources"] = ["datagolf", "polymarket"]
+        detail = await golf_route.get_golf_tournament(
+            slug="the-masters",
+            db=_AsyncSessionShim(sync_db),
+            golf_data={"tournaments": [tourn], "biggest_movers": [], "pga_schedule": []},
+        )
+        shown = {g.get("dg_id"): g.get("top_5_prob") for g in detail["golfers"]}
+        assert shown == expected
+        for g in detail["golfers"]:
+            if expected[g.get("dg_id")] is None:
+                assert g["finish_probabilities"]["top_5"] is None
+                assert g["finish_source_marks"]["top_5"] == glb.no_source_mark("source_evidence_incomplete")
+    finally:
+        sync_db.close()
+        engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# The same identity rule on the three other readings a name used to fetch:
+# the Pregame number, the settled "Won" mark and the one-hour move.
+# ---------------------------------------------------------------------------
+
+
+def _ns_outcome(oid, name, prob, external_id=None):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        id=oid,
+        name=name,
+        external_id=external_id,
+        current_probability=prob,
+        current_yes_bid=None,
+        current_yes_ask=None,
+        opening_probability=None,
+        probability_change_24h=None,
+        is_winner=None,
+        resolution_source=None,
+    )
+
+
+def _ns_market(mid, source, external_id, outcomes):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        id=mid,
+        name="Masters Tournament - Winner",
+        source=source,
+        external_id=external_id,
+        outcomes=outcomes,
+        commence_time=FIXED_NOW - timedelta(days=1),
+        resolution_date=FIXED_NOW + timedelta(days=2),
+        status="open",
+        llm_sport_category="golf",
+        market_tier=1,
+        market_metadata=None,
+        mutually_exclusive=True,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_name", ["Cam Harbor", "Cam Harbor Jr."], ids=["suffix-and-bare", "one-spelling"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["listed", "reversed"])
+async def test_pregame_is_each_namesakes_own_first_tee_number(monkeypatch, other_name, reverse):
+    """Pregame is keyed by the player, so a namesake never shows the other man's."""
+    from types import SimpleNamespace
+
+    rows = [
+        _ns_outcome(1, "Cam Harbor Jr.", 0.30, "dg_7001"),
+        _ns_outcome(2, other_name, 0.10, "dg_7002"),
+        _ns_outcome(3, "Dale Whitlock", 0.60, "dg_7003"),
+    ]
+    first_tee = {1: 0.50, 2: 0.05, 3: 0.45}
+    if reverse:
+        rows.reverse()
+    markets = [_ns_market(1, "datagolf", "datagolf:pga:14:win", rows)]
+    entry = golf_route._build_one_tournament("masters", markets, {})
+    assert entry is not None
+    entry["start_date"] = (FIXED_NOW - timedelta(days=2)).date().isoformat() + "T00:00:00+00:00"
+
+    class _SnapDB:
+        async def execute(self, _sql, params):
+            return [
+                SimpleNamespace(outcome_id=oid, probability=p, yes_bid=None, yes_ask=None)
+                for oid, p in first_tee.items()
+                if oid in params["outcome_ids"]
+            ]
+
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda: None)
+    await golf_route._attach_pregame(_SnapDB(), [entry], {"masters": markets}, FIXED_NOW)
+    by_id = {g["dg_id"]: g for g in entry["_all_golfers"]}
+    assert sorted(by_id) == [7001, 7002, 7003]
+    assert by_id[7001]["pregame_probability"] == pytest.approx(0.50, abs=1e-3)
+    assert by_id[7002]["pregame_probability"] == pytest.approx(0.05, abs=1e-3)
+    assert by_id[7003]["pregame_probability"] == pytest.approx(0.45, abs=1e-3)
+    assert by_id[7001]["probability"] == pytest.approx(0.30, abs=1e-3)
+    assert by_id[7002]["probability"] == pytest.approx(0.10, abs=1e-3)
+
+
+def test_the_champion_among_namesakes_is_the_one_espn_named():
+    """Settled means settled: "Won" goes to the namesake who won, or to nobody."""
+
+    def field():
+        return [
+            {"name": "Cam Harbor", "probability": 0.0},
+            {"name": "Cam Harbor Jr.", "probability": 1.0},
+            {"name": "Dale Whitlock", "probability": 0.0},
+        ]
+
+    def won(t):
+        return [
+            g["name"]
+            for g in t["_all_golfers"]
+            if (g["source_mark"].get("settled") or {}).get("result") == "Won"
+        ]
+
+    t = {"champion": "Cam Harbor Jr.", "_all_golfers": field()}
+    golf_route._name_champion_as_the_card_does(t)
+    assert t["champion"] == "Cam Harbor Jr." and won(t) == ["Cam Harbor Jr."]
+
+    t = {"champion": "Cam Harbor", "_all_golfers": field()}
+    golf_route._name_champion_as_the_card_does(t)
+    assert t["champion"] == "Cam Harbor" and won(t) == ["Cam Harbor"]
+
+    # ESPN's "III" matches neither the Jr. nor the bare name: nobody is marked.
+    t = {"champion": "Cam Harbor III", "_all_golfers": field()}
+    golf_route._name_champion_as_the_card_does(t)
+    assert t["champion"] == "Cam Harbor III" and won(t) == []
+
+    # Two rows spelled alike: ESPN's name cannot say which of them won.
+    t = {
+        "champion": "Cam Harbor",
+        "_all_golfers": [
+            {"name": "Cam Harbor", "dg_id": 1, "probability": 1.0},
+            {"name": "Cam Harbor", "dg_id": 2, "probability": 0.0},
+            {"name": "Dale Whitlock", "dg_id": 3, "probability": 0.0},
+        ],
+    }
+    golf_route._name_champion_as_the_card_does(t)
+    assert won(t) == []
+
+    # One Matt, two spellings of him (the #9212 case) is untouched.
+    t = {"champion": "Matt Harbor", "_all_golfers": [{"name": "Matthew Harbor"}, {"name": "Dale Whitlock"}]}
+    golf_route._name_champion_as_the_card_does(t)
+    assert t["champion"] == "Matthew Harbor" and won(t) == ["Matthew Harbor"]
+
+
+@pytest.mark.parametrize("with_ids", [True, False], ids=["ids", "no-ids"])
+def test_namesakes_carry_no_one_hour_move_on_either_reader(with_ids):
+    """One timeline line per base name cannot say whose move it is."""
+    def row(name, dg, prob):
+        return {"name": name, **({"dg_id": dg} if with_ids else {}), "probability": prob, "sources": {"datagolf_model": prob}}
+
+    golfers = [row("Cam Harbor Jr.", 1, 0.40), row("Cam Harbor", 2, 0.10), row("Dale Whitlock", 3, 0.50)]
+    board = [
+        {"name": "Cam Harbor Jr.", "position": "1", "total_score": -7, "thru": "12", "current_round": 2},
+        {"name": "Cam Harbor", "position": "T12", "total_score": -2, "thru": "11", "current_round": 2},
+        {"name": "Dale Whitlock", "position": "2", "total_score": -6, "thru": "12", "current_round": 2},
+    ]
+    if with_ids:
+        for n, entry in enumerate(board, start=1):
+            entry["dg_id"] = n
+    live_meta = {"current_round": 2, "leaderboard_updated_at": FIXED_NOW.isoformat(), "leaderboard": board}
+    points = [
+        {"t": (FIXED_NOW - timedelta(minutes=60)).isoformat(), "probs": {"Cam Harbor": 0.30, "Dale Whitlock": 0.40}},
+        {"t": FIXED_NOW.isoformat(), "probs": {"Cam Harbor": 0.40, "Dale Whitlock": 0.50}},
+    ]
+    assert "cam harbor" in glb.compute_1h_movement_from_timeline(points, golfers)[0], "the shared line reaches a row"
+
+    tourn = _base_tournament(schedule_status="in-progress", live_metadata=live_meta, golfers=golfers)
+    summary = glb.enrich_tournament_live_payload(
+        tourn, golfers, live_meta=live_meta, timeline_points=points, now=FIXED_NOW
+    )
+    moves = {g["name"]: (g["movement_1h"], g["movement_1h_points"]) for g in golfers}
+    assert moves["Cam Harbor Jr."] == (None, None) and moves["Cam Harbor"] == (None, None)
+    assert moves["Dale Whitlock"][0] == pytest.approx(0.10)
+    assert [m["name"] for m in summary["movers_1h"]] == ["Dale Whitlock"]
+
+    # The standalone leaderboard reads the same timeline by the same names.
+    from types import SimpleNamespace
+
+    players = [
+        SimpleNamespace(player_name=e["name"], position=e["position"], total_score=e["total_score"], today_score=0,
+                        thru=e["thru"], current_round=2, is_cut=None, win=0.1, top_5=None, top_10=None, top_20=None, make_cut=None)
+        for e in board
+    ]
+    rows = [{"name": e["name"]} for e in board]
+    summary = glb.enrich_leaderboard_payload(rows, players, {"current_round": 2}, status="live", timeline_points=points)
+    moves = {r["name"]: r["movement_1h"] for r in rows}
+    assert moves["Cam Harbor Jr."] is None and moves["Cam Harbor"] is None
+    assert moves["Dale Whitlock"] == pytest.approx(0.10)
+    assert [m["name"] for m in summary["movers_1h"]] == ["Dale Whitlock"]
