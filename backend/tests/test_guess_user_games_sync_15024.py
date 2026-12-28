@@ -1659,6 +1659,14 @@ async def test_five_cards_count_for_the_streak_and_leave_the_daily_open_15273(
             assert (summary["best_streak"], summary["average_score"]) == (2, 200.0)
             assert len(summary["recent_plays"]) == 1
 
+            # With no finished game at all, both readers still agree on the day.
+            only_five = summarize_user_game_stats(
+                [], [], today=clock["today"], five_card_days={today}
+            )
+            assert (only_five["days_played"], only_five["current_streak"]) == (1, 1)
+            assert only_five["best_score"] is None
+            assert summarize_user_game_stats([], [], today=today)["days_played"] == 0
+
             # Finishing all fifteen on a day that already has five cards counts that day once.
             tomorrow = clock["today"]
             assert (await mark(tomorrow)).json()["streak"] == 3

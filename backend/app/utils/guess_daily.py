@@ -3765,7 +3765,7 @@ def summarize_user_game_stats(
 
     if not ordered:
         return {
-            "days_played": 0,
+            "days_played": len(days_set),
             "current_streak": current_streak,
             "best_streak": best_streak,
             "best_score": None,
