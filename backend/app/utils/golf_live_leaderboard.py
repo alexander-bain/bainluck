@@ -694,6 +694,87 @@ def _build_champion_recap(
 
 
 _GENERATIONAL_SUFFIXES: frozenset[str] = frozenset({"jr", "sr", "ii", "iii", "iv"})
+_DG_OUTCOME_EXT_ID_RE = re.compile(r"^dg_(\d+)$")
+
+
+def parse_datagolf_player_id(external_id: str | None) -> int | None:
+    """Parse a DataGolf outcome ``external_id`` like ``"dg_18417"`` into an int."""
+    if not isinstance(external_id, str):
+        return None
+    m = _DG_OUTCOME_EXT_ID_RE.fullmatch(external_id.strip())
+    if not m:
+        return None
+    val = int(m.group(1))
+    return val if val > 0 else None
+
+
+def _coerce_dg_id(raw: Any) -> int | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    if isinstance(raw, str):
+        s = raw.strip()
+        if s.isdigit():
+            val = int(s)
+            return val if val > 0 else None
+        return parse_datagolf_player_id(s)
+    return None
+
+
+def _format_suffix_token(tok: str) -> str:
+    clean = tok.strip().rstrip(".")
+    low = clean.lower()
+    if low in ("jr", "sr"):
+        return f"{low.capitalize()}."
+    if low in ("ii", "iii", "iv"):
+        return low.upper()
+    return tok.strip()
+
+
+def normalize_golfer_display_name_with_suffix(name: str) -> str:
+    """Convert DataGolf ``"Last, First"`` / suffix forms to display form preserving suffix.
+
+    Examples:
+    - ``"Harbor Jr., Cam"`` -> ``"Cam Harbor Jr."``
+    - ``"Harbor, Cam Jr."`` -> ``"Cam Harbor Jr."``
+    - ``"Harbor III, Cam"`` -> ``"Cam Harbor III"``
+    - ``"Harbor, Cam III"`` -> ``"Cam Harbor III"``
+    - ``"Cam Harbor, Jr."`` -> ``"Cam Harbor Jr."``
+    - ``"Cam Harbor Jr."`` -> ``"Cam Harbor Jr."``
+    - ``"Harbor, Cam"`` -> ``"Cam Harbor"``
+    """
+    raw = (name or "").strip()
+    raw = re.sub(r"^(?:Yes|No)\s*[-:]\s*", "", raw, flags=re.I)
+    raw = re.sub(r'^"(.*)"$', r"\1", raw).strip()
+    if not raw:
+        return ""
+    if "," in raw:
+        left_raw, right_raw = [p.strip() for p in raw.split(",", 1)]
+        left_parts = left_raw.split()
+        right_parts = right_raw.split()
+        if not left_parts:
+            return right_raw
+        if not right_parts:
+            return left_raw
+        # "Cam Harbor, Jr." — suffix alone after comma.
+        if len(right_parts) == 1 and right_parts[0].rstrip(".").lower() in _GENERATIONAL_SUFFIXES:
+            return f"{left_raw} {_format_suffix_token(right_parts[0])}"
+        suffix: str | None = None
+        if len(left_parts) >= 2 and left_parts[-1].rstrip(".").lower() in _GENERATIONAL_SUFFIXES:
+            suffix = _format_suffix_token(left_parts.pop())
+        elif len(right_parts) >= 2 and right_parts[-1].rstrip(".").lower() in _GENERATIONAL_SUFFIXES:
+            suffix = _format_suffix_token(right_parts.pop())
+        ordered = f"{' '.join(right_parts)} {' '.join(left_parts)}".strip()
+        return f"{ordered} {suffix}" if suffix else ordered
+    return raw
+
+
+def _leaderboard_entry_identity(entry: Mapping[str, Any]) -> str:
+    dg_id = _coerce_dg_id(entry.get("dg_id"))
+    if dg_id is not None:
+        return f"dg:{dg_id}"
+    return _canonical_player_key(str(entry.get("name") or ""))
 
 
 def _canonical_player_key(name: str | None) -> str:
@@ -751,59 +832,97 @@ def _match_leaderboard_entries(
 ) -> tuple[dict[int, Mapping[str, Any]], set[str]]:
     """Match golfers to live leaderboard rows without merging distinct namesakes.
 
-    Pass 1 matches by exact canonical key (preserving generational suffixes so
-    father and son stay distinct when both appear). Pass 2 falls back to the
-    suffix-stripped base key only when BOTH sides are unambiguous (exactly one
-    unmatched leaderboard entry and one golfer sharing that base key), handling
-    ``golf.py``'s suffix-stripped outcome rows cleanly.
+    Pass 0 matches by exact provider identity (``dg_id``). Pass 1 matches by
+    exact canonical key (preserving generational suffixes so father and son stay
+    distinct when both appear) without ever cross-matching two different
+    ``dg_id``s. Pass 2 falls back to the suffix-stripped base key only when
+    BOTH sides are unambiguous and ``dg_id``-compatible.
     """
-    lb_by_exact: dict[str, Mapping[str, Any]] = {}
-    lb_by_base: dict[str, list[tuple[str, Mapping[str, Any]]]] = {}
-    for entry in leaderboard:
+    lb_by_dg_id: dict[int, list[tuple[int, str, Mapping[str, Any]]]] = {}
+    lb_by_exact: dict[str, list[tuple[int, int | None, str, Mapping[str, Any]]]] = {}
+    lb_by_base: dict[str, list[tuple[int, int | None, str, Mapping[str, Any]]]] = {}
+    seen_idents: set[str] = set()
+    for lb_idx, entry in enumerate(leaderboard):
         if not isinstance(entry, Mapping) or not entry.get("name"):
             continue
-        exact = _canonical_player_key(str(entry["name"]))
-        if not exact or exact in lb_by_exact:
+        entry_name = str(entry["name"])
+        dg_id = _coerce_dg_id(entry.get("dg_id"))
+        exact = _canonical_player_key(entry_name)
+        base = _base_player_key(entry_name)
+        ident = f"dg:{dg_id}" if dg_id is not None else exact
+        if not ident or ident in seen_idents:
             continue
-        lb_by_exact[exact] = entry
-        base = _base_player_key(str(entry["name"]))
+        seen_idents.add(ident)
+        if dg_id is not None:
+            lb_by_dg_id.setdefault(dg_id, []).append((lb_idx, ident, entry))
+        if exact:
+            lb_by_exact.setdefault(exact, []).append((lb_idx, dg_id, ident, entry))
         if base:
-            lb_by_base.setdefault(base, []).append((exact, entry))
+            lb_by_base.setdefault(base, []).append((lb_idx, dg_id, ident, entry))
 
     golfer_base_counts: dict[str, int] = {}
-    golfer_keys: list[tuple[str, str]] = []
+    golfer_keys: list[tuple[int | None, str, str]] = []
     for g in golfers:
         g_name = str(g.get("name") or "")
+        g_dg_id = _coerce_dg_id(g.get("dg_id"))
         exact = _canonical_player_key(g_name)
         base = _base_player_key(g_name)
-        golfer_keys.append((exact, base))
+        golfer_keys.append((g_dg_id, exact, base))
         if base:
             golfer_base_counts[base] = golfer_base_counts.get(base, 0) + 1
 
     matched_entry_by_idx: dict[int, Mapping[str, Any]] = {}
     matched_lb_keys: set[str] = set()
+    matched_lb_indices: set[int] = set()
 
-    # Pass 1: exact canonical key match (suffix-preserving).
-    for idx, (exact, _base) in enumerate(golfer_keys):
-        if exact and exact in lb_by_exact and exact not in matched_lb_keys:
-            matched_entry_by_idx[idx] = lb_by_exact[exact]
-            matched_lb_keys.add(exact)
+    # Pass 0: authoritative provider identity (dg_id).
+    for idx, (g_dg_id, _exact, _base) in enumerate(golfer_keys):
+        if g_dg_id is None:
+            continue
+        candidates = [
+            (lb_idx, ident, ent)
+            for lb_idx, ident, ent in lb_by_dg_id.get(g_dg_id, ())
+            if lb_idx not in matched_lb_indices
+        ]
+        if len(candidates) == 1:
+            lb_idx, ident, ent = candidates[0]
+            matched_entry_by_idx[idx] = ent
+            matched_lb_indices.add(lb_idx)
+            matched_lb_keys.add(ident)
 
-    # Pass 2: unambiguous suffix-stripped fallback.
-    for idx, (_exact, base) in enumerate(golfer_keys):
+    # Pass 1: exact canonical key match (suffix-preserving, dg_id-safe).
+    for idx, (g_dg_id, exact, _base) in enumerate(golfer_keys):
+        if idx in matched_entry_by_idx or not exact:
+            continue
+        candidates = [
+            (lb_idx, ident, ent)
+            for lb_idx, e_dg_id, ident, ent in lb_by_exact.get(exact, ())
+            if lb_idx not in matched_lb_indices
+            and (g_dg_id is None or e_dg_id is None or g_dg_id == e_dg_id)
+        ]
+        if len(candidates) == 1:
+            lb_idx, ident, ent = candidates[0]
+            matched_entry_by_idx[idx] = ent
+            matched_lb_indices.add(lb_idx)
+            matched_lb_keys.add(ident)
+
+    # Pass 2: unambiguous suffix-stripped fallback (dg_id-safe).
+    for idx, (g_dg_id, _exact, base) in enumerate(golfer_keys):
         if idx in matched_entry_by_idx or not base:
             continue
         if golfer_base_counts.get(base, 0) != 1:
             continue
         candidates = [
-            (ek, ent)
-            for ek, ent in lb_by_base.get(base, ())
-            if ek not in matched_lb_keys
+            (lb_idx, ident, ent)
+            for lb_idx, e_dg_id, ident, ent in lb_by_base.get(base, ())
+            if lb_idx not in matched_lb_indices
+            and (g_dg_id is None or e_dg_id is None or g_dg_id == e_dg_id)
         ]
         if len(candidates) == 1:
-            ek, ent = candidates[0]
+            lb_idx, ident, ent = candidates[0]
             matched_entry_by_idx[idx] = ent
-            matched_lb_keys.add(ek)
+            matched_lb_indices.add(lb_idx)
+            matched_lb_keys.add(ident)
 
     return matched_entry_by_idx, matched_lb_keys
 
@@ -865,7 +984,8 @@ def enrich_tournament_live_payload(
             entry_name = str(entry.get("name") or "").strip()
             if not entry_name:
                 continue
-            entry_key = _canonical_player_key(entry_name)
+            entry_dg_id = _coerce_dg_id(entry.get("dg_id"))
+            entry_key = _leaderboard_entry_identity(entry)
             if not entry_key or entry_key in matched_lb_keys:
                 continue
             matched_lb_keys.add(entry_key)
@@ -873,6 +993,7 @@ def enrich_tournament_live_payload(
             golfers.append(
                 {
                     "name": entry_name,
+                    **({"dg_id": entry_dg_id} if entry_dg_id is not None else {}),
                     "probability": None,
                     "rendered_percent": None,
                     "american_odds": None,
@@ -889,6 +1010,11 @@ def enrich_tournament_live_payload(
         name = str(g.get("name") or "").strip()
         norm = _norm_player_name(name)
         lb_entry = matched_entry_by_idx.get(idx) if live_state != "pre_tournament" else None
+        if g.get("dg_id") is None and lb_entry is not None:
+            lb_dg_id = _coerce_dg_id(lb_entry.get("dg_id"))
+            if lb_dg_id is not None:
+                g["dg_id"] = lb_dg_id
+        g_dg_id = _coerce_dg_id(g.get("dg_id"))
 
         # 1. Scoring fields (explicit None pre-tournament; no live thru/today overwrite after settlement)
         if live_state == "pre_tournament":
@@ -975,7 +1101,16 @@ def enrich_tournament_live_payload(
                 else no_source_mark("source_evidence_incomplete")
             )
         }
-        g_placement_srcs = p_sources_map.get(norm, {})
+        canon_name = _canonical_player_key(name)
+        g_placement_srcs = (
+            p_sources_map.get(f"dg:{g_dg_id}")
+            if g_dg_id is not None and f"dg:{g_dg_id}" in p_sources_map
+            else (
+                p_sources_map.get(canon_name)
+                if canon_name and canon_name in p_sources_map
+                else p_sources_map.get(norm, {})
+            )
+        )
 
         for ft in ("top_5", "top_10", "top_20", "make_cut"):
             pct_key = f"{ft}_prob"
