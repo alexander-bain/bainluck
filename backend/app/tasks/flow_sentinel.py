@@ -1462,6 +1462,28 @@ def severity_for_flow(flow_key: str, failed_count: int, checked: int) -> str:
     return "P2"
 
 
+def severity_for_result(flow_result: dict) -> str:
+    """The priority of one flow result, each count over the population it came from.
+
+    A flow may list requests that got NO answer apart from its failures
+    (``unanswered``, with ``attempted`` requests in all). Nothing was checked on
+    those, so they are not failures of what the flow measures, and the answered
+    pages are not the population they came from. ``search_gold_family`` first put
+    them among its failures and left them out of ``checked``: 38 right pages and
+    20 timeouts read as "20 failing, 38 checked", 20/38, and filed P1 with no page
+    wrong and a third of the requests unanswered. Two ratios, two populations:
+    failing pages over answered pages, unanswered requests over requests made.
+    P1 when either is half or more.
+    """
+    flow = flow_result["flow"]
+    severity = severity_for_flow(flow, len(flow_result["failures"]), flow_result["checked"])
+    unanswered = flow_result.get("unanswered") or []
+    if severity == "P2" and unanswered:
+        attempted = flow_result.get("attempted") or flow_result["checked"] + len(unanswered)
+        severity = severity_for_flow(flow, len(unanswered), attempted)
+    return severity
+
+
 # ---------------------------------------------------------------------------
 # Live flow runners (HTTP against production)
 # ---------------------------------------------------------------------------
@@ -1717,9 +1739,13 @@ async def _run_search_gold_family(client: httpx.AsyncClient) -> dict:
             "failures": [],
             "evidence": evidence,
         }
+    # Two counts over two populations (`severity_for_result`): a page that was
+    # answered and misses is a failure of Search; a request that got no answer is
+    # a failure of the transport, and nothing on it was checked.
     return {
         "flow": _FAMILY_FLOW,
         "checked": len(asked),
+        "attempted": len(results),
         "passed": not misses and not unasked,
         "failures": [
             {
@@ -1727,11 +1753,11 @@ async def _run_search_gold_family(client: httpx.AsyncClient) -> dict:
                 "detail": f"'{r['query']}' does not show: " + "; ".join(r["unmet"]),
             }
             for r in misses
-        ]
-        + [
+        ],
+        "unanswered": [
             {
                 "query": r["query"],
-                "detail": f"search ERRORED for this query, so nothing was checked: {r['error']}",
+                "detail": f"no answer for this search, so nothing was checked: {r['error']}",
             }
             for r in unasked
         ],
@@ -3133,6 +3159,15 @@ def coverage_phrase(flow_result: dict) -> str:
     cov = flow_result.get("coverage")
     n = len(flow_result.get("failures") or [])
     checked = flow_result.get("checked", 0)
+    unanswered = flow_result.get("unanswered") or []
+    if unanswered:
+        # #1206: requests that got no answer are stated beside the failures, each
+        # over its own population, never added to one and left out of the other.
+        attempted = flow_result.get("attempted") or checked + len(unanswered)
+        return (
+            f"{n} failing of {checked} answered; "
+            f"{len(unanswered)} of {attempted} requests got no answer"
+        )
     if not isinstance(cov, dict) or cov.get("mode") != "sampled":
         return f"{n} failing, {checked} checked"
     pop = cov.get("population")
@@ -3217,7 +3252,22 @@ def build_flow_redetect_comment(flow_result: dict) -> str:
         "first-file and does NOT reflect them):",
     ]
     parts += render_failure_lines(flow_result["failures"], cap=20)
+    parts += _unanswered_lines(flow_result, cap=20)
     return "\n".join(parts)
+
+
+def _unanswered_lines(flow_result: dict, cap: int = 40) -> list[str]:
+    """The requests a flow could not get an answer for, under their own heading."""
+    unanswered = flow_result.get("unanswered") or []
+    if not unanswered:
+        return []
+    attempted = flow_result.get("attempted") or flow_result.get("checked", 0) + len(unanswered)
+    return [
+        "",
+        f"**Requests with no answer: {len(unanswered)} of {attempted}** "
+        "(nothing was checked on these; they are not counted as failing):",
+        *render_failure_lines(unanswered, cap=cap),
+    ]
 
 
 def build_flow_issue_body(flow_result: dict, *, refreshed: bool = False) -> str:
@@ -3275,6 +3325,7 @@ def build_flow_issue_body(flow_result: dict, *, refreshed: bool = False) -> str:
         ]
     parts += ["", "### Failures"]
     parts += render_failure_lines(flow_result["failures"])
+    parts += _unanswered_lines(flow_result)
 
     ev = flow_result.get("evidence") or {}
     if ev:
@@ -3341,7 +3392,7 @@ def file_flow_issue(flow_result: dict, open_issues: list[dict] | None = None) ->
 
     flow = flow_result["flow"]
     fp = flow_fingerprint(flow)
-    severity = severity_for_flow(flow, len(flow_result["failures"]), flow_result["checked"])
+    severity = severity_for_result(flow_result)
     labels = [
         "alert-intake",
         "needs-agent",

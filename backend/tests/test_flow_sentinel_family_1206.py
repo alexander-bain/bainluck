@@ -19,8 +19,10 @@ from app.tasks.flow_sentinel import (
     _FLOW_TITLES,
     GOLD_FAMILY,
     _run_search_gold_family,
+    coverage_phrase,
     family_markers_unmet,
     flow_outcome,
+    severity_for_result,
     _run_flow_sentinel,
 )
 
@@ -341,9 +343,125 @@ async def test_one_search_that_could_not_be_asked_is_listed_as_unasked_not_as_a_
 
     result = await _run_search_gold_family(_Client(answer))
     assert result["passed"] is False and result["checked"] == len(GOLD_FAMILY) - 1
-    assert [f["query"] for f in result["failures"]] == ["oscars"]
-    assert "ERRORED" in result["failures"][0]["detail"]
+    assert result["attempted"] == len(GOLD_FAMILY)
+    assert result["failures"] == [], "a request with no answer is not a page that failed"
+    assert [u["query"] for u in result["unanswered"]] == ["oscars"]
+    assert "no answer" in result["unanswered"][0]["detail"]
     assert result["evidence"]["misses"] == [] and result["evidence"]["unasked"] == ["oscars"]
+
+
+# --- priority: answered misses and unanswered requests, each over its own population -------------
+
+# Invented searches throughout this section: none is a search a reader made, none is
+# from a sealed round, and none is in the nightly set. What a filed issue quotes is
+# asserted to come from these and from nowhere else.
+INVENTED = tuple((f"harbor state gulls case {n:02d}", ("shows",)) for n in range(58))
+INVENTED_RIGHT = {"teams": [{"name": "anything"}]}
+
+
+async def _filed(monkeypatch, *, misses: int, timeouts: int):
+    """Run the flow over the invented set and file it; return (result, what was filed).
+
+    The first four searches are always answered (the flow stops as unknown when
+    none of them is). After those come `misses` answered pages that show nothing,
+    then right pages, and the last `timeouts` requests get no answer.
+    """
+    import app.tasks.sentinel_filing as filing
+
+    module = sys.modules["app.tasks.flow_sentinel"]
+    monkeypatch.setattr(module, "GOLD_FAMILY", INVENTED)
+    queries = [q for q, _m in INVENTED]
+    wrong = set(queries[SEARCH_CONCURRENCY : SEARCH_CONCURRENCY + misses])
+    silent = set(queries[len(queries) - timeouts :]) if timeouts else set()
+    assert not wrong & silent
+
+    def answer(query):
+        if query in silent:
+            return TimeoutError("timed out")
+        return {} if query in wrong else INVENTED_RIGHT
+
+    result = await _run_search_gold_family(_Client(answer))
+    sent: dict = {}
+
+    def reconcile(**kwargs):
+        sent.update(kwargs)
+        return {"action": "filed", "number": 1}
+
+    monkeypatch.setattr(filing, "reconcile_issue", reconcile)
+    filed = module.file_flow_issue(result, open_issues=[])
+    return result, sent, filed
+
+
+@pytest.mark.parametrize(
+    "misses,timeouts,priority,phrase",
+    [
+        # Checker's case: every answered page right, 20 of 58 requests unanswered.
+        (0, 20, "p2", "0 failing of 38 answered; 20 of 58 requests got no answer"),
+        (0, 19, "p2", "0 failing of 39 answered; 19 of 58 requests got no answer"),
+        # Half of the requests made got no answer: the flow is broadly dark.
+        (0, 28, "p2", "0 failing of 30 answered; 28 of 58 requests got no answer"),
+        (0, 29, "p1", "0 failing of 29 answered; 29 of 58 requests got no answer"),
+        # Half of the answered pages miss, whatever else went unanswered.
+        (18, 20, "p2", "18 failing of 38 answered; 20 of 58 requests got no answer"),
+        (19, 20, "p1", "19 failing of 38 answered; 20 of 58 requests got no answer"),
+        # No request unanswered: the wording and the rule every flow has.
+        (28, 0, "p2", "28 failing, 58 checked"),
+        (29, 0, "p1", "29 failing, 58 checked"),
+    ],
+)
+async def test_priority_reads_each_count_over_the_population_it_came_from(
+    monkeypatch, misses, timeouts, priority, phrase
+):
+    result, sent, filed = await _filed(monkeypatch, misses=misses, timeouts=timeouts)
+    assert len(result["failures"]) == misses and len(result.get("unanswered") or []) == timeouts
+    assert result["checked"] == 58 - timeouts and result["attempted"] == 58
+    assert coverage_phrase(result) == phrase
+    assert sent["title"] == f"[Flow Sentinel] {_FLOW_TITLES['search_gold_family']} ({phrase})"
+    assert f"priority:{priority}" in sent["labels"] and filed["severity"] == priority.upper()
+    assert severity_for_result(result) == priority.upper()
+    assert phrase in sent["red_comment"]
+    for body in (sent["body"], sent["red_body"]):
+        assert f"**Checks run:** {58 - timeouts}  " in body and f"**Failing:** {misses}  " in body
+    for text in (sent["body"], sent["red_body"], sent["red_comment"]):
+        if timeouts:
+            assert f"**Requests with no answer: {timeouts} of 58**" in text
+            assert "they are not counted as failing" in text
+        else:
+            assert "Requests with no answer" not in text
+
+
+async def test_what_a_filed_issue_quotes_is_the_checks_own_fixed_searches(monkeypatch):
+    """Every search an issue names is one of the flow's own listed searches.
+
+    The flow asks a fixed list written into this module and reads no reader's
+    search from anywhere, so a title, a body or a comment can quote only that
+    list. Here the list is swapped for invented searches: each quoted search is
+    one of them, and none of the nightly set's own entries appears.
+    """
+    result, sent, _filed_result = await _filed(monkeypatch, misses=3, timeouts=2)
+    invented = {q for q, _m in INVENTED}
+    quoted = {f["query"] for f in result["failures"]} | {u["query"] for u in result["unanswered"]}
+    assert len(quoted) == 5 and quoted <= invented
+    for text in (sent["title"], sent["body"], sent["red_body"], sent["red_comment"]):
+        for query, _markers in GOLD_FAMILY:
+            assert f"'{query}'" not in text and f"query={query}`" not in text
+    for query in quoted:
+        assert query in sent["body"] and query in sent["red_comment"]
+
+
+async def test_with_no_request_answered_the_flow_is_unknown_and_states_no_ratio(monkeypatch):
+    module = sys.modules["app.tasks.flow_sentinel"]
+    monkeypatch.setattr(module, "GOLD_FAMILY", INVENTED)
+    result = await _run_search_gold_family(_Client(lambda _q: TimeoutError("timed out")))
+    assert result["unknown"] is True and result["checked"] == 0 and result["failures"] == []
+    assert "unanswered" not in result and flow_outcome(result) == "unknown"
+
+
+def test_a_flow_with_no_unanswered_list_is_prioritised_exactly_as_before():
+    for failed, checked, expected in ((6, 10, "P1"), (1, 10, "P2"), (0, 0, "P2")):
+        result = {"flow": "search_gold_set", "failures": [{}] * failed, "checked": checked}
+        assert severity_for_result(result) == expected
+    assert severity_for_result({"flow": "chart_density", "failures": [{}], "checked": 1}) == "P2"
 
 
 # --- where it runs -------------------------------------------------------------------------------
