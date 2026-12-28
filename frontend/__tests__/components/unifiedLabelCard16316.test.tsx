@@ -529,6 +529,47 @@ describe("#16316 playable Game and Discover card faces in UnifiedLabelCard", () 
     }
   });
 
+  test.each(["Super Bowl", "Oscars", "NFL Playoffs", "PGA opener"])(
+    "#12288 shows the %s capture time as a snapshot at 390px",
+    async (headline) => {
+      const view = mountCard();
+      const viewport = jest.replaceProperty(window, "innerWidth", 390);
+      view.container.style.width = `${window.innerWidth}px`;
+      // This is the date_line from the synthetic flagship replay in Pacific time.
+      const captured = "As it looked Jan 8, 2032 · 12:00 PM PT";
+      const card: KeepFixDropCardData = {
+        title: "Five markets",
+        headline,
+        source: "discover",
+        category: "Synthetic collection",
+        date_line: captured,
+        layout: "rows",
+        preview_rows: [{ label: "Pilot field · Harbor", percent: 38 }],
+        outcomes: ["Pilot field · Harbor"],
+        footer_note: null,
+        what_to_check: [],
+      };
+
+      try {
+        await view.render(
+          <UnifiedLabelCard
+            kind="keep_fix_drop"
+            prompt="Great, keep, fix, dull, or drop this card?"
+            card={card}
+          />,
+        );
+
+        const face = view.container.querySelector('[data-testid="label-discover-face-card"]');
+        expect(face?.querySelector("h2")?.textContent).toBe(headline);
+        expect(face?.textContent).toContain(captured);
+        expect(face?.textContent).not.toMatch(/\bResolves\b/i);
+      } finally {
+        viewport.restore();
+        await view.unmount();
+      }
+    },
+  );
+
   test("source=discover puts headline question bold above title subtext, drops admin chrome, and wraps long labels at 320px", async () => {
     const view = mountCard();
     const discoverCard: KeepFixDropCardData = {

@@ -184,6 +184,7 @@ from app.utils.event_completion import (
     served_commence_time,
     started_without_result,
 )
+from app.utils import search_matched_outcome
 from app.utils.cu_entity_search import topic_alternatives
 from app.utils.log_safe import log_safe
 from app.utils.current_odds_probability import current_odds_probability
@@ -12138,6 +12139,9 @@ async def _run_number_search(
                     match.market,
                     withheld=withheld_by_market.get(mid),
                 )
+                # #14073: one shape for every futures card of /search. A search for a
+                # number names no option.
+                card["matched_outcome"] = None
                 card["number_search"] = {
                     "kind": match.kind,
                     "gap_pct": match.gap_pct,
@@ -26051,6 +26055,7 @@ async def _build_related_futures(
                         Team.alternate_names,
                         Team.logo_url_small,
                         Team.logo_url,
+                        Team.standings_data,
                     )
                     .join(Sport, Team.sport_id == Sport.id)
                     .where(
@@ -26071,6 +26076,7 @@ async def _build_related_futures(
                     alternate_names=list(t.alternate_names) if isinstance(t.alternate_names, list) else t.alternate_names,
                     logo_url_small=t.logo_url_small,
                     logo_url=t.logo_url,
+                    standings_data=getattr(t, "standings_data", None),
                 )
                 for t in raw_rows
             ]
@@ -27043,6 +27049,183 @@ async def _build_related_futures(
             _series_context = None
 
     _mark_stage("post_and_series")
+
+    # #16814: Phase-aware Story Composer & 1-hop cross-event playoff/division ripples.
+    # Uses already-loaded team futures, series markets, and static/standings geography
+    # plus one bounded 1h FuturesOddsSnapshot lookup for active non-prop futures.
+    _story_composition = None
+    try:
+        from collections.abc import Sequence as _Seq
+
+        from app.models import FuturesOddsSnapshot
+        from app.utils.event_story_composer import (
+            _parse_iso_utc as _parse_story_ts,
+            compose_event_story,
+            compute_comparable_1h_moves,
+            resolve_event_phase,
+        )
+
+        _story_now = datetime.now(timezone.utc)
+        _story_phase = resolve_event_phase(
+            event.status,
+            period=event.period,
+            game_clock=event.game_clock,
+        )
+        # Prefer the freshest quote timestamp in `win_probability_sources` over
+        # score-only observation stamps so a fresh score beside a stale quote
+        # never passes the game-price freshness gate (#16814).
+        _game_quote_ts = None
+        _wps = getattr(event, "win_probability_sources", None)
+        if isinstance(_wps, dict) and _wps:
+            _parsed_wps = []
+            for _src_val in _wps.values():
+                if isinstance(_src_val, dict):
+                    _ts = _parse_story_ts(
+                        _src_val.get("updated_at") or _src_val.get("last_updated")
+                    )
+                    if _ts is not None:
+                        _parsed_wps.append(_ts)
+            if _parsed_wps:
+                _game_quote_ts = max(_parsed_wps)
+        _game_last_updated = _game_quote_ts
+        if _game_last_updated is None and not (isinstance(_wps, dict) and _wps):
+            _game_last_updated = getattr(event, "updated_at", None)
+        _home_standings = None
+        _away_standings = None
+        for _tr in (team_rows or ()):
+            _tr_name = (getattr(_tr, "name", None) or "").strip().lower()
+            _tr_sd = getattr(_tr, "standings_data", None)
+            if not isinstance(_tr_sd, dict):
+                continue
+            if _tr.id == event.home_team_id or _tr_name == (event.home_team_name or "").strip().lower():
+                _home_standings = _tr_sd
+            elif _tr.id == event.away_team_id or _tr_name == (event.away_team_name or "").strip().lower():
+                _away_standings = _tr_sd
+
+        _ripple_candidates = [
+            f
+            for f in (home_futures + away_futures)
+            if isinstance(f, dict)
+            and f.get("display_category") != "game_prop"
+            and isinstance(f.get("outcome_id"), int)
+        ]
+        _move_1h_by_oid: dict[int, float] = {}
+        if _story_phase in ("in_play", "intermission", "delayed") and _ripple_candidates:
+            try:
+                _cand_mids = sorted({
+                    int(f["market_id"])
+                    for f in _ripple_candidates
+                    if isinstance(f.get("market_id"), int) and not isinstance(f.get("market_id"), bool)
+                })
+                if _cand_mids:
+                    _h1_cutoff = _story_now - timedelta(hours=1)
+                    _h1_floor = _story_now - timedelta(hours=3)
+                    _field_res = await db.execute(
+                        select(
+                            FuturesOutcome.id,
+                            FuturesOutcome.market_id,
+                            FuturesOutcome.name,
+                            FuturesOutcome.is_winner,
+                            FuturesOutcome.resolution_source,
+                        ).where(FuturesOutcome.market_id.in_(_cand_mids))
+                    )
+                    _field_rows = _field_res.all() if hasattr(_field_res, "all") else []
+                    _outcomes_by_market: dict[int, list] = {}
+                    _field_oids: list[int] = []
+                    for _frow in _field_rows:
+                        _fid = getattr(_frow, "id", None)
+                        _fmid = getattr(_frow, "market_id", None)
+                        if (
+                            _fid is None
+                            and isinstance(_frow, _Seq)
+                            and not isinstance(_frow, (str, bytes))
+                            and len(_frow) >= 2
+                        ):
+                            _fid, _fmid = _frow[0], _frow[1]
+                        if (
+                            isinstance(_fid, int)
+                            and not isinstance(_fid, bool)
+                            and isinstance(_fmid, int)
+                            and not isinstance(_fmid, bool)
+                        ):
+                            _outcomes_by_market.setdefault(_fmid, []).append(_frow)
+                            _field_oids.append(_fid)
+                    if _field_oids:
+                        _h1_res = await db.execute(
+                            select(
+                                FuturesOddsSnapshot.id,
+                                FuturesOddsSnapshot.outcome_id,
+                                FuturesOddsSnapshot.bookmaker,
+                                FuturesOddsSnapshot.probability,
+                                FuturesOddsSnapshot.captured_at,
+                            )
+                            .where(
+                                FuturesOddsSnapshot.outcome_id.in_(sorted(set(_field_oids))),
+                                FuturesOddsSnapshot.captured_at >= _h1_floor,
+                                FuturesOddsSnapshot.captured_at <= _story_now,
+                            )
+                            .order_by(
+                                FuturesOddsSnapshot.captured_at.asc(),
+                                FuturesOddsSnapshot.id.asc(),
+                            )
+                        )
+                        _h1_rows = _h1_res.all() if hasattr(_h1_res, "all") else []
+                        _move_1h_by_oid = compute_comparable_1h_moves(
+                            _ripple_candidates,
+                            market_by_id=row_markets,
+                            outcomes_by_market=_outcomes_by_market,
+                            snapshot_rows=_h1_rows,
+                            cutoff=_h1_cutoff,
+                        )
+            except Exception as _h1_exc:
+                logger.debug(
+                    "related-futures %s: 1h ripple baseline skipped (%s)",
+                    event.id,
+                    _h1_exc,
+                )
+
+        def _attach_1h(items: list[dict]) -> list[dict]:
+            out = []
+            for _it in items:
+                _oid = _it.get("outcome_id")
+                if isinstance(_oid, int) and _oid in _move_1h_by_oid:
+                    out.append({**_it, "movement_1h": _move_1h_by_oid[_oid]})
+                else:
+                    out.append(_it)
+            return out
+
+        _home_with_1h = _attach_1h(home_futures)
+        _away_with_1h = _attach_1h(away_futures)
+        _story_props = [
+            f
+            for f in (_home_with_1h + _away_with_1h)
+            if isinstance(f, dict) and f.get("display_category") == "game_prop"
+        ]
+        _story_composition = compose_event_story(
+            status=event.status,
+            home_team=event.home_team_name,
+            away_team=event.away_team_name,
+            home_futures=[f for f in _home_with_1h if f.get("display_category") != "game_prop"],
+            away_futures=[f for f in _away_with_1h if f.get("display_category") != "game_prop"],
+            props=_story_props,
+            series_markets=formatted_series,
+            sport_key=event_sport_key,
+            period=event.period,
+            game_clock=event.game_clock,
+            home_standings=_home_standings,
+            away_standings=_away_standings,
+            game_last_updated=_game_last_updated,
+            surface="team_event",
+            now=_story_now,
+        )
+    except Exception as _story_exc:
+        logger.warning(
+            "related-futures %s: story_composition refused on error (%s)",
+            event.id,
+            _story_exc,
+        )
+        _story_composition = None
+
     _total_ms = round((time.monotonic() - _t_build_start) * 1000.0, 2)
     if _total_ms >= 1000.0:
         logger.info(
@@ -27068,6 +27251,7 @@ async def _build_related_futures(
         "game_period": event.period,
         "game_clock": event.game_clock,
         "league_context": league_ctx,
+        "story_composition": _story_composition,
     }
     if debug:
         resp["_debug"] = {
@@ -37732,7 +37916,43 @@ def _search_ladder_window(
     return [ordered[index] for index in priced[start : start + limit]]
 
 
-def _search_query_matched_leg(market, board: list, top: list, query_terms, withheld: set):
+def _search_terms_left_to_an_option(market, query_terms) -> list:
+    """The search's terms that an OPTION has to name: what the title does not answer.
+
+    The title answers a term it carries (#10024) and, since #14073, the words of a
+    competition's nickname when it holds a venue's wording for it. The title as
+    stored: the one the reads that find such a market test too. Empty when the
+    title answers the whole search, and for no search at all.
+    """
+    if not query_terms:
+        return []
+    in_nickname = search_matched_outcome.topic_word_places(
+        market.name, [t for t, _e in query_terms]
+    )
+    return [
+        (t, e)
+        for at, (t, e) in enumerate(query_terms)
+        if at not in in_nickname and not _text_names_every_term(market.name, [(t, e)])
+    ]
+
+
+def _search_card_asks_the_registry(market, query_terms) -> bool:
+    """True when words are left for an option and no option of the market spells them.
+
+    #14073: the one case the registry's names can change a card, so the one case its
+    read is worth making. A search the title answers whole, and a board that prints
+    the name typed, never ask.
+    """
+    remainder = _search_terms_left_to_an_option(market, query_terms)
+    return bool(remainder) and not any(
+        _text_names_every_term(getattr(o, "name", None), remainder)
+        for o in getattr(market, "outcomes", None) or ()
+    )
+
+
+def _search_query_matched_leg(
+    market, board: list, top: list, query_terms, withheld: set, named_entities=()
+):
     """The priced leg that NAMES the query and does not already lead the card, or None.
 
     #8842 — `?q=ohtani` (390px, 2026-09-26 ~15:15Z) served four cards on which
@@ -37764,23 +37984,27 @@ def _search_query_matched_leg(market, board: list, top: list, query_terms, withh
     So a leg already inside the cut counts too, unless it is already first. Of
     several matches, the first in the board's own order — price, behind #8640's
     tiers, so a live match leads ahead of a graded one.
+
+    #14073, two more ways a leg names the search (`app.utils.search_matched_outcome`):
+
+    * `stanford march madness` reaches `Men's College Basketball Champion`, and no
+      leg spells "march madness". The title answers a competition's nickname in a
+      venue's wording for it, so those words are not asked of the leg: "Stanford"
+      names what is left.
+    * `named_entities` are the things the search names that the registry ties to
+      the page's options (#13903), each with its names. A leg printed under one of
+      them is the leg meant, though it does not spell the words typed. Asked only
+      after the words found none, and only of this market's own tied things.
     """
-    if not query_terms:
-        return None
-    remainder = [
-        (t, e) for t, e in query_terms if not _text_names_every_term(market.name, [(t, e)])
-    ]
+    remainder = _search_terms_left_to_an_option(market, query_terms)
     if not remainder:
         return None
-    matched = next(
-        (
-            o for o in board
-            if o.id not in withheld
-            and _outcome_prints_a_price(o)
-            and _text_names_every_term(o.name, remainder)
-        ),
-        None,
-    )
+    priced = [o for o in board if o.id not in withheld and _outcome_prints_a_price(o)]
+    matched = next((o for o in priced if _text_names_every_term(o.name, remainder)), None)
+    if matched is None and named_entities:
+        matched = search_matched_outcome.option_of_entity(
+            market, priced, named_entities, unanswered=[t for t, _e in remainder]
+        )
     if matched is None or (top and top[0] is matched):
         return None
     return matched
@@ -37894,6 +38118,7 @@ def _build_search_top_outcomes(
     withheld: Optional[set[int]] = None,
     query_terms: Optional[list[tuple[str, str | None]]] = None,
     verified=None,
+    named_entities=(),
 ) -> list[dict]:
     """Top-N real outcomes for search surfaces, normalized (#23). Shared by the
     full search formatter and the typeahead futures branch.
@@ -38105,7 +38330,9 @@ def _build_search_top_outcomes(
         # first, since #10279, because the dropdown prints two rows and the
         # iPhone row one. Not on the ladder window above: a threshold rung is
         # never a player or a team.
-        pinned = _search_query_matched_leg(market, real, top, query_terms, _withheld_ids)
+        pinned = _search_query_matched_leg(
+            market, real, top, query_terms, _withheld_ids, named_entities
+        )
         if pinned is not None and any(o is pinned for o in top):
             top = [pinned] + [o for o in top if o is not pinned]
         elif pinned is not None:
@@ -40058,8 +40285,15 @@ def _format_futures_for_search(
     withheld: Optional[set[int]] = None,
     query_terms: Optional[list[tuple[str, str | None]]] = None,
     verified=None,
+    named_entities=(),
 ) -> dict:
     """Format a futures market for search results (answer-first, #23-normalized).
+
+    ``named_entities`` (#14073) are the things the search names among those the
+    registry ties to the page's options; with ``query_terms`` they decide which
+    option the card leads with. This formatter also makes the cards of a collection
+    page, so it adds no Search-only field: ``matched_outcome`` is stamped by the
+    Search route (``routes/search.py::_search_future_card``).
 
     ``withheld`` is #6993's refusal set for THIS market, computed by the async
     caller (this formatter is sync and runs inside the format-once dict
@@ -40075,6 +40309,7 @@ def _format_futures_for_search(
         withheld=withheld,
         query_terms=query_terms,  # #8842
         verified=verified,  # #12335
+        named_entities=named_entities,  # #14073
     )
     # #6585: COUNT THE LEGS THE LADDER DRAWS FROM, not the rows behind it.
     #

@@ -107,6 +107,13 @@ final class NavigationCoordinator: ObservableObject {
         return handleURL(url)
     }
 
+    /// Handles an incoming Universal Link (`NSUserActivityTypeBrowsingWeb`) through the same router as `onOpenURL`.
+    func handleWebUserActivity(_ activity: NSUserActivity) -> Bool {
+        guard activity.activityType == NSUserActivityTypeBrowsingWeb,
+              let url = activity.webpageURL else { return false }
+        return handleURL(url)
+    }
+
     /// Handles supported app links by selecting the destination tab and queuing any route payload.
     /// Returns `true` when the URL maps to a known Bain Luck route.
     func handleURL(_ url: URL) -> Bool {
@@ -114,14 +121,16 @@ final class NavigationCoordinator: ObservableObject {
         // Universal link: https://bainluck.com/events/123
         let pathComponents: [String]
         let queryItems: [URLQueryItem]?
+        let loweredScheme = url.scheme?.lowercased()
+        let loweredHost = url.host?.lowercased()
 
-        if url.scheme == "bainluck" {
+        if loweredScheme == "bainluck" {
             // bainluck://events/123 → host="events", path="/123"
             var components = [url.host].compactMap { $0 }
             components += url.pathComponents.filter { $0 != "/" }
             pathComponents = components
             queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-        } else if url.host == "bainluck.com" || url.host == "www.bainluck.com" {
+        } else if loweredHost == "bainluck.com" || loweredHost == "www.bainluck.com" {
             pathComponents = url.pathComponents.filter { $0 != "/" }
             queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
         } else {
@@ -484,22 +493,44 @@ final class NavigationCoordinator: ObservableObject {
             return true
 
         case "guess":
-            // #12619 Piece 6: route shared `/guess` / `bainluck://guess` group
+            // #12619 Piece 6 / #15350 / #16275: route shared `/guess` / `bainluck://guess`
             // links inside the app to the Play tab when the switch is on (`#14725`),
-            // and route `/guess/showdown/r/<roundCode>` (#15350) when invoked.
-            // Note: `apple-app-site-association` is intentionally left untouched.
+            // matching the website routes (`/guess`, `/guess/shared`, `/guess/start`,
+            // `/guess/rodeo`, `/guess/known-for-rodeo`, `/guess/showdown`, and
+            // `/guess/showdown/r/<roundCode>`).
             guard dailyGameEnabledForTabRouting else { return false }
-            if pathComponents.count >= 2 && pathComponents[1] == "showdown" {
-                linkedEarlierBoard = nil
-                activeDailyGameGroupCode = nil
-                if let roundCode = ShowdownLinkURL15350.roundCode(from: url) {
-                    playDoorPath = [.showdownLink(roundCode: roundCode)]
-                } else {
-                    playDoorPath = [.showdown]
+            if pathComponents.count >= 2 {
+                switch pathComponents[1] {
+                case "showdown":
+                    linkedEarlierBoard = nil
+                    activeDailyGameGroupCode = nil
+                    if let roundCode = ShowdownLinkURL15350.roundCode(from: url) {
+                        playDoorPath = [.showdownLink(roundCode: roundCode)]
+                    } else {
+                        playDoorPath = [.showdown]
+                    }
+                    pendingRoute = nil
+                    selectedTab = .play
+                    return true
+                case "rodeo", "known-for-rodeo":
+                    linkedEarlierBoard = nil
+                    activeDailyGameGroupCode = nil
+                    playDoorPath = [.rodeo]
+                    pendingRoute = nil
+                    selectedTab = .play
+                    return true
+                case "start":
+                    linkedEarlierBoard = nil
+                    activeDailyGameGroupCode = nil
+                    playDoorPath = []
+                    pendingRoute = nil
+                    selectedTab = .play
+                    return true
+                case "shared":
+                    break
+                default:
+                    return false
                 }
-                pendingRoute = nil
-                selectedTab = .play
-                return true
             }
             let rawGroup = queryItems?.first(where: { $0.name == "group" })?.value
             let day = queryItems?.first(where: { $0.name == "day" })?.value
@@ -508,7 +539,7 @@ final class NavigationCoordinator: ObservableObject {
             )
             activeDailyGameGroupCode = linkedEarlierBoard == nil &&
                 DailyGameGroupBoardLogic12619.isValidGroupCode(rawGroup) ? rawGroup : nil
-            playDoorPath = rawGroup == nil && pathComponents.count == 1 ? [.daily] : []
+            playDoorPath = (linkedEarlierBoard == nil && activeDailyGameGroupCode == nil) ? [.daily] : []
             pendingRoute = nil
             selectedTab = .play
             return true

@@ -52,6 +52,10 @@ THE ORDER, from #14073's reviews, and what each function promises:
   (:func:`_topic_order`). A search with no such phrase is ordered as it was.
 * A route may also hand in markets it found by words alone, for a name the registry does
   not hold (:func:`fill_page_by_words`). They rank after every tied market.
+
+A SECOND, SMALLER READ (:func:`named_entities`) answers a different thing for a card
+already on the page: which of the things tied to its options the search names, and under
+which names, so the card can lead with that option (``search_matched_outcome``).
 """
 
 from __future__ import annotations
@@ -172,6 +176,47 @@ FROM meant c LEFT JOIN LATERAL (
 ) k ON true
 """
 
+#: The things a search names among a given set, each with its names. The first three
+#: steps are :data:`ENTITY_MARKETS_SQL`'s own (a name inside a longer known name is not
+#: a second mention), so the two reads agree on what a search names. It reads the alias
+#: table by its two plain indexes and no market row, so it does not need the ties' index.
+NAMED_ENTITIES_SQL = """
+WITH wanted AS MATERIALIZED (
+  SELECT w.name, w.shown, w.starts, w.ends
+  FROM jsonb_to_recordset(CAST(:wanted AS jsonb))
+    AS w(name text, shown text, starts int, ends int)
+), named AS MATERIALIZED (
+  SELECT a.entity_id, w.name, w.starts, w.ends
+  FROM wanted w JOIN entity_aliases a ON a.alias_norm = w.name
+  WHERE a.alias_type = 'canonical' OR a.source LIKE :catalog_tag
+  UNION
+  SELECT e.id, w.name, w.starts, w.ends
+  FROM wanted w JOIN entities e ON e.canonical_name = w.shown
+  WHERE e.entity_metadata ->> 'no_alias' = 'true'
+), known AS MATERIALIZED (
+  SELECT n.* FROM named n JOIN entities e ON e.id = n.entity_id
+  WHERE e.external_ref IS NOT NULL
+), meant AS MATERIALIZED (
+  SELECT n.entity_id, n.name, n.ends - n.starts AS width FROM known n
+  WHERE NOT EXISTS (
+    SELECT 1 FROM known longer
+    WHERE longer.starts <= n.starts AND longer.ends >= n.ends
+      AND longer.ends - longer.starts > n.ends - n.starts
+  )
+  AND n.entity_id = ANY (CAST(:among AS integer[]))
+  ORDER BY n.ends - n.starts DESC, n.entity_id, n.name
+  LIMIT :max_entities
+)
+SELECT c.entity_id, c.name AS typed, e.canonical_name,
+       ARRAY(
+         SELECT a.alias_norm FROM entity_aliases a
+         WHERE a.entity_id = c.entity_id
+           AND (a.alias_type = 'canonical' OR a.source LIKE :catalog_tag)
+       ) AS names
+FROM meant c JOIN entities e ON e.id = c.entity_id
+ORDER BY c.width DESC, c.entity_id, c.name
+"""
+
 #: What a venue calls a competition that people call something else, for the words of a
 #: search that stand OUTSIDE a name: "stanford march madness" asks for Stanford in a
 #: market titled "College Basketball Champion". Search's own phrase table, and three
@@ -250,6 +295,24 @@ class EntitySearch:
     @property
     def market_ids(self) -> list[int]:
         return [hit.market_id for hit in self.hits]
+
+
+@dataclass(frozen=True)
+class NamedEntity:
+    """A thing the search names, with every name the registry holds for it."""
+
+    entity_id: int
+    typed: str  # the run of the search's words that names it, as the registry keys it
+    names: frozenset[str]  # its names, keyed the same way
+
+
+@dataclass(frozen=True)
+class NamedEntities:
+    """What :func:`named_entities` read, and which kind of empty an empty answer is."""
+
+    state: str
+    entities: tuple[NamedEntity, ...] = ()
+    elapsed_ms: float = 0.0
 
 
 def _is_filler(word: str) -> bool:
@@ -570,6 +633,59 @@ async def find_entity_markets(
     if not hits:
         return EntitySearch(STATE_NO_MARKET, elapsed_ms=spent())
     return EntitySearch(STATE_FOUND, tuple(hits[: room + SPARE_ROWS]), spent())
+
+
+async def named_entities(
+    session: AsyncSession,
+    query: str,
+    among: Iterable[int],
+    *,
+    budget_ms: int = ENTITY_SEARCH_BUDGET_MS,
+) -> NamedEntities:
+    """Which of the things ``among`` the search names, each with its names.
+
+    For the card of a market already on the page: ``among`` is what the registry ties to
+    its options, and the answer says which option the search means when it spells it
+    another way (``app.utils.search_matched_outcome``). Nothing to look up costs nothing.
+    Under the same bound and in the same kind of savepoint as :func:`find_entity_markets`;
+    cut off or failed, the answer is empty and the page is what it was.
+    """
+    ids = sorted({int(entity_id) for entity_id in among})
+    tries = names_to_try(query) if ids else ()
+    if not tries:
+        return NamedEntities(STATE_NO_NAME)
+    params = {
+        "wanted": json.dumps(
+            [{"name": t.name, "shown": t.shown, "starts": t.starts, "ends": t.ends} for t in tries]
+        ),
+        "catalog_tag": "cu13903:%",
+        "max_entities": MAX_ENTITIES,
+        "among": ids,
+    }
+    started = time.perf_counter()
+
+    def spent() -> float:
+        return round((time.perf_counter() - started) * 1000, 1)
+
+    async def read() -> Sequence[Any]:
+        budget = {"budget": str(max(1, int(budget_ms)))}
+        before = (await session.execute(_SET_BOUND, budget)).one()
+        found = (await session.execute(text(NAMED_ENTITIES_SQL), params)).all()
+        await session.execute(_PUT_BACK, {"bound": before.bound, "jit": before.jit})
+        return found
+
+    rows, stopped = await _aside(session, read)
+    if stopped:
+        return NamedEntities(stopped, elapsed_ms=spent())
+    by_id: dict[int, NamedEntity] = {}
+    for row in rows or ():
+        # One thing may be named twice ("duke" and "blue devils"): the longer run stands.
+        if row.entity_id not in by_id:
+            names = {*(row.names or ()), normalize_alias(row.canonical_name or ""), row.typed}
+            by_id[row.entity_id] = NamedEntity(row.entity_id, row.typed, frozenset(names - {""}))
+    if not by_id:
+        return NamedEntities(STATE_UNKNOWN_NAME, elapsed_ms=spent())
+    return NamedEntities(STATE_FOUND, tuple(by_id.values()), spent())
 
 
 async def offer_rows(

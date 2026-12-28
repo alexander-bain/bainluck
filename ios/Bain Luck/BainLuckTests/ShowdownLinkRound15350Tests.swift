@@ -197,7 +197,7 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
         let url = ShowdownLinkURL15350.shareURL(roundCode: "roundXy123")
         let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
         XCTAssertEqual(comps?.scheme, "https")
-        XCTAssertEqual(comps?.host, "bainluck.com")
+        XCTAssertEqual(comps?.host, "www.bainluck.com")
         XCTAssertEqual(comps?.path, "/guess/showdown/r/roundXy123")
         let query = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
         XCTAssertEqual(query["utm_source"], "share")

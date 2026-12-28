@@ -181,7 +181,7 @@ INLINE_BUILD_BUDGET_SECONDS = 15.0
 #: reader sees (shape, filtering, withholding, scoring); unrelated deploys leave
 #: existing copies valid across releases while pre-versioned deploy stamps
 #: (`"v6636"`, etc.) are refused once on first rollout.
-RELATED_FUTURES_CACHE_VERSION: int = 1
+RELATED_FUTURES_CACHE_VERSION: int = 2
 
 
 def current_cache_version() -> str:

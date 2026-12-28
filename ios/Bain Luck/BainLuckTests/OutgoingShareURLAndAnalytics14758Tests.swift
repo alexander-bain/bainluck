@@ -18,7 +18,7 @@ final class OutgoingShareURLAndAnalytics14758Tests: XCTestCase {
             )
             let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
             let items = queryDict(components)
-            XCTAssertEqual(components.host, "bainluck.com")
+            XCTAssertEqual(components.host, "www.bainluck.com")
             XCTAssertEqual(components.path, "/events/15327537")
             XCTAssertEqual(items["utm_source"], "share")
             XCTAssertEqual(items["utm_medium"], "native")
@@ -60,18 +60,21 @@ final class OutgoingShareURLAndAnalytics14758Tests: XCTestCase {
 
     func testEventFuturesCollectionAndChallengeHelpersRouteThroughBuilder() throws {
         let pageEvent = try XCTUnwrap(URLComponents(string: eventShareURL(42, surface: .page)))
+        XCTAssertEqual(pageEvent.host, "www.bainluck.com")
         XCTAssertEqual(pageEvent.path, "/events/42")
         XCTAssertEqual(queryDict(pageEvent)["utm_campaign"], "page")
         XCTAssertEqual(queryDict(pageEvent)["content_type"], "event")
         XCTAssertEqual(queryDict(pageEvent)["item_id"], "42")
 
         let myStuffFutures = try XCTUnwrap(URLComponents(string: futuresShareURL(99, surface: .myStuff)))
+        XCTAssertEqual(myStuffFutures.host, "www.bainluck.com")
         XCTAssertEqual(myStuffFutures.path, "/futures/99")
         XCTAssertEqual(queryDict(myStuffFutures)["utm_campaign"], "my_stuff")
         XCTAssertEqual(queryDict(myStuffFutures)["content_type"], "futures")
         XCTAssertEqual(queryDict(myStuffFutures)["item_id"], "99")
 
         let menuCollection = try XCTUnwrap(URLComponents(string: collectionShareURL("oscars-2027", surface: .menu)))
+        XCTAssertEqual(menuCollection.host, "www.bainluck.com")
         XCTAssertEqual(menuCollection.path, "/containers/oscars-2027")
         XCTAssertEqual(queryDict(menuCollection)["utm_campaign"], "menu")
         XCTAssertEqual(queryDict(menuCollection)["content_type"], "collection")
@@ -85,6 +88,7 @@ final class OutgoingShareURLAndAnalytics14758Tests: XCTestCase {
             groupCode: "crew8f2a99"
         )
         let daily = try XCTUnwrap(URLComponents(url: dailyURL, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(daily.host, "www.bainluck.com")
         XCTAssertEqual(daily.path, "/guess")
         let dailyQuery = queryDict(daily)
         XCTAssertEqual(dailyQuery["group"], "crew8f2a99")
@@ -106,6 +110,7 @@ final class OutgoingShareURLAndAnalytics14758Tests: XCTestCase {
             groupCode: "crew8f2a99"
         )
         let noDayComponents = try XCTUnwrap(URLComponents(url: noDayWithGroup, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(noDayComponents.host, "www.bainluck.com")
         let noDayQuery = queryDict(noDayComponents)
         XCTAssertEqual(noDayQuery["group"], "crew8f2a99")
         XCTAssertEqual(noDayQuery["content_type"], "game")

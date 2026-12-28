@@ -7,8 +7,11 @@ Extracted from ``app.utils.event_concept`` as a zero-dependency leaf module so
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import date, datetime, timedelta, timezone
+
+logger = logging.getLogger(__name__)
 
 # Longest commence→resolution span a real golf tournament can plausibly have.
 # Measured over the 8,242 golf markets carrying both fields: the mass ends at 34.9
@@ -57,19 +60,22 @@ def _golf_status(tournament: dict, now: datetime | None = None) -> str:
             if datetime.fromisoformat(end_date).date() < now_date - timedelta(days=1):
                 return "settled"
         except (ValueError, TypeError):
-            pass
+            # Fail open on malformed end_date so the tournament keeps its upcoming fallback.
+            logger.debug("_golf_status: ignoring unparseable end_date=%r", end_date)
     elif start_date:
         try:
             if datetime.fromisoformat(start_date).date() < now_date - timedelta(days=7):
                 return "settled"
         except (ValueError, TypeError):
-            pass
+            # Fail open on malformed start_date so the tournament keeps its upcoming fallback.
+            logger.debug("_golf_status: ignoring unparseable start_date=%r", start_date)
     elif resolution_date:
         try:
             if datetime.fromisoformat(resolution_date).date() < now_date - timedelta(days=7):
                 return "settled"
         except (ValueError, TypeError):
-            pass
+            # Fail open on malformed resolution_date so the tournament keeps its upcoming fallback.
+            logger.debug("_golf_status: ignoring unparseable resolution_date=%r", resolution_date)
     return "upcoming"
 
 

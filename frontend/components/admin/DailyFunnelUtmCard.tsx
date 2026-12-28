@@ -4,6 +4,8 @@ import React from "react";
 
 export interface DailyFunnelStepCounts {
   landing: number;
+  /** First tap on a card 1 answer, before Lock in. A server from before this step leaves it out. */
+  card_1_tap?: number;
   card_1: number;
   card_5: number;
   card_10: number;
@@ -12,6 +14,7 @@ export interface DailyFunnelStepCounts {
 }
 
 export interface DailyFunnelConversionRates {
+  landing_to_card_1_tap?: number | null;
   landing_to_card_1: number | null;
   card_1_to_card_5: number | null;
   card_5_to_card_10: number | null;
@@ -75,6 +78,7 @@ const STEP_META: ReadonlyArray<{
   fromPrevKey?: keyof DailyFunnelConversionRates;
 }> = [
   { key: "landing", label: "Landing", shortLabel: "Land" },
+  { key: "card_1_tap", label: "Card 1 Tap", shortLabel: "Tap", fromPrevKey: "landing_to_card_1_tap" },
   { key: "card_1", label: "Card 1", shortLabel: "C1", fromPrevKey: "landing_to_card_1" },
   { key: "card_5", label: "Card 5", shortLabel: "C5", fromPrevKey: "card_1_to_card_5" },
   { key: "card_10", label: "Card 10", shortLabel: "C10", fromPrevKey: "card_5_to_card_10" },
@@ -110,7 +114,7 @@ export default function DailyFunnelUtmCard({
   deviceClass,
   onDeviceClassChange,
 }: DailyFunnelUtmCardProps) {
-  const totals = data?.summary_totals ?? {
+  const totals: DailyFunnelStepCounts = data?.summary_totals ?? {
     landing: 0,
     card_1: 0,
     card_5: 0,
@@ -120,6 +124,7 @@ export default function DailyFunnelUtmCard({
   };
   const maxStep = Math.max(
     totals.landing,
+    totals.card_1_tap ?? 0,
     totals.card_1,
     totals.card_5,
     totals.card_10,
@@ -233,10 +238,10 @@ export default function DailyFunnelUtmCard({
 
       {!error && data && (
         <>
-          {/* Summary 6-step funnel strip */}
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          {/* Summary 7-step funnel strip */}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7">
             {STEP_META.map((step) => {
-              const count = totals[step.key];
+              const count = totals[step.key] ?? 0;
               const pct = step.fromPrevKey
                 ? data.conversion_rates[step.fromPrevKey]
                 : null;
@@ -341,7 +346,7 @@ export default function DailyFunnelUtmCard({
                         </td>
                         {STEP_META.map((step) => (
                           <td key={step.key} className="px-2 py-2 text-right tabular-nums text-text-primary">
-                            {row.counts[step.key].toLocaleString()}
+                            {(row.counts[step.key] ?? 0).toLocaleString()}
                           </td>
                         ))}
                         <td className="px-2 py-2 text-right font-semibold tabular-nums text-kit-accent">
@@ -389,7 +394,7 @@ export default function DailyFunnelUtmCard({
                         </td>
                         {STEP_META.map((step) => (
                           <td key={step.key} className="px-2 py-1.5 text-right tabular-nums text-text-secondary-strong">
-                            {d.counts[step.key].toLocaleString()}
+                            {(d.counts[step.key] ?? 0).toLocaleString()}
                           </td>
                         ))}
                       </tr>

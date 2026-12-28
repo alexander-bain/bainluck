@@ -145,16 +145,15 @@ def strip_competitor_wire_leaks(envelope: dict | None) -> dict | None:
 
 # Re-exported from zero-dependency leaf module so callers importing from
 # `app.utils.event_concept` stay backwards-compatible without cyclic imports.
-from app.utils.golf_status_helpers import (  # noqa: E402,F401
-    _MAX_PLAUSIBLE_TOURNAMENT_SPAN,
-    _commence_is_market_opening,
-    _golf_leaderboard_has_live_rows,
-    _golf_leaderboard_is_fresh,
-    _golf_start_in_future,
-    _golf_status as _leaf_golf_status,
-    _golf_within_play_window,
-    _norm_player_name,
-)
+from app.utils import golf_status_helpers as _golf_status_helpers  # noqa: E402
+
+_commence_is_market_opening = _golf_status_helpers._commence_is_market_opening
+_golf_leaderboard_has_live_rows = _golf_status_helpers._golf_leaderboard_has_live_rows
+_golf_leaderboard_is_fresh = _golf_status_helpers._golf_leaderboard_is_fresh
+_golf_start_in_future = _golf_status_helpers._golf_start_in_future
+_leaf_golf_status = _golf_status_helpers._golf_status
+_golf_within_play_window = _golf_status_helpers._golf_within_play_window
+_norm_player_name = _golf_status_helpers._norm_player_name
 
 
 def _golf_status(tournament: dict, now: datetime | None = None) -> str:
