@@ -40,10 +40,12 @@ export function KitContainerPageView({
   page,
   surfaceScheme = "light",
   showDebugMeta = false,
+  showHeader = true,
 }: {
   page: KitContainerPageSpec;
   surfaceScheme?: "light" | "dark";
   showDebugMeta?: boolean;
+  showHeader?: boolean;
 }) {
   const wrapperClass =
     surfaceScheme === "dark"
@@ -56,7 +58,7 @@ export function KitContainerPageView({
       data-kit-page-scheme={surfaceScheme}
       className={`${wrapperClass} rounded-2xl border border-surface-border p-3 space-y-3`}
     >
-      <header className="rounded-xl border border-surface-border bg-surface-card p-3.5 shadow-sm">
+      {showHeader ? <header className="rounded-xl border border-surface-border bg-surface-card p-3.5 shadow-sm">
         <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider">
           <span className="text-accent-brand">{page.kicker}</span>
           {showDebugMeta && (
@@ -85,7 +87,7 @@ export function KitContainerPageView({
             ))}
           </div>
         )}
-      </header>
+      </header> : <h2 className="sr-only">Market overview</h2>}
 
       <div className="space-y-3">
         {page.sections.map((section) => (

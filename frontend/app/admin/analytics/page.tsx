@@ -14,6 +14,9 @@ import { adminSection } from "@/lib/adminSections";
 import { AdminSectionHeader } from "@/components/admin/AdminSectionPage";
 import PageHeader from "@/components/admin/PageHeader";
 import MetricSection from "@/components/admin/MetricSection";
+import DailyFunnelUtmCard, {
+  type DailyFunnelUtmData,
+} from "@/components/admin/DailyFunnelUtmCard";
 import {
   LineChart,
   Line,
@@ -1886,6 +1889,10 @@ export default function AnalyticsPage() {
   const { secret } = useAdminAuth();
   const [activeTab, setActiveTab] = useState<Tab>("overview");
   const [period, setPeriod] = useState("7d");
+  const [dailyFunnelDays, setDailyFunnelDays] = useState(7);
+  const [dailyFunnelSource, setDailyFunnelSource] = useState("");
+  const [dailyFunnelCampaign, setDailyFunnelCampaign] = useState("");
+  const [dailyFunnelDevice, setDailyFunnelDevice] = useState("");
 
   // --- Data fetching ---
   const fetcher = (url: string) =>
@@ -1919,6 +1926,23 @@ export default function AnalyticsPage() {
       fetcher,
       { refreshInterval: 300000 }
     );
+
+  const dailyFunnelUrl = (() => {
+    if (activeTab !== "funnel") return null;
+    const p = new URLSearchParams({ days: String(dailyFunnelDays) });
+    if (dailyFunnelSource) p.set("utm_source", dailyFunnelSource);
+    if (dailyFunnelCampaign) p.set("utm_campaign", dailyFunnelCampaign);
+    if (dailyFunnelDevice) p.set("device_class", dailyFunnelDevice);
+    return `/api/admin/analytics/daily-funnel?${p}`;
+  })();
+
+  const {
+    data: dailyFunnelData,
+    error: dailyFunnelError,
+    isLoading: dailyFunnelLoading,
+  } = useSWR<DailyFunnelUtmData>(dailyFunnelUrl, fetcher, {
+    refreshInterval: 60000,
+  });
 
   const { data: acquisitionData, error: acquisitionError, isLoading: acquisitionLoading } =
     useSWR<AcquisitionData>(
@@ -2066,8 +2090,23 @@ export default function AnalyticsPage() {
       {activeTab === "discover" && discoverData && (
         <DiscoverTab data={discoverData} />
       )}
-      {activeTab === "funnel" && funnelData && (
-        <FunnelTab data={funnelData} />
+      {activeTab === "funnel" && (
+        <div className="space-y-6">
+          <DailyFunnelUtmCard
+            data={dailyFunnelData}
+            loading={dailyFunnelLoading}
+            error={dailyFunnelError}
+            days={dailyFunnelDays}
+            onDaysChange={setDailyFunnelDays}
+            utmSource={dailyFunnelSource}
+            onUtmSourceChange={setDailyFunnelSource}
+            utmCampaign={dailyFunnelCampaign}
+            onUtmCampaignChange={setDailyFunnelCampaign}
+            deviceClass={dailyFunnelDevice}
+            onDeviceClassChange={setDailyFunnelDevice}
+          />
+          {funnelData && <FunnelTab data={funnelData} />}
+        </div>
       )}
       {activeTab === "acquisition" && acquisitionData && (
         <AcquisitionTab data={acquisitionData} />

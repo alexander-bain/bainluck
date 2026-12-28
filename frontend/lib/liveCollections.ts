@@ -1,7 +1,7 @@
 import { API_URL } from "@/lib/api";
-import { publicContainerSlug, safeCollectionSlug } from "@/lib/collections";
+import { isEventHubSlug, publicContainerSlug, safeCollectionSlug } from "@/lib/containerSlugs";
 import type { KitContainerPageSpec } from "@/components/collections/KitContainerPageView";
-import type { KitV1CardSpec, KitV1NumberMark } from "@/components/discover/kit/types";
+import { ALLOWED_KIT_V1_LAYOUTS, type KitV1CardSpec, type KitV1NumberMark } from "@/components/discover/kit/types";
 import { formatProbabilityPercent, NO_READING } from "@/lib/probabilityDisplay";
 
 export type LiveSetsEnvelopeStatus =
@@ -358,12 +358,41 @@ export function parseLiveSetsEnvelope(payload: unknown): LiveCollectionsReadResu
   return { status: "live", collections, refilledAt };
 }
 
+export type PublishedEventKit = Omit<LiveKeptCollectionSpec, "state"> & { state: "published" };
+
+/** A generated page must carry its complete link list. Never infer it from marks. */
+export function parsePublishedEventKit(raw: Record<string, unknown>, slug: string): PublishedEventKit | null {
+  if (!isEventHubSlug(slug) || raw.slug !== slug || raw.kind !== "event_hub"
+    || raw.state !== "published" || raw.kit_page_version !== 1
+    || !Array.isArray(raw.sections) || !raw.sections.length
+    || !Array.isArray(raw.members) || !raw.members.length || raw.members.length !== raw.market_count
+    || !Array.isArray(raw.covered_market_ids) || raw.covered_market_ids.length !== raw.market_count) return null;
+
+  const covered = new Set(raw.covered_market_ids);
+  if (covered.size !== raw.market_count || !raw.members.every((member) =>
+    isObject(member) && covered.has(member.id) && nonEmptyText(member.name)
+    && (member.href == null || member.href === `/futures/${member.id}`)
+    && isUsablePercentPrice(member.probability)
+    && typeof member.rendered_percent === "number" && Number.isInteger(member.rendered_percent)
+    && member.rendered_percent >= 0 && member.rendered_percent <= 100
+  )) return null;
+
+  const page = parseLiveKeptCollection(raw);
+  if (!page || page.members?.length !== raw.market_count || page.covered_market_ids?.length !== raw.market_count
+    || page.sections.length !== raw.sections.length || page.sections.length !== page.section_count
+    || new Set(page.sections.map((s) => s.id)).size !== page.sections.length
+    || !page.sections.every((s) => s.kit_version === 1 && s.layout && ALLOWED_KIT_V1_LAYOUTS.includes(s.layout)
+      && isObject(s.body) && !s.refusal_reason && !s.fallback_today)) return null;
+  return { ...page, state: "published" };
+}
+
 export function liveCollectionMatchesSlug(
   collection: Pick<LiveKeptCollectionSpec, "slug" | "question_kind">,
   slug: string,
 ): boolean {
   if (!safeCollectionSlug(slug)) return false;
   const canonical = publicContainerSlug(slug);
+  if (isEventHubSlug(canonical)) return false;
   return (
     publicContainerSlug(collection.slug) === canonical ||
     normalizeQuestionKindSlug(collection.question_kind) === canonical
@@ -381,7 +410,7 @@ export async function fetchLiveKeptCollection(
   slug: string,
   signal?: AbortSignal,
 ): Promise<LiveKeptCollectionSpec | null> {
-  if (!safeCollectionSlug(slug)) return null;
+  if (!safeCollectionSlug(slug) || isEventHubSlug(publicContainerSlug(slug))) return null;
   const response = await fetch(`${API_URL}/api/containers/live-sets`, {
     cache: "no-store",
     signal,
