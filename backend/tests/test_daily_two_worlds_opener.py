@@ -430,8 +430,10 @@ def test_the_plan_gets_the_great_pair_even_when_the_chooser_leaves_it_out():
     assert writer._plan_great_pair_first(chosen, candidates=_choose_candidates()[:3], approved_pairs=graded) is chosen
 
 
-async def _final_pairs_of_a_night(cards, markets, *, left_out=(), **kwargs) -> tuple[list[tuple[int, int]], dict]:
-    """Run the whole night with a scripted model. Return the finished easy step's pairs and the metrics.
+async def _final_pairs_of_a_night(
+    cards, markets, *, left_out=(), **kwargs
+) -> tuple[list[tuple[int, int]], set[int], dict]:
+    """Run the whole night with a scripted model. Return the final easy pairs, selected market IDs and metrics.
 
     The model plans every card but ``left_out``, and writes the cards it is asked for.
     """
@@ -475,10 +477,12 @@ async def _final_pairs_of_a_night(cards, markets, *, left_out=(), **kwargs) -> t
         **kwargs,
     )
     assert entry is not None, metrics
-    by_id = {c["id"]: writer._cross_market_pair_ids(c) for c in entry["step_cards"]["easy"]}
-    final = _final_easy_ids(entry, markets)
-    assert not any(by_id[cid] == (DODGERS, SPURS) for cid in final[1:])
-    return [by_id[cid] for cid in final if by_id[cid]], metrics
+    by_id = {c["id"]: c for c in entry["step_cards"]["easy"]}
+    final = [by_id[cid] for cid in _final_easy_ids(entry, markets)]
+    pairs = [writer._cross_market_pair_ids(card) for card in final]
+    assert not any(pair == (DODGERS, SPURS) for pair in pairs[1:])
+    selected = {mid for card in final for mid in writer._referenced_market_ids(card)}
+    return [pair for pair in pairs if pair], selected, metrics
 
 
 @pytest.mark.asyncio
@@ -491,14 +495,14 @@ async def test_a_great_pair_goes_from_the_choice_to_the_finished_set(monkeypatch
     markets[SHOWDOWN] = _showdown_market()
     cards = [card for step in by_step.values() for card in step]
     great = next(c for c in cards if writer._cross_market_pair_ids(c) == (900005, 900006))
-    pairs, _ = await _final_pairs_of_a_night(
+    pairs, _, _ = await _final_pairs_of_a_night(
         cards, markets, left_out=[great], approved_pairs=frozenset({(900005, 900006)} if graded else ())
     )
     assert pairs == [(900005, 900006) if graded else (DODGERS, SPURS)]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("taste_flag", ["0", "1"])
+@pytest.mark.parametrize("taste_flag", [None, "0", "1"], ids=["default", "disabled", "enabled"])
 @pytest.mark.parametrize("flip", [False, True])
 @pytest.mark.parametrize(
     ("cup", "category", "opens"),
@@ -511,7 +515,10 @@ async def test_a_great_pair_goes_from_the_choice_to_the_finished_set(monkeypatch
     ],
 )
 async def test_one_sport_under_two_names_never_takes_the_days_pair(monkeypatch, cup, category, opens, flip, taste_flag):
-    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", taste_flag)
+    if taste_flag is None:
+        monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", taste_flag)
     by_step, markets = _day_with_two_pairs(_showdown_card())
     markets[SHOWDOWN] = _showdown_market()
     markets[DODGERS] = _market(DODGERS, "Will Alderport win the NBA Finals?", 24, category="basketball", closes="2024-06-25")
@@ -524,7 +531,11 @@ async def test_one_sport_under_two_names_never_takes_the_days_pair(monkeypatch, 
         pair["options"].reverse()
     by_step["easy"] = [pair if c["id"] == _dodgers_spurs()["id"] else c for c in by_step["easy"]]
     cards = [card for step in by_step.values() for card in step]
-    pairs, metrics = await _final_pairs_of_a_night(cards, markets, enforce_pairing_groups=True)
+    pairs, selected, metrics = await _final_pairs_of_a_night(
+        cards, markets, enforce_pairing_groups=True
+    )
+    if not opens:
+        assert SHOWDOWN in selected
     assert ({DODGERS, SPURS} in [set(p) for p in pairs]) is opens, metrics["rejections"]
     assert ("pair_no_valid_relation" in metrics["rejections"]) is not opens, metrics["rejections"]
 
