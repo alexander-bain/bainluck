@@ -479,6 +479,16 @@ async def test_bundle_anchor_and_cache_withdrawal(replay, monkeypatch):
     )
 
 
+def test_explicit_reader_cannot_inherit_missing_operations():
+    class IncompleteReader(event_relations.EventHubReader):
+        """A reader must implement all three operations before use."""
+
+    with pytest.raises(TypeError) as error:
+        IncompleteReader()
+    for operation in ("enabled", "published_hubs", "summary"):
+        assert operation in str(error.value)
+
+
 async def test_unbound_reader_cannot_advertise_or_serve_a_hub(replay, monkeypatch):
     await replay.run()
     page = (await hubs.published_hubs())[0]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import date
@@ -28,13 +29,19 @@ EVENT_HUB_SLUG = re.compile(r"event-[0-9a-f]{20}")
 class EventHubReader(Protocol):
     """Discover, Search and detail share the same verified edition."""
 
-    def enabled(self) -> bool: ...
+    @abstractmethod
+    def enabled(self) -> bool:
+        """Check the current publication switch and licence."""
 
+    @abstractmethod
     async def published_hubs(
         self, *, slug: str | None = None, budget: float = 0.3
-    ) -> list[dict]: ...
+    ) -> list[dict]:
+        """Return verified editions within the caller's time budget."""
 
-    def summary(self, page: dict) -> dict: ...
+    @abstractmethod
+    def summary(self, page: dict) -> dict:
+        """Build the shared Discover and Search summary for an edition."""
 
 
 # The API wires the selector after routes load. Standalone readers without
