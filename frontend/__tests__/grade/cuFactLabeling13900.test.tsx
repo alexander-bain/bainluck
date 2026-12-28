@@ -1,0 +1,282 @@
+/** @jest-environment jsdom */
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+import CuFactLabelCard, {
+  CU_FACTS_HREF,
+  cuFactsQueueSummaryPath,
+  parseCuFactsSummary,
+} from "@/app/grade/label/CuFactLabelCard";
+import CuFactsLabelPage from "@/app/grade/label/cu-facts/page";
+import {
+  buildCuLabelPayload,
+  buildInitialDraft,
+  draftCompletionMissing,
+  type CuFactQueueItem,
+  type CuFactQueueResponse,
+} from "@/app/grade/label/cuFactsModel";
+import { adminFetchJSON } from "@/lib/adminFetch";
+
+const mockSession = {
+  mode: "account",
+  accessLevel: "owner",
+  secret: "made-up-token",
+  email: "tester@example.com",
+  displayName: "Maya",
+  clearSecret: jest.fn(),
+};
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+jest.mock("@/components/admin/AdminAuthProvider", () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+  useAdminAuth: () => mockSession,
+}));
+jest.mock("@/lib/adminFetch", () => ({
+  ...jest.requireActual("@/lib/adminFetch"),
+  adminFetchJSON: jest.fn(),
+}));
+
+const mockAdminFetchJSON = jest.mocked(adminFetchJSON);
+
+const INVENTED_ITEM_1: CuFactQueueItem = {
+  market_id: 900101,
+  title: "Harbor City transit line opens above 5 stations in 2024?",
+  source: "site_a",
+  category: "local",
+  rules_text: "Resolves Yes if more than 5 new stations open by June 10, 2024.",
+  outcome_names: ["Yes", "No"],
+  subject_candidates: ["Harbor City", "Transit Board"],
+  date_candidates: ["2024-06-10"],
+  own_label: null,
+  pair_complete: false,
+  peer_labels: [{ rater: "Devon", geography_answer: "global", stakes: 5 }],
+};
+
+const INVENTED_ITEM_2: CuFactQueueItem = {
+  market_id: 900102,
+  title: "Port Lark ferry riders reach 100k in June 2024?",
+  source: "site_b",
+  category: "economy",
+  outcome_names: ["Yes", "No"],
+  subject_candidates: ["Port Lark"],
+  date_candidates: ["2024-06-10"],
+  own_label: null,
+  pair_complete: false,
+};
+
+function queuePayload(overrides: Partial<CuFactQueueResponse> = {}): CuFactQueueResponse {
+  return {
+    split: "sealed",
+    role: "helper",
+    scope: "shared_100",
+    rater: "Maya",
+    dataset_file_present: true,
+    sealed_locked: false,
+    own_revision_summary: {
+      total_finished: 0,
+      flagged_unsure_count: 0,
+      cards_revised: 0,
+      answers_changed: 0,
+    },
+    claim_vocabulary: {
+      measures: ["event_count", "result", "election_result"],
+      comparators: ["eq", "gt", "gte", "lt", "lte", "range"],
+      horizon_kinds: ["annual", "daily", "monthly"],
+      special_options: ["none_of_these"],
+    },
+    total_in_scope: 2,
+    completed_by_rater: 0,
+    remaining: 2,
+    items: [INVENTED_ITEM_1, INVENTED_ITEM_2],
+    ...overrides,
+  };
+}
+
+let host: HTMLDivElement;
+let root: Root;
+
+async function flush(ticks = 6) {
+  for (let i = 0; i < ticks; i += 1) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+beforeAll(() => {
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+beforeEach(() => {
+  mockSession.accessLevel = "owner";
+  mockSession.displayName = "Maya";
+  mockAdminFetchJSON.mockReset();
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+describe("cuFactsModel", () => {
+  test("never reads peer_labels into initial draft (blind isolation)", () => {
+    const draft = buildInitialDraft(INVENTED_ITEM_1);
+    expect(draft.geography).toBe("");
+    expect(draft.stakes).toBeNull();
+    expect(draft.subjectMode).toBeNull();
+  });
+
+  test("validates required slots and builds API-compatible payload", () => {
+    const empty = buildInitialDraft(INVENTED_ITEM_1);
+    expect(draftCompletionMissing(empty)).toEqual([
+      "who or what",
+      "event day or window",
+      "region",
+      "stakes (1-5)",
+      "breadth (1-5)",
+    ]);
+    const payload = buildCuLabelPayload({
+      split: "sealed",
+      role: "helper",
+      rater: "Maya",
+      marketId: 900101,
+      draft: {
+        ...empty,
+        subjectMode: "candidate",
+        selectedSubjects: ["Harbor City"],
+        dateMode: "date",
+        eventDate: "2024-06-10",
+        geography: "local",
+        structure: "neither",
+        measure: "event_count",
+        comparator: "gt",
+        thresholdValue: "5",
+        thresholdUnit: "stations",
+        horizonKind: "annual",
+        windowDate: "2024-06-10",
+        stakes: 2,
+        breadth: 3,
+        factVerdicts: {
+          subject: "right",
+          measure: "right",
+          window: "right",
+          threshold: "abstain",
+        },
+      },
+    });
+    expect(payload.flagged_unsure).toBe(true);
+    expect(payload.geography_answer).toBe("local");
+    expect(payload.subjects_answer).toEqual({ mode: "candidate", names: ["Harbor City"] });
+    expect(String(payload.evidence_note)).toContain("threshold:abstain");
+  });
+});
+
+describe("CuFactLabelCard", () => {
+  test("renders count, practice badge, and link cleanly", async () => {
+    expect(cuFactsQueueSummaryPath("Maya")).toContain("split=sealed");
+    expect(cuFactsQueueSummaryPath("Maya")).toContain("role=helper");
+    expect(parseCuFactsSummary({ dataset_file_present: false })).toMatchObject({
+      datasetPresent: false,
+    });
+
+    await act(async () => {
+      root.render(
+        <CuFactLabelCard
+          summary={{ remaining: 14, total: 100, sealedLocked: false, datasetPresent: true }}
+        />,
+      );
+    });
+    const card = host.querySelector<HTMLAnchorElement>('[data-testid="label-inbox-cu-facts-card"]');
+    expect(card?.getAttribute("href")).toBe(CU_FACTS_HREF);
+    expect(card?.textContent).toContain("14 left");
+
+    await act(async () => {
+      root.render(
+        <CuFactLabelCard
+          summary={{ remaining: 0, total: 100, sealedLocked: true, datasetPresent: true }}
+        />,
+      );
+    });
+    expect(host.textContent).toContain("Practice first");
+  });
+});
+
+describe("CuFactsLabelPage", () => {
+  test("supports 1-tap grading, blind isolation, save, and Back/undo revision", async () => {
+    mockAdminFetchJSON.mockImplementation(async (path: string) => {
+      if (path.includes("/cu-labeling/queue")) return queuePayload();
+      if (path.includes("/cu-labeling/label")) return { ok: true };
+      return null;
+    });
+
+    await act(async () => root.render(<CuFactsLabelPage />));
+    await flush();
+
+    // Blind badge present; peer answer ("Devon" / "global") is NEVER shown.
+    expect(host.querySelector('[data-testid="cu-blind-badge"]')?.textContent).toContain(
+      "Blind: peer hidden",
+    );
+    expect(host.textContent).not.toContain("Devon");
+    expect(host.textContent).toContain("Harbor City transit line");
+
+    const click = async (testId: string) => {
+      const btn = host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+      if (!btn) throw new Error(`Missing button ${testId}`);
+      await act(async () => btn.click());
+    };
+
+    await click("cu-subject-Harbor City");
+    await click("cu-date-2024-06-10");
+    await click("cu-geo-local");
+    await click("cu-verdict-subject-right");
+    await click("cu-verdict-threshold-wrong");
+    await click("cu-stakes-2");
+    await click("cu-breadth-3");
+    await click("cu-facts-save");
+    await flush();
+
+    const saveCall = mockAdminFetchJSON.mock.calls.find(([p]) =>
+      String(p).includes("/cu-labeling/label"),
+    );
+    expect(saveCall).toBeDefined();
+    const sentBody = JSON.parse(String(saveCall?.[2]?.body));
+    expect(sentBody.market_id).toBe(900101);
+    expect(sentBody.role).toBe("helper");
+    expect(sentBody.geography_answer).toBe("local");
+    expect(sentBody.stakes).toBe(2);
+    expect(sentBody.breadth).toBe(3);
+
+    // Advances to card 2
+    expect(host.textContent).toContain("Port Lark ferry riders");
+
+    // Back / undo restores card 1 with prior selection intact
+    await click("cu-facts-back");
+    await flush();
+    expect(host.textContent).toContain("Harbor City transit line");
+    expect(host.querySelector('[data-testid="cu-geo-local"]')?.getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(host.querySelector('[data-testid="cu-facts-notice"]')?.textContent).toContain(
+      "Restored previous card",
+    );
+  });
+
+  test("shows practice CTA when sealed set is locked", async () => {
+    mockAdminFetchJSON.mockImplementation(async () =>
+      queuePayload({ sealed_locked: true, items: [], remaining: 0 }),
+    );
+    await act(async () => root.render(<CuFactsLabelPage />));
+    await flush();
+
+    expect(host.querySelector('[data-testid="cu-sealed-locked"]')).not.toBeNull();
+    expect(host.textContent).toContain("Start practice round");
+  });
+});
