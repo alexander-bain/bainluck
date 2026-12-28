@@ -173,6 +173,7 @@ export function dailyCard(daily: Daily) {
     // answers until one is tapped, so a short phone shows them both.
     const answersFirst = adFirstCard;
     // Everyone else is asked before card 1. An ad visitor is told, on card 2.
+    // The note pushes the answers down, so there too the button waits under them until one is tapped.
     const tellNoBetting = game.index === 1 && adGame;
     const aroundCard = (
       <>
@@ -252,7 +253,7 @@ export function dailyCard(daily: Daily) {
               Tap your answer
             </p>
           ) : (
-            <div className={answersFirst && !ready ? "mt-3" : GAME_STICKY_CTA_CLASS} data-testid="lock-button-sticky">
+            <div className={(answersFirst || tellNoBetting) && !ready ? "mt-3" : GAME_STICKY_CTA_CLASS} data-testid="lock-button-sticky">
               <button
                 type="button"
                 className={`${PRIMARY} flex items-center justify-center gap-2 shadow-lg`}

@@ -1381,6 +1381,69 @@ nonisolated struct FeedTournamentData: Decodable, Sendable {
     /// and a "+Npp today" movement line. Decoded from `marquee_whathit` via the
     /// decoder's `.convertFromSnakeCase`.
     let marqueeWhathit: Bool?
+    /// Optional `#16777` live tournament lifecycle & cut-line metadata.
+    var liveState: GolfLiveState? = nil
+    var currentRound: Int? = nil
+    var cutLine: GolfCutLineData? = nil
+    var playStatus: String? = nil
+    var delayReason: String? = nil
+
+    var isLiveOrDelayedSurfacing: Bool {
+        GolfLiveSurfacing16771.isLiveOrDelayed(
+            liveState: liveState,
+            scheduleStatus: scheduleStatus,
+            playStatus: playStatus,
+            isSettled: marqueeWhathit == true
+        )
+    }
+
+    init(
+        key: String,
+        name: String,
+        slug: String?,
+        tour: String?,
+        tourLabel: String?,
+        isMajor: Bool?,
+        venue: String?,
+        location: String?,
+        startDate: String?,
+        endDate: String?,
+        scheduleStatus: String?,
+        commenceTime: String?,
+        resolutionDate: String?,
+        golfers: [FeedTournamentGolfer]?,
+        sourceCount: Int?,
+        isMarquee: Bool?,
+        marqueeWhathit: Bool?,
+        liveState: GolfLiveState? = nil,
+        currentRound: Int? = nil,
+        cutLine: GolfCutLineData? = nil,
+        playStatus: String? = nil,
+        delayReason: String? = nil
+    ) {
+        self.key = key
+        self.name = name
+        self.slug = slug
+        self.tour = tour
+        self.tourLabel = tourLabel
+        self.isMajor = isMajor
+        self.venue = venue
+        self.location = location
+        self.startDate = startDate
+        self.endDate = endDate
+        self.scheduleStatus = scheduleStatus
+        self.commenceTime = commenceTime
+        self.resolutionDate = resolutionDate
+        self.golfers = golfers
+        self.sourceCount = sourceCount
+        self.isMarquee = isMarquee
+        self.marqueeWhathit = marqueeWhathit
+        self.liveState = liveState
+        self.currentRound = currentRound
+        self.cutLine = cutLine
+        self.playStatus = playStatus
+        self.delayReason = delayReason
+    }
 }
 
 /// Golfer entry in a tournament feed card.

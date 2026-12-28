@@ -49,7 +49,7 @@ nonisolated struct TournamentHeroCard: View {
                 }
             }
 
-            // Round progress + date range
+            // Round progress + date range + cut line
             HStack(spacing: 10) {
                 if let dateRange = formattedDateRange {
                     HStack(spacing: 4) {
@@ -60,8 +60,30 @@ nonisolated struct TournamentHeroCard: View {
                     }
                     .foregroundStyle(.secondary)
                 }
+                if let cut = tournament.cutLine?.resolvedDisplay {
+                    Text(tournament.cutLine?.isFinal == true ? "Cut \(cut)" : "Proj. cut \(cut)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Color(hex: "#B45309"))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.12), in: Capsule())
+                }
                 Spacer()
                 roundProgressView
+            }
+
+            if let reason = tournament.delayReason?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !reason.isEmpty,
+               tournament.liveState == .delayed || GolfLiveSurfacing16771.isDelayStatus(tournament.playStatus) {
+                HStack(spacing: 6) {
+                    Image(systemName: "cloud.rain.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Color(hex: "#B45309"))
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if !tournament.golfers.isEmpty {
@@ -158,7 +180,7 @@ nonisolated struct TournamentHeroCard: View {
     ///
     /// `roundCount` defaults to the four rounds `roundProgressView` draws.
     var currentRound: Int? {
-        tournamentRoundNumber(start: tournament.startDate, now: now)
+        tournament.currentRound ?? tournamentRoundNumber(start: tournament.startDate, now: now)
     }
 
     @ViewBuilder

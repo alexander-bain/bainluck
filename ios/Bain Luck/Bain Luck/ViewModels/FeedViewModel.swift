@@ -912,6 +912,15 @@ final class FeedViewModel: ObservableObject {
         return SportsFuturesShelf13013.orderedUpcoming(raw, now: now)
     }
 
+    /// Auto-surfaces active (`in_play` or `delayed`) golf tournaments near the top
+    /// of Sports during Thursday–Sunday play (#16771).
+    func filteredLiveGolfTournaments(for categoryID: String) -> [FeedItem] {
+        guard categoryID == "all" || categoryID == "golf" else { return [] }
+        return items.filter { item in
+            item.type == "tournament" && item.tournament?.isLiveOrDelayedSurfacing == true
+        }
+    }
+
     func filteredTopMarkets(for categoryID: String) -> [FeedItem] {
         filteredItems(for: categoryID).filter { $0.type == "futures" }
     }
@@ -940,7 +949,8 @@ final class FeedViewModel: ObservableObject {
     /// True when at least one `FeedView` section would draw a card for this
     /// category.
     func showsCards(for categoryID: String) -> Bool {
-        !filteredLiveNow(for: categoryID).isEmpty
+        !filteredLiveGolfTournaments(for: categoryID).isEmpty
+            || !filteredLiveNow(for: categoryID).isEmpty
             || !filteredJustHappened(for: categoryID).isEmpty
             || !filteredUpcoming(for: categoryID).isEmpty
             || !filteredFuturesShelfCards(for: categoryID, limit: nil).isEmpty
