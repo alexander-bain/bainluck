@@ -46,6 +46,14 @@ import { matchedOutcomeRepriced } from '@/lib/searchMatchedOutcome';
 export interface HeldLeg {
   probability: number | null;
   revision: number | null;
+  /**
+   * #14073: true when an answer dated this option later than the price held for
+   * it and did not send the newer price (an option the card does not list that
+   * left the answer's top options). The held price describes an earlier moment
+   * and is no longer used; `revision` is the newer date, so only a price at
+   * least that new replaces it.
+   */
+  unpriced?: boolean;
 }
 /** market id → outcome id → adopted leg. */
 export type SearchPriceBook = Map<number, Map<number, HeldLeg>>;
@@ -94,11 +102,37 @@ export function adoptSearchPriceCards(
       legs ??= new Map(held ?? []);
       legs.set(row.id, { probability: row.probability ?? null, revision });
     }
+    // #14073: the answer dates EVERY option (`outcome_revision_at`) and prices
+    // only its top ones. An option the card does not list, held at a price from
+    // an earlier answer, that this answer dates later and does not price, has
+    // moved to a price nobody sent: the held price is dropped, not kept as if it
+    // still stood. (A listed row keeps its served price, as it always has.)
+    const clocks = (fresh as { outcome_revision_at?: unknown }).outcome_revision_at;
+    if (clocks && typeof clocks === 'object' && (legs ?? held)) {
+      const priced = new Set((fresh.top_outcomes ?? []).map((row) => row.id));
+      const listed = listedIds(market);
+      for (const [id, leg] of legs ?? held ?? []) {
+        if (priced.has(id) || listed.has(id) || leg.revision === null) continue;
+        const revision = revisionMs((clocks as Record<string, unknown>)[String(id)]);
+        if (revision === null || revision <= leg.revision) continue;
+        legs ??= new Map(held ?? []);
+        legs.set(id, { probability: null, revision, unpriced: true });
+      }
+    }
     if (!legs) continue;
     if (next === book) next = new Map(book);
     next.set(fresh.id, legs);
   }
   return next;
+}
+
+/** The ids of every option the card lists, in either of its row lists. */
+function listedIds(market: FuturesMarket): Set<number> {
+  const listed = new Set<number>();
+  for (const rows of [market.outcomes, market.top_outcomes]) {
+    for (const row of rows ?? []) listed.add(row.id);
+  }
+  return listed;
 }
 
 type Rows = FuturesMarket['outcomes'];
@@ -138,16 +172,18 @@ function repricedCard(market: FuturesMarket, top: Rows, all: Rows, served: Futur
  * place lower. Dropping these is how a runner-up went on reading "#2 of 6" with
  * two options priced above it.
  */
-function unlistedPrices(market: FuturesMarket, legs: Map<number, HeldLeg>): (number | null)[] {
-  const listed = new Set<number>();
-  for (const rows of [market.outcomes, market.top_outcomes]) {
-    for (const row of rows ?? []) listed.add(row.id);
-  }
+function unlistedPrices(
+  market: FuturesMarket, legs: Map<number, HeldLeg>,
+): { prices: (number | null)[]; unknown: boolean } {
+  const listed = listedIds(market);
   const prices: (number | null)[] = [];
+  let unknown = false;
   for (const [id, leg] of legs) {
-    if (!listed.has(id)) prices.push(leg.probability);
+    if (listed.has(id)) continue;
+    if (leg.unpriced) unknown = true;
+    else prices.push(leg.probability);
   }
-  return prices.sort((a, b) => (b ?? -1) - (a ?? -1));
+  return { prices: prices.sort((a, b) => (b ?? -1) - (a ?? -1)), unknown };
 }
 
 /**
@@ -158,7 +194,9 @@ export function patchSearchFutures(market: FuturesMarket, book: SearchPriceBook)
   const legs = book.get(market.id);
   if (!legs || !searchFuturesStreamable(market)) return market;
   const unlisted = unlistedPrices(market, legs);
-  const counted: FuturesMarket = unlisted.length ? { ...market, live_unlisted_prices: unlisted } : market;
+  const counted: FuturesMarket = unlisted.unknown
+    ? { ...market, live_unlisted_prices: unlisted.prices, live_unlisted_unknown: true }
+    : unlisted.prices.length ? { ...market, live_unlisted_prices: unlisted.prices } : market;
   const patchRows = (rows: FuturesMarket['outcomes']) => {
     if (!rows) return rows;
     let changed = false;
