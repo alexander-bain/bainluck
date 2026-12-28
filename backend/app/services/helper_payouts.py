@@ -509,11 +509,12 @@ def _legacy_entry_debit_cents(
 
     Priority order matches how ``01155f3738`` wrote legacy receipts:
     1. Explicit ``payment["schedule"]`` rates stored directly on the receipt.
-    2. Live ``plan["rates"]`` from ``cu_label_inbox.read_plan`` (legacy ``record_paid``
-       hydrated A temporarily with the current edited plan without persisting A's
-       schedule into ``book["schedules"]``).
-    3. Retained schedule rates from ``book["schedules"]`` (only when no plan exists).
-    4. Caller-supplied fallback ``item_rate``.
+    2. Frozen ``payment["legacy_plan_kind_rates"]`` stamped before any post-upgrade
+       plan edit (keeps legacy receipts fixed across both raises and cuts).
+    3. Live ``plan["rates"]`` from ``cu_label_inbox.read_plan`` (when no plan edit
+       has occurred since the legacy receipt was recorded).
+    4. Retained schedule rates from ``book["schedules"]`` (only when no plan exists).
+    5. Caller-supplied fallback ``item_rate``.
     """
     from app.services import cu_label_inbox
 
@@ -522,6 +523,7 @@ def _legacy_entry_debit_cents(
     if kind:
         for source in (
             window.get("kind_rates"),
+            window.get("legacy_plan_kind_rates"),
             plan_kind_rates,
             window.get("fallback_kind_rates"),
         ):
@@ -665,6 +667,14 @@ def extract_label_settlement_state(payload: Any) -> dict[str, Any]:
                 total_residual = max(0, effective_recorded - book_covered)
                 win_residual = max(0, total_residual - cumulative_legacy_residual)
                 cumulative_legacy_residual = max(cumulative_legacy_residual, total_residual)
+            raw_legacy_rates = payment.get("legacy_plan_kind_rates")
+            frozen_legacy_kind_rates: dict[str, int] = {}
+            if isinstance(raw_legacy_rates, Mapping):
+                for rk, rv in raw_legacy_rates.items():
+                    try:
+                        frozen_legacy_kind_rates[str(rk)] = max(0, int(rv))
+                    except (TypeError, ValueError):
+                        continue
             legacy_hydrated_windows.append(
                 {
                     "closed_day": p_closed,
@@ -673,6 +683,7 @@ def extract_label_settlement_state(payload: Any) -> dict[str, Any]:
                     "residual_cents": win_residual,
                     "explicit_schedule": explicit_sched is not None,
                     "kind_rates": _schedule_kind_rates_cents(explicit_sched),
+                    "legacy_plan_kind_rates": frozen_legacy_kind_rates,
                     "fallback_kind_rates": _schedule_kind_rates_cents(fallback_sched),
                 }
             )
@@ -708,7 +719,11 @@ async def load_label_inbox_settlement_state(
         if read.ok and read.envelope is not None:
             state = extract_label_settlement_state(read.envelope.payload)
             windows = state.get("legacy_hydrated_windows") or []
-            if any(not w.get("start_day") or not w.get("explicit_schedule") for w in windows):
+            if any(
+                not w.get("start_day")
+                or (not w.get("explicit_schedule") and not w.get("legacy_plan_kind_rates"))
+                for w in windows
+            ):
                 try:
                     plan, _ = await cu_label_inbox.read_plan(db)
                     if any(not w.get("start_day") for w in windows):

@@ -7,9 +7,10 @@ Only owners can change shared settings. No client supplies an earned balance.
 from __future__ import annotations
 
 import hmac
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -443,32 +444,55 @@ async def _load_arena_profile_for_label(
     return payload
 
 
-def _stamp_legacy_hydrated_start_day(book: dict, start_day: str) -> bool:
-    """Freeze ``plan.start_day`` onto legacy hydrated Grading payments before edits or new receipts."""
-    if not start_day:
+def _stamp_legacy_hydrated_plan_snapshot(
+    book: dict,
+    plan: Mapping[str, Any] | None,
+) -> bool:
+    """Freeze pre-edit ``plan.start_day`` and ``plan.rates`` onto legacy hydrated payments."""
+    if not isinstance(plan, Mapping):
+        return False
+    start_day = str(plan.get("start_day") or "")
+    raw_rates = plan.get("rates")
+    kind_rates: dict[str, int] = {}
+    if isinstance(raw_rates, Mapping):
+        for kind, val in raw_rates.items():
+            try:
+                kind_rates[str(kind)] = max(
+                    0, int((Decimal(str(val)) * 100).to_integral_value())
+                )
+            except (InvalidOperation, TypeError, ValueError):
+                continue
+    if not start_day and not kind_rates:
         return False
     changed = False
     for payment in book.get("payments") or []:
         if not isinstance(payment, dict):
             continue
-        if (
-            payment.get("closed_day")
-            and "settled_grade_fps" not in payment
-            and not payment.get("legacy_plan_start_day")
-        ):
-            try:
-                rec = int(payment.get("recorded_cents", 0) or 0)
-            except (TypeError, ValueError):
-                rec = 0
-            amt = payment.get("amount")
-            try:
-                amt_cents = int(amt.get("cents", 0) or 0) if isinstance(amt, dict) else 0
-            except (TypeError, ValueError):
-                amt_cents = 0
-            if rec > 0 or amt_cents > 0:
-                payment["legacy_plan_start_day"] = start_day
-                changed = True
+        if not payment.get("closed_day") or "settled_grade_fps" in payment:
+            continue
+        try:
+            rec = int(payment.get("recorded_cents", 0) or 0)
+        except (TypeError, ValueError):
+            rec = 0
+        amt = payment.get("amount")
+        try:
+            amt_cents = int(amt.get("cents", 0) or 0) if isinstance(amt, dict) else 0
+        except (TypeError, ValueError):
+            amt_cents = 0
+        if rec <= 0 and amt_cents <= 0:
+            continue
+        if start_day and not payment.get("legacy_plan_start_day"):
+            payment["legacy_plan_start_day"] = start_day
+            changed = True
+        if kind_rates and "legacy_plan_kind_rates" not in payment:
+            payment["legacy_plan_kind_rates"] = dict(kind_rates)
+            changed = True
     return changed
+
+
+def _stamp_legacy_hydrated_start_day(book: dict, start_day: str) -> bool:
+    """Freeze ``plan.start_day`` onto legacy hydrated Grading payments before edits or new receipts."""
+    return _stamp_legacy_hydrated_plan_snapshot(book, {"start_day": start_day})
 
 
 def _exclude_arena_settled_items(work_book: dict, arena_profile: dict) -> int:
@@ -1270,8 +1294,8 @@ async def record_paid(db: AsyncSession, owner: int, receipt: str) -> dict[str, s
                             503,
                             "Could not sync partial payment settlement. Refresh and try again.",
                         )
-            if plan and plan.get("start_day"):
-                _stamp_legacy_hydrated_start_day(book, str(plan["start_day"]))
+            if plan:
+                _stamp_legacy_hydrated_plan_snapshot(book, plan)
             book.setdefault("payments", []).append(payment_rec)
             await save(db, uid, book, version, now, helper_only=True)
             await commit_answer(db)
@@ -1422,13 +1446,14 @@ async def save_plan(db: AsyncSession, request: Request) -> dict:
         raise HTTPException(
             503, "Could not save the settings.", headers=terms.PRIVATE_HEADERS
         )
-    if before is not None and values.get("start_day") != before.get("start_day"):
-        old_start = str(before.get("start_day") or "")
-        if old_start:
-            async for uid, _label, _can_assign in helper_accounts(db):
-                helper_book, helper_ver = await load(db, uid)
-                if _stamp_legacy_hydrated_start_day(helper_book, old_start):
-                    await save(db, uid, helper_book, helper_ver, now, helper_only=True)
+    if before is not None and (
+        values.get("start_day") != before.get("start_day")
+        or values.get("rates") != before.get("rates")
+    ):
+        async for uid, _label, _can_assign in helper_accounts(db):
+            helper_book, helper_ver = await load(db, uid)
+            if _stamp_legacy_hydrated_plan_snapshot(helper_book, before):
+                await save(db, uid, helper_book, helper_ver, now, helper_only=True)
     await commit_answer(db)
     return {"status": "ok"}
 
@@ -1537,8 +1562,8 @@ async def ordinary_credit(db, request, body, item, grade) -> dict:
             await db.flush()
             catch = dict(grade=grade.id, answer=answer)
         identity = inbox.fingerprint([grade.surface, grade.slate_id, grade.item_key])
-        if not book.get("work") and plan.get("start_day"):
-            _stamp_legacy_hydrated_start_day(book, str(plan["start_day"]))
+        if not book.get("work") and plan:
+            _stamp_legacy_hydrated_plan_snapshot(book, plan)
         if ledger.record(
             book,
             identity=identity,
