@@ -54,6 +54,10 @@ export interface HeldLeg {
    * replaces it. For an option the card does not list the price is dropped
    * (null). For a row of the card it is kept, because the row stays on the card
    * and goes on showing the last price it was sent; it places nobody.
+   *
+   * Also true for a displayed row the book held no date for, when an answer
+   * that is the route's ranked top list leaves it out while pricing an option
+   * below the price it shows (the first answer after a search, above all).
    */
   unpriced?: boolean;
 }
@@ -111,16 +115,39 @@ export function adoptSearchPriceCards(
     // card the row keeps showing it (a row is never removed, and a row with no
     // price is not drawn), marked so that no place and no leader is read from it.
     // (A row the book never priced keeps its served price, as it always has.)
-    const clocks = (fresh as { outcome_revision_at?: unknown }).outcome_revision_at;
-    if (clocks && typeof clocks === 'object' && (legs ?? held)) {
-      const priced = new Set((fresh.top_outcomes ?? []).map((row) => row.id));
-      const listed = listedIds(market);
+    const raw = (fresh as { outcome_revision_at?: unknown }).outcome_revision_at;
+    const clocks = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+    const priced = new Set((fresh.top_outcomes ?? []).map((row) => row.id));
+    const shown = shownRows(market);
+    if (clocks && (legs ?? held)) {
       for (const [id, leg] of legs ?? held ?? []) {
         if (priced.has(id) || leg.revision === null) continue;
-        const revision = revisionMs((clocks as Record<string, unknown>)[String(id)]);
+        const revision = revisionMs(clocks[String(id)]);
         if (revision === null || revision <= leg.revision) continue;
         legs ??= new Map(held ?? []);
-        legs.set(id, { probability: listed.has(id) ? leg.probability : null, revision, unpriced: true });
+        legs.set(id, { probability: shown.has(id) ? leg.probability : null, revision, unpriced: true });
+      }
+    }
+    // #14073: a row the book holds no date for has nothing for the check above
+    // to compare, and after a fresh search that is every row: the book starts
+    // empty. What speaks for such a row is the answer itself. The route sends the
+    // board's top options, ranked 1, 2, 3. A displayed row it leaves out, shown
+    // at a price above one the answer sends, cannot still be at that price: it
+    // would be among them. The row stays, at the price it shows, marked out of
+    // date like a row dated later, with the date the answer gives it, so only a
+    // price at least that new brings it back. A row level with or below the
+    // lowest price sent is contradicted by nothing and is left alone.
+    const lowest = lowestOfTopList(fresh.top_outcomes);
+    if (lowest !== null) {
+      for (const [id, row] of shown) {
+        // A graded row prints a result, not a price (#8640): nothing to contradict.
+        if (priced.has(id) || row.is_winner === true || (row.resolution_source ?? null) !== null) continue;
+        const leg = (legs ?? held)?.get(id);
+        if (leg && (leg.unpriced || leg.revision !== null)) continue;
+        const price = leg ? leg.probability : row.probability ?? null;
+        if (!printable(price) || price <= lowest) continue;
+        legs ??= new Map(held ?? []);
+        legs.set(id, { probability: price, revision: clocks ? revisionMs(clocks[String(id)]) : null, unpriced: true });
       }
     }
     if (!legs) continue;
@@ -132,11 +159,38 @@ export function adoptSearchPriceCards(
 
 /** The ids of every option the card lists, in either of its row lists. */
 function listedIds(market: FuturesMarket): Set<number> {
-  const listed = new Set<number>();
-  for (const rows of [market.outcomes, market.top_outcomes]) {
-    for (const row of rows ?? []) listed.add(row.id);
+  return new Set(shownRows(market).keys());
+}
+
+/** Every option the card lists, by id, as its row (the drawn rows first). */
+function shownRows(market: FuturesMarket): Map<number, NonNullable<FuturesMarket['outcomes']>[number]> {
+  const shown = new Map<number, NonNullable<FuturesMarket['outcomes']>[number]>();
+  for (const rows of [market.top_outcomes, market.outcomes]) {
+    for (const row of rows ?? []) {
+      if (!shown.has(row.id)) shown.set(row.id, row);
+    }
   }
-  return listed;
+  return shown;
+}
+
+function printable(probability: unknown): probability is number {
+  return typeof probability === 'number' && Number.isFinite(probability) && probability > 0;
+}
+
+/**
+ * The lowest price in an answer's options, when the answer is the route's top
+ * list: its options ranked 1, 2, 3 in the order sent (`rank`, which the route
+ * numbers from its own price order). Null for any other list, which says
+ * nothing about the options it leaves out, and for one that prices nothing.
+ */
+function lowestOfTopList(rows: FeedFuturesData['top_outcomes'] | undefined): number | null {
+  if (!rows || rows.length === 0) return null;
+  let lowest: number | null = null;
+  for (const [index, row] of rows.entries()) {
+    if ((row as { rank?: unknown }).rank !== index + 1) return null;
+    if (printable(row.probability) && (lowest === null || row.probability < lowest)) lowest = row.probability;
+  }
+  return lowest;
 }
 
 type Rows = FuturesMarket['outcomes'];
