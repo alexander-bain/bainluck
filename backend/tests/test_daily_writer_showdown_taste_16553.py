@@ -549,13 +549,14 @@ def test_assemble_day_entry_routes_zero_ours_count_failure_to_easy_step():
     assert "versus" in failure_out["reason"]
 
 
-def test_choose_messages_filters_non_g1_g8_pairs_when_enforce_pairing_groups_true(monkeypatch):
+def test_choose_messages_filters_unrelated_pairs_unless_two_household_worlds(monkeypatch):
     monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
     cands = [
         {"id": 801, "q": "Will Apple announce a foldable phone?", "t": "Odd stuff", "o": [["Yes", 40]]},
         {"id": 802, "q": "Will Apple announce new headset hardware?", "t": "Odd stuff", "o": [["Yes", 58]]},
         {"id": 803, "q": "Will Disney open a new park?", "t": "Stars", "o": [["Yes", 62]]},
         {"id": 804, "q": "Will Federal Reserve cut rates?", "t": "Odd stuff", "o": [["Yes", 40]]},
+        {"id": 805, "q": "Will Copper Lantern release a vinyl?", "t": "Stars", "o": [["Yes", 62]]},
     ]
     msgs = writer._build_choose_messages(
         target_day=date(2024, 6, 15),
@@ -566,7 +567,9 @@ def test_choose_messages_filters_non_g1_g8_pairs_when_enforce_pairing_groups_tru
     payload = json.loads(msgs[1]["content"])
     pair_ids = {tuple(sorted(p["market_ids"])) for p in payload.get("suggested_easy_versus_pairs") or ()}
     assert (801, 802) in pair_ids
-    assert (803, 804) not in pair_ids
+    # Two household claims from two topics need no shared story; an obscure one still does.
+    assert (803, 804) in pair_ids
+    assert (804, 805) not in pair_ids
 
 
 @pytest.mark.asyncio
