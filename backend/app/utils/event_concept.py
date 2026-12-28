@@ -147,7 +147,6 @@ def strip_competitor_wire_leaks(envelope: dict | None) -> dict | None:
 # `app.utils.event_concept` stay backwards-compatible without cyclic imports.
 from app.utils import golf_status_helpers as _golf_status_helpers  # noqa: E402
 
-_MAX_PLAUSIBLE_TOURNAMENT_SPAN = _golf_status_helpers._MAX_PLAUSIBLE_TOURNAMENT_SPAN
 _commence_is_market_opening = _golf_status_helpers._commence_is_market_opening
 _golf_leaderboard_has_live_rows = _golf_status_helpers._golf_leaderboard_has_live_rows
 _golf_leaderboard_is_fresh = _golf_status_helpers._golf_leaderboard_is_fresh
