@@ -83,11 +83,12 @@ interface FeedCardProps {
   onThumbsDown?: (category: string) => void;
   category?: string;
   collectionCard?: boolean;
+  hideSportLabel?: boolean;
   eventPinFor?: (eventId: number) => FeedCardPinBinding | undefined;
   futuresPinFor?: (futuresId: number) => FeedCardPinBinding | undefined;
 }
 
-export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, collectionCard, eventPinFor, futuresPinFor }: FeedCardProps) {
+export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, collectionCard, hideSportLabel, eventPinFor, futuresPinFor }: FeedCardProps) {
   // L2-215 Item 1: fail-closed defense-in-depth (#1486). The Sports page filters
   // empty predictive envelopes at its section boundary; guard the leaf too so an
   // empty concept/futures/tournament can never render as a bare tile.
@@ -102,6 +103,7 @@ export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, col
         onThumbsUp={onThumbsUp}
         onThumbsDown={onThumbsDown}
         category={category}
+        hideSportLabel={hideSportLabel}
         pin={eventPinFor?.(eventData.id)}
       />
     );
@@ -413,6 +415,7 @@ function EventFeedCard({
   onThumbsUp,
   onThumbsDown,
   category,
+  hideSportLabel,
   pin,
 }: {
   item: FeedItem;
@@ -420,6 +423,7 @@ function EventFeedCard({
   onThumbsUp?: (category: string) => void;
   onThumbsDown?: (category: string) => void;
   category?: string;
+  hideSportLabel?: boolean;
   pin?: FeedCardPinBinding;
 }) {
   const { track } = useAnalyticsContext();
@@ -429,6 +433,7 @@ function EventFeedCard({
       <EventCard183A
         card={unified}
         surface="standard"
+        hideSportLabel={hideSportLabel}
         isPinned={pin?.pinned ?? false}
         pinDisabled={Boolean(pin?.atMax && !pin?.pinned)}
         onPinToggle={pin?.onToggle}
@@ -970,8 +975,11 @@ function EventFeedCard({
               multiplier={item.multiplier}
               personalizationReasons={item.personalization_reasons}
             />
-            {leagueName && (
-              <span className="text-[11px] text-text-muted tracking-wide truncate">
+            {!hideSportLabel && leagueName && (
+              <span
+                data-testid="event-card-sport-label"
+                className="text-[11px] text-text-muted tracking-wide truncate"
+              >
                 {sportEmoji && <span className="mr-0.5">{sportEmoji}</span>}
                 {leagueName}
               </span>
