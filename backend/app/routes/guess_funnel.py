@@ -19,7 +19,8 @@ Privacy & safety invariants:
 - Conversion ratios compare aggregate step event counts rather than unique
   visitors (a returning tab records a fresh ``landing`` event).
 - ``card_1_tap`` is the first tap on a card 1 answer; ``card_1`` is that answer
-  locked in; ``card_2`` is card 2 locked in; ``share`` is a completed native
+  locked in; ``card_2``, ``card_3`` and ``card_4`` are those cards locked in;
+  ``share`` is a completed native
   share or link copy from the Daily results screen (tracked separately from
   ``board_posted``). Days stored before these steps existed read as 0.
 - Each stored count also writes one ``daily_funnel_count`` line to the private
@@ -63,6 +64,8 @@ DAILY_FUNNEL_STEPS: Tuple[str, ...] = (
     "card_1_tap",
     "card_1",
     "card_2",
+    "card_3",
+    "card_4",
     "card_5",
     "card_10",
     "card_15_finish",
@@ -84,6 +87,8 @@ DailyFunnelStep = Literal[
     "card_1_tap",
     "card_1",
     "card_2",
+    "card_3",
+    "card_4",
     "card_5",
     "card_10",
     "card_15_finish",
