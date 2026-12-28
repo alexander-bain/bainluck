@@ -24,8 +24,11 @@ import FuturesCard from "@/components/FuturesCard";
 import SearchFamilyCard from "@/components/SearchFamilyCard";
 import SearchMatchedOutcomeLine from "@/components/SearchMatchedOutcomeLine";
 import { marketResults } from "@/app/search/marketResults";
+import { readFileSync } from "fs";
+import { join } from "path";
 import {
   adoptSearchPriceCards,
+  liveSearchMarket,
   overlaySearchMarketPreview,
   patchSearchFamilies,
   patchSearchFutures,
@@ -316,6 +319,140 @@ describe("#14073 — part of a board: the place is corrected when it can be, lef
     const lower = overlaySearchMarketPreview(committed.market(901), fell, NOW, committed.book);
     expect(text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={lower} />))).toBe("Marlow · 6%");
     expect(lower.top_outcomes![0].matched_rank).toBeNull();
+  });
+});
+
+describe("#14073 — a preview over a committed price reads the place against the served board", () => {
+  // The page draws a card in two steps: committed prices, then any provisional
+  // preview over them. The second step was handed only the committed card. A row
+  // committed from fourth to third and then previewed back at its served price
+  // read as a fall from third, a place nothing vouches for, so both fourth-place
+  // labels vanished from a board whose ids, prices and order were the served
+  // board's again. Every case here goes through `liveSearchMarket`, the one
+  // function the page's hook calls for both steps.
+  const SERVED: [string, string][] = [
+    ["Lakeside", "1"],
+    ["Hillside", "2"],
+    ["Eastmere", "3"],
+    ["Marlow", "4"],
+    ["Northgate", "5"],
+  ];
+
+  const preview = (legs: { id: number; p: number }[], expiresAt = NOW + 60_000) =>
+    ({
+      901: {
+        source: "kalshi",
+        legs: Object.fromEntries(legs.map((leg) => [String(leg.id), { p: leg.p, observedAt: AT(30), expiresAt }])),
+      },
+    }) as unknown as MarketPreviews;
+
+  /** `field()` with these answers committed and this preview live, as the page draws it. */
+  const live = (committed: Leg[], previewed: { id: number; p: number }[], expiresAt?: number) => {
+    const served = field();
+    let book: SearchPriceBook = new Map();
+    if (committed.length) book = adoptSearchPriceCards(book, [served], answer(served, committed), new Set([served.id]));
+    const market = liveSearchMarket(served, book, previewed.length ? preview(previewed, expiresAt) : {}, NOW);
+    const html = renderToStaticMarkup(<FuturesCard market={market} showSport />);
+    const badges = [
+      ...html.matchAll(
+        /<span class="[^"]*w-5 h-5 flex items-center justify-center text-\[10px\][^"]*">(\d*)<\/span>[\s\S]*?data-outcome-label[^>]*>([^<]+)<\/span>/g,
+      ),
+    ].map(([, badge, label]) => [label, badge] as [string, string]);
+    if (badges.length === 0) throw new Error("no badge rows rendered: the extractor is blind");
+    return {
+      market,
+      line: text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={market} />)),
+      badges,
+      prices: market.top_outcomes!.map((o) => [o.id, o.probability]),
+    };
+  };
+
+  const servedPrices = field().top_outcomes!.map((o) => [o.id, o.probability]);
+
+  test.each([
+    ["a rise", 0.1, "Marlow · 10% #3 of 74"],
+    ["a fall", 0.06, "Marlow · 6%"],
+  ])("%s is committed on the named row, then a preview returns it to the served price: fourth again, twice", (_why, p, committedLine) => {
+    expect(live([{ id: 7, p, at: 11 }], []).line).toBe(committedLine);
+    const back = live([{ id: 7, p, at: 11 }], [{ id: 7, p: 0.07 }]);
+    expect(back.prices).toEqual(servedPrices);
+    expect(back.line).toBe("Marlow · 7% #4 of 74");
+    expect(back.badges).toEqual(SERVED);
+    expect(back.market.matched_outcome).toMatchObject({ probability: 0.07, rank: 4 });
+  });
+
+  test("the sibling control: a neighbour is committed past it, then previewed back", () => {
+    expect(live([{ id: 3, p: 0.06, at: 11 }], []).line).toBe("Marlow · 7% #3 of 74");
+    const back = live([{ id: 3, p: 0.06, at: 11 }], [{ id: 3, p: 0.09 }]);
+    expect(back.prices).toEqual(servedPrices);
+    expect(back.line).toBe("Marlow · 7% #4 of 74");
+    expect(back.badges).toEqual(SERVED);
+  });
+
+  test("both at once: the named row and a neighbour committed away, both previewed back", () => {
+    const back = live([{ id: 7, p: 0.06, at: 11 }, { id: 3, p: 0.2, at: 11 }], [{ id: 7, p: 0.07 }, { id: 3, p: 0.09 }]);
+    expect(back.prices).toEqual(servedPrices);
+    expect(back.line).toBe("Marlow · 7% #4 of 74");
+    expect(back.badges).toEqual(SERVED);
+  });
+
+  test.each([
+    ["a committed rise previewed below the served price", [{ id: 7, p: 0.1, at: 11 }], [{ id: 7, p: 0.055 }], "Marlow · 6%"],
+    ["a committed fall with only a neighbour previewed", [{ id: 7, p: 0.06, at: 11 }], [{ id: 3, p: 0.2 }], "Marlow · 6%"],
+    ["nothing committed and a fall previewed", [], [{ id: 7, p: 0.04 }], "Marlow · 4%"],
+    ["a committed fall previewed lower still", [{ id: 7, p: 0.06, at: 11 }], [{ id: 7, p: 0.04 }], "Marlow · 4%"],
+  ] as [string, Leg[], { id: number; p: number }[], string][])(
+    "a place that is truly not known stays blank: %s",
+    (_why, committed, previewed, line) => {
+      const shown = live(committed, previewed);
+      expect(shown.line).toBe(line);
+      expect(shown.badges.find(([name]) => name === "Marlow")).toEqual(["Marlow", ""]);
+      expect(shown.market.matched_outcome).toMatchObject({ rank: null });
+      const digits = shown.badges.map(([, badge]) => badge).filter(Boolean);
+      expect(new Set(digits).size).toBe(digits.length);
+    },
+  );
+
+  test("a committed fall previewed above the served price is a known rise from the served board", () => {
+    const shown = live([{ id: 7, p: 0.06, at: 11 }], [{ id: 7, p: 0.1 }]);
+    expect(shown.line).toBe("Marlow · 10% #3 of 74");
+    expect(shown.badges.find(([name]) => name === "Marlow")).toEqual(["Marlow", "3"]);
+  });
+
+  test("a committed rise with a neighbour previewed past it counts both against the served board", () => {
+    const shown = live([{ id: 7, p: 0.1, at: 11 }], [{ id: 4, p: 0.2 }]);
+    expect(shown.line).toBe("Marlow · 10% #4 of 74");
+    expect(shown.badges).toEqual([
+      ["Lakeside", "1"],
+      ["Northgate", "2"],
+      ["Hillside", "3"],
+      ["Marlow", "4"],
+      ["Eastmere", "5"],
+    ]);
+  });
+
+  test("when the preview expires the card is the committed card again", () => {
+    const expired = live([{ id: 7, p: 0.1, at: 11 }], [{ id: 7, p: 0.07 }], NOW - 1);
+    expect(expired.line).toBe("Marlow · 10% #3 of 74");
+    expect(expired.badges.find(([name]) => name === "Marlow")).toEqual(["Marlow", "3"]);
+  });
+
+  test("a preview older than the committed price it would replace changes nothing", () => {
+    // Committed at minute 40, after the preview's minute 30.
+    const shown = live([{ id: 7, p: 0.1, at: 40 }], [{ id: 7, p: 0.07 }]);
+    expect(shown.line).toBe("Marlow · 10% #3 of 74");
+  });
+
+  test("with nothing committed and nothing previewed the card is the served card itself", () => {
+    const served = field();
+    expect(liveSearchMarket(served, new Map(), {}, NOW)).toBe(served);
+  });
+
+  test("the page's hook draws every card through that one function", () => {
+    const hook = readFileSync(join(__dirname, "..", "..", "hooks", "useSearchPriceStream.ts"), "utf8");
+    expect(hook).toContain("liveSearchMarket(market, marketBook, marketPreviewsState.states, marketPreviewsState.now)");
+    // Composing the two steps by hand is how the served card went missing.
+    expect(hook).not.toMatch(/overlaySearchMarketPreview|patchSearchFutures\b/);
   });
 });
 

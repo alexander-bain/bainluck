@@ -109,9 +109,18 @@ function withoutServedPercents(rows: Rows): Rows {
   return rows.map((row) => (row.rendered_percent != null ? { ...row, rendered_percent: null } : row));
 }
 
-/** `market` with re-priced rows, and nothing left on it that describes the old prices. */
-function repricedCard(market: FuturesMarket, top: Rows, all: Rows): FuturesMarket {
-  return matchedOutcomeRepriced(market, {
+/**
+ * `market` with re-priced rows, and nothing left on it that describes the old prices.
+ *
+ * `served` is the card as the search answered it, when `market` is not that card
+ * (the preview overlay is handed one that committed prices have already moved).
+ * The named option's place is read against the served card and never against a
+ * step in between: the served place is the only one the server counted, so a
+ * preview that puts the served prices back must find the served place again,
+ * whatever was committed on the way.
+ */
+function repricedCard(market: FuturesMarket, top: Rows, all: Rows, served: FuturesMarket = market): FuturesMarket {
+  return matchedOutcomeRepriced(served, {
     ...market,
     top_outcomes: withoutServedPercents(top),
     outcomes: withoutServedPercents(all),
@@ -146,12 +155,17 @@ export function patchSearchFutures(market: FuturesMarket, book: SearchPriceBook)
  * #10090: overlay provisional `market_preview` SSE prices onto a Search market card
  * (flat cards and family rows) immediately upon receipt, only when newer than any
  * committed `price-cards` revision held for each outcome.
+ *
+ * `served` (#14073) is the card as the search answered it, when `market` already
+ * carries committed prices: see `repricedCard`. The page does not call this
+ * directly; it calls `liveSearchMarket`, which passes it.
  */
 export function overlaySearchMarketPreview(
   market: FuturesMarket,
   previews: MarketPreviews,
   now: number,
   book?: SearchPriceBook,
+  served: FuturesMarket = market,
 ): FuturesMarket {
   if (!searchFuturesStreamable(market)) return market;
   const state = previews[market.id];
@@ -180,7 +194,28 @@ export function overlaySearchMarketPreview(
   const top = patchRows(market.top_outcomes);
   const all = patchRows(market.outcomes);
   if (top === market.top_outcomes && all === market.outcomes) return market;
-  return repricedCard(market, top, all);
+  return repricedCard(market, top, all, served);
+}
+
+/**
+ * A served Search card as the page draws it right now: the committed prices from
+ * the book, then any provisional preview over them.
+ *
+ * One function for the two steps (#14073) because the second needs the card the
+ * first started from. Handed only the committed card, the overlay read the named
+ * option's place against it: a row committed from fourth to third and then
+ * previewed back at its served price read as "a fall from third", a place it
+ * could not vouch for, and the card dropped a fourth place whose ids, prices and
+ * order were the served board's again.
+ */
+export function liveSearchMarket(
+  market: FuturesMarket,
+  book: SearchPriceBook,
+  previews: MarketPreviews,
+  now: number,
+): FuturesMarket {
+  const committed = book.size ? patchSearchFutures(market, book) : market;
+  return overlaySearchMarketPreview(committed, previews, now, book, market);
 }
 
 /** Every market a search answer draws: the flat cards and each family's rows. */
