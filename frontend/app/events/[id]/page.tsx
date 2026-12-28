@@ -104,6 +104,7 @@ const ScoreDifferentialChart = preloadableDynamic(() => import("@/components/Sco
 const ProjectedFinalPointsModule = preloadableDynamic(() => import("@/components/event/ProjectedFinalPointsModule"), { loading: ChartSkeleton });
 const BookmakerTable = preloadableDynamic(() => import("@/components/BookmakerTable"));
 const RelatedFutures = preloadableDynamic(() => import("@/components/RelatedFutures"));
+const CrossEventRippleStrip = preloadableDynamic(() => import("@/components/events/CrossEventRippleStrip"));
 const GamePlayCard = preloadableDynamic(() => import("@/components/GamePlayCard"), { loading: GamePlayCardPlaceholder });
 const SeriesProbability = preloadableDynamic(() => import("@/components/SeriesProbability"));
 const DuringPlayerPropsMatrix = preloadableDynamic(() => import("@/components/DuringPlayerPropsMatrix"), { loading: ChartSkeleton });
@@ -1645,7 +1646,7 @@ export default function EventPage({ params }: EventPageProps) {
 
   // #14341: warm RelatedFutures and all lazy section chunks at page boot so
   // sections below the hero paint together once their chunks and game markets arrive.
-  useSWR<RelatedFuturesResponse>(
+  const { data: relatedFuturesData } = useSWR<RelatedFuturesResponse>(
     Number.isSafeInteger(eventId) && eventId > 0 ? ["related-futures", eventId] : null,
     () => fetchRelatedFutures(eventId),
     { revalidateOnFocus: false, dedupingInterval: 300000 }
@@ -3862,6 +3863,13 @@ export default function EventPage({ params }: EventPageProps) {
           </div>
         </SectionErrorBoundary>
       )}
+
+      {/* #16814: 1-hop cross-event playoff/division/conference ripples beneath the hero chart */}
+      <div className="empty:hidden">
+        <SectionErrorBoundary label="Season ripples" resetKey={eventId}>
+          <CrossEventRippleStrip composition={relatedFuturesData?.story_composition} />
+        </SectionErrorBoundary>
+      </div>
 
       {/* Source Comparison removed — not useful, sources already visible in OddsChart */}
       </div>

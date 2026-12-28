@@ -27043,6 +27043,125 @@ async def _build_related_futures(
             _series_context = None
 
     _mark_stage("post_and_series")
+
+    # #16814: Phase-aware Story Composer & 1-hop cross-event playoff/division ripples.
+    # Uses already-loaded team futures, series markets, and static/standings geography
+    # plus one bounded 1h FuturesOddsSnapshot lookup for active non-prop futures.
+    _story_composition = None
+    try:
+        from app.utils.event_story_composer import compose_event_story, resolve_event_phase
+
+        _story_now = datetime.now(timezone.utc)
+        _story_phase = resolve_event_phase(
+            event.status,
+            period=event.period,
+            game_clock=event.game_clock,
+        )
+        _game_last_updated = getattr(event, "score_observed_at", None) or getattr(
+            event, "updated_at", None
+        )
+        _home_standings = None
+        _away_standings = None
+        for _tr in (team_rows or ()):
+            _tr_name = (getattr(_tr, "name", None) or "").strip().lower()
+            _tr_sd = getattr(_tr, "standings_data", None)
+            if not isinstance(_tr_sd, dict):
+                continue
+            if _tr.id == event.home_team_id or _tr_name == (event.home_team_name or "").strip().lower():
+                _home_standings = _tr_sd
+            elif _tr.id == event.away_team_id or _tr_name == (event.away_team_name or "").strip().lower():
+                _away_standings = _tr_sd
+
+        _ripple_candidates = [
+            f
+            for f in (home_futures + away_futures)
+            if isinstance(f, dict)
+            and f.get("display_category") != "game_prop"
+            and isinstance(f.get("outcome_id"), int)
+        ]
+        _move_1h_by_oid: dict[int, float] = {}
+        if _story_phase in ("in_play", "intermission", "delayed") and _ripple_candidates:
+            try:
+                _cand_oids = sorted({int(f["outcome_id"]) for f in _ripple_candidates})
+                _h1_cutoff = _story_now - timedelta(hours=1)
+                _h1_floor = _story_now - timedelta(hours=3)
+                _h1_res = await db.execute(
+                    select(
+                        FuturesOddsSnapshot.outcome_id,
+                        FuturesOddsSnapshot.probability,
+                    )
+                    .distinct(FuturesOddsSnapshot.outcome_id)
+                    .where(
+                        FuturesOddsSnapshot.outcome_id.in_(_cand_oids),
+                        FuturesOddsSnapshot.captured_at >= _h1_floor,
+                        FuturesOddsSnapshot.captured_at <= _h1_cutoff,
+                    )
+                    .order_by(
+                        FuturesOddsSnapshot.outcome_id.asc(),
+                        FuturesOddsSnapshot.captured_at.desc(),
+                    )
+                )
+                _h1_rows = _h1_res.all() if hasattr(_h1_res, "all") else []
+                _h1_base = {}
+                for _row in _h1_rows:
+                    if isinstance(_row, (tuple, list)) and len(_row) >= 2:
+                        _oid, _prob = _row[0], _row[1]
+                        if isinstance(_oid, int) and _prob is not None:
+                            _h1_base[_oid] = float(_prob)
+                for _f in _ripple_candidates:
+                    _oid = int(_f["outcome_id"])
+                    _cur = _f.get("probability")
+                    if _oid in _h1_base and _cur is not None:
+                        _move_1h_by_oid[_oid] = float(_cur) - _h1_base[_oid]
+            except Exception as _h1_exc:
+                logger.debug(
+                    "related-futures %s: 1h ripple baseline skipped (%s)",
+                    event.id,
+                    _h1_exc,
+                )
+
+        def _attach_1h(items: list[dict]) -> list[dict]:
+            out = []
+            for _it in items:
+                _oid = _it.get("outcome_id")
+                if isinstance(_oid, int) and _oid in _move_1h_by_oid:
+                    out.append({**_it, "movement_1h": _move_1h_by_oid[_oid]})
+                else:
+                    out.append(_it)
+            return out
+
+        _home_with_1h = _attach_1h(home_futures)
+        _away_with_1h = _attach_1h(away_futures)
+        _story_props = [
+            f
+            for f in (_home_with_1h + _away_with_1h)
+            if isinstance(f, dict) and f.get("display_category") == "game_prop"
+        ]
+        _story_composition = compose_event_story(
+            status=event.status,
+            home_team=event.home_team_name,
+            away_team=event.away_team_name,
+            home_futures=[f for f in _home_with_1h if f.get("display_category") != "game_prop"],
+            away_futures=[f for f in _away_with_1h if f.get("display_category") != "game_prop"],
+            props=_story_props,
+            series_markets=formatted_series,
+            sport_key=event_sport_key,
+            period=event.period,
+            game_clock=event.game_clock,
+            home_standings=_home_standings,
+            away_standings=_away_standings,
+            game_last_updated=_game_last_updated,
+            surface="team_event",
+            now=_story_now,
+        )
+    except Exception as _story_exc:
+        logger.warning(
+            "related-futures %s: story_composition refused on error (%s)",
+            event.id,
+            _story_exc,
+        )
+        _story_composition = None
+
     _total_ms = round((time.monotonic() - _t_build_start) * 1000.0, 2)
     if _total_ms >= 1000.0:
         logger.info(
@@ -27068,6 +27187,7 @@ async def _build_related_futures(
         "game_period": event.period,
         "game_clock": event.game_clock,
         "league_context": league_ctx,
+        "story_composition": _story_composition,
     }
     if debug:
         resp["_debug"] = {

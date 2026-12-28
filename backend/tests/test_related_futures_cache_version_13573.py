@@ -428,6 +428,7 @@ def _fingerprint(payload_pair: dict[str, dict]) -> str:
 # output without bumping `RELATED_FUTURES_CACHE_VERSION` fails the test below.
 PINNED_VERSION_FINGERPRINTS: dict[int, str] = {
     1: "ab37043a6f5824aae734d38201a5f782bf03e224d70a8fb10ba9c1edbb1881f8",
+    2: "0aa983f20171d49e5abae6f10109cd85da76e11a8132c5c5775fe9624622a05f",
 }
 
 

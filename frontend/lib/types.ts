@@ -1608,6 +1608,74 @@ export interface SeriesContextData {
   markets_by_family: Record<string, SeriesMarket[]>;
 }
 
+export interface CrossEventRippleSource {
+  key?: string;
+  label?: string;
+}
+
+export interface CrossEventRippleMark {
+  state?: string;
+  label?: string | null;
+  sources?: Array<string | CrossEventRippleSource>;
+  reason?: string | null;
+  [key: string]: unknown;
+}
+
+export interface CrossEventRipple {
+  market_id: number | null;
+  outcome_id?: number | null;
+  side: "home" | "away";
+  team_name: string;
+  team_logo?: string | null;
+  edge_type: "same_division" | "playoff_spot" | "same_conference" | "title_path";
+  edge_label: string;
+  label: string;
+  market_name: string;
+  probability: number;
+  delta_1h: number;
+  delta_1h_points: number;
+  delta_window: "1h";
+  last_updated: string | null;
+  href: string | null;
+  source_mark?: CrossEventRippleMark | null;
+  phase: string;
+  attribution_note?: string;
+}
+
+export interface StoryModule {
+  kind:
+    | "cross_event_ripple"
+    | "live_swing"
+    | "threshold_sweat"
+    | "series_picture"
+    | "prop_spotlight"
+    | "final_recap";
+  title: string;
+  rank: number;
+  score: number;
+  item_count: number;
+  reason: string;
+}
+
+export interface RippleContext {
+  edge_types: string[];
+  shared_division: string | null;
+  shared_conference: string | null;
+  withheld_stale_count: number;
+  withheld_unmoved_count: number;
+  game_price_fresh: boolean;
+}
+
+export interface StoryComposition {
+  schema_version: number;
+  surface: string;
+  phase: "pre_event" | "in_play" | "intermission" | "delayed" | "settled";
+  modules: StoryModule[];
+  filtered_prop_count: number;
+  ripples: CrossEventRipple[];
+  ripple_context: RippleContext;
+}
+
 export interface RelatedFuturesResponse {
   event_id: number;
   home_team: string;
@@ -1621,6 +1689,7 @@ export interface RelatedFuturesResponse {
   event_status?: string;
   box_score?: Record<string, Record<string, number>> | null;
   league_context?: LeagueContextData | null;
+  story_composition?: StoryComposition | null;
 }
 
 // EI (Excitement Index) rankings types
