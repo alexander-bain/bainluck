@@ -180,6 +180,7 @@ async def _check_and_backfill():
                             "apiKey": service.api_key,
                             "regions": "us",
                             "markets": "h2h",
+                            "oddsFormat": "american",
                             "date": date_param,
                         })
                         service._capture_quota(response)
@@ -321,6 +322,7 @@ async def _backfill_historical_for_sport(sport: str, days_back: int = 30, max_ev
                             "apiKey": service.api_key,
                             "regions": "us",
                             "markets": "h2h",
+                            "oddsFormat": "american",
                             "date": date_param,
                         })
                         service._capture_quota(response)
@@ -472,6 +474,7 @@ async def _lookup_and_backfill_missing_extids(sport: str, days_back: int = 30, m
                         "apiKey": service.api_key,
                         "regions": "us",
                         "markets": "h2h",
+                        "oddsFormat": "american",
                         "date": date_param,
                     })
                     service._capture_quota(response)
@@ -572,6 +575,7 @@ async def _lookup_and_backfill_missing_extids(sport: str, days_back: int = 30, m
                                     "apiKey": service.api_key,
                                     "regions": "us",
                                     "markets": "h2h",
+                                    "oddsFormat": "american",
                                     "date": dp,
                                 }
                             )

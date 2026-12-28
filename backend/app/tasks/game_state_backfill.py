@@ -427,7 +427,7 @@ def _period_num_to_label(
 
     if sk.startswith("baseball") or "mlb" in sk:
         return f"{ordinal} Inning"
-    if "ncaab" in sk:
+    if sk in ("basketball_ncaab", "ncaab"):
         if period_num in (1, 2):
             return f"{ordinal} Half"
         if period_num == 3:

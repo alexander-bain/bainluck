@@ -666,8 +666,23 @@ def test_three_way_soccer_retains_draw_mass_across_all_three_repairs(monkeypatch
     ),
     (
         "basketball_ncaab",
+        [1, 2],
+        ["1st Half", "2nd Half"],
+    ),
+    (
+        "basketball_ncaab",
         [1, 2, 3],
         ["1st Half", "2nd Half", "OT"],
+    ),
+    (
+        "basketball_wncaab",
+        [1, 2, 3, 4],
+        ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"],
+    ),
+    (
+        "basketball_wncaab",
+        [1, 2, 3, 4, 5],
+        ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter", "OT"],
     ),
     (
         "icehockey_nhl",
@@ -887,3 +902,198 @@ def test_lookup_leaves_ambiguous_same_start_tie_unlinked(monkeypatch):
     assert res["backfilled_snaps"] == 0
     assert session.updated_params == []
     assert session.inserted == []
+
+
+def test_historical_calls_request_american_odds_format_across_all_three_repairs(monkeypatch):
+    """#16503 Coordinator #8139843135 / format check: omit -> decimal, american -> American."""
+    commence = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+
+    def _board(outcomes: list[dict]) -> dict:
+        return {
+            "timestamp": "2026-12-25T19:00:00Z",
+            "next_timestamp": "2026-12-26T05:00:00Z",
+            "data": [
+                {
+                    "id": "odds-fmt-707",
+                    "home_team": "Harbor United",
+                    "away_team": "Canyon City",
+                    "commence_time": "2026-12-25T20:00:00Z",
+                    "bookmakers": [
+                        {
+                            "key": "example_book",
+                            "markets": [{"key": "h2h", "outcomes": outcomes}],
+                        }
+                    ],
+                }
+            ],
+        }
+
+    american_board = _board(
+        [
+            {"name": "Harbor United", "price": 100},
+            {"name": "Canyon City", "price": 300},
+            {"name": "Draw", "price": 200},
+        ]
+    )
+    decimal_board = _board(
+        [
+            {"name": "Harbor United", "price": 2.0},
+            {"name": "Canyon City", "price": 4.0},
+            {"name": "Draw", "price": 3.0},
+        ]
+    )
+
+    seen_formats: dict[str, list[str | None]] = {"lookup": [], "sparse": [], "sport": []}
+
+    class _FormatAwareOddsService:
+        BASE_URL = "https://api.the-odds-api.com/v4"
+
+        def __init__(self, label: str, max_ok: int):
+            self.api_key = "test-key"
+            self.last_requests_remaining = 42
+            self.closed = False
+            self._label = label
+            self._remaining_ok = max_ok
+            self.client = SimpleNamespace(get=self._get)
+
+        async def _get(self, url, params=None):
+            fmt = (params or {}).get("oddsFormat")
+            seen_formats[self._label].append(fmt)
+            if self._remaining_ok <= 0:
+                return _FakeResponse(404, {})
+            self._remaining_ok -= 1
+            # Default response from The Odds API when oddsFormat is omitted is decimal.
+            return _FakeResponse(
+                200, american_board if fmt == "american" else decimal_board
+            )
+
+        def _capture_quota(self, response):
+            return None
+
+        async def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: None)
+    monkeypatch.setattr(finished_history, "invalidate_finished_event_history", AsyncMock())
+
+    lookup_event = SimpleNamespace(
+        id=707,
+        home_team_name="Harbor United",
+        away_team_name="Canyon City",
+        commence_time=commence,
+        external_id=None,
+        status="completed",
+        snap_count=0,
+    )
+    s_lookup = _FakeSession([[lookup_event]])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_lookup))
+    monkeypatch.setattr(
+        odds_api, "OddsAPIService", lambda: _FormatAwareOddsService("lookup", max_ok=2)
+    )
+    asyncio.run(snapshot_sparsity._lookup_and_backfill_missing_extids("soccer_epl", days_back=7))
+
+    sparse_event = SimpleNamespace(
+        id=707,
+        sport_key="soccer_epl",
+        home_team_name="Harbor United",
+        away_team_name="Canyon City",
+        commence_time=commence,
+        external_id="odds-fmt-707",
+        snapshot_count=2,
+    )
+    s_sparse = _FakeSession([[sparse_event]])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_sparse))
+    monkeypatch.setattr(
+        odds_api, "OddsAPIService", lambda: _FormatAwareOddsService("sparse", max_ok=1)
+    )
+    asyncio.run(snapshot_sparsity._check_and_backfill())
+
+    sport_event = SimpleNamespace(
+        id=707,
+        home_team_name="Harbor United",
+        away_team_name="Canyon City",
+        commence_time=commence,
+        external_id="odds-fmt-707",
+        status="completed",
+        snap_count=2,
+    )
+    s_sport = _FakeSession([[sport_event]])
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(s_sport))
+    monkeypatch.setattr(
+        odds_api, "OddsAPIService", lambda: _FormatAwareOddsService("sport", max_ok=1)
+    )
+    asyncio.run(snapshot_sparsity._backfill_historical_for_sport("soccer_epl", days_back=7))
+
+    for label, session in (("lookup", s_lookup), ("sparse", s_sparse), ("sport", s_sport)):
+        assert seen_formats[label], label
+        assert all(fmt == "american" for fmt in seen_formats[label]), (
+            label,
+            seen_formats[label],
+        )
+        row = session.inserted[0]
+        assert row["home_moneyline"] == 100, label
+        assert row["away_moneyline"] == 300, label
+        assert row["home_win_probability"] == pytest.approx(6 / 13, abs=1e-4), label
+        assert row["away_win_probability"] == pytest.approx(3 / 13, abs=1e-4), label
+        assert 1.0 - (row["home_win_probability"] + row["away_win_probability"]) == pytest.approx(
+            4 / 13, abs=1e-4
+        ), label
+
+
+@pytest.mark.parametrize(
+    "sport_key,periods,expected_labels",
+    [
+        ("basketball_wncaab", [1, 2, 3, 4], ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"]),
+        ("basketball_wncaab", [1, 2, 3, 4, 5], ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter", "OT"]),
+        ("basketball_ncaab", [1, 2], ["1st Half", "2nd Half"]),
+        ("basketball_ncaab", [1, 2, 3], ["1st Half", "2nd Half", "OT"]),
+        ("basketball_wnba", [1, 2, 3, 4], ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"]),
+        ("basketball_nba", [1, 2, 3, 4], ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"]),
+    ],
+)
+def test_wncaab_vs_ncaab_stored_plays_and_espn_periods(
+    monkeypatch, sport_key, periods, expected_labels
+):
+    """#16503 Coordinator #8139843135: basketball_wncaab gets quarters, not halves."""
+    commence = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+    scoring_plays = [
+        {"period": p, "home_score": p * 2, "away_score": p} for p in periods
+    ]
+    score_timestamps = {
+        (p * 2, p): datetime(2026, 12, 25, 20, p * 5, tzinfo=timezone.utc) for p in periods
+    }
+
+    stored_session = _RecordingSession()
+    written_stored = game_state_backfill._write_periods_from_scoring_plays(
+        stored_session,
+        event_id=812,
+        scoring_plays=scoring_plays,
+        score_timestamps=score_timestamps,
+        commence_time=commence,
+        sport_key=sport_key,
+    )
+    assert written_stored == len(expected_labels)
+    assert [snap.game_state["period"] for snap in stored_session.added] == expected_labels
+
+    class _FakeESPNService:
+        async def get_event_context(self, _sport_key, _espn_id):
+            return {"scoring_plays": scoring_plays}
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(espn_api, "ESPNAPIService", _FakeESPNService)
+    espn_session = _RecordingSession()
+    event = SimpleNamespace(
+        id=812,
+        espn_id="999812",
+        commence_time=commence,
+        box_score_data=None,
+    )
+    written_espn = asyncio.run(
+        game_state_backfill._fetch_and_write_espn_periods(
+            espn_session, event, sport_key, score_timestamps
+        )
+    )
+    assert written_espn == len(expected_labels)
+    assert [snap.game_state["period"] for snap in espn_session.added] == expected_labels
