@@ -120,7 +120,17 @@ const SAMPLE_LIVE_COMPOSITION: StoryComposition = {
   },
 };
 
+const FIXED_NOW = new Date("2026-12-27T19:55:00Z");
+
 describe("CrossEventRippleStrip (#16814)", () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ now: FIXED_NOW });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it("returns null when composition is missing or has no fresh ripples", () => {
     expect(renderHtml(<CrossEventRippleStrip composition={null} />)).toBe("");
     expect(
@@ -205,7 +215,6 @@ describe("CrossEventRippleStrip (#16814)", () => {
   });
 
   it("refreshes an open page through scheduled -> live -> halftime -> delayed -> resumed -> final", async () => {
-    jest.useFakeTimers();
     const phases: Array<{ status: string; composition: StoryComposition }> = [
       { status: "scheduled", composition: { ...SAMPLE_LIVE_COMPOSITION, phase: "pre_event", ripples: [] } },
       { status: "live", composition: { ...SAMPLE_LIVE_COMPOSITION, phase: "in_play" } },
@@ -296,7 +305,6 @@ describe("CrossEventRippleStrip (#16814)", () => {
         root.unmount();
       });
       host.remove();
-      jest.useRealTimers();
     }
   });
 });
