@@ -3293,3 +3293,89 @@ def test_namesakes_carry_no_one_hour_move_on_either_reader(with_ids):
     assert moves["Cam Harbor Jr."] is None and moves["Cam Harbor"] is None
     assert moves["Dale Whitlock"] == pytest.approx(0.10)
     assert [m["name"] for m in summary["movers_1h"]] == ["Dale Whitlock"]
+
+
+@pytest.mark.parametrize("reverse_order", [False, True])
+def test_timeline_keeps_namesakes_distinct_so_third_player_never_gets_false_move(reverse_order):
+    """Checker #8139161502: in a 12-player open winner market with Jr. (8% -> 6%),
+    bare namesake (3% -> 5%), stationary third player (53% -> 53%), and nine 4%
+    players, _build_timeline_market_specs MUST keep both identities distinct
+    before normalization so the stationary third player stays at 0.0 (never
+    flips between -1.2 and +1.1 when outcome order is reversed).
+    """
+    from types import SimpleNamespace
+
+    t0 = FIXED_NOW - timedelta(hours=1)
+    t1 = FIXED_NOW
+
+    outcomes = [
+        SimpleNamespace(id=1, name="Harbor Jr., Cam", external_id="dg_1"),
+        SimpleNamespace(id=2, name="Harbor, Cam", external_id="dg_2"),
+        SimpleNamespace(id=3, name="Dale Whitlock", external_id="dg_3"),
+    ] + [
+        SimpleNamespace(id=4 + i, name=f"Field Player {chr(65 + i)}", external_id=f"dg_{4 + i}")
+        for i in range(9)
+    ]
+    if reverse_order:
+        outcomes = list(reversed(outcomes))
+
+    market = SimpleNamespace(
+        id=901,
+        source="datagolf",
+        external_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        mutually_exclusive=True,
+        outcomes=outcomes,
+    )
+
+    specs, has_dg, has_abbrev = golf_route._build_timeline_market_specs("masters", [market])
+    assert has_dg is True
+    assert has_abbrev is False
+
+    def _eval_at(probs_by_oid: dict[int, float]):
+        snaps = {oid: (p, None, None) for oid, p in probs_by_oid.items()}
+        rows, _, _, _ = golf_route._evaluate_golfer_rows(
+            specs,
+            has_dg,
+            has_abbrev,
+            snaps,
+            drawn_oid_set=set(probs_by_oid),
+        )
+        return rows
+
+    p0 = {1: 0.08, 2: 0.03, 3: 0.53, **{4 + i: 0.04 for i in range(9)}}
+    p1 = {1: 0.06, 2: 0.05, 3: 0.53, **{4 + i: 0.04 for i in range(9)}}
+    rows0 = _eval_at(p0)
+    rows1 = _eval_at(p1)
+
+    # All 12 players stay distinct (never collapsed to 11 rows!).
+    assert len(rows0) == 12
+    assert len(rows1) == 12
+
+    by_name_0 = {r["name"]: r["probability"] for r in rows0}
+    by_name_1 = {r["name"]: r["probability"] for r in rows1}
+    assert by_name_0["Dale Whitlock"] == pytest.approx(0.53)
+    assert by_name_1["Dale Whitlock"] == pytest.approx(0.53)
+    assert by_name_0["Cam Harbor Jr."] == pytest.approx(0.08)
+    assert by_name_1["Cam Harbor Jr."] == pytest.approx(0.06)
+    assert by_name_0["Cam Harbor"] == pytest.approx(0.03)
+    assert by_name_1["Cam Harbor"] == pytest.approx(0.05)
+
+    # Feed into compute_1h_movement_from_timeline -> stationary third player has 0.0 move
+    # and _without_shared_name_moves suppresses namesakes on /timeline too.
+    golfers_list = [{"name": r["name"], "probability": r["probability"]} for r in rows1]
+    pts = [
+        {"t": t0.isoformat(), "probs": by_name_0},
+        {"t": t1.isoformat(), "probs": by_name_1},
+    ]
+    deltas, movers = glb.compute_1h_movement_from_timeline(pts, golfers_list)
+    assert deltas["dale whitlock"]["movement_1h"] == pytest.approx(0.0)
+    assert all(m["name"] != "Dale Whitlock" for m in movers)
+    _, filtered_movers = glb._without_shared_name_moves(golfers_list, deltas, movers)
+    assert filtered_movers == []
+
+    # Verify the /timeline route applies _without_shared_name_moves before returning movers_1h.
+    import inspect
+
+    tl_src = inspect.getsource(golf_route.get_golf_tournament_probability_timeline)
+    assert "_without_shared_name_moves(" in tl_src
