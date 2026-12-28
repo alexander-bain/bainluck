@@ -504,9 +504,12 @@ def _strip_month_first_day_range(match: re.Match) -> str:
 
 
 _DAY_FIRST_DATE_ATOM = rf"(?:the\s+)?{_DAY_NUM}(?:st|nd|rd|th)?\s+(?:of\s+)?{_DAY_FIRST_TAIL}"
+_DAY_FIRST_LIST_SEP = (
+    r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or|to|through|thru|until|till)\s+|\s*[-–—]\s*)"
+)
 _DAY_FIRST_PAIR_RANGE = re.compile(
     rf"(\b(?:between|from)\s+){_DAY_FIRST_DATE_ATOM}"
-    rf"\s+(?:and|to|through|thru|until|till|[-–—])\s+{_DAY_FIRST_DATE_ATOM}"
+    rf"(?:{_DAY_FIRST_LIST_SEP}{_DAY_FIRST_DATE_ATOM}{_COUNTED_NOUN_AFTER})+"
     rf"|(?<![\w.,/–—-]){_DAY_FIRST_DATE_ATOM}"
     rf"\s*(?:[-–—]|\b(?:to|through|thru)\b)\s*{_DAY_FIRST_DATE_ATOM}{_COUNTED_NOUN_AFTER}",
     re.IGNORECASE,
@@ -519,7 +522,8 @@ _DAY_FIRST_RANGE = re.compile(
 _DAY_FIRST_CUE = re.compile(
     r"(\b(?:on|by|before|until|till|after|since|through|thru|from|to|dated|as\s+of"
     r"|end(?:s|ed|ing)|start(?:s|ed|ing)|begin(?:s|ning)|effective|expires?(?:\s+on)?)"
-    rf"\s+(?:the\s+)?){_DAY_NUM}(?:st|nd|rd|th)?\s+(?:of\s+)?{_DAY_FIRST_TAIL}",
+    rf"\s+){_DAY_FIRST_DATE_ATOM}"
+    rf"(?:{_DAY_FIRST_LIST_SEP}{_DAY_FIRST_DATE_ATOM}{_COUNTED_NOUN_AFTER})*",
     re.IGNORECASE,
 )
 _DAY_FIRST_ORD_OR_OF = re.compile(
