@@ -71,6 +71,13 @@ const FACT_SLOTS: ReadonlyArray<{
   { key: "threshold", label: "Threshold" },
 ];
 
+function hasSavedServerLabel(item: CuFactQueueItem): boolean {
+  const own = item.own_label;
+  return Boolean(
+    own && (own.subjects_answer || own.geography_answer || own.stakes != null),
+  );
+}
+
 function Chip({
   active,
   onClick,
@@ -131,6 +138,9 @@ function CuFactsSession() {
   const [index, setIndex] = useState(0);
   const [draft, setDraft] = useState<CuFactDraft>(emptyDraft);
   const [history, setHistory] = useState<CuFactHistoryEntry[]>([]);
+  const [savedDraftsByMarket, setSavedDraftsByMarket] = useState<Record<number, CuFactDraft>>({});
+  const [completedMarketIds, setCompletedMarketIds] = useState<number[]>([]);
+  const [priorCompletedCount, setPriorCompletedCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -159,6 +169,15 @@ function CuFactsSession() {
       );
       setQueueData(res);
       const nextItems = Array.isArray(res.items) ? res.items : [];
+      const initialCompletedIds =
+        (res.completed_by_rater ?? 0) > 0
+          ? nextItems.filter((it) => hasSavedServerLabel(it)).map((it) => it.market_id)
+          : [];
+      setCompletedMarketIds(initialCompletedIds);
+      setPriorCompletedCount(
+        Math.max(0, (res.completed_by_rater ?? 0) - initialCompletedIds.length),
+      );
+      setSavedDraftsByMarket({});
       setQueue(nextItems);
       setIndex(0);
       setHistory([]);
@@ -176,7 +195,7 @@ function CuFactsSession() {
 
   const currentItem = queue[index] ?? null;
   const totalInScope = queueData?.total_in_scope ?? queue.length;
-  const completedCount = queueData?.completed_by_rater ?? 0;
+  const completedCount = priorCompletedCount + completedMarketIds.length;
   const measureChoices =
     queueData?.claim_vocabulary?.measures?.length
       ? queueData.claim_vocabulary.measures
@@ -228,7 +247,7 @@ function CuFactsSession() {
       setIndex(0);
       return [prevEntry.item, ...items];
     });
-    setDraft(prevEntry.draft);
+    setDraft(savedDraftsByMarket[prevEntry.marketId] ?? prevEntry.draft);
   };
 
   const handleSaveAndNext = async () => {
@@ -241,9 +260,8 @@ function CuFactsSession() {
     setSaving(true);
     setFormError(null);
     setNotice(null);
-    const isRevision =
-      Boolean(currentItem.own_label) ||
-      history.some((h) => h.marketId === currentItem.market_id);
+    const alreadyCompleted =
+      completedMarketIds.includes(currentItem.market_id) || hasSavedServerLabel(currentItem);
     const body = buildCuLabelPayload({
       split,
       role,
@@ -257,32 +275,49 @@ function CuFactsSession() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      const updatedItem: CuFactQueueItem = {
+        ...currentItem,
+        own_label: body as CuFactQueueItem["own_label"],
+      };
+      const nextQueue = queue.map((it) =>
+        it.market_id === currentItem.market_id ? updatedItem : it,
+      );
+      const nextSavedDrafts: Record<number, CuFactDraft> = {
+        ...savedDraftsByMarket,
+        [currentItem.market_id]: draft,
+      };
+      const nextCompletedIds = alreadyCompleted
+        ? completedMarketIds
+        : [...completedMarketIds, currentItem.market_id];
+      const nextCompletedTotal = priorCompletedCount + nextCompletedIds.length;
       const entry: CuFactHistoryEntry = {
         marketId: currentItem.market_id,
-        item: { ...currentItem, own_label: body as CuFactQueueItem["own_label"] },
+        item: updatedItem,
         draft,
         savedAt: new Date().toISOString(),
-        revised: isRevision,
+        revised: alreadyCompleted,
       };
+      setQueue(nextQueue);
+      setSavedDraftsByMarket(nextSavedDrafts);
+      setCompletedMarketIds(nextCompletedIds);
       setHistory((prev) => [...prev, entry]);
-      setNotice(isRevision ? "Revised." : "Saved.");
+      setNotice(alreadyCompleted ? "Revised." : "Saved.");
       const nextIdx = index + 1;
       setQueueData((prev) =>
         prev
           ? {
               ...prev,
-              completed_by_rater: isRevision
-                ? prev.completed_by_rater
-                : prev.completed_by_rater + 1,
-              remaining: Math.max(0, prev.remaining - (isRevision ? 0 : 1)),
+              completed_by_rater: nextCompletedTotal,
+              remaining: Math.max(0, (prev.total_in_scope ?? nextQueue.length) - nextCompletedTotal),
             }
           : prev,
       );
-      if (nextIdx < queue.length) {
+      if (nextIdx < nextQueue.length) {
+        const nextItem = nextQueue[nextIdx];
         setIndex(nextIdx);
-        setDraft(buildInitialDraft(queue[nextIdx]));
+        setDraft(nextSavedDrafts[nextItem.market_id] ?? buildInitialDraft(nextItem));
       } else {
-        setIndex(queue.length);
+        setIndex(nextQueue.length);
         setDraft(emptyDraft());
       }
     } catch (err) {

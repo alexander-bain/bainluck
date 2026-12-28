@@ -516,4 +516,201 @@ describe("CuFactsLabelPage", () => {
     expect(pressed("cu-verdict-threshold-right")).toBe("true");
     expect(pressed("cu-verdict-threshold-wrong")).toBe("false");
   });
+
+  test("keeps distinct completion count at 1 of 2 across Back -> edit -> save twice, then finishes and reopens", async () => {
+    const savedByMarket = new Map<number, CuFactQueueItem["own_label"]>();
+    const savedBodies: Array<Record<string, unknown>> = [];
+
+    mockAdminFetchJSON.mockImplementation(async (path: string, _secret: string, init?: RequestInit) => {
+      if (path.includes("/cu-labeling/queue")) {
+        const isReview = path.includes("include_completed=true");
+        const baseItems = [INVENTED_ITEM_1, INVENTED_ITEM_2].map((it) => ({
+          ...it,
+          own_label: savedByMarket.get(it.market_id) ?? null,
+        }));
+        const items = isReview
+          ? baseItems
+          : baseItems.filter((it) => !savedByMarket.has(it.market_id));
+        return queuePayload({
+          total_in_scope: 2,
+          completed_by_rater: savedByMarket.size,
+          remaining: Math.max(0, 2 - savedByMarket.size),
+          items,
+        });
+      }
+      if (path.includes("/cu-labeling/label")) {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        savedBodies.push(body);
+        savedByMarket.set(Number(body.market_id), body as CuFactQueueItem["own_label"]);
+        return { ok: true };
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<CuFactsLabelPage />));
+    await flush();
+
+    const click = async (testId: string) => {
+      const btn = host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+      if (!btn) throw new Error(`Missing button ${testId}`);
+      await act(async () => btn.click());
+    };
+    const pressed = (testId: string) =>
+      host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)?.getAttribute("aria-pressed");
+
+    // Save item 1 -> 1 of 2 done
+    await click("cu-subject-Harbor City");
+    await click("cu-date-2024-06-10");
+    await click("cu-geo-local");
+    await click("cu-verdict-subject-right");
+    await click("cu-stakes-2");
+    await click("cu-breadth-3");
+    await click("cu-facts-save");
+    await flush();
+    expect(host.textContent).toContain("1 of 2 done");
+
+    // Back -> edit -> save (edit 1) -> still 1 of 2 done
+    await click("cu-facts-back");
+    await flush();
+    await click("cu-geo-us");
+    await click("cu-facts-save");
+    await flush();
+    expect(host.textContent).toContain("1 of 2 done");
+    expect(host.textContent).not.toContain("2 of 2 done");
+
+    // Back -> edit -> save (edit 2) -> still 1 of 2 done (never 3 of 2)
+    await click("cu-facts-back");
+    await flush();
+    await click("cu-geo-global");
+    await click("cu-facts-save");
+    await flush();
+    expect(host.textContent).toContain("1 of 2 done");
+    expect(host.textContent).not.toContain("2 of 2 done");
+    expect(host.textContent).not.toContain("3 of 2 done");
+
+    // Finish item 2 -> summary shows 2 Finished and header 2 of 2 done
+    expect(host.textContent).toContain("Port Lark ferry riders");
+    await click("cu-subject-Port Lark");
+    await click("cu-date-2024-06-10");
+    await click("cu-geo-us");
+    await click("cu-stakes-3");
+    await click("cu-breadth-4");
+    await click("cu-facts-save");
+    await flush();
+
+    expect(host.querySelector('[data-testid="cu-facts-summary"]')).not.toBeNull();
+    expect(host.textContent).toContain("2 of 2 done");
+    expect(host.textContent).not.toContain("3 of 2 done");
+
+    // Reopen via Review completed -> item 1 shows latest edited region ("global")
+    await click("cu-facts-review-completed");
+    await flush();
+    expect(host.textContent).toContain("2 of 2 done");
+    expect(pressed("cu-geo-global")).toBe("true");
+    expect(pressed("cu-verdict-subject-right")).toBe("true");
+    expect(savedBodies).toHaveLength(4);
+  });
+
+  test("preserves item 2 saved region and verdict on screen after finishing both, Back x2 from summary, and revising item 1", async () => {
+    const savedByMarket = new Map<number, CuFactQueueItem["own_label"]>();
+    const savedBodies: Array<Record<string, unknown>> = [];
+
+    mockAdminFetchJSON.mockImplementation(async (path: string, _secret: string, init?: RequestInit) => {
+      if (path.includes("/cu-labeling/queue")) {
+        const isReview = path.includes("include_completed=true");
+        const baseItems = [INVENTED_ITEM_1, INVENTED_ITEM_2].map((it) => ({
+          ...it,
+          own_label: savedByMarket.get(it.market_id) ?? null,
+        }));
+        const items = isReview
+          ? baseItems
+          : baseItems.filter((it) => !savedByMarket.has(it.market_id));
+        return queuePayload({
+          total_in_scope: 2,
+          completed_by_rater: savedByMarket.size,
+          remaining: Math.max(0, 2 - savedByMarket.size),
+          items,
+        });
+      }
+      if (path.includes("/cu-labeling/label")) {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        savedBodies.push(body);
+        savedByMarket.set(Number(body.market_id), body as CuFactQueueItem["own_label"]);
+        return { ok: true };
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<CuFactsLabelPage />));
+    await flush();
+
+    const click = async (testId: string) => {
+      const btn = host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+      if (!btn) throw new Error(`Missing button ${testId}`);
+      await act(async () => btn.click());
+    };
+    const pressed = (testId: string) =>
+      host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)?.getAttribute("aria-pressed");
+
+    // 1. Finish item 1 (local + subject:right)
+    await click("cu-subject-Harbor City");
+    await click("cu-date-2024-06-10");
+    await click("cu-geo-local");
+    await click("cu-verdict-subject-right");
+    await click("cu-stakes-2");
+    await click("cu-breadth-3");
+    await click("cu-facts-save");
+    await flush();
+
+    // 2. Finish item 2 (us + measure:wrong) -> summary
+    await click("cu-subject-Port Lark");
+    await click("cu-date-2024-06-10");
+    await click("cu-geo-us");
+    await click("cu-verdict-measure-wrong");
+    await click("cu-stakes-4");
+    await click("cu-breadth-5");
+    await click("cu-facts-save");
+    await flush();
+
+    expect(host.querySelector('[data-testid="cu-facts-summary"]')).not.toBeNull();
+    expect(host.textContent).toContain("2 of 2 done");
+
+    // 3. Back x2 from summary -> item 2 -> item 1
+    await click("cu-facts-back-summary");
+    await flush();
+    expect(host.textContent).toContain("Port Lark ferry riders");
+    expect(pressed("cu-geo-us")).toBe("true");
+    expect(pressed("cu-verdict-measure-wrong")).toBe("true");
+
+    await click("cu-facts-back");
+    await flush();
+    expect(host.textContent).toContain("Harbor City transit line");
+    expect(pressed("cu-geo-local")).toBe("true");
+    expect(pressed("cu-verdict-subject-right")).toBe("true");
+
+    // 4. Revise item 1 (local -> global) and save -> advances to item 2 with saved region & verdict intact
+    await click("cu-geo-global");
+    await click("cu-facts-save");
+    await flush();
+
+    expect(savedBodies).toHaveLength(3);
+    expect(host.textContent).toContain("Port Lark ferry riders");
+    expect(host.textContent).toContain("2 of 2 done");
+    expect(host.textContent).not.toContain("3 of 2 done");
+    expect(pressed("cu-geo-us")).toBe("true");
+    expect(pressed("cu-verdict-measure-wrong")).toBe("true");
+
+    // 5. Save item 2 -> back to summary with 2 of 2 done, then reopen via Review completed
+    await click("cu-facts-save");
+    await flush();
+    expect(host.querySelector('[data-testid="cu-facts-summary"]')).not.toBeNull();
+    expect(host.textContent).toContain("2 of 2 done");
+    expect(host.textContent).not.toContain("3 of 2 done");
+
+    await click("cu-facts-review-completed");
+    await flush();
+    expect(host.textContent).toContain("2 of 2 done");
+    expect(pressed("cu-geo-global")).toBe("true");
+    expect(pressed("cu-verdict-subject-right")).toBe("true");
+  });
 });
