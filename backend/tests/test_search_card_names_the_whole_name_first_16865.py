@@ -312,6 +312,20 @@ def _punctuated(exact, *, longer_after, longer_leads, reverse, exact_price=0.05)
     return market, longer
 
 
+def _registry(market, exact, longer, typed):
+    """The two options tied to two separate things of the registry, both named."""
+    from app.services.entity_registry import normalize_alias
+    from app.utils.cu_entity_search import NamedEntity
+
+    market.market_metadata = {
+        "cu_entity_links": {"batch": "t", "title": [], "options": [11, 12]}
+    }
+    return (
+        NamedEntity(11, typed, frozenset({normalize_alias(exact)})),
+        NamedEntity(12, typed, frozenset({normalize_alias(longer)})),
+    )
+
+
 _REPLAY = [
     (longer_after, longer_leads, reverse, topic_first)
     for longer_after in (True, False)
@@ -323,8 +337,14 @@ _REPLAY = [
 
 @pytest.mark.parametrize("exact", INSIDE.values(), ids=INSIDE.keys())
 @pytest.mark.parametrize("lean", [False, True], ids=["card", "dropdown"])
-def test_a_name_typed_in_full_with_a_mark_inside_it_is_the_option_pinned(exact, lean):
-    """16 boards a form, on both surfaces: the exact name is priced lowest every time."""
+@pytest.mark.parametrize(
+    "tied", [False, True], ids=["by its words", "separate registry entities"]
+)
+def test_a_name_typed_in_full_with_a_mark_inside_it_is_the_option_pinned(
+    exact, lean, tied
+):
+    """16 boards a form, on both surfaces: the exact name is priced lowest every time.
+    Tying the two options to separate things of the registry changes nothing."""
     typed = exact.lower()
     for longer_after, longer_leads, reverse, topic_first in _REPLAY:
         market, longer = _punctuated(
@@ -332,7 +352,12 @@ def test_a_name_typed_in_full_with_a_mark_inside_it_is_the_option_pinned(exact, 
         )
         text = f"march madness {typed}" if topic_first else f"{typed} march madness"
         rows = _build_search_top_outcomes(
-            market, limit=3, lean=lean, withheld=None, query_terms=_route_terms(text)
+            market,
+            limit=3,
+            lean=lean,
+            withheld=None,
+            query_terms=_route_terms(text),
+            named_entities=_registry(market, exact, longer, typed) if tied else (),
         )
         case = (longer, longer_leads, reverse, text)
         assert rows[0]["name"] == exact, case
@@ -347,8 +372,11 @@ def test_a_name_typed_in_full_with_a_mark_inside_it_is_the_option_pinned(exact, 
 @pytest.mark.parametrize("exact", INSIDE.values(), ids=INSIDE.keys())
 @pytest.mark.parametrize("lean", [False, True], ids=["card", "dropdown"])
 @pytest.mark.parametrize("how", ["unpriced", "withheld"])
+@pytest.mark.parametrize(
+    "tied", [False, True], ids=["by its words", "separate registry entities"]
+)
 def test_such_a_name_with_no_number_marks_no_other_option_as_the_match(
-    exact, lean, how
+    exact, lean, how, tied
 ):
     """The second half of the replay: the exact option prints no price, and the longer
     one was marked as the match wherever it did not already lead."""
@@ -373,6 +401,7 @@ def test_such_a_name_with_no_number_marks_no_other_option_as_the_match(
             lean=lean,
             withheld=withheld,
             query_terms=_route_terms(text),
+            named_entities=_registry(market, exact, longer, typed) if tied else (),
         )
         case = (longer, longer_leads, reverse, text)
         assert not any(row.get("query_match") for row in rows), case
