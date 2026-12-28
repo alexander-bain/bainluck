@@ -13,7 +13,7 @@ export function SharePanel({
   shareUrl,
   shareText,
   canShare,
-  label,
+  smallLink,
   testId,
   onShared,
   shouldAskName,
@@ -25,8 +25,8 @@ export function SharePanel({
   shareUrl: string;
   shareText?: string;
   canShare: boolean;
-  /** One button with these words. Where there is no share sheet it copies the message. */
-  label?: string;
+  /** Only a small text link with these words. Where there is no share sheet it copies the message. */
+  smallLink?: string;
   testId: string;
   onShared?: (method: "native_share" | "copy") => void;
   shouldAskName?: boolean;
@@ -70,7 +70,30 @@ export function SharePanel({
     await executeShare();
   };
   const linkHasGroup = /[?&]group=[^&#]+/.test(shareUrl);
-  if (canShare || label) {
+  const failure = (copied === "select" || copied === "share-failed") && (
+    <div role="status">
+      <p className="mt-1 text-xs text-text-secondary">
+        {copied === "select" ? "Copying is blocked here." : "The share sheet couldn’t send the link."}
+      </p>
+      <ManualChallengeLink url={shareUrl} />
+    </div>
+  );
+  if (smallLink) {
+    return (
+      <div data-testid={testId} className="text-center">
+        <button
+          type="button"
+          className="min-h-[44px] px-3 text-sm font-semibold text-text-secondary underline underline-offset-2"
+          onClick={canShare ? share : copy}
+          data-testid={`${testId}-share`}
+        >
+          {copied === "yes" ? "Copied. Now paste it to a friend" : sent ? "Sent" : smallLink}
+        </button>
+        {failure}
+      </div>
+    );
+  }
+  if (canShare) {
     return (
       <div data-testid={testId} className="mt-2">
         {nameAskOpen && renderNameAsk ? (
@@ -81,32 +104,23 @@ export function SharePanel({
           })
         ) : (
           <>
-            <button type="button" className={PRIMARY} onClick={canShare ? share : copy} data-testid={`${testId}-share`}>
-              {!canShare && copied === "yes" ? "Copied. Now paste it to a friend" : (label ?? "Send to a friend")}
+            <button type="button" className={PRIMARY} onClick={share} data-testid={`${testId}-share`}>
+              Send to a friend
             </button>
             {sent && (
               <p className="mt-2 text-xs font-semibold text-accent-success" data-testid={`${testId}-sent`}>
                 {linkHasGroup ? "Sent. When they finish, their score shows up on this board." : "Sent."}
               </p>
             )}
-            {canShare && (
-              <button
-                type="button"
-                className="mt-2 block w-full py-1.5 text-center text-xs font-bold text-text-secondary underline"
-                onClick={copy}
-                data-testid={`${testId}-copy`}
-              >
-                {copied === "yes" ? "Link copied" : "Copy link"}
-              </button>
-            )}
-            {(copied === "select" || copied === "share-failed") && (
-              <div role="status">
-                <p className="mt-1 text-xs text-text-secondary">
-                  {copied === "select" ? "Copying is blocked here." : "The share sheet couldn’t send the link."}
-                </p>
-                <ManualChallengeLink url={shareUrl} />
-              </div>
-            )}
+            <button
+              type="button"
+              className="mt-2 block w-full py-1.5 text-center text-xs font-bold text-text-secondary underline"
+              onClick={copy}
+              data-testid={`${testId}-copy`}
+            >
+              {copied === "yes" ? "Link copied" : "Copy link"}
+            </button>
+            {failure}
           </>
         )}
       </div>

@@ -1,7 +1,7 @@
 "use client";
 
-// Someone who came from a paid ad gets a whole result after five cards (#15273): how many they
-// got, whether that beat random picks, a friend to challenge, and the other ten as a bonus.
+// For someone who came from a paid ad, five cards are the day's game (#15273): how many they got,
+// whether that beat random picks, and the other ten as the way onto the leaderboard.
 
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
@@ -10,7 +10,7 @@ import { recordFunnelStep } from "@/lib/funnelCount";
 
 import { cardMarkOutcome } from "./CardProgressMarks";
 import { Header } from "./DailyHeader";
-import { PANEL, QUIET } from "./playStyles";
+import { PANEL, PRIMARY } from "./playStyles";
 import { SharePanel } from "./SharePanel";
 import type { Daily } from "./useDailyGame";
 
@@ -31,7 +31,7 @@ export function pureLuckLine(mine: number, pureLuck: number): string {
 export function fiveCardResult(daily: Daily) {
   const {
     pack, isLegacyPack, isToday, game, canShare, coin, total, leaveRound, buildChallengeShareUrl,
-    shareCarriesOwnAnswers,
+    shareCarriesOwnAnswers, dayPossessive, fiveCardStreak,
   } = daily;
 
   const me = game.here[0];
@@ -72,13 +72,31 @@ export function fiveCardResult(daily: Daily) {
           </p>
         </section>
 
+        <p className="text-center text-base font-semibold leading-snug text-text-primary" data-testid="five-card-played">
+          You&apos;ve played {dayPossessive} game, so you can stop here.
+          {fiveCardStreak > 0 && (
+            <span className="block text-sm" data-testid="five-card-streak">
+              {fiveCardStreak}-day streak on your account.
+            </span>
+          )}
+        </p>
+
+        <div>
+          <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
+            Play {total - cards} more to rank
+          </button>
+          <p className="mt-1 text-center text-sm text-text-primary" data-testid="five-card-rank-note">
+            Finish all {total} to get on {dayPossessive} leaderboard.
+          </p>
+        </div>
+
         <div>
           <SharePanel
             message={`${shareText}\n${shareUrl}`}
             shareUrl={shareUrl}
             shareText={shareText}
             canShare={canShare}
-            label="Challenge a friend"
+            smallLink="Challenge a friend"
             testId="five-card-share"
             onShared={(method) => {
               recordFunnelStep("G", "invite_sent", { flushImmediately: true });
@@ -92,18 +110,11 @@ export function fiveCardResult(daily: Daily) {
               });
             }}
           />
-          <p className="mt-1 text-center text-sm text-text-primary" data-testid="five-card-share-note">
-            {shareCarriesOwnAnswers ? "They get the same cards, and see your answers after theirs." : "They get the same cards."}
-          </p>
-        </div>
-
-        <div>
-          <button type="button" className={`${QUIET} w-full text-base`} onClick={leaveRound} data-testid="round-button">
-            Play {total - cards} bonus cards
-          </button>
-          <p className="mt-1 text-center text-sm text-text-primary">
-            {isToday ? "Finish them to see your place on today's board." : "Finish them to see your full score."}
-          </p>
+          {shareCarriesOwnAnswers && (
+            <p className="text-center text-sm text-text-secondary" data-testid="five-card-share-note">
+              They see your answers after theirs.
+            </p>
+          )}
         </div>
       </div>
     </div>

@@ -29,6 +29,7 @@ from app.models.models import (
 )
 from app.routes import guess_sync as guess_sync_routes
 from app.services.database import get_db, get_db_rw
+from app.utils.guess_daily import load_five_card_days, summarize_user_game_stats
 
 
 @compiles(JSONB, "sqlite")
@@ -1560,6 +1561,125 @@ async def test_day_count_holds_today_exactly_when_daily_played_says_so_15310(
         expected = 3 if body["daily_played"] else 2
         assert body["daily_days_played"] == expected
         assert body["daily_streak"] == expected
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_five_cards_count_for_the_streak_and_leave_the_daily_open_15273(
+    monkeypatch,
+):
+    """570: A. The first five cards are a day played. They are not a finished Daily."""
+    engine, db_sess, async_db = _setup_db()
+    today = date(2025, 11, 15)
+    clock = {"today": today}
+    db_sess.add(
+        User(id=101, firebase_uid="uid-u1", email="u1@example.com", access_level="user")
+    )
+    db_sess.add(
+        GuessUserGame(
+            user_id=101,
+            game_kind="daily",
+            day_pt=today - timedelta(days=1),
+            client_game_id="web-daily-yesterday",
+            score=200,
+            cards_count=15,
+        )
+    )
+    db_sess.commit()
+
+    async def _override():
+        yield async_db
+
+    app.dependency_overrides[get_db] = _override
+    app.dependency_overrides[get_db_rw] = _override
+    monkeypatch.setattr(guess_sync_routes, "today_pt", lambda now=None: clock["today"])
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {"uid": "uid-u1"} if token == "tok-u1" else None,
+    )
+    headers = {"Authorization": "Bearer tok-u1"}
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+
+            async def mark(day: date, sent_headers=headers):
+                return await client.post(
+                    "/api/guess/me/five-card-day",
+                    headers=sent_headers,
+                    json={"day_pt": day.isoformat()},
+                )
+
+            async def games() -> dict:
+                return (await client.get("/api/guess/me/games", headers=headers)).json()
+
+            async def stats() -> dict:
+                finished = db_sess.scalars(
+                    select(GuessUserGame).where(GuessUserGame.game_kind == "daily")
+                ).all()
+                return summarize_user_game_stats(
+                    finished,
+                    [],
+                    today=clock["today"],
+                    five_card_days=await load_five_card_days(
+                        async_db, user_id=101, today=clock["today"]
+                    ),
+                )
+
+            assert (await mark(today, {})).status_code == 401
+            for wrong_day in (today - timedelta(days=2), today + timedelta(days=1)):
+                assert (await mark(wrong_day)).status_code == 422
+
+            # Yesterday's finished game and today's five cards. Asking twice counts once.
+            for _ in range(2):
+                reply = await mark(today)
+                assert reply.status_code == 200
+                assert reply.json() == {"day_pt": today.isoformat(), "streak": 2}
+
+            # Today's Daily is still open, and the numbers the app adds today to leave it out (#15310).
+            body = await games()
+            assert body["daily_played"] is False
+            assert body["daily_game"] is None
+            assert body["games"] == []
+            assert (body["daily_days_played"], body["daily_streak"]) == (1, 1)
+            summary = await stats()
+            assert (summary["days_played"], summary["current_streak"]) == (1, 1)
+
+            # The next day it is a day played like any other, with no score of its own.
+            clock["today"] = today + timedelta(days=1)
+            body = await games()
+            assert (body["daily_days_played"], body["daily_streak"]) == (2, 2)
+            summary = await stats()
+            assert (summary["days_played"], summary["current_streak"]) == (2, 2)
+            assert (summary["best_streak"], summary["average_score"]) == (2, 200.0)
+            assert len(summary["recent_plays"]) == 1
+
+            # Finishing all fifteen on a day that already has five cards counts that day once.
+            tomorrow = clock["today"]
+            assert (await mark(tomorrow)).json()["streak"] == 3
+            saved = await client.post(
+                "/api/guess/me/games",
+                headers=headers,
+                json={
+                    "game_kind": "daily",
+                    "day_pt": tomorrow.isoformat(),
+                    "client_game_id": f"web-daily-{tomorrow.isoformat()}",
+                    "score": 90,
+                    "cards_count": 15,
+                    "answers": _sample_answers(),
+                },
+            )
+            assert saved.status_code == 200
+            assert saved.json()["status"] == "saved"
+            body = await games()
+            assert body["daily_played"] is True
+            assert [game["game_kind"] for game in body["games"]] == ["daily"]
+            assert (body["daily_days_played"], body["daily_streak"]) == (3, 3)
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

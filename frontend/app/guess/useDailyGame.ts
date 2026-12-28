@@ -109,6 +109,7 @@ import {
   loadPendingDailyGroupLink,
   loadPendingGuessSaves,
   markCarriedInDay,
+  saveFiveCardDay,
   saveOrQueueGuessGame,
   savePendingDailyGroupLink,
   type SyncedGuessGame,
@@ -1653,6 +1654,27 @@ export function useDailyGame({
     game.index + 1 === pack.perRound &&
     total > pack.perRound &&
     stepIsTaps(pack, 0);
+  // From then on, today counts for the streak of whoever is signed in, now or later on (570: A).
+  // All fifteen are saved as a finished game instead.
+  const adFiveCardsDone =
+    adGame &&
+    isToday &&
+    !isLegacyPack &&
+    !groupCode &&
+    game.here.length === 1 &&
+    (game.phase === "round" || (game.phase !== "home" && game.phase !== "results" && game.index >= pack.perRound));
+  const [fiveCardDay, setFiveCardDay] = useState<{ uid: string; streak: number } | null>(null);
+  const fiveCardStreak = fiveCardDay !== null && fiveCardDay.uid === authUserKey ? fiveCardDay.streak : 0;
+  const fiveCardDayBusyRef = useRef(false);
+  // A save that fails is tried again on the next card.
+  useEffect(() => {
+    if (!adFiveCardsDone || !authUserKey || fiveCardDay?.uid === authUserKey || fiveCardDayBusyRef.current) return;
+    fiveCardDayBusyRef.current = true;
+    void saveFiveCardDay(authUserKey, pack.id, { getToken: latestAuthRef.current?.getToken }).then((streak) => {
+      fiveCardDayBusyRef.current = false;
+      if (streak !== null) setFiveCardDay({ uid: authUserKey, streak });
+    });
+  }, [adFiveCardsDone, authUserKey, fiveCardDay, game.index, pack.id]);
   const hiddenIdSet = useMemo(() => new Set(hiddenEntries.map((e) => e.entry_id)), [hiddenEntries]);
   const entriesShareAllGuesses = useCallback(
     (a: PlayerEntry | undefined, b: PlayerEntry): boolean =>
@@ -5214,7 +5236,7 @@ export function useDailyGame({
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
     setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
-    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adFiveCards, betCheckAnswer, boardGraphsOpen,
+    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adFiveCards, fiveCardStreak, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,
