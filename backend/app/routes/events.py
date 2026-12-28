@@ -37950,6 +37950,33 @@ def _search_card_asks_the_registry(market, query_terms) -> bool:
     )
 
 
+def _option_name_is_the_terms(name: str | None, remainder: list) -> int:
+    """How wholly the option's name is the terms: 2 word for word, 1 in part, 0 not.
+
+    #16865. Each word of the name has to answer a term of its own, and no word may be
+    left over. "Marlow" is `marlow` (2); "Marlow State", "North Marlow" and
+    "Marlow (W)" hold it and are other options (0). A term also answers a word it is
+    part of, the test `_text_names_every_term` applies to the whole name, so `marl`
+    still names "Marlow" (1), and so does `marlow` name "Marlowe" (1), behind an
+    option it spells out. "Kansas City Chiefs" is not `chiefs`, and no option there
+    is: the caller then takes the board's order, as it always has.
+    """
+    words = re.findall(r"[a-z0-9]+", (name or "").lower())
+    if not words or len(words) != len(remainder):
+        return 0
+    exact = True
+    for term, expansion in remainder:
+        forms = [form.lower() for form in (term, expansion) if form]
+        at = next((i for i, word in enumerate(words) if word in forms), None)
+        if at is None:
+            exact = False
+            at = next((i for i, word in enumerate(words) if any(f in word for f in forms)), None)
+        if at is None:
+            return 0
+        del words[at]
+    return 2 if exact else 1
+
+
 def _search_query_matched_leg(
     market, board: list, top: list, query_terms, withheld: set, named_entities=()
 ):
@@ -37995,12 +38022,32 @@ def _search_query_matched_leg(
       the page's options (#13903), each with its names. A leg printed under one of
       them is the leg meant, though it does not spell the words typed. Asked only
       after the words found none, and only of this market's own tied things.
+
+    #16865: one option's name can hold another's. `marlow march madness` on a board
+    that lists "Marlow" and "Marlow State" pinned whichever was priced higher,
+    because both names carry `marlow`. Of several matches, an option whose WHOLE
+    name is the words left to an option comes first (`_option_name_is_the_terms`);
+    only when there is none does the board's own order decide, as before. When
+    that option cannot print a number, nothing is pinned: its namesake is not what
+    was searched for.
     """
     remainder = _search_terms_left_to_an_option(market, query_terms)
     if not remainder:
         return None
     priced = [o for o in board if o.id not in withheld and _outcome_prints_a_price(o)]
-    matched = next((o for o in priced if _text_names_every_term(o.name, remainder)), None)
+    # #16865: an option whose whole name is the words typed is the one meant.
+    # Asked of every option the market has: the board the card draws has already
+    # dropped the ones with no price, and one of those may be the option meant.
+    drawn = {id(o) for o in board}
+    held = [*board, *(o for o in getattr(market, "outcomes", None) or () if id(o) not in drawn)]
+    wholly = {id(o): _option_name_is_the_terms(o.name, remainder) for o in held}
+    best = max(wholly.values(), default=0)
+    if best:
+        matched = next((o for o in priced if wholly[id(o)] == best), None)
+        if matched is None:
+            return None  # the option meant prints no number: no namesake is pinned for it
+    else:
+        matched = next((o for o in priced if _text_names_every_term(o.name, remainder)), None)
     if matched is None and named_entities:
         matched = search_matched_outcome.option_of_entity(
             market, priced, named_entities, unanswered=[t for t, _e in remainder]

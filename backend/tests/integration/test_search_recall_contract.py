@@ -4468,6 +4468,39 @@ async def test_a_nickname_search_states_the_schools_number_on_every_board(tied_p
         assert set(matched) == {"id", "name", "probability", "rank", "entity_id"}
 
 
+@pytest.mark.parametrize("other", ["Marlow State", "Marlow Tech", "North Marlow"])
+@pytest.mark.parametrize("other_is_priced_higher", [True, False])
+async def test_the_school_typed_is_the_one_named_beside_a_longer_name(
+    tied_page, other, other_is_priced_higher
+):
+    """#16865, through the route and a real database. The board lists Marlow and,
+    separately, a school whose name holds "Marlow". Both carry the word typed, and the
+    card named whichever was priced higher."""
+    options = (
+        ("Lakeside", other, "Hillside", "Marlow")
+        if other_is_priced_higher
+        else ("Lakeside", "Marlow", "Hillside", other)
+    )
+    before, after = await tied_page(
+        "marlow march madness", _priced("hoops", _HOOPS, options=options)
+    )
+    assert before == after
+    card = _card_named(after, _HOOPS)
+    matched, first = card["matched_outcome"], card["top_outcomes"][0]
+    assert matched["name"] == "Marlow"
+    assert matched["rank"] == options.index("Marlow") + 1, "its real place on the board"
+    assert (first["id"], first["name"], first["query_match"]) == (matched["id"], "Marlow", True)
+    assert [row["name"] for row in card["top_outcomes"]].count(other) == 1, "still listed, once"
+
+
+async def test_the_longer_name_typed_in_full_is_the_longer_name(tied_page):
+    options = ("Lakeside", "Marlow", "Hillside", "Marlow State")
+    _before, after = await tied_page(
+        "marlow state march madness", _priced("hoops", _HOOPS, options=options)
+    )
+    assert _card_named(after, _HOOPS)["matched_outcome"]["name"] == "Marlow State"
+
+
 async def test_a_family_row_says_what_the_flat_card_says(tied_page):
     """Whatever groups this page draws, a market's row in one is the same card."""
     _before, after = await tied_page(
