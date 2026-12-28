@@ -109,3 +109,14 @@ tests and CI to stay green while it happens.
 is gotcha #124 in a new place: read the artifact, not the exit code. `native-release-check.sh` is
 built around this: it greps the log for `Stack dump` independently, and its pass condition is the
 existence of the `.app` and its `Info.plist`, never the status.
+
+## iOS 1.3.0 release checklist & `CURRENT_PROJECT_VERSION` increment plan (#16825)
+
+- **`MARKETING_VERSION`:** Uniform **`1.3.0`** across all 22 build configurations (all 11 targets: `Bain-Luck`, `watchkitapp`, `SavedGlance`, `BainLuckWidget`, `BainLuckClip`, `BainLuckMessages`, `BainLuckWatch`, `BainLuckTests`, `BainLuckMacTests`, `BainLuckUITests`, `BainLuckWatchUITests`), matching the three-part telemetry sanitizer rule (`#14863`).
+- **`CURRENT_PROJECT_VERSION` today:**
+  - All 6 shipping targets (12 Debug/Release configs): **`10`** (`Bain-Luck`, `watchkitapp`, `SavedGlance`, `BainLuckWidget`, `BainLuckClip`, `BainLuckMessages`).
+  - All 5 test/wrapper targets (10 Debug/Release configs): **`1`** (`BainLuckWatch`, `BainLuckTests`, `BainLuckMacTests`, `BainLuckUITests`, `BainLuckWatchUITests`).
+- **Build-number increment plan before archiving `1.3.0`:**
+  1. Confirm the live App Store Connect / Xcode Cloud build floor for **`1.2.0`** from authorized evidence (do not guess or reuse a number).
+  2. Set `CURRENT_PROJECT_VERSION` uniformly across all 6 shipping targets (12 configs) strictly **above** that verified `1.2.0` build floor when cutting the archive (or let Xcode Cloud supply a monotonically higher build number at archive time).
+  3. Confirm `#16800` is merged and run `tools/native-release-check.sh` on the candidate commit before submitting; sending to Apple waits on the owner's explicit line (Call 168).
