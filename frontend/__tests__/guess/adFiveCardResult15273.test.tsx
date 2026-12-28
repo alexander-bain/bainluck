@@ -142,6 +142,7 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(host.querySelectorAll('[aria-label$=": right"]')).toHaveLength(RIGHT);
     expect(find("five-card-share-share")?.textContent).toBe("Challenge a friend");
     expect(find("step-headline")).toBeNull();
+    expect(host.querySelector('[data-testid^="return-"]')).toBeNull();
     expect(host.textContent).not.toContain("cards to go");
     expect(find("five-card-result")?.textContent).not.toMatch(/\b(bet|odds|books?|bookmakers?|markets?)\b/i);
     // Five cards are not a finish.

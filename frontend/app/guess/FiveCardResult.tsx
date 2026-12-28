@@ -11,7 +11,6 @@ import { recordFunnelStep } from "@/lib/funnelCount";
 import { cardMarkOutcome } from "./CardProgressMarks";
 import { Header } from "./DailyHeader";
 import { PANEL, QUIET } from "./playStyles";
-import { ReturnForecastCard } from "./ReturnForecastCard";
 import { SharePanel } from "./SharePanel";
 import type { Daily } from "./useDailyGame";
 
@@ -25,11 +24,14 @@ export function pureLuckLine(mine: number, pureLuck: number): string {
   return `You tied Pure Luck, ${who}.`;
 }
 
+/**
+ * No "Chance you're back tomorrow" here: a percentage about the visitor reads as odds beside a score.
+ * Cards 2 to 5 have already asked it.
+ */
 export function fiveCardResult(daily: Daily) {
   const {
     pack, isLegacyPack, isToday, game, canShare, coin, total, leaveRound, buildChallengeShareUrl,
-    shareCarriesOwnAnswers, liveReturnForecast, effectiveReturnStage, returnSelfForecast,
-    chooseReturnSelfForecast, returnForecastSyncPending, retryReturnForecastSync,
+    shareCarriesOwnAnswers,
   } = daily;
 
   const me = game.here[0];
@@ -103,16 +105,6 @@ export function fiveCardResult(daily: Daily) {
             {isToday ? "Finish them to see your place on today's board." : "Finish them to see your full score."}
           </p>
         </div>
-
-        {effectiveReturnStage === "first_session" && (
-          <ReturnForecastCard
-            forecast={liveReturnForecast}
-            selfForecast={returnSelfForecast}
-            onChooseSelf={chooseReturnSelfForecast}
-            selfForecastPending={returnForecastSyncPending}
-            onRetrySelfForecast={retryReturnForecastSync}
-          />
-        )}
       </div>
     </div>
   );
