@@ -28396,6 +28396,12 @@ EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP = 3000
 #: against a runaway writer, not a latency tax anyone is currently paying.
 EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP = 6000
 
+#: `range=all` on a game that is not over (#16831): the prices older than the
+#: window, on a budget of their own so they can never crowd out the newest ones.
+#: 1.7x the heaviest whole record measured (6,885 rows, 14638896), so it guards
+#: against a runaway writer and is not a cut a reader should meet.
+EVENT_HISTORY_OLDER_SNAPSHOT_CAP = 12000
+
 
 _WIN_PROB_SINCE_START_LOOKBACK = timedelta(minutes=25)
 
@@ -29030,6 +29036,7 @@ async def _snapshots_with_split_budget(
     pre_window_extra=None,
     event_id: Optional[int] = None,
     end_cap=None,
+    pre_window_cap: int | None = None,
 ):
     """Read odds snapshots giving the rows the chart draws a budget of their own.
 
@@ -29085,7 +29092,12 @@ async def _snapshots_with_split_budget(
     ``pre_window_extra`` is for the live branch, whose pre-window rows are not
     "everything older" but the narrower set the old OR admitted: a snapshot
     banked before the cutoff that was still valid inside it.
+
+    ``pre_window_cap`` is the older half's ceiling where it is not the usual one:
+    All on a game that is not over reads everything older (#16831).
     """
+    if pre_window_cap is None:
+        pre_window_cap = EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP
     use_pg_lateral = event_id is not None and _is_postgresql_session(db)
     if split_at is None:
         stmt = (
@@ -29111,7 +29123,7 @@ async def _snapshots_with_split_budget(
             event_id,
             split_at=split_at,
             end_cap=end_cap,
-            pre_limit=EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
+            pre_limit=pre_window_cap,
             in_limit=EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
             pre_extra_filter=pre_window_extra,
         )
@@ -29121,9 +29133,7 @@ async def _snapshots_with_split_budget(
     pre_query = base_query.where(OddsSnapshot.captured_at < split_at)
     if pre_window_extra is not None:
         pre_query = pre_query.where(pre_window_extra)
-    pre_stmt = pre_query.order_by(OddsSnapshot.captured_at).limit(
-        EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP
-    )
+    pre_stmt = pre_query.order_by(OddsSnapshot.captured_at).limit(pre_window_cap)
     pre_rows = (await db.execute(pre_stmt)).scalars().all()
 
     in_stmt = (
@@ -29295,6 +29305,22 @@ def _served_point_bounds(win_prob_history: dict, history: list):
 #: direction for a parameter whose job is to omit data.
 EVENT_HISTORY_RANGE_ALL = "all"
 EVENT_HISTORY_RANGE_SINCE_START = "since_start"
+#: A request that names no range (#16831): the last ``hours`` of a game that is
+#: not over, and all of one that is. Never a wire value.
+EVENT_HISTORY_RANGE_WINDOW = "window"
+
+
+def _event_history_range(asked) -> str:
+    """The range a request NAMES, with ``full`` as another word for ``all``.
+
+    #16831. ``all`` was also the default, so on a game that is not over the route
+    could not tell a reader who tapped All from a client that sent only ``hours``,
+    and gave both the last ``hours``. Absent, empty and unknown words still do.
+    """
+    word = asked.strip().lower() if isinstance(asked, str) else ""
+    if word in (EVENT_HISTORY_RANGE_ALL, "full"):
+        return EVENT_HISTORY_RANGE_ALL
+    return asked if word else EVENT_HISTORY_RANGE_WINDOW
 
 
 def _point_is_at_or_after(point: dict, boundary: datetime) -> bool:
@@ -29810,7 +29836,9 @@ def _sportsbook_withdrawal(
 _BOOK_FLOOR_POLL_TOLERANCE = timedelta(seconds=30)
 
 
-def _snapshot_read_complete_until(rows: list, *, split_at) -> datetime | None:
+def _snapshot_read_complete_until(
+    rows: list, *, split_at, pre_window_cap: int | None = None
+) -> datetime | None:
     """The instant the odds read stops being complete, or ``None`` if nothing was cut.
 
     `_snapshots_with_split_budget` reads each half ascending under a LIMIT, so a
@@ -29828,8 +29856,10 @@ def _snapshot_read_complete_until(rows: list, *, split_at) -> datetime | None:
         ):
             return _cut_at(rows)
         return None
+    if pre_window_cap is None:
+        pre_window_cap = EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP
     pre = [r for r in rows if r.captured_at < split_at]
-    if len(pre) >= EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP:
+    if len(pre) >= pre_window_cap:
         return _cut_at(pre)
     if len(rows) - len(pre) >= EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP:
         return _cut_at(rows)
@@ -30399,10 +30429,13 @@ _HISTORY_FRESH_BUILDS: dict[tuple, tuple[float, object]] = {}
 async def get_event_odds_history_cached(
     event_id: int,
     hours: int = Query(24, description="Hours of history to return"),
-    chart_range: str = Query(
-        "all",
+    chart_range: str | None = Query(
+        None,
         alias="range",
-        description="'all' (default) or 'since_start'; see get_event_odds_history.",
+        description=(
+            "'all' (or 'full') is everything recorded; 'since_start' starts at "
+            "kick-off. Not sent, a game that is not over gets its last `hours`."
+        ),
     ),
     response: Response = None,
     db: AsyncSession = Depends(get_db),
@@ -30418,11 +30451,18 @@ async def get_event_odds_history_cached(
     from app.utils import event_history_cache as ehc
     from app.utils import request_cache as _rc
 
-    if not isinstance(chart_range, str):
-        chart_range = EVENT_HISTORY_RANGE_ALL
+    chart_range = _event_history_range(chart_range)
 
     key = ehc.cache_key(event_id, hours, chart_range)
-    finished_key = ehc.finished_cache_key(event_id, chart_range)
+    # A finished game is served whole whether or not a range is named: one copy.
+    finished_key = ehc.finished_cache_key(
+        event_id,
+        (
+            EVENT_HISTORY_RANGE_ALL
+            if chart_range == EVENT_HISTORY_RANGE_WINDOW
+            else chart_range
+        ),
+    )
 
     def _respond(
         body: bytes,
@@ -30587,8 +30627,9 @@ async def get_event_odds_history(
 
     _local_partial = False
 
-    if not isinstance(chart_range, str):
-        chart_range = EVENT_HISTORY_RANGE_ALL
+    # A Python caller that leaves the range out hands over the `Query` object, which
+    # names nothing: it gets what a request without the parameter gets.
+    chart_range = _event_history_range(chart_range)
 
     def _history_mark_finished(
         finished, *, finished_at: Optional[datetime] = None
@@ -30833,6 +30874,7 @@ async def get_event_odds_history(
     _else_window_cutoff = None
     _else_base_query = None
     _else_pre_window_extra = None
+    _all_of_open_game = False
     _finished_durable_active = False
     _finished_fp = None
     _finished_write_fn = None
@@ -31111,6 +31153,19 @@ async def get_event_odds_history(
                 end_cap=None,
                 min_captured_at=cutoff,
             )
+        elif chart_range == EVENT_HISTORY_RANGE_ALL:
+            # #16831: All, by name, is the window PLUS every reading before it. No
+            # cutoff hides a row; the window only splits the budget, so what it
+            # serves today is still read on its own ceiling.
+            _all_of_open_game = True
+            cutoff = None
+            snapshots_override = await _snapshots_with_split_budget(
+                db,
+                _else_base_query,
+                split_at=_else_window_cutoff,
+                event_id=_series_single_id,
+                pre_window_cap=EVENT_HISTORY_OLDER_SNAPSHOT_CAP,
+            )
         else:
             cutoff = _else_window_cutoff
 
@@ -31203,8 +31258,9 @@ async def get_event_odds_history(
         split_at=(
             _since_start_window
             if (since_start_pushed and _since_start_window is not None)
-            else (cutoff if cutoff is not None else event.commence_time)
+            else (_else_window_cutoff or event.commence_time)
         ),
+        pre_window_cap=EVENT_HISTORY_OLDER_SNAPSHOT_CAP if _all_of_open_game else None,
     )
 
     # ── One row per sportsbook, never a union (#6399) ────────────────────────
@@ -31255,19 +31311,29 @@ async def get_event_odds_history(
             # Normal case: use actual capture time
             time_key = snap.captured_at.replace(second=0, microsecond=0)
             snapshots_by_time[time_key].append(snap)
+            # #16831: under All, a price set before the window that still stood
+            # inside it keeps the end point the window gives it, below.
+            if not (
+                _all_of_open_game
+                and snap.captured_at < _else_window_cutoff
+                and (
+                    snap.valid_until is None or snap.valid_until >= _else_window_cutoff
+                )
+            ):
+                continue
         else:
             # Snapshot predates cutoff but was valid during window
             # Create synthetic point at cutoff to show starting value
             time_key = cutoff.replace(second=0, microsecond=0)
             snapshots_by_time[time_key].append(snap)
 
-            # Also add a point at valid_until or now to show the line extends
-            if snap.valid_until and snap.valid_until <= now:
-                end_key = snap.valid_until.replace(second=0, microsecond=0)
-            else:
-                end_key = now.replace(second=0, microsecond=0)
-            if end_key != time_key:
-                snapshots_by_time[end_key].append(snap)
+        # Also add a point at valid_until or now to show the line extends
+        if snap.valid_until and snap.valid_until <= now:
+            end_key = snap.valid_until.replace(second=0, microsecond=0)
+        else:
+            end_key = now.replace(second=0, microsecond=0)
+        if end_key != time_key:
+            snapshots_by_time[end_key].append(snap)
 
     # Aggregate each time bucket (excluding reversed bookmakers)
     #
@@ -33422,7 +33488,11 @@ async def get_event_odds_history(
         # a second request without it would tell this caller more. False on
         # every payload served today, including every `range=all` one.
         "pre_window_omitted": pre_window_omitted,
-        "served_range": chart_range,
+        "served_range": (
+            EVENT_HISTORY_RANGE_ALL
+            if chart_range == EVENT_HISTORY_RANGE_WINDOW
+            else chart_range
+        ),
         "range_fallback": (
             EVENT_HISTORY_RANGE_SINCE_START
             if _cold_miss_since_start_fallback
