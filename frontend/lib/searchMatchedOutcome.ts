@@ -129,8 +129,10 @@ export function unlistedAhead(market: FuturesMarket, probability: number): numbe
  *
  * Otherwise it is not known. A price that fell may have dropped past rows the card
  * does not hold; a price that rose with unseen options ahead may have passed some
- * of them; and an unlisted option the book has re-priced may or may not have been
- * one of the unseen options ahead, so it can neither be counted nor left out.
+ * of them; an unlisted option the book has re-priced may or may not have been
+ * one of the unseen options ahead, so it can neither be counted nor left out; and
+ * an unlisted option known to have moved to a price that was not sent
+ * (`live_unlisted_unknown`) could be anywhere.
  */
 function placeAfterReprice(before: FuturesMarket, after: FuturesMarket, id: number): number | null {
   const now = pricesById(after);
@@ -139,6 +141,8 @@ function placeAfterReprice(before: FuturesMarket, after: FuturesMarket, id: numb
   if (!printable(own)) return null;
   const whole = wholeBoard(after);
   if (whole) return whole.some((o) => o.id === id) ? placeAmong(whole, own) : null;
+  // An unlisted option has moved to a price nobody sent: it may be above or below.
+  if (after.live_unlisted_unknown) return null;
   const rank = before.matched_outcome?.rank;
   if (typeof rank !== "number" || !Number.isInteger(rank) || rank < 1) return null;
   const was = pricesById(before);
@@ -240,7 +244,13 @@ export function matchedOutcomeDisplay(market: FuturesMarket): MatchedOutcomeDisp
   }
   // Named only when it really is ahead: beside an option tied with it, "leads"
   // would be untrue. (So the option's own row can never be the one named.)
-  const ahead = leader !== null && (leader.probability as number) > probability;
+  // And only when it really leads the BOARD: the highest listed row does not
+  // lead once the live book prices an unlisted option above it, or knows one
+  // has moved to a price it was not sent. The book holds no name for that
+  // option, so nobody is named.
+  const ahead =
+    leader !== null && (leader.probability as number) > probability &&
+    !market.live_unlisted_unknown && unlistedAhead(market, leader.probability as number) === 0;
 
   return {
     id: matched.id,

@@ -398,6 +398,9 @@ export default function FuturesCard({
  *  while the row under it is badged "4" from its own index, and the served "4"
  *  left on the pinned row made two fourth places on one card. */
 function boardRank(outcome: FuturesOutcome, index: number, market: FuturesMarket): number | null {
+  // #14073: an unlisted option has moved to a price the live book was not sent.
+  // It may stand above any of these rows, so none of them states a place.
+  if (market.live_unlisted_unknown) return null;
   if (outcome.query_match && outcome.matched_rank === null) return null;
   if (outcome.query_match && typeof outcome.matched_rank === "number" && outcome.matched_rank >= 1) {
     return outcome.matched_rank;
