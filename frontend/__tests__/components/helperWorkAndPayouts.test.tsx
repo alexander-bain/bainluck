@@ -166,4 +166,114 @@ describe("HelperWorkAndPayouts (#16556)", () => {
     expect(src).not.toMatch(/bg-slate-|text-white/);
     expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
+
+  it("applies confirmed settled row and disables stale actions when list refresh fails, then recovers on retry", async () => {
+    const settledHelper = {
+      ...SAMPLE_RESPONSE.helpers[0],
+      owed_cents: 0,
+      lifetime_paid_cents: 1000,
+      items_since_last_paid: 0,
+    };
+    mockFetchJSON
+      .mockResolvedValueOnce({
+        status: "ok",
+        paid_cents: 1000,
+        idempotent_replay: false,
+        helper: settledHelper,
+      })
+      .mockRejectedValueOnce(new Error("List refresh unavailable (503)"))
+      .mockResolvedValueOnce({
+        ...SAMPLE_RESPONSE,
+        summary: { ...SAMPLE_RESPONSE.summary, total_owed_cents: 0, total_paid_cents: 1000 },
+        helpers: [settledHelper],
+      });
+
+    await act(async () => {
+      root.render(<HelperWorkAndPayouts initialData={SAMPLE_RESPONSE} />);
+    });
+
+    await act(async () => {
+      (host.querySelector('[data-testid="unified-mark-paid-711"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="unified-confirm-paid-711"]') as HTMLButtonElement).click();
+    });
+
+    // Confirmed settled row and reconciled summary are applied immediately despite failed GET refresh.
+    expect(host.textContent).toContain("Marked $10.00 paid to Casey Example.");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("List refresh unavailable");
+    expect(host.querySelector('[data-testid="summary-total-owed"]')?.textContent).toBe("$0.00");
+    expect(host.querySelector('[data-testid="summary-total-paid"]')?.textContent).toBe("$10.00");
+    expect(host.querySelector('[data-testid="unified-owed-711"]')?.textContent).toBe("$0.00");
+
+    const payBtn = host.querySelector('[data-testid="unified-mark-paid-711"]') as HTMLButtonElement;
+    expect(payBtn.disabled).toBe(true);
+    expect(payBtn.textContent).toContain("All paid");
+    await act(async () => {
+      payBtn.click();
+    });
+    // Only 1 POST and 1 failed GET so far; no duplicate confirmation sent.
+    expect(mockFetchJSON).toHaveBeenCalledTimes(2);
+
+    // Retry via "Refresh balances" clears error and preserves settled state.
+    const refreshBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Refresh balances"),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      refreshBtn.click();
+    });
+    expect(mockFetchJSON).toHaveBeenCalledTimes(3);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.querySelector('[data-testid="summary-total-owed"]')?.textContent).toBe("$0.00");
+    expect(host.querySelector('[data-testid="summary-total-paid"]')?.textContent).toBe("$10.00");
+    expect(host.querySelector('[data-testid="unified-mark-paid-711"]')?.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("disables stale mark-paid button on partial confirmation when list refresh fails until retry succeeds", async () => {
+    const partialHelper = {
+      ...SAMPLE_RESPONSE.helpers[0],
+      owed_cents: 400,
+      lifetime_paid_cents: 600,
+      items_since_last_paid: 16,
+    };
+    mockFetchJSON
+      .mockResolvedValueOnce({
+        status: "ok",
+        paid_cents: 600,
+        idempotent_replay: false,
+        helper: partialHelper,
+      })
+      .mockRejectedValueOnce(new Error("List refresh unavailable (503)"))
+      .mockResolvedValueOnce({
+        ...SAMPLE_RESPONSE,
+        summary: { ...SAMPLE_RESPONSE.summary, total_owed_cents: 400, total_paid_cents: 600 },
+        helpers: [partialHelper],
+      });
+
+    await act(async () => {
+      root.render(<HelperWorkAndPayouts initialData={SAMPLE_RESPONSE} />);
+    });
+
+    await act(async () => {
+      (host.querySelector('[data-testid="unified-mark-paid-711"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="unified-confirm-paid-711"]') as HTMLButtonElement).click();
+    });
+
+    expect(host.querySelector('[data-testid="unified-owed-711"]')?.textContent).toBe("$4.00");
+    const payBtn = host.querySelector('[data-testid="unified-mark-paid-711"]') as HTMLButtonElement;
+    expect(payBtn.disabled).toBe(true);
+    expect(payBtn.textContent).toContain("Refresh balances first");
+
+    const refreshBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Refresh balances"),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      refreshBtn.click();
+    });
+    const recoveredBtn = host.querySelector('[data-testid="unified-mark-paid-711"]') as HTMLButtonElement;
+    expect(recoveredBtn.disabled).toBe(false);
+    expect(recoveredBtn.textContent).toContain("Mark paid ($4.00)");
+  });
 });

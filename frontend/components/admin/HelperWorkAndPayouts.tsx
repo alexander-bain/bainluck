@@ -99,11 +99,12 @@ export default function HelperWorkAndPayouts({
   const [confirmKey, setConfirmKey] = useState<string>("");
   const [payNote, setPayNote] = useState<string>("");
   const [customRates, setCustomRates] = useState<Record<number, string>>({});
+  const [refreshStale, setRefreshStale] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<boolean> => {
     if (!isOwner) {
       setLoading(false);
-      return;
+      return true;
     }
     setLoading(true);
     setError(null);
@@ -114,10 +115,13 @@ export default function HelperWorkAndPayouts({
         { cache: "no-store" },
       );
       setData(res);
+      setRefreshStale(false);
+      return true;
     } catch (err: unknown) {
       setError(
         err instanceof Error ? err.message : "Could not load helper work and balances.",
       );
+      return false;
     } finally {
       setLoading(false);
     }
@@ -200,12 +204,35 @@ export default function HelperWorkAndPayouts({
       });
       setConfirmUserId(null);
       setPayNote("");
+      if (res.helper && typeof res.helper.owed_cents === "number") {
+        setData((prev) => {
+          if (!prev) return prev;
+          const nextHelpers = prev.helpers.map((row) =>
+            row.user_id === res.helper.user_id ? res.helper : row,
+          );
+          return {
+            ...prev,
+            helpers: nextHelpers,
+            summary: {
+              ...prev.summary,
+              total_owed_cents: nextHelpers.reduce((sum, r) => sum + r.owed_cents, 0),
+              total_paid_cents: nextHelpers.reduce((sum, r) => sum + r.lifetime_paid_cents, 0),
+              active_helpers_count: nextHelpers.filter((r) => r.total_items > 0).length,
+            },
+          };
+        });
+      } else {
+        setRefreshStale(true);
+      }
       setNotice(
         res.idempotent_replay
           ? `Already recorded ${formatUsdCents(res.paid_cents)} paid to ${helper.display_name}.`
           : `Marked ${formatUsdCents(res.paid_cents)} paid to ${helper.display_name}. No money was sent.`,
       );
-      await load();
+      const refreshed = await load();
+      if (!refreshed) {
+        setRefreshStale(true);
+      }
     } catch (err: unknown) {
       setError(
         err instanceof Error
@@ -439,13 +466,15 @@ export default function HelperWorkAndPayouts({
                   {!confirming && (
                     <button
                       type="button"
-                      disabled={paying || helper.owed_cents <= 0}
+                      disabled={paying || refreshStale || helper.owed_cents <= 0}
                       data-testid={`unified-mark-paid-${helper.user_id}`}
                       onClick={() => startConfirmPaid(helper)}
                       className="min-h-[36px] rounded-lg bg-accent-brand px-4 text-xs font-semibold text-text-inverse transition-opacity hover:opacity-90 disabled:opacity-40"
                     >
                       {helper.owed_cents > 0
-                        ? `Mark paid (${formatUsdCents(helper.owed_cents)})`
+                        ? refreshStale
+                          ? "Refresh balances first"
+                          : `Mark paid (${formatUsdCents(helper.owed_cents)})`
                         : "All paid"}
                     </button>
                   )}
@@ -482,7 +511,7 @@ export default function HelperWorkAndPayouts({
                       </button>
                       <button
                         type="button"
-                        disabled={paying}
+                        disabled={paying || refreshStale}
                         data-testid={`unified-confirm-paid-${helper.user_id}`}
                         onClick={() => void confirmPaid(helper)}
                         className="min-h-[36px] rounded-lg bg-kit-accent px-4 text-xs font-semibold text-text-inverse disabled:opacity-50"
