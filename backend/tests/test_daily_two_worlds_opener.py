@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,7 +14,7 @@ from app.utils.guess_daily import build_daily_pack
 
 NOW = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
 DAY = date(2024, 1, 2)
-DODGERS, SPURS, CUBS, OPENAI, LANTERN, BRIDGE, FERRY = 7001, 7002, 7003, 7004, 7005, 7006, 7007
+DODGERS, SPURS, CUBS, OPENAI, LANTERN, BRIDGE, FERRY, SHOWDOWN = 7001, 7002, 7003, 7004, 7005, 7006, 7007, 7008
 
 
 def _market(mid: int, name: str, pct: int, *, category: str, closes: str) -> dict:
@@ -268,3 +269,193 @@ def test_a_great_pair_that_cannot_be_a_main_card_does_not_hold_the_place():
         approved_pairs=frozenset({(LANTERN, BRIDGE)}),
     )
     assert entry["step_cards"]["easy"][0]["id"] == _dodgers_spurs()["id"]
+
+
+def _final_easy_ids(entry: dict, markets: dict[int, dict]) -> list[str]:
+    pack, _ = build_daily_pack(DAY, entry, markets, NOW)
+    return [card["id"] for card in pack["cards"][:5]]
+
+
+def _showdown_market() -> dict:
+    from tests.test_guess_daily_writer_14482 import _detail_for
+
+    return _detail_for(
+        SHOWDOWN,
+        [("Alder", 0.55), ("Birch", 0.30), ("Cedar", 0.15)],
+        stamp=(NOW - timedelta(hours=1)).isoformat(),
+        name="Which float wins the harbor pageant?",
+        resolution_date="2024-11-05",
+    )
+
+
+def _showdown_card() -> dict:
+    """Two contenders in one market: a `versus` card that isn't a two-market pair."""
+    card = _pair_card(SHOWDOWN, SHOWDOWN, ("Alder float", "Birch float"), "One float wins.", topic="Stars")
+    for option, name in zip(card["options"], ("Alder", "Birch")):
+        option["outcome_name"] = name
+    card["context"] = "The harbor pageant names one winning float."
+    return card
+
+
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("best", range(5))
+def test_a_better_scored_opener_never_costs_the_great_pair_its_place(monkeypatch, best, flip):
+    """A `versus` moved to card 1 can land beside the pair, and the final check then drops the pair."""
+    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
+    great = _pair_card(BRIDGE, LANTERN, ("A parade", "A vinyl"), "Two calls.", topic="Odd stuff")
+    by_step, markets = _day_with_two_pairs(great)
+    if flip:
+        by_step["easy"].reverse()
+    showdown = _showdown_card()
+    markets[SHOWDOWN] = _showdown_market()
+    by_step["easy"].append(showdown)
+    singles = [c["id"] for c in by_step["easy"] if writer._cross_market_pair_ids(c) is None]
+    favorite = singles[best]
+    monkeypatch.setattr(
+        "app.utils.live_taste_model.score_daily_card_taste",
+        # The one side under 50% scores next best, so it is in the set and every card can open it.
+        lambda c: {favorite: 0.9}.get(c.get("id"), 0.6 if c.get("id") == "w_2" else 0.5),
+    )
+    entry = writer._assemble_day_entry(
+        by_step,
+        day_pt=DAY,
+        market_details=markets,
+        reference_time=NOW,
+        max_daily_pairs=1,
+        approved_pairs=frozenset({(LANTERN, BRIDGE)}),
+    )
+    final = _final_easy_ids(entry, markets)
+    assert great["id"] in final
+    assert final[0] == favorite
+
+
+def test_a_single_card_on_the_same_market_does_not_use_up_the_great_pair():
+    great = _pair_card(BRIDGE, LANTERN, ("A parade", "A vinyl"), "Two calls.", topic="Odd stuff")
+    by_step, markets = _day_with_two_pairs(great)
+    rival = {**copy.deepcopy(by_step["easy"][-2]), "id": "a_rival", "topic": "Odd stuff"}
+    rival["source"] = {"market_id": BRIDGE, "outcome_name": "Yes"}
+    by_step["easy"].insert(0, rival)
+    entry = writer._assemble_day_entry(
+        by_step,
+        day_pt=DAY,
+        market_details=markets,
+        reference_time=NOW,
+        max_daily_pairs=1,
+        approved_pairs=frozenset({(LANTERN, BRIDGE)}),
+    )
+    assert great["id"] in _final_easy_ids(entry, markets)
+
+
+def _candidate(mid: int, question: str, pct: int, topic: str) -> dict:
+    return {"id": mid, "q": question, "t": topic, "o": [["Yes", pct], ["No", 100 - pct]]}
+
+
+def _choose_candidates() -> list[dict]:
+    return [
+        _candidate(DODGERS, "Will the Dodgers win the World Series?", 40, "Sports"),
+        _candidate(SPURS, "Will the Spurs win the NBA championship?", 22, "Sports"),
+        _candidate(BRIDGE, "Will the old bridge host a parade?", 61, "Odd stuff"),
+        _candidate(LANTERN, "Will Lantern Row sell a vinyl?", 40, "Odd stuff"),
+    ]
+
+
+def test_the_choose_step_plans_a_great_pair_ahead_of_a_two_worlds_pair(monkeypatch):
+    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
+    system, user = writer._build_choose_messages(
+        target_day=DAY, candidates=_choose_candidates(), approved_pairs=frozenset({(LANTERN, BRIDGE)})
+    )
+    offered = json.loads(user["content"])["suggested_easy_versus_pairs"]
+    assert sorted(offered[0]["market_ids"]) == [LANTERN, BRIDGE]
+    # The gap is between the two claims, 61 and 40, though "No" is likelier on one of them.
+    assert (offered[0]["outcome_names"], offered[0]["spread_pts"]) == (["Yes", "Yes"], 21)
+    assert [row["owner_great"] for row in offered] == [True] + [False] * (len(offered) - 1)
+    assert any(row["two_worlds"] for row in offered[1:])
+    text = system["content"]
+    assert text.index('"owner_great":true') < text.index('"two_worlds":true')
+
+
+def test_the_plan_gets_the_great_pair_even_when_the_chooser_leaves_it_out():
+    chosen = {
+        "easy": [
+            {"kind": "side", "market_id": 1},
+            {"kind": "versus", "market_ids": [DODGERS, SPURS], "outcome_names": ["Yes", "Yes"]},
+        ],
+        "medium": [{"kind": "four", "market_id": 2}],
+        "hard": [{"kind": "chance", "market_id": BRIDGE}, {"kind": "chance", "market_id": 3}],
+    }
+    graded = frozenset({(LANTERN, BRIDGE)})
+    plan = writer._plan_great_pair_first(chosen, candidates=_choose_candidates(), approved_pairs=graded)
+    assert [sorted(writer._plan_entry_market_ids(e)) for e in plan["easy"]] == [
+        [LANTERN, BRIDGE],
+        [1],
+        [DODGERS, SPURS],  # Kept as a backup.
+    ]
+    assert plan["medium"] == chosen["medium"]
+    # Its markets are played once in the day.
+    assert plan["hard"] == [{"kind": "chance", "market_id": 3}]
+    # Planned already, not graded, or not playable tonight: the plan stays the chooser's own.
+    assert writer._plan_great_pair_first(plan, candidates=_choose_candidates(), approved_pairs=graded) is plan
+    assert writer._plan_great_pair_first(chosen, candidates=_choose_candidates(), approved_pairs=None) is chosen
+    assert writer._plan_great_pair_first(chosen, candidates=_choose_candidates()[:3], approved_pairs=graded) is chosen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("graded", [False, True])
+async def test_a_great_pair_goes_from_the_choice_to_the_finished_set(monkeypatch, graded):
+    """The whole night with a scripted model that always plans the two-worlds pair and not the graded one."""
+    from tests.test_guess_daily_writer_14482 import _plan_from_cards
+
+    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
+    by_step, markets = _day_with_two_pairs(_showdown_card())
+    markets[SHOWDOWN] = _showdown_market()
+    cards = [card for step in by_step.values() for card in step]
+    great = next(c for c in by_step["easy"] if writer._cross_market_pair_ids(c) == (900005, 900006))
+    prompts: list[dict] = []
+
+    def reply(**kwargs):
+        payload = json.loads(kwargs["messages"][-1]["content"])
+        prompts.append(payload)
+        if payload["stage"] == "choose":
+            body = {"plan": _plan_from_cards([c for c in cards if c is not great], ())}
+        else:
+            asked = {c["id"] for c in payload["candidates"]}
+            body = {
+                "cards": [
+                    {k: v for k, v in c.items() if k != "id"} for c in cards if set(writer._referenced_market_ids(c)) <= asked
+                ]
+            }
+        return SimpleNamespace(
+            content=[SimpleNamespace(text=json.dumps(body))],
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(body)))],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=10, prompt_tokens=10, completion_tokens=10),
+        )
+
+    client = SimpleNamespace(
+        messages=SimpleNamespace(create=reply), chat=SimpleNamespace(completions=SimpleNamespace(create=reply))
+    )
+    entry, metrics = await writer.write_guess_daily_day(
+        target_day=DAY,
+        candidates=[
+            {
+                "id": mid,
+                "q": m["name"],
+                "t": "Sports",
+                "o": [[o["name"], o["rendered_percent"]] for o in m["outcomes"]],
+            }
+            for mid, m in markets.items()
+        ],
+        market_details=markets,
+        played_fps=set(),
+        reference_time=NOW,
+        client=client,
+        second_look_enabled=False,
+        today=NOW.date(),
+        max_daily_pairs=1,
+        approved_pairs=frozenset({(900005, 900006)}) if graded else frozenset(),
+    )
+    assert entry is not None, metrics
+    by_id = {c["id"]: writer._cross_market_pair_ids(c) for c in entry["step_cards"]["easy"]}
+    final = _final_easy_ids(entry, markets)
+    assert [by_id[cid] for cid in final if by_id[cid]] == [(900005, 900006) if graded else (DODGERS, SPURS)]
+    if not graded:
+        assert by_id[final[0]] == (DODGERS, SPURS)
