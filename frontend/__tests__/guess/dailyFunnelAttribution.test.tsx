@@ -396,6 +396,7 @@ describe("DailyFunnelUtmCard", () => {
       },
       per_card_dropoff: undefined,
       rows: [],
+      by_day: [],
     };
     await act(async () => {
       root.render(
@@ -418,7 +419,259 @@ describe("DailyFunnelUtmCard", () => {
     expect(host.querySelector('[data-testid="daily-funnel-biggest-drop"]')?.textContent).toContain(
       "No measured drop-off yet",
     );
-    expect(host.textContent).toContain("Earlier days before Card 2 or Share tracking shipped read as 0");
+    expect(host.querySelector('[data-testid="daily-funnel-unmeasured-warning"]')).toBeNull();
+  });
+
+  test("mixed period (1 measured day + 6 pre-tracking days) keeps warning visible and picks C2→C5 on 390px layout", async () => {
+    const oldServerMixedData: DailyFunnelUtmData = {
+      ...SAMPLE_DATA,
+      window_days: 7,
+      start_day: "2024-06-04",
+      end_day: "2024-06-10",
+      // Raw 7-day totals (both card_2 and share > 0!)
+      summary_totals: {
+        landing: 840,
+        card_1_tap: 770,
+        card_1: 700,
+        card_2: 90,
+        card_5: 525,
+        card_10: 160,
+        card_15_finish: 144,
+        board_posted: 72,
+        share: 28,
+      },
+      conversion_rates: {
+        landing_to_card_1_tap: 91.7,
+        landing_to_card_1: 83.3,
+        card_1_to_card_2: 90.0,
+        card_2_to_card_5: 50.0,
+        card_1_to_card_5: 75.0,
+        card_5_to_card_10: 30.5,
+        card_10_to_finish: 90.0,
+        finish_to_board: 50.0,
+        finish_to_share: 77.8,
+        landing_to_finish: 17.1,
+        landing_to_board: 8.6,
+        landing_to_share: 23.3,
+      },
+      // Simulate an older server omitting per_card_dropoff so the local fallback must use by_day.
+      per_card_dropoff: undefined,
+      by_day: [
+        {
+          day_pt: "2024-06-10",
+          counts: {
+            landing: 120,
+            card_1_tap: 110,
+            card_1: 100,
+            card_2: 90,
+            card_5: 45,
+            card_10: 40,
+            card_15_finish: 36,
+            board_posted: 18,
+            share: 28,
+          },
+          capped: false,
+        },
+        ...[9, 8, 7, 6, 5, 4].map((d) => ({
+          day_pt: `2024-06-0${d}`,
+          counts: {
+            landing: 120,
+            card_1_tap: 110,
+            card_1: 100,
+            card_5: 80,
+            card_10: 20,
+            card_15_finish: 18,
+            board_posted: 9,
+          },
+          capped: false,
+        })),
+      ],
+    };
+
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    await act(async () => {
+      root.render(
+        <DailyFunnelUtmCard
+          data={oldServerMixedData}
+          loading={false}
+          error={undefined}
+          days={7}
+          onDaysChange={jest.fn()}
+          utmSource="meta"
+          onUtmSourceChange={jest.fn()}
+          utmCampaign=""
+          onUtmCampaignChange={jest.fn()}
+          deviceClass=""
+          onDeviceClassChange={jest.fn()}
+        />,
+      );
+    });
+
+    // Raw 7-day totals remain visible.
+    expect(host.querySelector('[data-testid="daily-funnel-step-card_1"]')?.textContent).toContain("700");
+    expect(host.querySelector('[data-testid="daily-funnel-step-card_2"]')?.textContent).toContain("90");
+    expect(host.querySelector('[data-testid="daily-funnel-step-share"]')?.textContent).toContain("28");
+
+    // Priority ranking matches the 1 measured day (C2 → C5 -50.0%, NOT C1 → C2).
+    expect(host.querySelector('[data-testid="daily-funnel-biggest-drop"]')?.textContent).toContain(
+      "Biggest drop-off: Card 2 → Card 5 · -50.0% (45 dropped)",
+    );
+    expect(
+      host.querySelector('[data-testid="daily-funnel-dropoff-card_2-to-card_5"]')?.textContent,
+    ).toContain("Biggest");
+    // Warning stays visible even though both card_2 (90) and share (28) are positive!
+    const warning = host.querySelector('[data-testid="daily-funnel-unmeasured-warning"]');
+    expect(warning?.textContent).toContain("6 earlier days lack Card 2 or Share tracking");
+    expect(warning?.textContent).toContain("comparing 1 measured day");
+  });
+
+  test("old response omitting card_2/share marks those pairs Pre-tracking and excludes them from ranking", async () => {
+    const oldApiData: DailyFunnelUtmData = {
+      ...SAMPLE_DATA,
+      summary_totals: {
+        landing: 100,
+        card_1: 80,
+        card_5: 60,
+        card_10: 30,
+        card_15_finish: 27,
+        board_posted: 12,
+      },
+      per_card_dropoff: undefined,
+      by_day: [
+        {
+          day_pt: "2024-06-10",
+          counts: {
+            landing: 100,
+            card_1: 80,
+            card_5: 60,
+            card_10: 30,
+            card_15_finish: 27,
+            board_posted: 12,
+          },
+          capped: false,
+        },
+      ],
+    };
+
+    await act(async () => {
+      root.render(
+        <DailyFunnelUtmCard
+          data={oldApiData}
+          loading={false}
+          error={undefined}
+          days={1}
+          onDaysChange={jest.fn()}
+          utmSource="meta"
+          onUtmSourceChange={jest.fn()}
+          utmCampaign=""
+          onUtmCampaignChange={jest.fn()}
+          deviceClass=""
+          onDeviceClassChange={jest.fn()}
+        />,
+      );
+    });
+
+    expect(
+      host.querySelector('[data-testid="daily-funnel-dropoff-card_1-to-card_2"]')?.textContent,
+    ).toContain("Pre-tracking");
+    expect(
+      host.querySelector('[data-testid="daily-funnel-dropoff-card_1-to-card_2"]')?.textContent,
+    ).toContain("Excluded from ranking");
+    expect(
+      host.querySelector('[data-testid="daily-funnel-dropoff-card_15_finish-to-share"]')?.textContent,
+    ).toContain("Pre-tracking");
+    expect(host.querySelector('[data-testid="daily-funnel-biggest-drop"]')?.textContent).toContain(
+      "Biggest drop-off: Card 5 → Card 10 · -50.0% (30 dropped)",
+    );
+    expect(host.querySelector('[data-testid="daily-funnel-unmeasured-warning"]')).not.toBeNull();
+  });
+
+  test("measured zero on a tracked day renders as a real -100.0% drop with no pre-tracking warning", async () => {
+    const measuredZeroData: DailyFunnelUtmData = {
+      ...SAMPLE_DATA,
+      window_days: 1,
+      summary_totals: {
+        landing: 60,
+        card_1_tap: 55,
+        card_1: 50,
+        card_2: 40,
+        card_5: 35,
+        card_10: 30,
+        card_15_finish: 25,
+        board_posted: 10,
+        share: 0,
+      },
+      conversion_rates: {
+        landing_to_card_1_tap: 91.7,
+        landing_to_card_1: 83.3,
+        card_1_to_card_2: 80.0,
+        card_2_to_card_5: 87.5,
+        card_1_to_card_5: 70.0,
+        card_5_to_card_10: 85.7,
+        card_10_to_finish: 83.3,
+        finish_to_board: 40.0,
+        finish_to_share: 0.0,
+        landing_to_finish: 41.7,
+        landing_to_board: 16.7,
+        landing_to_share: 0.0,
+      },
+      per_card_dropoff: undefined,
+      by_day: [
+        {
+          day_pt: "2024-06-10",
+          counts: {
+            landing: 60,
+            card_1_tap: 55,
+            card_1: 50,
+            card_2: 40,
+            card_5: 35,
+            card_10: 30,
+            card_15_finish: 25,
+            board_posted: 10,
+            share: 0,
+          },
+          tracked_steps: [
+            "landing",
+            "card_1_tap",
+            "card_1",
+            "card_2",
+            "card_5",
+            "card_10",
+            "card_15_finish",
+            "board_posted",
+            "share",
+          ],
+          capped: false,
+        },
+      ],
+    };
+
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    await act(async () => {
+      root.render(
+        <DailyFunnelUtmCard
+          data={measuredZeroData}
+          loading={false}
+          error={undefined}
+          days={1}
+          onDaysChange={jest.fn()}
+          utmSource="meta"
+          onUtmSourceChange={jest.fn()}
+          utmCampaign=""
+          onUtmCampaignChange={jest.fn()}
+          deviceClass=""
+          onDeviceClassChange={jest.fn()}
+        />,
+      );
+    });
+
+    expect(host.querySelector('[data-testid="daily-funnel-biggest-drop"]')?.textContent).toContain(
+      "Biggest drop-off: Card 15 → Share · -100.0% (25 dropped)",
+    );
+    expect(
+      host.querySelector('[data-testid="daily-funnel-dropoff-card_15_finish-to-share"]')?.textContent,
+    ).toContain("0.0% kept");
+    expect(host.querySelector('[data-testid="daily-funnel-unmeasured-warning"]')).toBeNull();
   });
 
   test("renders honest error state without showing stale or zero counts on non-200 failure", async () => {

@@ -40,12 +40,21 @@ export interface DailyFunnelDropoffTransition {
   drop_count: number;
   retain_pct: number | null;
   drop_pct: number | null;
+  available?: boolean;
+  measured_days?: number;
+  excluded_days?: number;
 }
 
 export interface DailyFunnelPerCardDropoff {
   steps: Array<keyof DailyFunnelStepCounts>;
   transitions: DailyFunnelDropoffTransition[];
   biggest_drop: DailyFunnelDropoffTransition | null;
+  comparison_scope?: "common_window" | "available_pairs" | "aggregate";
+  measured_days?: number;
+  excluded_days?: number;
+  has_unmeasured_days?: boolean;
+  tracked_days?: string[];
+  untracked_days?: string[];
 }
 
 export interface DailyFunnelCampaignRow {
@@ -62,6 +71,7 @@ export interface DailyFunnelDayRow {
   day_pt: string;
   counts: DailyFunnelStepCounts;
   capped: boolean;
+  tracked_steps?: Array<keyof DailyFunnelStepCounts>;
 }
 
 export interface DailyFunnelUtmData {
@@ -146,47 +156,233 @@ const DROPOFF_STEP_LABEL: Record<string, string> = {
   share: "Share",
 };
 
-function computeLocalPerCardDropoff(
-  totals: DailyFunnelStepCounts,
-): DailyFunnelPerCardDropoff {
-  const transitions: DailyFunnelDropoffTransition[] = [];
-  let biggestDrop: DailyFunnelDropoffTransition | null = null;
-  for (let i = 0; i < PER_CARD_SEQUENCE.length - 1; i += 1) {
-    const fromStep = PER_CARD_SEQUENCE[i];
-    const toStep = PER_CARD_SEQUENCE[i + 1];
-    const fromCount = Math.max(0, totals[fromStep] ?? 0);
-    const toCount = Math.max(0, totals[toStep] ?? 0);
-    const dropCount = fromCount > 0 ? Math.max(0, fromCount - toCount) : 0;
-    const retainPct =
-      fromCount > 0 ? Math.round((toCount / fromCount) * 1000) / 10 : null;
-    const dropPct =
-      fromCount > 0
-        ? Math.round(Math.max(0, ((fromCount - toCount) / fromCount) * 1000)) / 10
-        : null;
-    const entry: DailyFunnelDropoffTransition = {
+function trackedStepsForDayRow(row: DailyFunnelDayRow): Set<keyof DailyFunnelStepCounts> {
+  if (Array.isArray(row.tracked_steps)) {
+    return new Set(row.tracked_steps);
+  }
+  const present = new Set<keyof DailyFunnelStepCounts>();
+  for (const key of PER_CARD_SEQUENCE) {
+    if (
+      Object.prototype.hasOwnProperty.call(row.counts, key) &&
+      typeof row.counts[key] === "number"
+    ) {
+      present.add(key);
+    }
+  }
+  return present;
+}
+
+function makeTransition(
+  fromStep: keyof DailyFunnelStepCounts,
+  toStep: keyof DailyFunnelStepCounts,
+  fromCount: number,
+  toCount: number,
+  opts: { available: boolean; measuredDays: number; excludedDays: number },
+): DailyFunnelDropoffTransition {
+  if (!opts.available) {
+    return {
       from_step: fromStep,
       to_step: toStep,
-      from_count: fromCount,
-      to_count: toCount,
-      drop_count: dropCount,
-      retain_pct: retainPct,
-      drop_pct: dropPct,
+      from_count: 0,
+      to_count: 0,
+      drop_count: 0,
+      retain_pct: null,
+      drop_pct: null,
+      available: false,
+      measured_days: 0,
+      excluded_days: opts.excludedDays,
     };
-    transitions.push(entry);
+  }
+  const dropCount = fromCount > 0 ? Math.max(0, fromCount - toCount) : 0;
+  const retainPct =
+    fromCount > 0 ? Math.round((toCount / fromCount) * 1000) / 10 : null;
+  const dropPct =
+    fromCount > 0
+      ? Math.round(Math.max(0, ((fromCount - toCount) / fromCount) * 1000)) / 10
+      : null;
+  return {
+    from_step: fromStep,
+    to_step: toStep,
+    from_count: fromCount,
+    to_count: toCount,
+    drop_count: dropCount,
+    retain_pct: retainPct,
+    drop_pct: dropPct,
+    available: true,
+    measured_days: opts.measuredDays,
+    excluded_days: opts.excludedDays,
+  };
+}
+
+function pickBiggestDrop(
+  transitions: DailyFunnelDropoffTransition[],
+): DailyFunnelDropoffTransition | null {
+  let biggestDrop: DailyFunnelDropoffTransition | null = null;
+  for (const entry of transitions) {
+    if (entry.available === false) continue;
+    const dropPct = entry.drop_pct;
     if (
       dropPct !== null &&
       dropPct > 0 &&
       (biggestDrop === null ||
         dropPct > (biggestDrop.drop_pct ?? 0) ||
-        (dropPct === biggestDrop.drop_pct && dropCount > biggestDrop.drop_count))
+        (dropPct === biggestDrop.drop_pct && entry.drop_count > biggestDrop.drop_count))
     ) {
       biggestDrop = entry;
     }
   }
+  return biggestDrop;
+}
+
+function computeLocalPerCardDropoff(
+  data: DailyFunnelUtmData,
+): DailyFunnelPerCardDropoff {
+  const dayRecords = (data.by_day ?? []).map((row) => ({
+    day_pt: row.day_pt,
+    counts: row.counts,
+    tracked: trackedStepsForDayRow(row),
+  }));
+
+  if (dayRecords.length === 0) {
+    const totals = data.summary_totals;
+    const hasAllKeys = PER_CARD_SEQUENCE.every(
+      (s) =>
+        Object.prototype.hasOwnProperty.call(totals, s) &&
+        typeof totals[s] === "number",
+    );
+    const transitions: DailyFunnelDropoffTransition[] = [];
+    for (let i = 0; i < PER_CARD_SEQUENCE.length - 1; i += 1) {
+      const fromStep = PER_CARD_SEQUENCE[i];
+      const toStep = PER_CARD_SEQUENCE[i + 1];
+      const available =
+        Object.prototype.hasOwnProperty.call(totals, fromStep) &&
+        typeof totals[fromStep] === "number" &&
+        Object.prototype.hasOwnProperty.call(totals, toStep) &&
+        typeof totals[toStep] === "number";
+      transitions.push(
+        makeTransition(
+          fromStep,
+          toStep,
+          Math.max(0, totals[fromStep] ?? 0),
+          Math.max(0, totals[toStep] ?? 0),
+          {
+            available,
+            measuredDays: available ? 1 : 0,
+            excludedDays: 0,
+          },
+        ),
+      );
+    }
+    return {
+      steps: [...PER_CARD_SEQUENCE],
+      transitions,
+      biggest_drop: pickBiggestDrop(transitions),
+      comparison_scope: hasAllKeys ? "aggregate" : "available_pairs",
+      measured_days: 0,
+      excluded_days: 0,
+      has_unmeasured_days: !hasAllKeys,
+      tracked_days: [],
+      untracked_days: [],
+    };
+  }
+
+  const dataDays = dayRecords.filter((rec) =>
+    PER_CARD_SEQUENCE.some((s) => Math.max(0, rec.counts[s] ?? 0) > 0),
+  );
+  const commonDays = dayRecords.filter((rec) =>
+    PER_CARD_SEQUENCE.every((s) => rec.tracked.has(s)),
+  );
+  const commonDataDays = dataDays.filter((rec) =>
+    PER_CARD_SEQUENCE.every((s) => rec.tracked.has(s)),
+  );
+  const untrackedDataDays = dataDays.filter(
+    (rec) => !PER_CARD_SEQUENCE.every((s) => rec.tracked.has(s)),
+  );
+
+  const transitions: DailyFunnelDropoffTransition[] = [];
+  if (commonDays.length > 0) {
+    for (let i = 0; i < PER_CARD_SEQUENCE.length - 1; i += 1) {
+      const fromStep = PER_CARD_SEQUENCE[i];
+      const toStep = PER_CARD_SEQUENCE[i + 1];
+      const fromCount = commonDays.reduce(
+        (sum, rec) => sum + Math.max(0, rec.counts[fromStep] ?? 0),
+        0,
+      );
+      const toCount = commonDays.reduce(
+        (sum, rec) => sum + Math.max(0, rec.counts[toStep] ?? 0),
+        0,
+      );
+      transitions.push(
+        makeTransition(fromStep, toStep, fromCount, toCount, {
+          available: true,
+          measuredDays: commonDataDays.length,
+          excludedDays: untrackedDataDays.length,
+        }),
+      );
+    }
+    return {
+      steps: [...PER_CARD_SEQUENCE],
+      transitions,
+      biggest_drop: pickBiggestDrop(transitions),
+      comparison_scope: "common_window",
+      measured_days: commonDataDays.length,
+      excluded_days: untrackedDataDays.length,
+      has_unmeasured_days: untrackedDataDays.length > 0,
+      tracked_days: commonDataDays.map((r) => r.day_pt).sort(),
+      untracked_days: untrackedDataDays.map((r) => r.day_pt).sort(),
+    };
+  }
+
+  for (let i = 0; i < PER_CARD_SEQUENCE.length - 1; i += 1) {
+    const fromStep = PER_CARD_SEQUENCE[i];
+    const toStep = PER_CARD_SEQUENCE[i + 1];
+    const pairDays = dayRecords.filter(
+      (rec) => rec.tracked.has(fromStep) && rec.tracked.has(toStep),
+    );
+    const pairDataDays = pairDays.filter(
+      (rec) =>
+        Math.max(0, rec.counts[fromStep] ?? 0) > 0 ||
+        Math.max(0, rec.counts[toStep] ?? 0) > 0,
+    );
+    const pairExcluded = dataDays.filter(
+      (rec) => !(rec.tracked.has(fromStep) && rec.tracked.has(toStep)),
+    );
+    if (pairDays.length === 0) {
+      transitions.push(
+        makeTransition(fromStep, toStep, 0, 0, {
+          available: false,
+          measuredDays: 0,
+          excludedDays: pairExcluded.length,
+        }),
+      );
+      continue;
+    }
+    const fromCount = pairDays.reduce(
+      (sum, rec) => sum + Math.max(0, rec.counts[fromStep] ?? 0),
+      0,
+    );
+    const toCount = pairDays.reduce(
+      (sum, rec) => sum + Math.max(0, rec.counts[toStep] ?? 0),
+      0,
+    );
+    transitions.push(
+      makeTransition(fromStep, toStep, fromCount, toCount, {
+        available: true,
+        measuredDays: pairDataDays.length,
+        excludedDays: pairExcluded.length,
+      }),
+    );
+  }
   return {
     steps: [...PER_CARD_SEQUENCE],
     transitions,
-    biggest_drop: biggestDrop,
+    biggest_drop: pickBiggestDrop(transitions),
+    comparison_scope: "available_pairs",
+    measured_days: 0,
+    excluded_days: untrackedDataDays.length,
+    has_unmeasured_days: untrackedDataDays.length > 0,
+    tracked_days: [],
+    untracked_days: untrackedDataDays.map((r) => r.day_pt).sort(),
   };
 }
 
@@ -234,8 +430,19 @@ export default function DailyFunnelUtmCard({
     totals.share ?? 0,
     1,
   );
-  const perCardDropoff = data?.per_card_dropoff ?? computeLocalPerCardDropoff(totals);
-  const biggestDrop = perCardDropoff.biggest_drop;
+  const perCardDropoff = data
+    ? (data.per_card_dropoff ?? computeLocalPerCardDropoff(data))
+    : null;
+  const biggestDrop = perCardDropoff?.biggest_drop ?? null;
+  const hasUnavailableTransitions = Boolean(
+    perCardDropoff?.transitions.some((t) => t.available === false),
+  );
+  const excludedDays = perCardDropoff?.excluded_days ?? 0;
+  const showUnmeasuredWarning = Boolean(
+    perCardDropoff?.has_unmeasured_days ||
+      excludedDays > 0 ||
+      hasUnavailableTransitions,
+  );
   const sources = data?.filters.utm_sources ?? [];
   const campaigns = data?.filters.utm_campaigns ?? [];
   const devices = data?.filters.device_classes ?? ["mobile", "tablet", "desktop", "unknown"];
@@ -353,7 +560,7 @@ export default function DailyFunnelUtmCard({
                   Per-Card Drop-Off
                 </h4>
                 <p className="text-[11px] text-text-secondary-strong">
-                  Card 1 → Card 2 → Card 5 → Card 10 → Card 15 → Share (adjacent event counts; skips zero denominators)
+                  Card 1 → Card 2 → Card 5 → Card 10 → Card 15 → Share (same measured days on both sides; skips zero denominators and pre-tracking steps; reloads can recount in-memory steps)
                 </p>
               </div>
               {biggestDrop ? (
@@ -374,13 +581,17 @@ export default function DailyFunnelUtmCard({
             </div>
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-              {perCardDropoff.transitions.map((t) => {
+              {(perCardDropoff?.transitions ?? []).map((t) => {
+                const unavailable = t.available === false;
                 const isBiggest =
+                  !unavailable &&
                   biggestDrop !== null &&
                   biggestDrop.from_step === t.from_step &&
                   biggestDrop.to_step === t.to_step;
                 const retainBar =
-                  t.retain_pct == null ? 0 : Math.max(0, Math.min(100, Math.round(t.retain_pct)));
+                  unavailable || t.retain_pct == null
+                    ? 0
+                    : Math.max(0, Math.min(100, Math.round(t.retain_pct)));
                 return (
                   <div
                     key={`${t.from_step}->${t.to_step}`}
@@ -400,17 +611,28 @@ export default function DailyFunnelUtmCard({
                           Biggest
                         </span>
                       )}
+                      {unavailable && (
+                        <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-[10px] font-semibold text-text-secondary-strong">
+                          Pre-tracking
+                        </span>
+                      )}
                     </div>
                     <div className="mt-1 flex items-baseline justify-between gap-1">
                       <span className="text-xs font-semibold tabular-nums text-text-secondary-strong">
-                        {t.from_count.toLocaleString()} → {t.to_count.toLocaleString()}
+                        {unavailable
+                          ? "Not tracked"
+                          : `${t.from_count.toLocaleString()} → ${t.to_count.toLocaleString()}`}
                       </span>
                       <span
                         className={`text-sm font-bold tabular-nums ${
-                          isBiggest ? "text-accent-danger" : "text-text-primary"
+                          isBiggest
+                            ? "text-accent-danger"
+                            : unavailable
+                              ? "text-text-secondary"
+                              : "text-text-primary"
                         }`}
                       >
-                        {t.drop_pct == null ? "—" : `-${formatPct(t.drop_pct)}`}
+                        {unavailable || t.drop_pct == null ? "—" : `-${formatPct(t.drop_pct)}`}
                       </span>
                     </div>
                     <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-kit-track">
@@ -422,16 +644,32 @@ export default function DailyFunnelUtmCard({
                       />
                     </div>
                     <div className="mt-1 flex items-center justify-between text-[10px] tabular-nums text-text-secondary-strong">
-                      <span>{t.retain_pct == null ? "No prior events" : `${formatPct(t.retain_pct)} kept`}</span>
-                      <span>{t.from_count > 0 ? `${t.drop_count.toLocaleString()} dropped` : "—"}</span>
+                      <span>
+                        {unavailable
+                          ? "Excluded from ranking"
+                          : t.retain_pct == null
+                            ? "No prior events"
+                            : `${formatPct(t.retain_pct)} kept`}
+                      </span>
+                      <span>
+                        {!unavailable && t.from_count > 0
+                          ? `${t.drop_count.toLocaleString()} dropped`
+                          : "—"}
+                      </span>
                     </div>
                   </div>
                 );
               })}
             </div>
-            {((totals.card_2 ?? 0) === 0 || (totals.share ?? 0) === 0) && (
-              <p className="text-[11px] text-text-secondary">
-                Earlier days before Card 2 or Share tracking shipped read as 0. Switch to Today (PT) for same-window comparisons.
+            {showUnmeasuredWarning && (
+              <p
+                data-testid="daily-funnel-unmeasured-warning"
+                role="note"
+                className="rounded-lg border border-kit-warn/40 bg-surface-card px-2.5 py-1.5 text-[11px] text-text-secondary-strong"
+              >
+                {excludedDays > 0
+                  ? `${excludedDays} earlier ${excludedDays === 1 ? "day lacks" : "days lack"} Card 2 or Share tracking and ${excludedDays === 1 ? "is" : "are"} excluded from Per-Card Drop-Off${perCardDropoff?.measured_days ? ` (comparing ${perCardDropoff.measured_days} measured ${perCardDropoff.measured_days === 1 ? "day" : "days"})` : ""}. Raw totals below include every day.`
+                  : "Earlier days or older responses lack Card 2 or Share tracking; unavailable comparisons are excluded from ranking while raw totals remain visible below."}
               </p>
             )}
           </div>

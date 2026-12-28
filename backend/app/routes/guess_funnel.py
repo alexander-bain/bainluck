@@ -176,36 +176,123 @@ def _rates_for_counts(counts: Dict[str, int]) -> Dict[str, Optional[float]]:
     }
 
 
-def compute_per_card_dropoff(counts: Dict[str, int]) -> Dict[str, Any]:
-    """Build adjacent Card 1 -> Card 2 -> Card 5 -> Card 10 -> Card 15 -> Share drop-offs.
+def _tracked_steps_for_payload(payload: Dict[str, Any]) -> set[str]:
+    """Infer which funnel steps were tracked on a stored day snapshot.
 
-    Skips zero denominators when selecting ``biggest_drop``.
+    Snapshots written after ``card_2`` and ``share`` shipped record an explicit
+    ``tracked_steps`` list. Earlier snapshots without that list are inferred from
+    the keys present on their stored row dicts so a measured zero (key present
+    with value ``0``) stays distinct from a pre-tracking day (key absent).
     """
-    transitions: List[Dict[str, Any]] = []
-    biggest_drop: Optional[Dict[str, Any]] = None
-    for idx in range(len(PER_CARD_DROPOFF_SEQUENCE) - 1):
-        from_step = PER_CARD_DROPOFF_SEQUENCE[idx]
-        to_step = PER_CARD_DROPOFF_SEQUENCE[idx + 1]
-        from_count = max(0, int(counts.get(from_step, 0) or 0))
-        to_count = max(0, int(counts.get(to_step, 0) or 0))
-        if from_count > 0:
-            drop_count = max(0, from_count - to_count)
-            retain_pct = _pct(to_count, from_count)
-            drop_pct = round(max(0.0, ((from_count - to_count) / from_count) * 100.0), 1)
-        else:
-            drop_count = 0
-            retain_pct = None
-            drop_pct = None
-        entry: Dict[str, Any] = {
+    tracked: set[str] = set()
+    explicit = payload.get("tracked_steps")
+    if isinstance(explicit, list):
+        for s in explicit:
+            if isinstance(s, str) and s in DAILY_FUNNEL_STEPS:
+                tracked.add(s)
+    raw_rows = payload.get("rows")
+    if isinstance(raw_rows, dict):
+        for step_map in raw_rows.values():
+            if not isinstance(step_map, dict):
+                continue
+            for s in DAILY_FUNNEL_STEPS:
+                if s in step_map:
+                    tracked.add(s)
+    return tracked
+
+
+def _matched_pair_pct(
+    day_records: List[Dict[str, Any]],
+    numerator_step: str,
+    denominator_step: str,
+) -> Optional[float]:
+    """Compute ``numerator / denominator`` across only days tracking both steps."""
+    matched = [
+        rec
+        for rec in day_records
+        if numerator_step in rec["tracked_steps"]
+        and denominator_step in rec["tracked_steps"]
+    ]
+    if not matched:
+        return None
+    num = sum(rec["counts"].get(numerator_step, 0) for rec in matched)
+    den = sum(rec["counts"].get(denominator_step, 0) for rec in matched)
+    return _pct(num, den)
+
+
+def _matched_rates_for_days(
+    day_records: List[Dict[str, Any]],
+) -> Dict[str, Optional[float]]:
+    return {
+        "landing_to_card_1_tap": _matched_pair_pct(day_records, "card_1_tap", "landing"),
+        "landing_to_card_1": _matched_pair_pct(day_records, "card_1", "landing"),
+        "card_1_to_card_2": _matched_pair_pct(day_records, "card_2", "card_1"),
+        "card_2_to_card_5": _matched_pair_pct(day_records, "card_5", "card_2"),
+        "card_1_to_card_5": _matched_pair_pct(day_records, "card_5", "card_1"),
+        "card_5_to_card_10": _matched_pair_pct(day_records, "card_10", "card_5"),
+        "card_10_to_finish": _matched_pair_pct(day_records, "card_15_finish", "card_10"),
+        "finish_to_board": _matched_pair_pct(day_records, "board_posted", "card_15_finish"),
+        "finish_to_share": _matched_pair_pct(day_records, "share", "card_15_finish"),
+        "landing_to_finish": _matched_pair_pct(day_records, "card_15_finish", "landing"),
+        "landing_to_board": _matched_pair_pct(day_records, "board_posted", "landing"),
+        "landing_to_share": _matched_pair_pct(day_records, "share", "landing"),
+    }
+
+
+def _transition_entry(
+    from_step: str,
+    to_step: str,
+    from_count: int,
+    to_count: int,
+    *,
+    available: bool,
+    measured_days: int,
+    excluded_days: int,
+) -> Dict[str, Any]:
+    if not available:
+        return {
             "from_step": from_step,
             "to_step": to_step,
-            "from_count": from_count,
-            "to_count": to_count,
-            "drop_count": drop_count,
-            "retain_pct": retain_pct,
-            "drop_pct": drop_pct,
+            "from_count": 0,
+            "to_count": 0,
+            "drop_count": 0,
+            "retain_pct": None,
+            "drop_pct": None,
+            "available": False,
+            "measured_days": 0,
+            "excluded_days": excluded_days,
         }
-        transitions.append(entry)
+    if from_count > 0:
+        drop_count = max(0, from_count - to_count)
+        retain_pct = _pct(to_count, from_count)
+        drop_pct = round(max(0.0, ((from_count - to_count) / from_count) * 100.0), 1)
+    else:
+        drop_count = 0
+        retain_pct = None
+        drop_pct = None
+    return {
+        "from_step": from_step,
+        "to_step": to_step,
+        "from_count": from_count,
+        "to_count": to_count,
+        "drop_count": drop_count,
+        "retain_pct": retain_pct,
+        "drop_pct": drop_pct,
+        "available": True,
+        "measured_days": measured_days,
+        "excluded_days": excluded_days,
+    }
+
+
+def _pick_biggest_drop(
+    transitions: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    biggest_drop: Optional[Dict[str, Any]] = None
+    for entry in transitions:
+        if not entry.get("available", True):
+            continue
+        drop_pct = entry.get("drop_pct")
+        drop_count = entry.get("drop_count", 0)
         if drop_pct is not None and drop_pct > 0:
             if biggest_drop is None or (
                 drop_pct > biggest_drop["drop_pct"]
@@ -215,10 +302,161 @@ def compute_per_card_dropoff(counts: Dict[str, int]) -> Dict[str, Any]:
                 )
             ):
                 biggest_drop = entry
+    return biggest_drop
+
+
+def compute_per_card_dropoff(
+    counts: Dict[str, int],
+    *,
+    day_records: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Build adjacent Card 1 -> Card 2 -> Card 5 -> Card 10 -> Card 15 -> Share drop-offs.
+
+    When ``day_records`` is provided (each with ``day_pt``, ``counts``, and
+    ``tracked_steps``), comparisons use the same measured days on both sides:
+    - If at least one day tracks all six steps, all transitions use that common
+      measured window so mixed pre-tracking days cannot distort ``biggest_drop``.
+    - If no day tracks all six steps (e.g. older pre-tracking snapshots), each
+      transition uses only days where both of its steps were tracked, and pairs
+      with zero measured days are marked ``available=False`` and excluded from
+      ``biggest_drop``.
+    - Days with zero counts across the sequence (missing/inactive days) do not
+      trigger pre-tracking warnings; days with a measured zero on a tracked day
+      remain included.
+    """
+    transitions: List[Dict[str, Any]] = []
+
+    if day_records is None:
+        has_any = any(max(0, int(counts.get(s, 0) or 0)) > 0 for s in PER_CARD_DROPOFF_SEQUENCE)
+        for idx in range(len(PER_CARD_DROPOFF_SEQUENCE) - 1):
+            from_step = PER_CARD_DROPOFF_SEQUENCE[idx]
+            to_step = PER_CARD_DROPOFF_SEQUENCE[idx + 1]
+            from_count = max(0, int(counts.get(from_step, 0) or 0))
+            to_count = max(0, int(counts.get(to_step, 0) or 0))
+            transitions.append(
+                _transition_entry(
+                    from_step,
+                    to_step,
+                    from_count,
+                    to_count,
+                    available=True,
+                    measured_days=1 if has_any else 0,
+                    excluded_days=0,
+                )
+            )
+        return {
+            "steps": list(PER_CARD_DROPOFF_SEQUENCE),
+            "transitions": transitions,
+            "biggest_drop": _pick_biggest_drop(transitions),
+            "comparison_scope": "aggregate",
+            "measured_days": 1 if has_any else 0,
+            "excluded_days": 0,
+            "has_unmeasured_days": False,
+            "tracked_days": [],
+            "untracked_days": [],
+        }
+
+    full_seq = set(PER_CARD_DROPOFF_SEQUENCE)
+    data_days = [
+        rec
+        for rec in day_records
+        if any(rec["counts"].get(s, 0) > 0 for s in PER_CARD_DROPOFF_SEQUENCE)
+    ]
+    common_days = [
+        rec for rec in day_records if full_seq.issubset(rec["tracked_steps"])
+    ]
+    common_data_days = [
+        rec for rec in data_days if full_seq.issubset(rec["tracked_steps"])
+    ]
+    untracked_data_days = [
+        rec for rec in data_days if not full_seq.issubset(rec["tracked_steps"])
+    ]
+
+    if common_days:
+        excluded_count = len(untracked_data_days)
+        for idx in range(len(PER_CARD_DROPOFF_SEQUENCE) - 1):
+            from_step = PER_CARD_DROPOFF_SEQUENCE[idx]
+            to_step = PER_CARD_DROPOFF_SEQUENCE[idx + 1]
+            from_count = sum(max(0, int(rec["counts"].get(from_step, 0) or 0)) for rec in common_days)
+            to_count = sum(max(0, int(rec["counts"].get(to_step, 0) or 0)) for rec in common_days)
+            transitions.append(
+                _transition_entry(
+                    from_step,
+                    to_step,
+                    from_count,
+                    to_count,
+                    available=True,
+                    measured_days=len(common_data_days),
+                    excluded_days=excluded_count,
+                )
+            )
+        return {
+            "steps": list(PER_CARD_DROPOFF_SEQUENCE),
+            "transitions": transitions,
+            "biggest_drop": _pick_biggest_drop(transitions),
+            "comparison_scope": "common_window",
+            "measured_days": len(common_data_days),
+            "excluded_days": excluded_count,
+            "has_unmeasured_days": excluded_count > 0,
+            "tracked_days": sorted(rec["day_pt"] for rec in common_data_days),
+            "untracked_days": sorted(rec["day_pt"] for rec in untracked_data_days),
+        }
+
+    # No day tracks all six steps (e.g., pre-tracking snapshots / old days only).
+    for idx in range(len(PER_CARD_DROPOFF_SEQUENCE) - 1):
+        from_step = PER_CARD_DROPOFF_SEQUENCE[idx]
+        to_step = PER_CARD_DROPOFF_SEQUENCE[idx + 1]
+        pair_days = [
+            rec
+            for rec in day_records
+            if from_step in rec["tracked_steps"] and to_step in rec["tracked_steps"]
+        ]
+        pair_data_days = [
+            rec
+            for rec in pair_days
+            if rec["counts"].get(from_step, 0) > 0 or rec["counts"].get(to_step, 0) > 0
+        ]
+        pair_excluded = [
+            rec
+            for rec in data_days
+            if not (from_step in rec["tracked_steps"] and to_step in rec["tracked_steps"])
+        ]
+        if not pair_days:
+            transitions.append(
+                _transition_entry(
+                    from_step,
+                    to_step,
+                    0,
+                    0,
+                    available=False,
+                    measured_days=0,
+                    excluded_days=len(pair_excluded),
+                )
+            )
+            continue
+        from_count = sum(max(0, int(rec["counts"].get(from_step, 0) or 0)) for rec in pair_days)
+        to_count = sum(max(0, int(rec["counts"].get(to_step, 0) or 0)) for rec in pair_days)
+        transitions.append(
+            _transition_entry(
+                from_step,
+                to_step,
+                from_count,
+                to_count,
+                available=True,
+                measured_days=len(pair_data_days),
+                excluded_days=len(pair_excluded),
+            )
+        )
     return {
         "steps": list(PER_CARD_DROPOFF_SEQUENCE),
         "transitions": transitions,
-        "biggest_drop": biggest_drop,
+        "biggest_drop": _pick_biggest_drop(transitions),
+        "comparison_scope": "available_pairs",
+        "measured_days": 0,
+        "excluded_days": len(untracked_data_days),
+        "has_unmeasured_days": len(untracked_data_days) > 0,
+        "tracked_days": [],
+        "untracked_days": sorted(rec["day_pt"] for rec in untracked_data_days),
     }
 
 
@@ -271,6 +509,7 @@ def _apply_increment_to_payload(
             "day_pt": day_pt.isoformat(),
             "distinct_keys": len(rows),
             "capped": prev_capped or capped,
+            "tracked_steps": list(DAILY_FUNNEL_STEPS),
             "rows": rows,
         },
         capped,
@@ -471,6 +710,7 @@ async def get_daily_funnel_summary(
         _empty_step_counts
     )
     by_day_rows: List[Dict[str, Any]] = []
+    day_records: List[Dict[str, Any]] = []
 
     for day in reversed(ordered_days):
         identity = snapshot_identity_for_day(day)
@@ -497,6 +737,7 @@ async def get_daily_funnel_summary(
                     "day_pt": day.isoformat(),
                     "counts": day_counts,
                     "capped": day_capped,
+                    "tracked_steps": [],
                 }
             )
             continue
@@ -512,6 +753,7 @@ async def get_daily_funnel_summary(
             )
 
         payload = read.envelope.payload
+        day_tracked_steps = _tracked_steps_for_payload(payload)
         day_capped = bool(payload.get("capped", False))
         if day_capped:
             capped_days.append(day.isoformat())
@@ -543,11 +785,19 @@ async def get_daily_funnel_summary(
                     day_counts[step] += val
                     summary_totals[step] += val
 
+        day_records.append(
+            {
+                "day_pt": day.isoformat(),
+                "counts": day_counts,
+                "tracked_steps": day_tracked_steps,
+            }
+        )
         by_day_rows.append(
             {
                 "day_pt": day.isoformat(),
                 "counts": day_counts,
                 "capped": day_capped,
+                "tracked_steps": [s for s in DAILY_FUNNEL_STEPS if s in day_tracked_steps],
             }
         )
 
@@ -578,8 +828,10 @@ async def get_daily_funnel_summary(
         "start_day": start_day.isoformat(),
         "end_day": target_end.isoformat(),
         "summary_totals": summary_totals,
-        "conversion_rates": _rates_for_counts(summary_totals),
-        "per_card_dropoff": compute_per_card_dropoff(summary_totals),
+        "conversion_rates": _matched_rates_for_days(day_records),
+        "per_card_dropoff": compute_per_card_dropoff(
+            summary_totals, day_records=day_records
+        ),
         "rows": rows_payload,
         "by_day": by_day_rows,
         "filters": {
