@@ -737,6 +737,61 @@ _DAILY_CITY_FRANCHISE_TOKENS = frozenset(
 _DAILY_PROPER_ENTITY_RE = re.compile(r"\b[A-Z][a-zA-Z]{2,}(?:\s+[A-Z][a-zA-Z]{2,})?\b")
 
 
+# Which sport a claim belongs to, read from the words a casual fan would use. The first match wins,
+# so the college lines stand before the leagues whose words they share.
+_DAILY_SPORT_WORLDS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (world, re.compile(rf"\b(?:{words})\b", re.IGNORECASE))
+    for world, words in (
+        ("college", r"march\s+madness|ncaa|college\s+(?:football|basketball)|heisman|final\s+four"),
+        ("baseball", r"world\s+series|mlb|baseball|home\s+runs?|cy\s+young|yankees|dodgers|ohtani"),
+        ("hockey", r"stanley\s+cup|nhl|hockey"),
+        ("womens_basketball", r"wnba"),
+        ("basketball", r"nba|basketball|lakers|celtics|lebron|wembanyama|jokic"),
+        ("football", r"super\s+bowl|nfl|touchdowns?|mahomes|chiefs|cowboys"),
+        ("soccer", r"world\s+cup|champions\s+league|premier\s+league|soccer|messi|mls"),
+        ("golf", r"golf|pga|masters|ryder\s+cup"),
+        ("tennis", r"tennis|wimbledon"),
+        ("racing", r"formula\s+(?:1|one)|f1|nascar|indy\s+500|grand\s+prix"),
+        ("fighting", r"ufc|mma|boxing"),
+        ("olympics", r"olympics?|olympic"),
+    )
+)
+# Prizes every casual fan knows, beside the names in ``_DAILY_MARQUEE_HOOK_RE``.
+_DAILY_MARQUEE_PRIZE_RE = re.compile(
+    r"\b(?:nba|mlb|nfl|nhl|pro\s+(?:basketball|baseball|football|hockey))\s+"
+    r"(?:champion(?:ship)?|title|finals?|mvp)\b|\b(?:wimbledon|heisman)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_household_claim(text_str: str) -> bool:
+    """True when the words name something a casual fan knows without looking it up."""
+    return bool(_DAILY_MARQUEE_HOOK_RE.search(text_str) or _DAILY_MARQUEE_PRIZE_RE.search(text_str))
+
+
+def _daily_pair_world(text_str: str, topic: str) -> str:
+    """Name the world a claim lives in: its sport for Sports, else its Daily topic ("" when unclear)."""
+    if topic != "Sports":
+        return topic
+    return next((world for world, pattern in _DAILY_SPORT_WORLDS if pattern.search(text_str)), "")
+
+
+def is_two_worlds_pair(text_a: str, topic_a: str, text_b: str, topic_b: str) -> bool:
+    """True for two household claims from different worlds: two sports, or two Daily topics.
+
+    ``Dodgers win the World Series`` beside ``Spurs win the NBA championship``, or either beside
+    ``OpenAI files for bankruptcy``. These need no shared test or story; every other pair does.
+    """
+    if not topic_a or not topic_b:
+        return False
+    if not (_is_household_claim(text_a) and _is_household_claim(text_b)):
+        return False
+    if topic_a != topic_b:
+        return True
+    world_a, world_b = _daily_pair_world(text_a, topic_a), _daily_pair_world(text_b, topic_b)
+    return bool(world_a and world_b and world_a != world_b)
+
+
 def _extract_outcome_pct(outcome: Mapping[str, Any]) -> Optional[float]:
     for key in ("pct", "rendered_percent"):
         raw = outcome.get(key)
@@ -877,6 +932,16 @@ def _extract_city_franchise_tokens(text_str: str) -> set[str]:
     return found
 
 
+# Ranks a pair from two worlds well above one that only shares a name or a city.
+_TWO_WORLDS_BONUS = 40.0
+# The faults that say "these two share no test or story", which a pair from two worlds needn't.
+_PAIR_RELATION_FAULTS = frozenset({"pair_no_valid_relation", "G3:creative_link_missing"})
+
+
+def _without_relation_faults(pair_faults: Sequence[str]) -> list[str]:
+    return [f for f in pair_faults if f not in _PAIR_RELATION_FAULTS]
+
+
 def suggest_daily_relational_versus_pairs(
     candidates: Sequence[Mapping[str, Any]],
     *,
@@ -890,7 +955,8 @@ def suggest_daily_relational_versus_pairs(
     """Surface family-safe ``8–30 pt`` relational pairs for Daily ``easy`` step ``versus`` slots.
 
     Strictly enforces ``is_disallowed_daily_subject`` on every candidate and prioritizes
-    ``approved_pairs`` from ``load_owner_great_pairings``.
+    ``approved_pairs`` from ``load_owner_great_pairings``, then pairs from two different worlds
+    (``is_two_worlds_pair``), which need no shared test or story.
     """
     if max_pairs <= 0 or len(candidates) < 2:
         return []
@@ -931,7 +997,6 @@ def suggest_daily_relational_versus_pairs(
                 "salience": salience,
                 "entities": _extract_entity_tokens(title),
                 "cities": _extract_city_franchise_tokens(title),
-                "marquee": bool(_DAILY_MARQUEE_HOOK_RE.search(title)),
                 "raw_cand": cand,
             }
         )
@@ -969,6 +1034,7 @@ def suggest_daily_relational_versus_pairs(
             is_approved = pair_key in approved_set
             shared_entities = sorted(a["entities"] & b["entities"])
             shared_cities = sorted(a["cities"] & b["cities"])
+            two_worlds = is_two_worlds_pair(a["title"], a["topic"], b["title"], b["topic"])
 
             if is_approved:
                 bridge_kind = "owner_approved"
@@ -982,7 +1048,7 @@ def suggest_daily_relational_versus_pairs(
                 bridge_kind = "city_or_franchise"
                 bridge_bonus = 18.0
                 shared_tokens = shared_cities
-            elif a["topic"] and b["topic"] and a["topic"] != b["topic"] and a["marquee"] and b["marquee"]:
+            elif two_worlds:
                 bridge_kind = "cross_topic_marquee"
                 bridge_bonus = 12.0
                 shared_tokens = []
@@ -1042,7 +1108,9 @@ def suggest_daily_relational_versus_pairs(
                     approved_pairs=None,
                     enforce_relation_classification=True,
                 )
-                if group_id is None:
+                if two_worlds:
+                    pair_faults = _without_relation_faults(pair_faults)
+                elif group_id is None:
                     continue
                 hard_faults = [f for f in pair_faults if not f.startswith("R01:")]
                 if hard_faults:
@@ -1054,6 +1122,8 @@ def suggest_daily_relational_versus_pairs(
             # Favor crisp ~18pt spread inside 8..30 window
             spread_bonus = max(0.0, 6.0 - 0.3 * abs(spread - 18.0))
             pair_score = bridge_bonus + relation_bonus + spread_bonus + 0.5 * (a["salience"] + b["salience"])
+            if two_worlds:
+                pair_score += _TWO_WORLDS_BONUS
             if pt is not None:
                 pair_score += 28.0 * (float(pt["score"]) - 0.50)
             pair_score = round(pair_score, 4)
@@ -1070,6 +1140,7 @@ def suggest_daily_relational_versus_pairs(
                     "bridge_kind": bridge_kind,
                     "shared_tokens": shared_tokens,
                     "owner_approved": is_approved,
+                    "two_worlds": two_worlds,
                     "score": pair_score,
                 }
             )
@@ -1082,7 +1153,18 @@ def suggest_daily_relational_versus_pairs(
             row["pair_key"][1],
         )
     )
-    return suggestions[:max_pairs]
+    # A few famous names make many two-worlds pairs: keep a third of the list for the other kinds.
+    room = max_pairs - max_pairs // 3
+    kept: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
+    for row in suggestions:
+        if row["two_worlds"] and not row["owner_approved"]:
+            if room <= 0:
+                held.append(row)
+                continue
+            room -= 1
+        kept.append(row)
+    return (kept[:max_pairs] + held)[:max_pairs]
 
 
 def _is_year_or_season_span(lo_raw: str, hi_raw: str) -> bool:
@@ -3987,6 +4069,31 @@ def _cross_market_pair_ids(template: Mapping[str, Any]) -> Optional[tuple[int, i
     return mids[0], mids[1]
 
 
+def _is_two_worlds_card(
+    template: Mapping[str, Any], market_details: Mapping[int, Mapping[str, Any]]
+) -> bool:
+    """True when a two-market ``versus`` card sets two household claims from different worlds side by side.
+
+    Reads the markets' own names and categories, never the card's copy, so wording can't earn it.
+    """
+    pair = _cross_market_pair_ids(template)
+    if pair is None:
+        return False
+    sides: list[str] = []
+    for mid in pair:
+        detail = market_details.get(mid)
+        if not isinstance(detail, Mapping):
+            return False
+        name = str(detail.get("name") or "")
+        topic = _classify_market_topic(
+            name,
+            str(detail.get("category") or ""),
+            str(detail.get("llm_sport_category") or detail.get("sport_category") or ""),
+        )
+        sides.extend((name, topic))
+    return is_two_worlds_pair(*sides)
+
+
 def _normalize_versus_options_market_id(template: Mapping[str, Any]) -> dict[str, Any]:
     """Copy top-level ``market_id`` onto ``versus`` options that omit it."""
     card = dict(template)
@@ -4097,6 +4204,8 @@ def validate_written_card(
             approved_pairs=approved_pairs,
             enforce_relation_classification=enforce_pairing_groups,
         )
+        if _is_two_worlds_card(template, market_details):
+            pair_faults = _without_relation_faults(pair_faults)
         if pair_faults:
             first_fault = pair_faults[0]
             if first_fault == "R17:pair_no_exact_grade":
@@ -4286,8 +4395,32 @@ def _assemble_day_entry(
     failure_out: Optional[dict[str, str]] = None,
     avoid_main_market_ids: Optional[set[int]] = None,
     max_daily_pairs: Optional[int] = None,
+    lead_with_two_worlds: Optional[bool] = None,
 ) -> Optional[dict[str, Any]]:
-    """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants."""
+    """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants.
+
+    Card 1 is a pair from two different worlds when the step has one and the set holds together
+    with it. Otherwise the set is built as if no such pair had been written. Callers leave
+    ``lead_with_two_worlds`` alone: ``True`` is the first of those two tries, and returns None
+    when the pair can't lead.
+    """
+    two_worlds_ids = {
+        str(c.get("id") or "")
+        for c in validated_by_step.get("easy") or ()
+        if _is_two_worlds_card(c, market_details)
+    } - {""}
+    if lead_with_two_worlds is None and two_worlds_ids:
+        led_entry = _assemble_day_entry(
+            validated_by_step,
+            day_pt=day_pt,
+            market_details=market_details,
+            reference_time=reference_time,
+            avoid_main_market_ids=avoid_main_market_ids,
+            max_daily_pairs=max_daily_pairs,
+            lead_with_two_worlds=True,
+        )
+        if led_entry is not None:
+            return led_entry
     day_str = day_pt.isoformat()
     avoid_main_set = avoid_main_market_ids or set()
     pools: dict[str, list[dict[str, Any]]] = {
@@ -4363,6 +4496,7 @@ def _assemble_day_entry(
             min_tc = min(topic_counts.values())
             candidates.sort(
                 key=lambda c: (
+                    0 if lead_with_two_worlds and str(c.get("id") or "") in two_worlds_ids else 1,
                     0 if topic_counts.get(str(c.get("topic")), 0) < 3 else 1,
                     topic_counts.get(str(c.get("topic")), 0) - min_tc,
                     -round(score_daily_card_taste(c), 4) if taste_enabled else 0.0,
@@ -4400,6 +4534,13 @@ def _assemble_day_entry(
                 used_families.add(family)
             kept_spares.append(c)
         spares_out[step_key] = kept_spares
+
+    if lead_with_two_worlds:
+        easy = chosen_primaries["easy"]
+        lead_idx = next((i for i, c in enumerate(easy) if str(c.get("id") or "") in two_worlds_ids), None)
+        if lead_idx is None:
+            return None
+        easy[0], easy[lead_idx] = easy[lead_idx], easy[0]
 
     # Ensure consecutive `ours` cards do not collide in order.
     candidate_entry = {
@@ -4442,7 +4583,8 @@ def _assemble_day_entry(
     if taste_enabled and len(chosen_primaries["easy"]) > 1:
         easy_cards = chosen_primaries["easy"]
         opener_taste = score_daily_card_taste(easy_cards[0])
-        ranked_indices = sorted(
+        # A pair from two worlds keeps card 1, whatever the taste score says.
+        ranked_indices = [] if lead_with_two_worlds else sorted(
             range(1, len(easy_cards)),
             key=lambda idx: (-score_daily_card_taste(easy_cards[idx]), idx),
         )
@@ -4461,6 +4603,11 @@ def _assemble_day_entry(
                 continue
             candidate_entry = trial_entry
             break
+    if lead_with_two_worlds:
+        # The set holds together, but a spare may have taken the pair's place in it.
+        pack, _ = build_daily_pack(day_pt, candidate_entry, market_details, reference_time)
+        if str(pack["cards"][0]["id"]) not in two_worlds_ids:
+            return None
     return candidate_entry
 
 
@@ -4652,8 +4799,11 @@ def _build_writer_messages(
             'or for two films sharing a review-score threshold `"Which has the higher chance of beating N?"` / '
             '`"Which has the higher chance of scoring below N?"` using exact `"Yes"` or `"No"` outcome_name as the threshold math demands). '
             'Write at least 2 single-market head-to-head `"versus"` cards comparing 2 distinct named outcomes from the SAME multi-outcome market '
-            '(both `options` carrying the same `"market_id"`, never `"Yes"` vs `"No"`), and at most 1 two-market `"versus"` card '
-            'comparing 2 comparable markets with a real shared test or story (stating both close dates in `context` if their deadlines differ). '
+            '(both `options` carrying the same `"market_id"`, never `"Yes"` vs `"No"`), and at most 1 two-market `"versus"` card, '
+            'which opens the day when it sets 2 claims every casual fan knows from different worlds side by side: two different sports, or two different topics '
+            '(form only: `"The Dodgers win the 2027 World Series"` beside `"The Spurs win the 2027 NBA championship"`, or a team\'s title beside `"OpenAI files for bankruptcy"`). '
+            'Such a pair needs no shared test or story, so never invent a link in `context`; say in one crisp sentence what decides each side. '
+            'Any other two-market pair needs a real shared test or story. For every two-market card, state both close dates with month, day and year in `context` if their deadlines differ, and any difference in tie rules or definitions. '
             'Examples: '
             '{"kind":"side","topic":"Sports","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"🏀","extras":["🔥","🏆"],"source":{"market_id":1,"outcome_name":"Yes"}} '
             'or single-market {"kind":"versus","topic":"Stars","prompt":"Which is more likely?","short":"...","context":"One crisp sentence.","emoji":"🏆","options":[{"market_id":4,"outcome_name":"Contender A","label":"...","short":"...","emoji":"🎬"},{"market_id":4,"outcome_name":"Contender B","label":"...","short":"...","emoji":"🎭"}]} '
@@ -6108,8 +6258,11 @@ def _build_choose_messages(
         + f"1. For each requested step ({', '.join(step_list)}), list {int(per_step_count)} planned entries (5 primaries + 2 spares).\n"
         + '2. Entry shape: `{"kind":"side|versus|four|leader|chance","market_id":123,"outcome_name":"Yes","reason":"brief reason"}` '
         + '(for single-market head-to-head `"versus"`, use `"market_id":id` and `"outcome_names":[out_a,out_b]` comparing 2 distinct named contenders from one 3+ outcome market with >= 8 pts gap, never `"Yes"` vs `"No"`; '
-        + 'for at most 1 comparable two-market `"versus"` pair, use `"market_ids":[id_a,id_b]` and `"outcome_names":[out_a,out_b]`, preferring `suggested_easy_versus_pairs` when present; '
+        + 'for a two-market `"versus"` pair, use `"market_ids":[id_a,id_b]` and `"outcome_names":[out_a,out_b]`; '
         + 'plan 2 single-market `"versus"` entries and at most 1 two-market `"versus"` entry in `"easy"` so the step always lands a valid `"versus"` card; '
+        + 'aim to fill that 1 two-market entry every day, because it opens the day: set 2 claims every casual fan knows from different worlds side by side, two different sports or two different topics, 8 to 30 pts apart '
+        + '(a baseball team winning the World Series beside a basketball team winning the NBA championship, or beside a famous company going bankrupt), with no shared story needed; '
+        + 'take it from `suggested_easy_versus_pairs` marked `"two_worlds":true` when any are present, else use another suggested pair, else a pair with a real shared test or story, else leave it out; '
         + 'for `"leader"`, `"market_id":id` and 4 `"outcome_names"`).\n'
         + "3. Choose ONLY `id`s present in `candidates`. Balance Sports / Stars / Odd stuff (>= 3 of each across the 15 primaries) and ensure ZERO repeated subjects anywhere in the day.\n"
         + "4. Check every `end`, `q`, `desc`, `rules`, and `facts` now, preferring markets whose supplied text gives clear qualifying/timing rules so Stage 2 (`write`) writes grounded `context` strictly from supplied fields with zero substitutions or external trivia."
@@ -6145,6 +6298,7 @@ def _build_choose_messages(
                     "outcome_names": [p["left_outcome"], p["right_outcome"]],
                     "spread_pts": p["spread_pts"],
                     "bridge_kind": p["bridge_kind"],
+                    "two_worlds": p["two_worlds"],
                 }
                 for p in pair_suggestions
             ]
