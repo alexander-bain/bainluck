@@ -1,7 +1,28 @@
-import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+/** @jest-environment jsdom */
+import React, { useEffect, useRef } from "react";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import useSWR, { SWRConfig } from "swr";
 import CrossEventRippleStrip from "@/components/events/CrossEventRippleStrip";
+import { relatedFuturesSwrOptions } from "@/lib/relatedFuturesRefresh";
 import type { StoryComposition } from "@/lib/types";
+
+function renderHtml(node: React.ReactElement): string {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    act(() => {
+      root.render(node);
+    });
+    return host.innerHTML;
+  } finally {
+    act(() => {
+      root.unmount();
+    });
+    host.remove();
+  }
+}
 
 const SAMPLE_LIVE_COMPOSITION: StoryComposition = {
   schema_version: 1,
@@ -101,9 +122,9 @@ const SAMPLE_LIVE_COMPOSITION: StoryComposition = {
 
 describe("CrossEventRippleStrip (#16814)", () => {
   it("returns null when composition is missing or has no fresh ripples", () => {
-    expect(renderToStaticMarkup(<CrossEventRippleStrip composition={null} />)).toBe("");
+    expect(renderHtml(<CrossEventRippleStrip composition={null} />)).toBe("");
     expect(
-      renderToStaticMarkup(
+      renderHtml(
         <CrossEventRippleStrip
           composition={{ ...SAMPLE_LIVE_COMPOSITION, ripples: [] }}
         />
@@ -112,7 +133,7 @@ describe("CrossEventRippleStrip (#16814)", () => {
   });
 
   it("renders fresh 1h divisional & playoff ripples with source marks and no invented causation", () => {
-    const html = renderToStaticMarkup(
+    const html = renderHtml(
       <CrossEventRippleStrip composition={SAMPLE_LIVE_COMPOSITION} />
     );
 
@@ -136,12 +157,146 @@ describe("CrossEventRippleStrip (#16814)", () => {
   });
 
   it("uses responsive overflow-safe layout classes for 390px and 1280px", () => {
-    const html = renderToStaticMarkup(
+    const html = renderHtml(
       <CrossEventRippleStrip composition={SAMPLE_LIVE_COMPOSITION} />
     );
     expect(html).toContain("overflow-hidden");
     expect(html).toContain("grid-cols-1");
     expect(html).toContain("sm:grid-cols-2");
     expect(html).toContain("lg:grid-cols-3");
+  });
+
+  it("prefers source display name over lowercase source key", () => {
+    const html = renderHtml(
+      <CrossEventRippleStrip
+        composition={{
+          ...SAMPLE_LIVE_COMPOSITION,
+          ripples: [
+            {
+              ...SAMPLE_LIVE_COMPOSITION.ripples[0],
+              source_mark: {
+                state: "single",
+                sources: [{ key: "kalshi", name: "Kalshi" }],
+              },
+            },
+          ],
+        }}
+      />
+    );
+    expect(html).toContain(">Kalshi<");
+    expect(html).not.toContain(">kalshi<");
+  });
+
+  it("configures live refresh while active and stops polling once settled", () => {
+    for (const active of ["scheduled", "upcoming", "live", "in_progress", "delayed", "suspended"]) {
+      expect(relatedFuturesSwrOptions(active)).toEqual({
+        revalidateOnFocus: true,
+        dedupingInterval: 15000,
+        refreshInterval: 60000,
+      });
+    }
+    for (const settled of ["completed", "final", "resolved", "closed", "settled"]) {
+      expect(relatedFuturesSwrOptions(settled)).toEqual({
+        revalidateOnFocus: false,
+        dedupingInterval: 300000,
+        refreshInterval: 0,
+      });
+    }
+  });
+
+  it("refreshes an open page through scheduled -> live -> halftime -> delayed -> resumed -> final", async () => {
+    jest.useFakeTimers();
+    const phases: Array<{ status: string; composition: StoryComposition }> = [
+      { status: "scheduled", composition: { ...SAMPLE_LIVE_COMPOSITION, phase: "pre_event", ripples: [] } },
+      { status: "live", composition: { ...SAMPLE_LIVE_COMPOSITION, phase: "in_play" } },
+      { status: "live", composition: { ...SAMPLE_LIVE_COMPOSITION, phase: "intermission" } },
+      { status: "delayed", composition: { ...SAMPLE_LIVE_COMPOSITION, phase: "delayed" } },
+      { status: "live", composition: { ...SAMPLE_LIVE_COMPOSITION, phase: "in_play" } },
+      { status: "completed", composition: { ...SAMPLE_LIVE_COMPOSITION, phase: "settled", ripples: [] } },
+    ];
+    let current = phases[0];
+    const fetcher = jest.fn(async () => ({ story_composition: current.composition }));
+
+    function Harness({ status }: { status: string }) {
+      const { data, mutate } = useSWR(
+        ["related-futures", 999],
+        fetcher,
+        relatedFuturesSwrOptions(status)
+      );
+      const prevStatus = useRef<string | undefined>(undefined);
+      useEffect(() => {
+        if (prevStatus.current !== undefined && prevStatus.current !== status) {
+          void mutate();
+        }
+        prevStatus.current = status;
+      }, [status, mutate]);
+      return <CrossEventRippleStrip composition={data?.story_composition} />;
+    }
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <SWRConfig value={{ provider: () => new Map() }}>
+            <Harness status="scheduled" />
+          </SWRConfig>
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(host.textContent).toBe("");
+
+      // Advance 61s while live: refreshInterval polls and displays +4.2 pts strip.
+      current = phases[1];
+      await act(async () => {
+        jest.advanceTimersByTime(61000);
+        await Promise.resolve();
+      });
+      expect(fetcher.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(host.textContent).toContain("+4.2 pts");
+
+      // Advance through halftime -> delayed -> resumed.
+      for (const next of [phases[2], phases[3], phases[4]]) {
+        current = next;
+        await act(async () => {
+          root.render(
+            <SWRConfig value={{ provider: () => new Map() }}>
+              <Harness status={next.status} />
+            </SWRConfig>
+          );
+          jest.advanceTimersByTime(61000);
+          await Promise.resolve();
+        });
+        expect(host.textContent).toContain("+4.2 pts");
+      }
+
+      // Final: clears strip and stops polling.
+      current = phases[5];
+      await act(async () => {
+        root.render(
+          <SWRConfig value={{ provider: () => new Map() }}>
+            <Harness status="completed" />
+          </SWRConfig>
+        );
+        await Promise.resolve();
+      });
+      expect(host.textContent).toBe("");
+      const callsAtFinal = fetcher.mock.calls.length;
+      await act(async () => {
+        jest.advanceTimersByTime(180000);
+        await Promise.resolve();
+      });
+      expect(fetcher.mock.calls.length).toBe(callsAtFinal);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+      jest.useRealTimers();
+    }
   });
 });

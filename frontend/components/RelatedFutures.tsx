@@ -15,6 +15,7 @@ import { isEventOwnMoneylineMarket } from "@/lib/eventOwnMoneyline";
 import { groupAwardsByPlayer, playerAwardKey, withoutOwnClubTag } from "@/lib/playerAwardRows";
 import { withoutGamePropsDrawnAbove } from "@/lib/gamePropsDrawnAbove";
 import { teamCardRecord } from "@/lib/teamCardRecord";
+import { relatedFuturesSwrOptions } from "@/lib/relatedFuturesRefresh";
 import EntityImage from "./EntityImage";
 import { SettledMark, isSettledOutcome } from "@/components/SettledOutcomeMark";
 import AdvancementPath from "@/components/event/AdvancementPath";
@@ -2557,10 +2558,7 @@ export default function RelatedFutures({
   const { data, error, isLoading } = useSWR<RelatedFuturesResponse>(
     ["related-futures", eventId],
     () => fetchRelatedFutures(eventId),
-    {
-      revalidateOnFocus: false,
-      dedupingInterval: 300000,
-    }
+    relatedFuturesSwrOptions(eventStatus)
   );
 
   // If related-futures API fails but we have grid progression or standings,

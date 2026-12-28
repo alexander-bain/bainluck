@@ -26051,6 +26051,7 @@ async def _build_related_futures(
                         Team.alternate_names,
                         Team.logo_url_small,
                         Team.logo_url,
+                        Team.standings_data,
                     )
                     .join(Sport, Team.sport_id == Sport.id)
                     .where(
@@ -26071,6 +26072,7 @@ async def _build_related_futures(
                     alternate_names=list(t.alternate_names) if isinstance(t.alternate_names, list) else t.alternate_names,
                     logo_url_small=t.logo_url_small,
                     logo_url=t.logo_url,
+                    standings_data=getattr(t, "standings_data", None),
                 )
                 for t in raw_rows
             ]
@@ -27049,7 +27051,14 @@ async def _build_related_futures(
     # plus one bounded 1h FuturesOddsSnapshot lookup for active non-prop futures.
     _story_composition = None
     try:
-        from app.utils.event_story_composer import compose_event_story, resolve_event_phase
+        from collections.abc import Sequence as _Seq
+
+        from app.models import FuturesOddsSnapshot
+        from app.utils.event_story_composer import (
+            _parse_iso_utc as _parse_story_ts,
+            compose_event_story,
+            resolve_event_phase,
+        )
 
         _story_now = datetime.now(timezone.utc)
         _story_phase = resolve_event_phase(
@@ -27057,9 +27066,25 @@ async def _build_related_futures(
             period=event.period,
             game_clock=event.game_clock,
         )
-        _game_last_updated = getattr(event, "score_observed_at", None) or getattr(
-            event, "updated_at", None
-        )
+        # Prefer the freshest quote timestamp in `win_probability_sources` over
+        # score-only observation stamps so a fresh score beside a stale quote
+        # never passes the game-price freshness gate (#16814).
+        _game_quote_ts = None
+        _wps = getattr(event, "win_probability_sources", None)
+        if isinstance(_wps, dict) and _wps:
+            _parsed_wps = []
+            for _src_val in _wps.values():
+                if isinstance(_src_val, dict):
+                    _ts = _parse_story_ts(
+                        _src_val.get("updated_at") or _src_val.get("last_updated")
+                    )
+                    if _ts is not None:
+                        _parsed_wps.append(_ts)
+            if _parsed_wps:
+                _game_quote_ts = max(_parsed_wps)
+        _game_last_updated = _game_quote_ts
+        if _game_last_updated is None and not (isinstance(_wps, dict) and _wps):
+            _game_last_updated = getattr(event, "updated_at", None)
         _home_standings = None
         _away_standings = None
         for _tr in (team_rows or ()):
@@ -27104,10 +27129,17 @@ async def _build_related_futures(
                 _h1_rows = _h1_res.all() if hasattr(_h1_res, "all") else []
                 _h1_base = {}
                 for _row in _h1_rows:
-                    if isinstance(_row, (tuple, list)) and len(_row) >= 2:
+                    _oid = getattr(_row, "outcome_id", None)
+                    _prob = getattr(_row, "probability", None)
+                    if (
+                        _oid is None
+                        and isinstance(_row, _Seq)
+                        and not isinstance(_row, (str, bytes))
+                        and len(_row) >= 2
+                    ):
                         _oid, _prob = _row[0], _row[1]
-                        if isinstance(_oid, int) and _prob is not None:
-                            _h1_base[_oid] = float(_prob)
+                    if isinstance(_oid, int) and not isinstance(_oid, bool) and _prob is not None:
+                        _h1_base[_oid] = float(_prob)
                 for _f in _ripple_candidates:
                     _oid = int(_f["outcome_id"])
                     _cur = _f.get("probability")

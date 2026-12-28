@@ -1610,6 +1610,7 @@ export interface SeriesContextData {
 
 export interface CrossEventRippleSource {
   key?: string;
+  name?: string;
   label?: string;
 }
 

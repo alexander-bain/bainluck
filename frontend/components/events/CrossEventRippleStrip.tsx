@@ -31,7 +31,7 @@ function sourceAttributionLabel(ripple: CrossEventRipple): string | null {
   }
   if (Array.isArray(mark.sources) && mark.sources.length > 0) {
     const names = mark.sources
-      .map((s) => (typeof s === "string" ? s : s?.label || s?.key || ""))
+      .map((s) => (typeof s === "string" ? s : s?.name || s?.label || s?.key || ""))
       .filter(Boolean);
     if (names.length > 0) {
       return names.length === 1 ? names[0] : `${names.length} sources`;
