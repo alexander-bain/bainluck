@@ -2,12 +2,14 @@
 
 The iPhone asks for a game's chart with `hours=168&range=all`. A finished game
 answered with its whole record. A live or scheduled one answered with its last
-168 hours, so a reader who tapped All on a game listed five weeks ago saw one
-week. `all` was also the route's default, so it could not tell that reader from
-a client that named no range and wants the hours it sent.
+168 hours, so the chart of a game listed five weeks ago and not yet started,
+which draws everything it is sent, showed one week. `all` was also the route's
+default, so it could not tell that client from one that named no range and wants
+the hours it sent.
 
-The rule these tests hold: by name, `all` (or `full`) is the window PLUS every
-reading before it. Naming no range, or any other word, is the window alone.
+The rule these tests hold: by name, `all` (or `full`) is the window, drawn as it
+is drawn alone, PLUS every reading before it. Naming no range, or any other
+word, is the window alone.
 
 The rows are real SQL rows in an in-memory database. Every name is invented and
 the clock is pinned.
@@ -26,8 +28,10 @@ from sqlalchemy.dialects import postgresql
 
 from app.models.models import ESPNSnapshot, Event, OddsSnapshot, Sport, WinProbSnapshot
 from app.routes import events as events_route
+from app.services.anchor_channel import duplicate_tag
 from app.services.database import get_db
 from app.utils import event_history_cache as ehc
+from app.utils.binary_spread import PROJECTED_FINAL_BLEND_ENV
 from tests.test_finished_event_history_durable_13606 import (  # noqa: F401
     _sqlite_session_factory,
     _sqlite_utc_datetime_columns,
@@ -129,7 +133,21 @@ def _venues(first=FIRST, every=timedelta(hours=7)):
     return rows
 
 
-async def _rig(status, rows):
+def _duplicate(status, event_id):
+    """Another record of the same game, labelled as its duplicate."""
+    game = _game(status)
+    game.id, game.external_id = event_id, f"ext_{event_id}"
+    game.event_tags = [duplicate_tag(EVENT_ID)]
+    return game
+
+
+def _of(event_id, rows):
+    for row in rows:
+        row.event_id = event_id
+    return rows
+
+
+async def _rig(status, rows, duplicates=()):
     engine, maker = await _sqlite_session_factory()
     async with maker() as db:
         db.add_all(
@@ -142,6 +160,7 @@ async def _rig(status, rows):
                     active=True,
                 ),
                 _game(status),
+                *(_duplicate(status, event_id) for event_id in duplicates),
             ]
         )
         await db.flush()
@@ -161,6 +180,11 @@ async def _read(maker, chart_range=None, hours=WEEK, fresh=False):
 
 def _at(point):
     return datetime.fromisoformat(point["timestamp"])
+
+
+def _until(point):
+    end = point["valid_until"]
+    return datetime.fromisoformat(end) if end else None
 
 
 def _series(payload):
@@ -453,6 +477,191 @@ async def test_postgres_is_given_the_same_budget(monkeypatch):
     longer = f"LIMIT {events_route.EVENT_HISTORY_OLDER_SNAPSHOT_CAP}"
     assert recent in short and usual in short and longer not in short
     assert recent in whole and longer in whole and usual not in whole
+
+
+# ── A game with a duplicate record ───────────────────────────────────────────
+
+TWIN, THIRD = EVENT_ID + 1, EVENT_ID + 2
+LINES = ("book:draftkings", "venue:polymarket")
+
+
+def _both(times, prob):
+    """One sportsbook and one venue, read at the same times. A price holds until
+    the next reading, and the last one was never closed."""
+    ends = [*times[1:], None]
+    return [_book("draftkings", at, prob, end) for at, end in zip(times, ends)] + [
+        _venue(at, prob) for at in times
+    ]
+
+
+def _every(hours, first, last=timedelta(0)):
+    """Times from ``first`` before now to ``last`` before now, oldest first."""
+    step, at, times = timedelta(hours=hours), NOW - first, []
+    while at < NOW - last:
+        times.append(at)
+        at += step
+    return times
+
+
+def _drawn(payload, name):
+    return [
+        (_at(p), p["home_probability"])
+        for p in _series(payload)[name]
+        if not p.get("live_edge")
+    ]
+
+
+@pytest.mark.parametrize("status", ["live", "scheduled"])
+async def test_an_old_duplicate_never_replaces_the_prices_of_today(status):
+    """One record per source is drawn: the one with the most readings. Asked over
+    the whole past, that is a duplicate that stopped eight days ago."""
+    then = [NOW - timedelta(days=d) for d in (10, 9, 8)]
+    today = [NOW - timedelta(hours=2), NOW - timedelta(minutes=15)]
+    gone = [
+        *(_book("draftkings", at, 0.40, at + timedelta(hours=1)) for at in then),
+        *(_venue(at, 0.40) for at in then),
+    ]
+    engine, maker = await _rig(status, [*_both(today, 0.60), *_of(TWIN, gone)], [TWIN])
+    window, whole = await _read(maker), await _read(maker, "all")
+    await engine.dispose()
+
+    for name in LINES:
+        assert _drawn(window, name) == [(at, 0.60) for at in today], name
+        assert _drawn(whole, name) == [
+            *((at, 0.40) for at in then),
+            *((at, 0.60) for at in today),
+        ], name
+    assert whole["history"][-1] == window["history"][-1]
+
+
+@pytest.mark.parametrize("status", ["live", "scheduled"])
+async def test_no_two_records_of_a_game_speak_for_one_moment(status):
+    """Two recordings of one price, side by side. A day is read from the one that
+    holds more of it, or the line would jump between them."""
+    midnight = timedelta(days=12, hours=18)
+    ours = _every(2, midnight)
+    beside = _every(3, timedelta(days=35), timedelta(days=5))
+    rows = [*_both(ours, 0.60), *_of(TWIN, _both(beside, 0.40))]
+    engine, maker = await _rig(status, rows, [TWIN])
+    whole = await _read(maker, "all")
+    await engine.dispose()
+
+    alone = [at for at in beside if at < ours[0]]
+    assert len(beside) > len(ours), "over the whole past the duplicate holds more"
+    for name in LINES:
+        assert _drawn(whole, name) == [
+            *((at, 0.40) for at in alone),
+            *((at, 0.60) for at in ours),
+        ], name
+
+
+async def test_no_day_is_lost_to_a_record_that_has_nothing_for_it():
+    """Three records, none of them whole, and ours with one stray reading from long
+    before the rest of it. Whatever any of them has for a day is drawn."""
+    ours = [FIRST, *_every(6, timedelta(days=5))]
+    recent = _every(6, timedelta(days=20), timedelta(days=8))
+    longest = _every(3, timedelta(days=34), timedelta(days=15))
+    engine, maker = await _rig(
+        "scheduled",
+        [
+            *_both(ours, 0.60),
+            *_of(TWIN, _both(recent, 0.50)),
+            *_of(THIRD, _both(longest, 0.40)),
+        ],
+        [TWIN, THIRD],
+    )
+    whole = await _read(maker, "all")
+    await engine.dispose()
+
+    recorded = {at.date() for at in [*ours, *recent, *longest]}
+    for name in LINES:
+        line = _drawn(whole, name)
+        assert {at.date() for at, _ in line} == recorded, name
+        assert all(a < b for (a, _), (b, _) in pairwise(line)), name
+
+
+async def test_each_source_is_read_from_a_record_of_its_own():
+    """The usual pair: one book on our record, another on the duplicate, and the
+    duplicate repriced more often. Its days may not cost ours their readings."""
+    ours = _every(12, timedelta(days=20))
+    theirs = _every(3, timedelta(days=20))
+    rows = [_book("draftkings", at, 0.60) for at in ours]
+    rows += _of(TWIN, [_book("fanduel", at, 0.40) for at in theirs])
+    engine, maker = await _rig("scheduled", rows, [TWIN])
+    whole = await _read(maker, "all")
+    await engine.dispose()
+
+    assert _drawn(whole, "book:draftkings") == [(at, 0.60) for at in ours]
+    assert _drawn(whole, "book:fanduel") == [(at, 0.40) for at in theirs]
+
+
+@pytest.mark.parametrize("status", ["live", "scheduled"])
+async def test_the_window_is_drawn_the_same_beside_a_duplicate(status):
+    """Our record starts inside the window, and the duplicate runs into it with a
+    price nobody closed. The window leaves that out, so All does too."""
+    start = NOW - timedelta(hours=WEEK)
+    ours = _every(1, timedelta(days=3))
+    theirs = _every(12, timedelta(days=35), timedelta(days=2))
+    rows = [*_both(ours, 0.60), *_of(TWIN, _both(theirs, 0.40))]
+    engine, maker = await _rig(status, rows, [TWIN])
+    window, whole = await _read(maker), await _read(maker, "all")
+    await engine.dispose()
+
+    assert _since(whole, start) == _since(window, start)
+    for name in LINES:
+        assert [p for p in _drawn(whole, name) if p[0] < start] == [
+            (at, 0.40) for at in theirs if at < start
+        ], name
+
+
+async def test_a_price_is_over_when_the_next_one_drawn_begins():
+    """The duplicate saw its price stand for days after our record took over."""
+    ours = _every(6, timedelta(days=9, hours=18))
+    then = [NOW - timedelta(days=12), NOW - timedelta(days=11)]
+    stood = [_book("draftkings", at, 0.40, NOW - timedelta(days=1)) for at in then]
+    rows = [*_both(ours, 0.60), *_of(TWIN, stood)]
+    engine, maker = await _rig("scheduled", rows, [TWIN])
+    whole = await _read(maker, "all")
+    await engine.dispose()
+
+    line = whole["bookmaker_history"]["draftkings"]
+    assert [_at(p) for p in line] == [*then, *ours]
+    assert [_until(p) for p in line] == [then[1], ours[0], *ours[1:], None]
+
+
+# ── What the page says about now ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("switch", ["", "1"])
+@pytest.mark.parametrize("duplicates", [(), (TWIN,)])
+async def test_older_prices_say_nothing_about_now(monkeypatch, switch, duplicates):
+    """A book that dropped out weeks ago is history. The projected final of a live
+    game counts each book's latest price, so it must not find that one."""
+    monkeypatch.setenv(PROJECTED_FINAL_BLEND_ENV, switch)
+    rows = [
+        *_books(),
+        *_venues(),
+        _book("dropped", NOW - timedelta(days=19), 0.95, NOW - timedelta(days=18)),
+    ]
+    for row in rows:
+        if isinstance(row, OddsSnapshot):
+            far = row.bookmaker == "dropped"
+            row.home_spread, row.over_under = (-25.5, 180.5) if far else (-3.5, 220.5)
+            row.projected_home_score = 103.0 if far else 112.0
+            row.projected_away_score = 77.5 if far else 108.5
+    if duplicates:
+        rows += _of(TWIN, _both(_every(5, timedelta(days=40), timedelta(days=8)), 0.4))
+    engine, maker = await _rig("live", rows, duplicates)
+    window, whole = await _read(maker), await _read(maker, "all")
+    await engine.dispose()
+
+    lines = {"history", "bookmaker_history", "win_prob_history", "espn_history"}
+    lines |= {"aggregate_line", "time_domain"}
+    counts = {"points", "snapshot_count", "bookmaker_count", "win_prob_sources"}
+    refill = {"on_demand_backfill"}
+    assert "dropped" in whole["bookmaker_history"]
+    for field in window.keys() - lines - counts - refill:
+        assert whole[field] == window[field], field
 
 
 # ── Over the wire, through the cache ─────────────────────────────────────────

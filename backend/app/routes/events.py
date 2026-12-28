@@ -20,6 +20,7 @@ from copy import copy as shallow_copy, deepcopy
 from dataclasses import dataclass, field, fields as dataclass_fields, replace as dataclass_replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from itertools import pairwise
 from zoneinfo import ZoneInfo
 from typing import Annotated, Any, Optional, Sequence
 
@@ -29314,7 +29315,7 @@ def _event_history_range(asked) -> str:
     """The range a request NAMES, with ``full`` as another word for ``all``.
 
     #16831. ``all`` was also the default, so on a game that is not over the route
-    could not tell a reader who tapped All from a client that sent only ``hours``,
+    could not tell a client that asked for All from one that sent only ``hours``,
     and gave both the last ``hours``. Absent, empty and unknown words still do.
     """
     word = asked.strip().lower() if isinstance(asked, str) else ""
@@ -30785,6 +30786,7 @@ async def get_event_odds_history(
     from app.utils.proven_duplicates import (
         folded_probability_sources_with_revision,
         folded_series_event_ids,
+        one_record_a_day,
         oriented_series_event_ids,
         series_row_for_each_source,
         turned_series_event_ids,
@@ -31288,6 +31290,21 @@ async def get_event_odds_history(
     from app.utils.cricket_test_days import MULTIDAY_TEST_SPORT_KEYS as _MULTIDAY_SPORTS
     from app.utils.kalshi_occurrence_start import loaded_sport_key as _loaded_sport_key
 
+    # #16831: All is what the window draws plus every reading before it, so the rows
+    # part here. The window's (set inside it, or still standing in it) go through the
+    # pick below as they do when it is asked for alone, and stay the only ones that
+    # speak about now. The earlier ones only make the lines longer.
+    _earlier: list = []
+    if _all_of_open_game:
+        _earlier = [s for s in snapshots if s.captured_at < _else_window_cutoff]
+        snapshots = [
+            s
+            for s in snapshots
+            if s.captured_at >= _else_window_cutoff
+            or s.valid_until is None
+            or s.valid_until >= _else_window_cutoff
+        ]
+
     if (
         len(oriented_series_ids) > 1
         and _loaded_sport_key(event) not in _MULTIDAY_SPORTS
@@ -31300,6 +31317,14 @@ async def get_event_odds_history(
             for s in snapshots
             if series_row_by_bookmaker.get(s.bookmaker) == s.event_id
         ]
+        if _all_of_open_game:
+            _earlier = one_record_a_day(_earlier, event_id, source="bookmaker")
+
+    _rows_of_the_window = snapshots
+    if _all_of_open_game:
+        snapshots = _earlier + [
+            s for s in snapshots if s.captured_at >= _else_window_cutoff
+        ]
 
     # Group snapshots by capture time and aggregate across bookmakers
     # For snapshots that started before the cutoff but were valid during it,
@@ -31311,29 +31336,30 @@ async def get_event_odds_history(
             # Normal case: use actual capture time
             time_key = snap.captured_at.replace(second=0, microsecond=0)
             snapshots_by_time[time_key].append(snap)
-            # #16831: under All, a price set before the window that still stood
-            # inside it keeps the end point the window gives it, below.
-            if not (
-                _all_of_open_game
-                and snap.captured_at < _else_window_cutoff
-                and (
-                    snap.valid_until is None or snap.valid_until >= _else_window_cutoff
-                )
-            ):
-                continue
         else:
             # Snapshot predates cutoff but was valid during window
             # Create synthetic point at cutoff to show starting value
             time_key = cutoff.replace(second=0, microsecond=0)
             snapshots_by_time[time_key].append(snap)
 
-        # Also add a point at valid_until or now to show the line extends
-        if snap.valid_until and snap.valid_until <= now:
-            end_key = snap.valid_until.replace(second=0, microsecond=0)
-        else:
-            end_key = now.replace(second=0, microsecond=0)
-        if end_key != time_key:
-            snapshots_by_time[end_key].append(snap)
+            # Also add a point at valid_until or now to show the line extends
+            if snap.valid_until and snap.valid_until <= now:
+                end_key = snap.valid_until.replace(second=0, microsecond=0)
+            else:
+                end_key = now.replace(second=0, microsecond=0)
+            if end_key != time_key:
+                snapshots_by_time[end_key].append(snap)
+
+    if _all_of_open_game:
+        # #16831: a price set before the window that still stood inside it keeps the
+        # end point the window gives it, or a quiet game's line would stop short.
+        for snap in _rows_of_the_window:
+            if snap.captured_at < _else_window_cutoff:
+                _over = snap.valid_until and snap.valid_until <= now
+                end_key = (snap.valid_until if _over else now).replace(
+                    second=0, microsecond=0
+                )
+                snapshots_by_time[end_key].append(snap)
 
     # Aggregate each time bucket (excluding reversed bookmakers)
     #
@@ -31418,6 +31444,14 @@ async def get_event_odds_history(
 
         # Sort by timestamp
         bm_points_sorted = sorted(bm_points, key=lambda p: p["timestamp"])
+        if _all_of_open_game and len(oriented_series_ids) > 1:
+            # #16831: the records of a game take turns here, so a price is over when
+            # the next one drawn begins, not when its own record last saw it.
+            for point, following in pairwise(bm_points_sorted):
+                if point["valid_until"]:
+                    point["valid_until"] = min(
+                        point["valid_until"], following["timestamp"]
+                    )
         bookmaker_history[bookmaker] = bm_points_sorted
 
     # Build score history from ScoreSnapshots
@@ -31624,20 +31658,29 @@ async def get_event_odds_history(
         # wins rather than the canonical.
         from app.utils.proven_duplicates import is_espn_source
 
-        wp_snapshots = turned_series_rows(wp_snapshots, turned_ids)
+        wp_snapshots = [
+            s
+            for s in turned_series_rows(wp_snapshots, turned_ids)
+            if not (s.event_id in swapped_twin_ids and is_espn_source(s.source))
+        ]
+        wp_earlier: list = []
+        if _all_of_open_game:
+            # #16831: parted as the sportsbooks are above. A window reads a venue by
+            # when it was captured, and by nothing else.
+            wp_earlier = one_record_a_day(
+                [s for s in wp_snapshots if s.captured_at < _else_window_cutoff],
+                event_id,
+                source="source",
+            )
+            wp_snapshots = [
+                s for s in wp_snapshots if s.captured_at >= _else_window_cutoff
+            ]
         series_row = series_row_for_each_source(
-            Counter(
-                (s.source, s.event_id)
-                for s in wp_snapshots
-                if not (s.event_id in swapped_twin_ids and is_espn_source(s.source))
-            ),
-            event_id,
+            Counter((s.source, s.event_id) for s in wp_snapshots), event_id
         )
-        for snap in wp_snapshots:
-            if snap.event_id in swapped_twin_ids and is_espn_source(snap.source):
-                continue
-            if series_row.get(snap.source) != snap.event_id:
-                continue
+        for snap in wp_earlier + [
+            s for s in wp_snapshots if series_row.get(s.source) == s.event_id
+        ]:
             source = snap.source
             if source not in win_prob_history:
                 win_prob_history[source] = []
@@ -32449,7 +32492,7 @@ async def get_event_odds_history(
             blend_spread_inputs.pop("sportsbook", None)
             blend_total_inputs.pop("sportsbook", None)
             latest_by_bk: dict[str, Any] = {}
-            for _snap in snapshots:
+            for _snap in _rows_of_the_window:
                 _bk = getattr(_snap, "bookmaker", None)
                 _cap = getattr(_snap, "captured_at", None)
                 if not _bk or _cap is None:
