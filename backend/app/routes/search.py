@@ -79,6 +79,7 @@ from app.utils.proven_duplicates import (
 )
 from app.utils.registered_futures_pairs import get_registered_futures_pair
 from app.utils.search_cache import (
+    THIN_FUTURES_OUTCOME_ARM_STATES,
     is_complete_search_answer,
     SEARCH_CACHE_HEADER,
     SEARCH_HEAD_WARMER_TTL_SECONDS,
@@ -704,8 +705,54 @@ async def _fill_search_page_by_entity(
 _search_typo_retry: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "search_typo_retry", default=False
 )
+#: Where the corrected search reports how its own answer came out, for the search that
+#: asked it (#14073): a dictionary the retry sets, and `search_events` fills as it
+#: publishes. Empty when the answer came out of the cache, which says nothing of it.
+_search_typo_retry_health: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "search_typo_retry_health", default=None
+)
 #: A page that took longer than this to come out empty is not asked a second time.
 _TYPO_RETRY_WITHIN_S = 3.0
+#: The four futures arms whose state decides how long an answer is kept, as the
+#: publication block names them.
+_TYPO_HEALTH_ARMS = (
+    "futures_outcome_arm",
+    "futures_split_arm",
+    "futures_sunk_slot_arm",
+    "super_bowl_arm",
+)
+
+
+def _typo_page_health(
+    health: dict,
+    *,
+    degraded: list,
+    arms: dict[str, str],
+) -> tuple[list, dict[str, str]]:
+    """What the publication block reads for a page the typo retry had a hand in. Pure.
+
+    The typed words found nothing and lost nothing, so by their own lookup the page is
+    complete. The page the reader is given is the SECOND answer's, or an empty one that
+    the second answer failed to fill, so it is the second answer's health that says
+    whether the page is kept, for how long, and whether it may stand as the last
+    complete copy. The worse of the two lookups is taken, stage by stage:
+
+    * a stage the second answer shed is a stage this page shed (never cached);
+    * an arm of the second answer that did not merge did not merge here (the short life,
+      and the last complete copy is left alone);
+    * a second answer whose health is not known (it failed, it was read from the cache,
+      or the names could not be looked up) is kept as an answer whose outcome arm was
+      shed: the short life, and the last complete copy is left alone.
+    """
+    merged = [*degraded, *(stage for stage in health.get("degraded") or () if stage not in degraded)]
+    out = dict(arms)
+    for arm in _TYPO_HEALTH_ARMS:
+        reported = health.get(arm)
+        if out[arm] not in THIN_FUTURES_OUTCOME_ARM_STATES and reported in THIN_FUTURES_OUTCOME_ARM_STATES:
+            out[arm] = reported
+    if health.get("unverified") and out["futures_outcome_arm"] not in THIN_FUTURES_OUTCOME_ARM_STATES:
+        out["futures_outcome_arm"] = "shed"
+    return merged, out
 
 
 async def _search_typo_names(
@@ -758,11 +805,15 @@ async def _search_typo_names(
     return [row.name for row in rows if row.name], bool(rows and rows[0].in_title)
 
 
-async def _search_typo_correction(db: AsyncSession, q: str, deadline: float | None) -> str | None:
+async def _search_typo_correction(
+    db: AsyncSession, q: str, deadline: float | None, *, health: dict | None = None
+) -> str | None:
     """The search to answer in place of ``q`` on an empty page, or None.
 
     The rules are `search_typo_fallback`'s. This reads what they need: at most
-    ``MAX_LOOKUPS`` words, one statement each.
+    ``MAX_LOOKUPS`` words, one statement each. A read that was shed, cut off or failed
+    is not "no correction": it is said in ``health`` (``unverified``), so the empty
+    page is not kept as if it were known to be the answer.
     """
     nicknames = tuple(TOPIC_WORDINGS)
     names_for: dict[str, list[str]] = {}
@@ -772,6 +823,8 @@ async def _search_typo_correction(db: AsyncSession, q: str, deadline: float | No
     ):
         read = await _search_typo_names(db, word, deadline)
         if read is None:
+            if health is not None:
+                health["unverified"] = True
             return None
         names_for[word] = read[0]
         if read[1]:
@@ -792,6 +845,7 @@ async def _answer_corrected_search(
     days_back: int,
     include_upcoming: bool,
     deadline: float | None,
+    health: dict | None = None,
 ) -> dict:
     """The corrected search's page under the typed search's name, or the typed page.
 
@@ -799,9 +853,17 @@ async def _answer_corrected_search(
     definition of what a search answers. That second answer is not logged as a search
     (nobody typed it) and is never corrected again. An empty or failed second answer
     leaves the first one as it was.
+
+    ``health`` is filled with how the second answer came out (`_typo_page_health` reads
+    it): the stages it shed and the state of its futures arms, as it reported them, or
+    ``unverified`` when it failed or reported nothing (an answer read from the cache).
+    That holds whether or not its page is taken: an empty page from a second answer that
+    lost a stage is not known to be empty.
     """
+    reported: dict = {}
     retry = _search_typo_retry.set(True)
     quiet = _suppress_search_log.set(True)
+    told = _search_typo_retry_health.set(reported)
     try:
         answer = await search_events(
             request=request,
@@ -821,10 +883,17 @@ async def _answer_corrected_search(
         # Never the search text.
         logger.warning("search typo retry failed: %s", type(exc).__name__)
         await _recover_search_session(db, deadline=deadline)
+        if health is not None:
+            health["unverified"] = True
         return typed
     finally:
+        _search_typo_retry_health.reset(told)
         _suppress_search_log.reset(quiet)
         _search_typo_retry.reset(retry)
+    if health is not None:
+        health.update(reported)
+        if "degraded" not in reported:
+            health["unverified"] = True
     shown = ("teams", "results", "futures", "futures_families", "event_concepts")
     if not isinstance(answer, dict) or not any(answer.get(key) for key in shown):
         return typed
@@ -5029,6 +5098,8 @@ async def search_events(
            if debug_timing else {}),
     }
 
+    #: How the corrected search came out, when one was asked (`_typo_page_health`).
+    _typo_health: dict = {}
     # #14073/#1206: an empty page for a name one or two letters off. Only here, after
     # everything above came back with nothing, so a search that found anything pays
     # nothing. Before the cache write, so the corrected page is what is kept for these
@@ -5050,7 +5121,9 @@ async def search_events(
     ):
         _typo_fix = None
         if search_typo_fallback.is_blank_page(_payload):
-            _typo_fix = await _search_typo_correction(db, _q_identity, _deadline)
+            _typo_fix = await _search_typo_correction(
+                db, _q_identity, _deadline, health=_typo_health
+            )
         elif search_typo_fallback.is_blank_but_for_a_correction(_payload):
             # The older team rule found the club and had no game of it to show.
             _typo_fix = _payload["did_you_mean"]
@@ -5065,6 +5138,7 @@ async def search_events(
                 days_back=days_back,
                 include_upcoming=include_upcoming,
                 deadline=_deadline,
+                health=_typo_health,
             )
 
     # LAT-P090/#2211: publish the answer, then count it. In that order.
@@ -5100,6 +5174,28 @@ async def search_events(
         futures_sunk_slot_arm=_futures_sunk_slot_arm,
         super_bowl_arm=_sb_report_dict["state"],
     )
+    # #14073: a page the typo retry had a hand in is kept by the SECOND answer's health,
+    # not by the typed words' own (which found nothing and lost nothing). After the
+    # counting above, which is of this lookup's own stages: the second answer counted
+    # its own. From here down every decision reads the worse of the two.
+    if _typo_health:
+        degraded, _typo_arms = _typo_page_health(
+            _typo_health,
+            degraded=degraded,
+            arms={
+                "futures_outcome_arm": _futures_outcome_arm,
+                "futures_split_arm": _futures_split_report["state"],
+                "futures_sunk_slot_arm": _futures_sunk_slot_arm,
+                "super_bowl_arm": _sb_report_dict["state"],
+            },
+        )
+        _futures_outcome_arm = _typo_arms["futures_outcome_arm"]
+        _futures_sunk_slot_arm = _typo_arms["futures_sunk_slot_arm"]
+        _futures_split_report = {**_futures_split_report, "state": _typo_arms["futures_split_arm"]}
+        _sb_report_dict = {**_sb_report_dict, "state": _typo_arms["super_bowl_arm"]}
+        if degraded and not _payload.get("degraded"):
+            # An empty page the second answer could not fill is not known to be empty.
+            _payload = {**_payload, "degraded": degraded}
     _is_complete_answer = is_complete_search_answer(
         degraded=degraded,
         futures_outcome_arm=_futures_outcome_arm,
@@ -5107,6 +5203,18 @@ async def search_events(
         futures_sunk_slot_arm=_futures_sunk_slot_arm,
         super_bowl_arm=_sb_report_dict["state"],
     )
+    # #14073: when this IS the second answer, say how it came out to the search that
+    # asked it. Only here, where the answer was built: an answer read from the cache
+    # returned long before this line and reports nothing.
+    _retry_health = _search_typo_retry_health.get()
+    if _retry_health is not None:
+        _retry_health.update(
+            degraded=list(degraded),
+            futures_outcome_arm=_futures_outcome_arm,
+            futures_split_arm=_futures_split_report["state"],
+            futures_sunk_slot_arm=_futures_sunk_slot_arm,
+            super_bowl_arm=_sb_report_dict["state"],
+        )
     _served_payload = _payload
     _served_last_good = False
     if (
