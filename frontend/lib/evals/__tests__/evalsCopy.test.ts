@@ -149,4 +149,12 @@ describe("the page says what Decide 43 ruled", () => {
     expect(curatingText).toMatch(/checked subset/i);
     expect(curatingText).toMatch(/Great and Keep/);
   });
+
+  it("scopes Step two's rules-and-AI profile pass to profiled markets without claiming it runs before ranking for every market", () => {
+    const stepTwo = copy.STORY_COPY.understanding.paragraphs[0];
+    expect(stepTwo).toMatch(/For profiled markets, a background pass of fixed rules and AI reads/);
+    expect(stepTwo).toMatch(/markets without a profile still search and rank on their own/);
+    expect(stepTwo).not.toMatch(/every market/i);
+    expect(stepTwo).not.toMatch(/before we search, group, or rank/i);
+  });
 });

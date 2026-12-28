@@ -397,7 +397,7 @@ export const STORY_COPY = {
     step: "Step two",
     title: "Knowing who and what each market is about",
     paragraphs: [
-      "Every market starts as a plain title from a source site. Before we search, group, or rank it, fixed rules and AI read who and what it names, what it measures, and what time window it covers.",
+      "Markets arrive as plain titles from source sites. For profiled markets, a background pass of fixed rules and AI reads who and what each title names, what it measures, and what time window it covers, while markets without a profile still search and rank on their own.",
       "Per-field accuracy is still waiting on two-person labels, so the visible checks below cover how many markets have been profiled, how often a second try changes, and permanent checks that run with no AI call.",
     ],
   },
