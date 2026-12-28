@@ -78,6 +78,25 @@ def test_a_lead_is_refused_when_its_price_is_old_settled_close_or_gone():
     assert _refusal(_markets(), played_fps={writer.card_claim_fingerprint(_lead())}) == "already_played_card"
 
 
+def test_a_lead_needs_no_shared_story_but_keeps_the_other_pair_rules():
+    card = {**_lead(), "context": "Neither has anything to do with the other."}
+    for option, short in zip(card["options"], ("Cubs win it all", "OpenAI goes bankrupt")):
+        option.update(label=short, short=short)
+
+    def refusal(**event_dates):
+        return leads.lead_question_refusal(
+            {**card, **event_dates}, day=DAY, market_details=_markets(), reference_time=NOW
+        )
+
+    assert refusal() == "R01:pair_deadline_difference_hidden"
+    # The markets really close together, so there is no difference to state.
+    assert refusal(event_dates={str(OPENAI): "2024-11-05", str(CUBS): "2024-11-05"}) is None
+
+
+def test_the_event_dates_stay_out_of_the_card():
+    assert leads.lead_card_for_writer({**_lead(), "event_dates": {str(CUBS): "2024-11-02"}}) == _lead()
+
+
 def test_a_later_days_markets_are_held_back_until_that_day():
     by_day = {DAY: _lead(), DAY + timedelta(days=1): _dodgers_spurs()}
     assert leads.markets_held_for_other_days(by_day, DAY - timedelta(days=1)) == {CUBS, OPENAI, DODGERS, SPURS}
@@ -184,7 +203,8 @@ async def _run_job():
 
 @pytest.mark.asyncio
 async def test_the_job_hands_the_days_lead_to_the_writer(monkeypatch):
-    captured = _patch_job(monkeypatch, {DAY: _lead(), DAY + timedelta(days=1): _dodgers_spurs()}, _markets())
+    dated = {**_lead(), "event_dates": {str(CUBS): "2024-11-05"}}
+    captured = _patch_job(monkeypatch, {DAY: dated, DAY + timedelta(days=1): _dodgers_spurs()}, _markets())
     result = await _run_job()
     assert captured["lead_card"] == _lead()
     assert {1, CUBS, OPENAI} <= set(captured["market_details"])
@@ -226,5 +246,7 @@ def test_every_checked_in_lead_question_is_a_playable_shape():
             assert not writer.has_banned_reader_language(f"{opt['label']} {opt['short']}")
         assert not writer.has_banned_reader_language(f"{card['short']} {card['context']}")
         market_ids = leads.lead_question_market_ids(card)
+        for market_id, event_date in (card.get("event_dates") or {}).items():
+            assert int(market_id) in market_ids and date.fromisoformat(event_date) > day
         assert len(market_ids) == 2 and not market_ids & markets_seen
         markets_seen |= market_ids

@@ -35,6 +35,7 @@ from app.utils.guess_daily import (
     today_pt,
 )
 from app.utils.guess_daily_lead_questions import (
+    lead_card_for_writer,
     lead_question_market_ids,
     lead_question_refusal,
     load_daily_lead_questions,
@@ -461,7 +462,7 @@ async def _run_write_guess_daily_cards_once(
             max_daily_pairs=DAILY_MAX_TWO_MARKET_CARDS if approved_pairs is not None else None,
             enforce_pairing_groups=approved_pairs is not None,
             require_owner_pair_approval=False,
-            lead_card=lead_card,
+            lead_card=lead_card_for_writer(lead_card) if lead_card is not None else None,
         )
         if lead_refusal is not None:
             metrics["lead_question_refused"] = lead_refusal

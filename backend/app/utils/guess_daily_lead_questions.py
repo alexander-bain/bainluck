@@ -4,6 +4,10 @@
 writer puts that card first and writes the other fourteen around it. Percentages are never
 stored: the card reads live prices when the set is drafted and again when it locks, and a card
 that can't be played then gives way to the usual opener.
+
+A card picked by hand needs no shared test or story between its two sides. Every other rule for a
+two-market card holds. ``event_dates`` gives a side's real date by market ID where the stored
+closing date is only the market's outer limit, so the date check compares what the card asks.
 """
 
 from __future__ import annotations
@@ -38,6 +42,11 @@ def lead_question_market_ids(card: Mapping[str, Any]) -> set[int]:
     return {int(opt["market_id"]) for opt in card.get("options") or ()}
 
 
+def lead_card_for_writer(card: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the card alone, without the notes that only the checks read."""
+    return {key: value for key, value in card.items() if key != "event_dates"}
+
+
 def markets_held_for_other_days(
     leads: Mapping[date, Mapping[str, Any]], day: date
 ) -> set[int]:
@@ -59,8 +68,11 @@ def lead_question_refusal(
 ) -> Optional[str]:
     """Return why `card` can't lead `day` at live prices, or None when it can."""
     from app.utils.guess_daily import resolve_card_from_markets
-    from app.utils.guess_daily_writer import card_claim_fingerprint
+    from app.utils.guess_daily_writer import _without_relation_faults, card_claim_fingerprint
+    from app.utils.guess_sheet_v3_pairings import validate_sheet_v3_pair_card
 
+    event_dates = card.get("event_dates") or {}
+    card = lead_card_for_writer(card)
     if card.get("kind") != "versus":
         return "lead_not_a_two_choice_card"
     if card_claim_fingerprint(card) in played_fps:
@@ -75,4 +87,12 @@ def lead_question_refusal(
     )
     if resolved is None:
         return reasons[0] if reasons else "unplayable_market"
-    return None
+    dated = {
+        mid: {**market_details[mid], "resolution_date": event_dates[str(mid)]}
+        if str(mid) in event_dates
+        else market_details[mid]
+        for mid in lead_question_market_ids(card)
+    }
+    _, faults = validate_sheet_v3_pair_card(card, market_details=dated)
+    faults = _without_relation_faults(faults)
+    return faults[0] if faults else None

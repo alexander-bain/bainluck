@@ -23,7 +23,10 @@
           "short": "U.S. confirms aliens",
           "emoji": "👽"
         }
-      ]
+      ],
+      "event_dates": {
+        "109435": "2029-01-20"
+      }
     },
     "2027-01-05": {
       "kind": "versus",
@@ -71,7 +74,11 @@
           "short": "GTA 6 Online is out",
           "emoji": "🎮"
         }
-      ]
+      ],
+      "event_dates": {
+        "7266228": "2028-01-01",
+        "60473244": "2027-07-01"
+      }
     },
     "2027-01-07": {
       "kind": "versus",
@@ -95,7 +102,10 @@
           "short": "OpenAI goes bankrupt",
           "emoji": "🤖"
         }
-      ]
+      ],
+      "event_dates": {
+        "61321742": "2028-12-31"
+      }
     },
     "2027-01-08": {
       "kind": "versus",
@@ -119,7 +129,10 @@
           "short": "Arsenal win the league",
           "emoji": "⚽"
         }
-      ]
+      ],
+      "event_dates": {
+        "6173044": "2027-03-14"
+      }
     }
   }
 }

@@ -4067,8 +4067,8 @@ def _assemble_day_entry(
 
     The day's two-market card is, in this order: a pair in ``approved_pairs`` (the owner's Great
     grades), then a pair from two different worlds. A pair from two worlds is card 1. When no set
-    holds together with such a pair in it, the set is built as if none had been written. ``lead_card_id`` names a card
-    picked by hand for the day, which is card 1 ahead of all of these.
+    holds together with such a pair in it, the set is built as if none had been written.
+    ``lead_card_id`` names a card picked by hand for the day, which is card 1 ahead of all these.
     """
     avoid_main_set = avoid_main_market_ids or set()
     pairs = {
