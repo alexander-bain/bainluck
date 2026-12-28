@@ -184,6 +184,7 @@ from app.utils.event_completion import (
     served_commence_time,
     started_without_result,
 )
+from app.utils import search_matched_outcome
 from app.utils.cu_entity_search import topic_alternatives
 from app.utils.log_safe import log_safe
 from app.utils.current_odds_probability import current_odds_probability
@@ -12138,6 +12139,9 @@ async def _run_number_search(
                     match.market,
                     withheld=withheld_by_market.get(mid),
                 )
+                # #14073: one shape for every futures card of /search. A search for a
+                # number names no option.
+                card["matched_outcome"] = None
                 card["number_search"] = {
                     "kind": match.kind,
                     "gap_pct": match.gap_pct,
@@ -37732,7 +37736,43 @@ def _search_ladder_window(
     return [ordered[index] for index in priced[start : start + limit]]
 
 
-def _search_query_matched_leg(market, board: list, top: list, query_terms, withheld: set):
+def _search_terms_left_to_an_option(market, query_terms) -> list:
+    """The search's terms that an OPTION has to name: what the title does not answer.
+
+    The title answers a term it carries (#10024) and, since #14073, the words of a
+    competition's nickname when it holds a venue's wording for it. The title as
+    stored: the one the reads that find such a market test too. Empty when the
+    title answers the whole search, and for no search at all.
+    """
+    if not query_terms:
+        return []
+    in_nickname = search_matched_outcome.topic_word_places(
+        market.name, [t for t, _e in query_terms]
+    )
+    return [
+        (t, e)
+        for at, (t, e) in enumerate(query_terms)
+        if at not in in_nickname and not _text_names_every_term(market.name, [(t, e)])
+    ]
+
+
+def _search_card_asks_the_registry(market, query_terms) -> bool:
+    """True when words are left for an option and no option of the market spells them.
+
+    #14073: the one case the registry's names can change a card, so the one case its
+    read is worth making. A search the title answers whole, and a board that prints
+    the name typed, never ask.
+    """
+    remainder = _search_terms_left_to_an_option(market, query_terms)
+    return bool(remainder) and not any(
+        _text_names_every_term(getattr(o, "name", None), remainder)
+        for o in getattr(market, "outcomes", None) or ()
+    )
+
+
+def _search_query_matched_leg(
+    market, board: list, top: list, query_terms, withheld: set, named_entities=()
+):
     """The priced leg that NAMES the query and does not already lead the card, or None.
 
     #8842 — `?q=ohtani` (390px, 2026-09-26 ~15:15Z) served four cards on which
@@ -37764,23 +37804,27 @@ def _search_query_matched_leg(market, board: list, top: list, query_terms, withh
     So a leg already inside the cut counts too, unless it is already first. Of
     several matches, the first in the board's own order — price, behind #8640's
     tiers, so a live match leads ahead of a graded one.
+
+    #14073, two more ways a leg names the search (`app.utils.search_matched_outcome`):
+
+    * `stanford march madness` reaches `Men's College Basketball Champion`, and no
+      leg spells "march madness". The title answers a competition's nickname in a
+      venue's wording for it, so those words are not asked of the leg: "Stanford"
+      names what is left.
+    * `named_entities` are the things the search names that the registry ties to
+      the page's options (#13903), each with its names. A leg printed under one of
+      them is the leg meant, though it does not spell the words typed. Asked only
+      after the words found none, and only of this market's own tied things.
     """
-    if not query_terms:
-        return None
-    remainder = [
-        (t, e) for t, e in query_terms if not _text_names_every_term(market.name, [(t, e)])
-    ]
+    remainder = _search_terms_left_to_an_option(market, query_terms)
     if not remainder:
         return None
-    matched = next(
-        (
-            o for o in board
-            if o.id not in withheld
-            and _outcome_prints_a_price(o)
-            and _text_names_every_term(o.name, remainder)
-        ),
-        None,
-    )
+    priced = [o for o in board if o.id not in withheld and _outcome_prints_a_price(o)]
+    matched = next((o for o in priced if _text_names_every_term(o.name, remainder)), None)
+    if matched is None and named_entities:
+        matched = search_matched_outcome.option_of_entity(
+            market, priced, named_entities, unanswered=[t for t, _e in remainder]
+        )
     if matched is None or (top and top[0] is matched):
         return None
     return matched
@@ -37894,6 +37938,7 @@ def _build_search_top_outcomes(
     withheld: Optional[set[int]] = None,
     query_terms: Optional[list[tuple[str, str | None]]] = None,
     verified=None,
+    named_entities=(),
 ) -> list[dict]:
     """Top-N real outcomes for search surfaces, normalized (#23). Shared by the
     full search formatter and the typeahead futures branch.
@@ -38105,7 +38150,9 @@ def _build_search_top_outcomes(
         # first, since #10279, because the dropdown prints two rows and the
         # iPhone row one. Not on the ladder window above: a threshold rung is
         # never a player or a team.
-        pinned = _search_query_matched_leg(market, real, top, query_terms, _withheld_ids)
+        pinned = _search_query_matched_leg(
+            market, real, top, query_terms, _withheld_ids, named_entities
+        )
         if pinned is not None and any(o is pinned for o in top):
             top = [pinned] + [o for o in top if o is not pinned]
         elif pinned is not None:
@@ -40058,8 +40105,15 @@ def _format_futures_for_search(
     withheld: Optional[set[int]] = None,
     query_terms: Optional[list[tuple[str, str | None]]] = None,
     verified=None,
+    named_entities=(),
 ) -> dict:
     """Format a futures market for search results (answer-first, #23-normalized).
+
+    ``named_entities`` (#14073) are the things the search names among those the
+    registry ties to the page's options; with ``query_terms`` they decide which
+    option the card leads with. This formatter also makes the cards of a collection
+    page, so it adds no Search-only field: ``matched_outcome`` is stamped by the
+    Search route (``routes/search.py::_search_future_card``).
 
     ``withheld`` is #6993's refusal set for THIS market, computed by the async
     caller (this formatter is sync and runs inside the format-once dict
@@ -40075,6 +40129,7 @@ def _format_futures_for_search(
         withheld=withheld,
         query_terms=query_terms,  # #8842
         verified=verified,  # #12335
+        named_entities=named_entities,  # #14073
     )
     # #6585: COUNT THE LEGS THE LADDER DRAWS FROM, not the rows behind it.
     #

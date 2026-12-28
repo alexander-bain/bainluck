@@ -3896,6 +3896,16 @@ async def test_the_statement_is_able_to_use_its_index(entity_board):
 # ---- the route itself: what the ties add to a page, and what they may not touch ----
 
 
+def _falling_price(rank: int) -> dict:
+    """The price of the option in place ``rank`` of a board that falls from a clear leader."""
+    chance = (0.30, 0.20, 0.15, 0.12, 0.08, 0.05, 0.02)[rank - 1]
+    return {
+        "current_probability": chance,
+        "current_yes_bid": chance - 0.01,
+        "current_yes_ask": chance + 0.01,
+    }
+
+
 def _tied(key, title, **more) -> dict:
     """An open, priced market about Avery Stone (1). Only the tie says so, not its words."""
     return {
@@ -3964,7 +3974,13 @@ async def tied_page(entity_board, search, monkeypatch):
                     name=name,
                     rank=rank,
                     last_updated=datetime.now(timezone.utc),
-                    **({} if spec.get("unpriced") else price),
+                    **(
+                        {}
+                        if spec.get("unpriced")
+                        else _falling_price(rank)
+                        if spec.get("falling")
+                        else price
+                    ),
                 )
             )
 
@@ -4413,3 +4429,143 @@ async def test_a_row_turned_down_for_one_sent_away_is_asked_again(tied_page, mon
     assert [c["source"] for c in captains] == ["polymarket"], "the copy, not the one sent away"
     assert _same_apart_from_added_rows(before, after)
 
+
+# ---- the option the search names, stated on its card (#14073) ----
+
+_SEVEN = ("Lakeside", "Hillside", "Eastmere", "Northgate", "Westbrook", "Southfield", "Marlow")
+
+
+def _priced(key, title, options=_SEVEN, **more) -> dict:
+    """A board whose options fall in price in the order given: the last is far down it."""
+    return {"key": key, "title": title, "ties": ([], []), "options": options, "falling": True, **more}
+
+
+def _card_named(payload: dict, title: str) -> dict:
+    return next(card for card in payload["futures"] if card["name"] == title)
+
+
+async def test_a_nickname_search_states_the_schools_number_on_every_board(tied_page):
+    """The filed case, through the route and a real database. Each board led with its
+    favourite; the school typed was on none of the cards."""
+    seeds = "NCAA Tournament 2030: top seeds"
+    before, after = await tied_page(
+        "marlow march madness", _priced("hoops", _HOOPS), _priced("seeds", seeds)
+    )
+    assert before == after, "nothing here is tied, so the entity rows change nothing"
+    for title in (_HOOPS, seeds):
+        card = _card_named(after, title)
+        matched, first = card["matched_outcome"], card["top_outcomes"][0]
+        assert matched["name"] == "Marlow" and matched["rank"] == 7
+        assert matched["entity_id"] is None, "found by its words: no thing of the registry"
+        assert (first["id"], first["name"], first["probability"]) == (
+            matched["id"],
+            matched["name"],
+            matched["probability"],
+        )
+        assert first["query_match"] is True and first["matched_rank"] == matched["rank"]
+        assert card["top_outcomes"][1]["name"] == "Lakeside", "the board's leader is next"
+        assert 0 < matched["probability"] < card["top_outcomes"][1]["probability"]
+        assert set(matched) == {"id", "name", "probability", "rank", "entity_id"}
+
+
+async def test_a_family_row_says_what_the_flat_card_says(tied_page):
+    """Whatever groups this page draws, a market's row in one is the same card."""
+    _before, after = await tied_page(
+        "marlow march madness",
+        _priced("hoops", _HOOPS),
+        _priced("seeds", "NCAA Tournament 2030: top seeds"),
+    )
+    flat = {card["id"]: card for card in after["futures"]}
+    assert all(card["matched_outcome"]["name"] == "Marlow" for card in flat.values())
+    for family in after.get("futures_families") or []:
+        for row in (family["headline"], *family["members"]):
+            assert row["matched_outcome"] == flat[row["id"]]["matched_outcome"]
+
+
+async def test_a_name_the_option_does_not_spell_is_found_through_the_registry(tied_page, caplog):
+    """"the hawk" is Avery Stone (1) in the registry. The option is printed "Avery Stone",
+    so no word typed is on the board; the tie to its options says which one is meant."""
+    caplog.set_level("INFO", logger="app.routes.events")
+    people = ("Bo Reed", "Cy Lake", "Di Marsh", "Ed Pike", "Flo Dunn", "Gus Hart", "Avery Stone")
+    cup = _priced("cup31", "Harbor Cup 2031 winner", people, ties=([2], [1, 6]))
+    _before, after = await tied_page("the hawk harbor cup", cup)
+
+    card = _card_named(after, "Harbor Cup 2031 winner")
+    assert card["matched_outcome"]["name"] == "Avery Stone"
+    assert card["matched_outcome"]["entity_id"] == 1 and card["matched_outcome"]["rank"] == 7
+    assert card["top_outcomes"][0]["name"] == "Avery Stone"
+    lines = [r.getMessage() for r in caplog.records if "named entities" in r.getMessage()]
+    assert lines and "state=found" in lines[-1] and lines[-1].endswith("named=1")
+    assert "hawk" not in " ".join(lines).lower()
+
+
+async def test_an_older_rows_borrowed_name_names_nobody(tied_page):
+    """Riverton Rovers (6) holds "avery stone" under ``source_name``: another thing's name
+    on an older row. The Rovers are tied to this board's options and Avery Stone is not.
+    The option the words find is Avery Stone's, and it is nobody the registry tied here."""
+    clubs = ("Bo Reed", "Cy Lake", "Di Marsh", "Ed Pike", "Flo Dunn", "Avery Stone", "Riverton Rovers")
+    cup = _priced("cup32", "Harbor Cup 2032 winner", clubs, ties=([2], [6]))
+    _before, after = await tied_page("avery stone harbor cup", cup)
+    matched = _card_named(after, "Harbor Cup 2032 winner")["matched_outcome"]
+    assert (matched["name"], matched["rank"], matched["entity_id"]) == ("Avery Stone", 6, None)
+
+
+async def test_a_board_with_no_tied_option_reads_no_names(tied_page, caplog):
+    caplog.set_level("INFO", logger="app.routes.events")
+    await tied_page("marlow march madness", _priced("hoops", _HOOPS))
+    assert not [r for r in caplog.records if "named entities" in r.getMessage()]
+
+
+async def test_a_tied_board_that_prints_the_name_typed_reads_no_names(tied_page, caplog):
+    """Marlow (9) is tied to this board's options and "Marlow" is printed on it: the
+    words find it, the registry could add nothing, so its read is not made."""
+    caplog.set_level("INFO", logger="app.routes.events")
+    _before, after = await tied_page(
+        "marlow march madness", _priced("hoops", _HOOPS, ties=([], [9]))
+    )
+    matched = _card_named(after, _HOOPS)["matched_outcome"]
+    assert (matched["name"], matched["rank"], matched["entity_id"]) == ("Marlow", 7, None)
+    assert not [r for r in caplog.records if "named entities" in r.getMessage()]
+
+
+async def test_the_read_of_names_cut_off_leaves_the_card_to_its_words(tied_page, monkeypatch):
+    from app.utils import cu_entity_search
+
+    monkeypatch.setattr(cu_entity_search, "NAMED_ENTITIES_SQL", "SELECT pg_sleep(20)")
+    people = ("Bo Reed", "Cy Lake", "Di Marsh", "Ed Pike", "Flo Dunn", "Gus Hart", "Avery Stone")
+    cup = _priced("cup33", "Harbor Cup 2033 winner", people, ties=([2], [1]))
+    _before, after = await tied_page("the hawk harbor cup", cup)
+    card = _card_named(after, "Harbor Cup 2033 winner")
+    assert card["matched_outcome"] is None and card["top_outcomes"][0]["name"] == "Bo Reed"
+
+    _before, spelled = await tied_page("avery stone harbor cup")
+    card = _card_named(spelled, "Harbor Cup 2033 winner")
+    assert card["matched_outcome"]["name"] == "Avery Stone", "its words still find it"
+    assert card["matched_outcome"]["entity_id"] is None
+
+
+async def test_named_entities_on_a_real_database(entity_board):
+    from app.utils.cu_entity_search import named_entities
+
+    _engine, maker, _ids = entity_board
+    async with maker() as session:
+        found = await named_entities(session, "the hawk harbor cup", {1, 6, 9})
+        assert [(e.entity_id, e.typed) for e in found.entities] == [(1, "the hawk")]
+        assert found.entities[0].names == {"avery stone", "the hawk"}
+        # Asked only among the things handed in.
+        assert (await named_entities(session, "the hawk harbor cup", {6, 9})).entities == ()
+        # A competition is a thing too, when it is among them.
+        both = await named_entities(session, "the hawk harbor cup", {1, 2})
+        assert {e.entity_id for e in both.entities} == {1, 2}
+        # A borrowed name on an older row is nobody's.
+        assert (await named_entities(session, "avery stone", {6})).entities == ()
+        rovers = (await named_entities(session, "riverton rovers", {6})).entities
+        assert [e.names for e in rovers] == [{"riverton rovers"}], "nor one of its own names"
+        # A name inside a longer known name is not a second mention.
+        assert [e.entity_id for e in (await named_entities(session, "avery stone", {1, 3})).entities] == [1]
+        # No name of its own in the table: found by the name it is shown with.
+        assert [e.entity_id for e in (await named_entities(session, "norland", {4, 5})).entities] == [4]
+        # The session is as it was: the bound was put back.
+        from sqlalchemy import text
+
+        assert (await session.execute(text("SHOW statement_timeout"))).scalar() != "15ms"

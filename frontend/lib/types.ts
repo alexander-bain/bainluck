@@ -1012,9 +1012,13 @@ export interface FuturesOutcome {
    * out, and stamps it `query_match: true` plus `matched_rank`: its place on the
    * whole board by price, not its row index. Absent on every other row and every
    * other payload.
+   *
+   * #14073 — a live price patch keeps `matched_rank` true, and sets it to null
+   * when the place can no longer be known (`matchedOutcomeRepriced`). Null means
+   * "print no place for this row", not "count the row's index".
    */
   query_match?: boolean;
-  matched_rank?: number;
+  matched_rank?: number | null;
   last_updated: string | null;
   /**
    * #9387/#10224 — `representation=verified_title` only. This outcome's actual
@@ -1032,6 +1036,23 @@ export interface FuturesOutcome {
 export interface RelatedGameListing {
   event_id: number;
   question_count: number;
+}
+
+/** #14073 — see `FuturesMarket.matched_outcome`. The server's contract is the
+ *  docstring of `backend/app/utils/search_matched_outcome.py`. */
+export interface SearchMatchedOutcome {
+  /** The option's id: the id of its row in `top_outcomes`. */
+  id: number;
+  name: string;
+  /** 0 to 1, the number that row printed when the answer was built. A
+   *  probability and nothing else: the field carries no betting price. A live
+   *  price patch keeps it equal to the row's (`matchedOutcomeRepriced`). */
+  probability: number | null;
+  /** Its place on the board by price; 1 is the leader. Null when not known,
+   *  which a live price patch on part of a board can make it. */
+  rank: number | null;
+  /** The registry's thing it was matched through, or null for a match by words. */
+  entity_id: number | null;
 }
 
 export interface FuturesMarket {
@@ -1057,6 +1078,36 @@ export interface FuturesMarket {
   commence_time: string | null;
   resolution_date: string | null;
   top_outcomes?: FuturesOutcome[];
+  /**
+   * #14073 — `/api/events/search` only: the option the search names on this
+   * market, when it is not the board's own leader. `stanford march madness`
+   * reaches a champion board of seventy schools; this is Stanford. Null or
+   * absent when the search names no option here, when that option already
+   * leads, on a threshold ladder, and when it has no price to print. When
+   * present, the same option is `top_outcomes[0]` (`query_match: true`) and the
+   * board's leader follows it. Read it through `lib/searchMatchedOutcome`.
+   */
+  matched_outcome?: SearchMatchedOutcome | null;
+  /**
+   * #14073 — never served; set on a Search card by `lib/searchFuturesStream`.
+   * The newest prices the live price book holds for options of this board that
+   * the card does NOT list (null = withheld), highest first. A live answer can
+   * carry an option the card never showed, and once it is priced above a listed
+   * row that row is one place lower on the board than the rows alone say: the
+   * named option's place (`matchedOutcomeRepriced`) and the card's row badges
+   * (`FuturesCard`) both count these. Absent when the book holds none.
+   */
+  live_unlisted_prices?: (number | null)[];
+  /**
+   * #14073 — never served; set beside `live_unlisted_prices`. True when the book
+   * knows an option of this board has a newer price than the one it last held
+   * and was not sent that price (a live answer prices only its top options, but
+   * dates every option). The option may be one the card does not list, or a row
+   * of the card, which stays drawn at the last price it was sent. Where it now
+   * stands is not known, so nothing on the card states a place while this is
+   * set: not the named option's line, not a row badge, not "<name> leads".
+   */
+  live_place_unknown?: boolean;
   outcomes?: FuturesOutcome[];
   outcome_count: number;
   bookmakers?: string[];
