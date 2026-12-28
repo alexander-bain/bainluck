@@ -471,28 +471,42 @@ enum EventAtlasGolfTournament11666 {
                 isWinner: row.isWinner ?? fieldRow.flatMap { GolfTournamentPresentation.resolvedWinnerFlag(for: $0) }
             )
         }
+        let resolvedCutLine = isSettled ? (presentation.cutLine ?? lb?.cutLine) : (lb?.cutLine ?? presentation.cutLine)
         let sortedRows: [LiveLeaderboardRow] = {
             if isSettled {
                 return mergedRows.sorted { lhs, rhs in
-                    let lw = lhs.isWinner == true
-                    let rw = rhs.isWinner == true
-                    if lw != rw { return lw }
-                    let lc = lhs.isCut == true
-                    let rc = rhs.isCut == true
-                    if lc != rc { return !lc }
-                    if let ls = lhs.totalScoreRaw, let rs = rhs.totalScoreRaw, ls != rs { return ls < rs }
-                    return false
+                    let lKey = (
+                        lhs.isWinner == true ? 0 : 1,
+                        Self.isConfirmedExit(row: lhs, cutLine: resolvedCutLine) ? 1 : 0,
+                        Self.parsedNumericPosition(lhs.position) ?? Int.max,
+                        lhs.totalScoreRaw ?? Int.max
+                    )
+                    let rKey = (
+                        rhs.isWinner == true ? 0 : 1,
+                        Self.isConfirmedExit(row: rhs, cutLine: resolvedCutLine) ? 1 : 0,
+                        Self.parsedNumericPosition(rhs.position) ?? Int.max,
+                        rhs.totalScoreRaw ?? Int.max
+                    )
+                    return lKey < rKey
                 }
             }
             if resolvedState == .preTournament {
                 return mergedRows.sorted { ($0.winProbability ?? -1) > ($1.winProbability ?? -1) }
             }
             return mergedRows.sorted { lhs, rhs in
-                let lc = lhs.isCut == true
-                let rc = rhs.isCut == true
-                if lc != rc { return !lc }
-                if let ls = lhs.totalScoreRaw, let rs = rhs.totalScoreRaw, ls != rs { return ls < rs }
-                return (lhs.winProbability ?? -1) > (rhs.winProbability ?? -1)
+                let lKey = (
+                    Self.isConfirmedExit(row: lhs, cutLine: resolvedCutLine) ? 1 : 0,
+                    Self.parsedNumericPosition(lhs.position) ?? Int.max,
+                    lhs.totalScoreRaw ?? Int.max,
+                    -(lhs.winProbability ?? -1.0)
+                )
+                let rKey = (
+                    Self.isConfirmedExit(row: rhs, cutLine: resolvedCutLine) ? 1 : 0,
+                    Self.parsedNumericPosition(rhs.position) ?? Int.max,
+                    rhs.totalScoreRaw ?? Int.max,
+                    -(rhs.winProbability ?? -1.0)
+                )
+                return lKey < rKey
             }
         }()
         return LiveLeaderboardCard(
@@ -500,11 +514,37 @@ enum EventAtlasGolfTournament11666 {
             currentRound: presentation.currentRound ?? lb?.currentRound,
             rows: sortedRows,
             liveState: resolvedState,
-            cutLine: isSettled ? (presentation.cutLine ?? lb?.cutLine) : (lb?.cutLine ?? presentation.cutLine),
+            cutLine: resolvedCutLine,
             playStatus: isSettled ? nil : (presentation.playStatus ?? lb?.playStatus),
             delayReason: isSettled ? nil : (presentation.delayReason ?? lb?.delayReason),
             movers1h: isSettled ? [] : (presentation.movers1h.isEmpty ? (lb?.movers1h ?? []) : presentation.movers1h)
         )
+    }
+
+    /// Parses an official numeric leaderboard place (`"1"`, `"T3"`, `"t12"`), or `nil`
+    /// for non-numeric statuses (`"CUT"`, `"MC"`, `"WD"`, `"DQ"`, `"—"`).
+    nonisolated static func parsedNumericPosition(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !trimmed.isEmpty else { return nil }
+        let digits = trimmed.hasPrefix("T") ? String(trimmed.dropFirst()) : trimmed
+        guard let value = Int(digits), value > 0 else { return nil }
+        return value
+    }
+
+    /// Returns true for confirmed tournament exits (`CUT`, `MC`, `WD`, `DQ`, or `isCut == true`
+    /// outside a projected cut line). Projected cuts with active numeric places stay active.
+    nonisolated static func isConfirmedExit(
+        row: LiveLeaderboardRow,
+        cutLine: GolfCutLineData?
+    ) -> Bool {
+        let normalizedPos = row.position
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        if normalizedPos == "CUT" || normalizedPos == "MC" || normalizedPos == "WD" || normalizedPos == "DQ" {
+            return true
+        }
+        guard row.isCut == true else { return false }
+        return cutLine?.isProjected != true
     }
 
     nonisolated static func wholePercentProbabilityText(_ p: Double) -> String {

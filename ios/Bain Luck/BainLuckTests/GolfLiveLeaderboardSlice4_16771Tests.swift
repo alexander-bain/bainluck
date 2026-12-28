@@ -1072,6 +1072,131 @@ final class GolfLiveLeaderboardSlice4_16771Tests: XCTestCase {
         XCTAssertTrue(ocr.contains("Pinehurst Valley Invitational"), ocr)
         XCTAssertTrue(ocr.contains("Proj. cut"), ocr)
     }
+
+    func testLiveLeaderboardSortPreservesOfficialPlaceWithMissingTotalAndSortsConfirmedExitsBelowActive() throws {
+        func makeRow(
+            name: String,
+            position: String,
+            total: Int?,
+            isCut: Bool? = nil,
+            winProb: Double?
+        ) -> EventAtlasGolfTournament11666.LiveLeaderboardRow {
+            EventAtlasGolfTournament11666.LiveLeaderboardRow(
+                golferName: name,
+                position: position,
+                parDisplay: total.map { $0 == 0 ? "E" : ($0 > 0 ? "+\($0)" : "\($0)") } ?? "—",
+                totalScoreRaw: total,
+                todayDisplay: "-1",
+                thruDisplay: "10",
+                isCut: isCut,
+                winProbability: winProb
+            )
+        }
+
+        let baseResp = try makeRound2Response(cutStatus: "final", cutScore: 0, cutDisplay: "E")
+        let basePresentation = GolfTournamentPresentation(response: baseResp)
+
+        func sortLive(
+            round: Int,
+            cutStatus: String?,
+            rows: [EventAtlasGolfTournament11666.LiveLeaderboardRow]
+        ) -> [String] {
+            let cutLine: GolfCutLineData? = cutStatus.map {
+                GolfCutLineData(cutLineScore: 0, cutLineDisplay: "E", cutLineStatus: $0)
+            }
+            let lb = EventAtlasGolfTournament11666.LiveLeaderboardCard(
+                eventName: "Pinehurst Valley Invitational",
+                currentRound: round,
+                rows: rows,
+                liveState: .inPlay,
+                cutLine: cutLine
+            )
+            let atlasData = EventAtlasGolfTournament11666.TournamentAtlasData(
+                liveLeaderboard: lb
+            )
+            let built = EventAtlasGolfTournament11666.buildUnifiedLiveLeaderboardCard(
+                from: basePresentation,
+                atlasData: atlasData,
+                resolvedState: .inPlay
+            )
+            return built?.rows.map(\.golferName) ?? []
+        }
+
+        // Partial Case 1 (4 runs): rounds 3 & 4 × both input orders — reported leader missing total
+        // must remain ahead of runner-up with higher win probability.
+        let leaderMissingTotal = makeRow(name: "Callum Reed", position: "1", total: nil, isCut: false, winProb: 0.28)
+        let runnerUpFavored = makeRow(name: "Devon Brooks", position: "2", total: -8, isCut: false, winProb: 0.48)
+        for round in [3, 4] {
+            XCTAssertEqual(
+                sortLive(round: round, cutStatus: "final", rows: [leaderMissingTotal, runnerUpFavored]),
+                ["Callum Reed", "Devon Brooks"],
+                "Round \(round) forward order let runner-up pass reported leader missing total"
+            )
+            XCTAssertEqual(
+                sortLive(round: round, cutStatus: "final", rows: [runnerUpFavored, leaderMissingTotal]),
+                ["Callum Reed", "Devon Brooks"],
+                "Round \(round) reversed order let runner-up pass reported leader missing total"
+            )
+        }
+
+        // Partial Case 2 (4 runs): rounds 3 & 4 × both input orders — explicit CUT with retained
+        // total and no separate isCut flag must sort below active players.
+        let activeTrailing = makeRow(name: "Nolan Price", position: "T45", total: 1, isCut: nil, winProb: 0.01)
+        let explicitCutNoFlag = makeRow(name: "Henrik Lind", position: "CUT", total: -2, isCut: nil, winProb: 0.0)
+        for round in [3, 4] {
+            XCTAssertEqual(
+                sortLive(round: round, cutStatus: "final", rows: [explicitCutNoFlag, activeTrailing]),
+                ["Nolan Price", "Henrik Lind"],
+                "Round \(round) forward order placed explicit CUT above active player"
+            )
+            XCTAssertEqual(
+                sortLive(round: round, cutStatus: "final", rows: [activeTrailing, explicitCutNoFlag]),
+                ["Nolan Price", "Henrik Lind"],
+                "Round \(round) reversed order placed explicit CUT above active player"
+            )
+        }
+
+        // Additional explicit exit codes (MC, WD, DQ) also sort below active players.
+        for exitPos in ["MC", "WD", "DQ"] {
+            let exited = makeRow(name: "Owen Park", position: exitPos, total: -5, isCut: nil, winProb: 0.0)
+            XCTAssertEqual(
+                sortLive(round: 3, cutStatus: "final", rows: [exited, activeTrailing]),
+                ["Nolan Price", "Owen Park"],
+                "Explicit \(exitPos) must sort below active player"
+            )
+        }
+
+        // Projected cut control (Round 2): T71 below projected cut stays active above explicit CUT.
+        let t60Active = makeRow(name: "Mara Ellis", position: "T60", total: 0, isCut: false, winProb: 0.01)
+        let t71ProjectedCut = makeRow(name: "Jonas Meyer", position: "T71", total: 2, isCut: true, winProb: 0.002)
+        let explicitCutR2 = makeRow(name: "Soren Hale", position: "CUT", total: -1, isCut: nil, winProb: 0.0)
+        XCTAssertEqual(
+            sortLive(round: 2, cutStatus: "projected", rows: [explicitCutR2, t71ProjectedCut, t60Active]),
+            ["Mara Ellis", "Jonas Meyer", "Soren Hale"]
+        )
+        XCTAssertEqual(
+            sortLive(round: 2, cutStatus: "projected", rows: [t60Active, explicitCutR2, t71ProjectedCut]),
+            ["Mara Ellis", "Jonas Meyer", "Soren Hale"]
+        )
+
+        // Complete controls (rounds 3 & 4 × both input orders): official order + tiebreak + confirmed CUT.
+        let complete1 = makeRow(name: "Callum Reed", position: "1", total: -12, isCut: false, winProb: 0.55)
+        let complete2 = makeRow(name: "Devon Brooks", position: "2", total: -10, isCut: false, winProb: 0.25)
+        let complete3a = makeRow(name: "Theo Grant", position: "T3", total: -8, isCut: false, winProb: 0.12)
+        let complete3b = makeRow(name: "Aria Patel", position: "T3", total: -8, isCut: false, winProb: 0.06)
+        let completeCut = makeRow(name: "Henrik Lind", position: "CUT", total: 4, isCut: true, winProb: 0.0)
+        let expectedComplete = ["Callum Reed", "Devon Brooks", "Theo Grant", "Aria Patel", "Henrik Lind"]
+        for round in [3, 4] {
+            XCTAssertEqual(
+                sortLive(round: round, cutStatus: "final", rows: [complete1, complete2, complete3a, complete3b, completeCut]),
+                expectedComplete
+            )
+            XCTAssertEqual(
+                sortLive(round: round, cutStatus: "final", rows: [completeCut, complete3b, complete3a, complete2, complete1]),
+                expectedComplete
+            )
+        }
+    }
 }
 
 private struct FakeSportsFeed16771: SportsFeedProviding {
