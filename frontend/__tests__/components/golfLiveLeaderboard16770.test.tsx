@@ -3,6 +3,21 @@ import path from "path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+const mockEvolutionProps: Array<Record<string, unknown>> = [];
+jest.mock("@/components/golf/GolfWinnerEvolutionChart", () => ({
+  __esModule: true,
+  EvolutionViewWithFallback: (props: Record<string, unknown>) => {
+    mockEvolutionProps.push(props);
+    return (
+      <div
+        data-testid="mock-evolution-fallback"
+        data-market-ids={JSON.stringify(props.marketIds)}
+        data-market-names={JSON.stringify(props.marketNames)}
+      />
+    );
+  },
+}));
+
 import { GolfLiveLeaderboardView } from "@/components/golf/GolfLiveLeaderboard";
 import { generateMetadata } from "@/app/golf/[slug]/layout";
 import type { GolfGolfer, GolfTournamentDetailResponse } from "@/lib/types";
@@ -584,6 +599,40 @@ describe("GolfLiveLeaderboard (#16770)", () => {
         expect(mRow).toContain(">-7<");
         expect(mRow).toContain(`>${s.expectedWin}<`);
       }
+    },
+  );
+
+  it.each([
+    ["[A, B]", [101, 202], ["Market A", "Market B"], 101],
+    ["[B, A]", [202, 101], ["Market B", "Market A"], 202],
+  ])(
+    "passes both winner market IDs and paired names to chart fallback for server type='winner' (%s)",
+    (_label, ids, names, evoId) => {
+      mockEvolutionProps.length = 0;
+      const html = renderToStaticMarkup(
+        <GolfLiveLeaderboardView
+          data={makePayload({
+            evolution_market_id: evoId,
+            markets: [
+              {
+                type: "winner",
+                label: "Winner",
+                market_ids: ids,
+                market_names: names,
+                outcome_count: 10,
+                sources: ["datagolf"],
+                is_winner_market: true,
+              } as unknown as GolfTournamentDetailResponse["markets"][number],
+            ],
+          })}
+          slug="the-masters"
+          showChart={true}
+        />,
+      );
+      expect(html).toContain('data-testid="mock-evolution-fallback"');
+      expect(mockEvolutionProps).toHaveLength(1);
+      expect(mockEvolutionProps[0].marketIds).toEqual(ids);
+      expect(mockEvolutionProps[0].marketNames).toEqual(names);
     },
   );
 });

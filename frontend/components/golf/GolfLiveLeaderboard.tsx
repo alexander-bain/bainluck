@@ -313,13 +313,26 @@ export function GolfLiveLeaderboardView({
   const shouldRenderCutDivider =
     isRound1Or2 && liveState !== "pre_tournament" && cutDividerIndex > 0 && cutLabel != null;
 
-  const winGroup = data.markets.find((m) => m.type === "win");
-  const winnerMarketIds = winGroup?.market_ids?.length
-    ? winGroup.market_ids
-    : data.evolution_market_id != null
-      ? [data.evolution_market_id]
-      : [];
-  const winnerMarketNames = winGroup?.market_names;
+  const winGroup = data.markets.find((m) => m.type === "winner" || m.type === "win");
+  const candidateIds = winGroup?.market_ids ?? [];
+  const candidateNames = winGroup?.market_names ?? [];
+  const winnerMarketPairs: Array<{ id: number; name?: string }> = candidateIds.map(
+    (id, idx) => ({ id, name: candidateNames[idx] })
+  );
+  if (data.evolution_market_id != null) {
+    const evoIdx = winnerMarketPairs.findIndex((p) => p.id === data.evolution_market_id);
+    if (evoIdx > 0) {
+      const [evoPair] = winnerMarketPairs.splice(evoIdx, 1);
+      winnerMarketPairs.unshift(evoPair);
+    } else if (evoIdx === -1) {
+      winnerMarketPairs.unshift({ id: data.evolution_market_id, name: undefined });
+    }
+  }
+  const winnerMarketIds = winnerMarketPairs.map((p) => p.id);
+  const winnerMarketNames =
+    winnerMarketPairs.length > 0 && winnerMarketPairs.some((p) => p.name != null)
+      ? winnerMarketPairs.map((p) => p.name ?? `${tournament.name} — Winner`)
+      : undefined;
 
   const movers1h = data.movers_1h ?? [];
   const hasAny24hMovers = data.biggest_movers && data.biggest_movers.length > 0;
