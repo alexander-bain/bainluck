@@ -61,7 +61,7 @@ export function formatBetCheckReply(
 export function dailyCard(daily: Daily) {
   const {
     pack, isLegacyPack, isToday, betCheckYesPct, isDesktop, game, canShare, groupCode, boardError,
-    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, betCheckAnswer,
+    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, adFiveCards, betCheckAnswer,
     boardGraphsOpen, setBoardGraphsOpen, handleBetCheck, browserSaved, liveReturnForecast,
     effectiveReturnStage, chooseReturnSelfForecast, retryReturnForecastSync, loadBoard, leaveFailedGroup,
     card, step, ownEntryIdSet, visiblePeople, coinOn, board, done, dotOf, boardSkills, rows, line, draft,
@@ -289,7 +289,7 @@ export function dailyCard(daily: Daily) {
       .sort((a, b) => b.points - a.points);
     const lastOfGame = game.index + 1 >= total;
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
-    const nextWord = lastOfGame ? `See ${dayPossessive} result` : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
+    const nextWord = lastOfGame ? `See ${dayPossessive} result` : adFiveCards ? "See your score" : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
     const answered = visiblePeople.filter((p) => p.guesses[game.index] !== null);
     const note = isTap(card)
       ? tapNote(

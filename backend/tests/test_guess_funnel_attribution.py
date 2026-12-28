@@ -75,7 +75,7 @@ def test_post_records_aggregate_counts_without_pii():
          patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
          patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas):
         client = TestClient(app)
-        for step in ("landing", "card_1_tap", "card_1", "card_5", "card_10", "card_15_finish", "board_posted"):
+        for step in ("landing", "card_1_tap", "card_1", "card_5", "five_card_result", "five_card_share", "card_10", "card_15_finish", "board_posted"):
             res = client.post(
                 "/api/guess/funnel/event",
                 json={
@@ -107,6 +107,8 @@ def test_post_records_aggregate_counts_without_pii():
         "card_1_tap": 1,
         "card_1": 1,
         "card_5": 1,
+        "five_card_result": 1,
+        "five_card_share": 1,
         "card_10": 1,
         "card_15_finish": 1,
         "board_posted": 1,
@@ -269,13 +271,13 @@ def test_each_stored_count_logs_running_totals_per_ad_without_pii(caplog):
     assert lines[1] == (
         "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_b device=mobile step=landing "
-        "landing=1 card_1_tap=0 card_1=0 card_5=0 card_10=0 card_15_finish=0 board_posted=0"
+        "landing=1 card_1_tap=0 card_1=0 card_5=0 five_card_result=0 five_card_share=0 card_10=0 card_15_finish=0 board_posted=0"
     )
     assert " step=card_1_tap landing=2 card_1_tap=1 card_1=0 " in lines[3]
     assert lines[4] == (
         "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_a device=mobile step=card_1 "
-        "landing=2 card_1_tap=1 card_1=1 card_5=0 card_10=0 card_15_finish=0 board_posted=0"
+        "landing=2 card_1_tap=1 card_1=1 card_5=0 five_card_result=0 five_card_share=0 card_10=0 card_15_finish=0 board_posted=0"
     )
     assert "SecretBrowser" not in " ".join(lines)
     assert "203.0.113.42" not in " ".join(lines)
@@ -324,7 +326,8 @@ def test_a_day_stored_before_the_tap_step_keeps_its_counts():
         step="card_1_tap",
     )
     assert payload["rows"][dim_key] == {
-        "landing": 7, "card_1_tap": 1, "card_1": 3, "card_5": 2, "card_10": 1, "card_15_finish": 1, "board_posted": 0,
+        "landing": 7, "card_1_tap": 1, "card_1": 3, "card_5": 2,
+        "five_card_result": 0, "five_card_share": 0, "card_10": 1, "card_15_finish": 1, "board_posted": 0,
     }
 
 
@@ -359,7 +362,7 @@ def test_admin_read_requires_auth_refuses_query_secret_and_filters_correctly():
          patch.object(guess_funnel, "_check_admin_secret", return_value=None):
         client = TestClient(app)
         # Seed meta (2 landing -> 1 card_1 -> 1 finish -> 1 board) and reddit (1 landing -> 1 card_1)
-        for step in ("landing", "card_1_tap", "card_1", "card_5", "card_10", "card_15_finish", "board_posted"):
+        for step in ("landing", "card_1_tap", "card_1", "card_5", "five_card_result", "five_card_share", "card_10", "card_15_finish", "board_posted"):
             client.post(
                 "/api/guess/funnel/event",
                 json={

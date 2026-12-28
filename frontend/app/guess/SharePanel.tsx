@@ -13,6 +13,7 @@ export function SharePanel({
   shareUrl,
   shareText,
   canShare,
+  label,
   testId,
   onShared,
   shouldAskName,
@@ -24,6 +25,8 @@ export function SharePanel({
   shareUrl: string;
   shareText?: string;
   canShare: boolean;
+  /** One button with these words. Where there is no share sheet it copies the message. */
+  label?: string;
   testId: string;
   onShared?: (method: "native_share" | "copy") => void;
   shouldAskName?: boolean;
@@ -67,7 +70,7 @@ export function SharePanel({
     await executeShare();
   };
   const linkHasGroup = /[?&]group=[^&#]+/.test(shareUrl);
-  if (canShare) {
+  if (canShare || label) {
     return (
       <div data-testid={testId} className="mt-2">
         {nameAskOpen && renderNameAsk ? (
@@ -78,22 +81,24 @@ export function SharePanel({
           })
         ) : (
           <>
-            <button type="button" className={PRIMARY} onClick={share} data-testid={`${testId}-share`}>
-              Send to a friend
+            <button type="button" className={PRIMARY} onClick={canShare ? share : copy} data-testid={`${testId}-share`}>
+              {!canShare && copied === "yes" ? "Copied. Now paste it to a friend" : (label ?? "Send to a friend")}
             </button>
             {sent && (
               <p className="mt-2 text-xs font-semibold text-accent-success" data-testid={`${testId}-sent`}>
                 {linkHasGroup ? "Sent. When they finish, their score shows up on this board." : "Sent."}
               </p>
             )}
-            <button
-              type="button"
-              className="mt-2 block w-full py-1.5 text-center text-xs font-bold text-text-secondary underline"
-              onClick={copy}
-              data-testid={`${testId}-copy`}
-            >
-              {copied === "yes" ? "Link copied" : "Copy link"}
-            </button>
+            {canShare && (
+              <button
+                type="button"
+                className="mt-2 block w-full py-1.5 text-center text-xs font-bold text-text-secondary underline"
+                onClick={copy}
+                data-testid={`${testId}-copy`}
+              >
+                {copied === "yes" ? "Link copied" : "Copy link"}
+              </button>
+            )}
             {(copied === "select" || copied === "share-failed") && (
               <div role="status">
                 <p className="mt-1 text-xs text-text-secondary">
