@@ -7,21 +7,45 @@ export interface DailyFunnelStepCounts {
   /** First tap on a card 1 answer, before Lock in. A server from before this step leaves it out. */
   card_1_tap?: number;
   card_1: number;
+  /** Card 2 answer locked in. Older days/servers leave it out (treated as 0). */
+  card_2?: number;
   card_5: number;
   card_10: number;
   card_15_finish: number;
   board_posted: number;
+  /** Completed share or link copy from Daily results, separate from board_posted. */
+  share?: number;
 }
 
 export interface DailyFunnelConversionRates {
   landing_to_card_1_tap?: number | null;
   landing_to_card_1: number | null;
+  card_1_to_card_2?: number | null;
+  card_2_to_card_5?: number | null;
   card_1_to_card_5: number | null;
   card_5_to_card_10: number | null;
   card_10_to_finish: number | null;
   finish_to_board: number | null;
+  finish_to_share?: number | null;
   landing_to_finish: number | null;
   landing_to_board: number | null;
+  landing_to_share?: number | null;
+}
+
+export interface DailyFunnelDropoffTransition {
+  from_step: keyof DailyFunnelStepCounts;
+  to_step: keyof DailyFunnelStepCounts;
+  from_count: number;
+  to_count: number;
+  drop_count: number;
+  retain_pct: number | null;
+  drop_pct: number | null;
+}
+
+export interface DailyFunnelPerCardDropoff {
+  steps: Array<keyof DailyFunnelStepCounts>;
+  transitions: DailyFunnelDropoffTransition[];
+  biggest_drop: DailyFunnelDropoffTransition | null;
 }
 
 export interface DailyFunnelCampaignRow {
@@ -46,6 +70,7 @@ export interface DailyFunnelUtmData {
   end_day: string;
   summary_totals: DailyFunnelStepCounts;
   conversion_rates: DailyFunnelConversionRates;
+  per_card_dropoff?: DailyFunnelPerCardDropoff;
   rows: DailyFunnelCampaignRow[];
   by_day: DailyFunnelDayRow[];
   filters: {
@@ -80,7 +105,8 @@ const STEP_META: ReadonlyArray<{
   { key: "landing", label: "Landing", shortLabel: "Land" },
   { key: "card_1_tap", label: "Card 1 Tap", shortLabel: "Tap", fromPrevKey: "landing_to_card_1_tap" },
   { key: "card_1", label: "Card 1", shortLabel: "C1", fromPrevKey: "landing_to_card_1" },
-  { key: "card_5", label: "Card 5", shortLabel: "C5", fromPrevKey: "card_1_to_card_5" },
+  { key: "card_2", label: "Card 2", shortLabel: "C2", fromPrevKey: "card_1_to_card_2" },
+  { key: "card_5", label: "Card 5", shortLabel: "C5", fromPrevKey: "card_2_to_card_5" },
   { key: "card_10", label: "Card 10", shortLabel: "C10", fromPrevKey: "card_5_to_card_10" },
   {
     key: "card_15_finish",
@@ -94,7 +120,79 @@ const STEP_META: ReadonlyArray<{
     shortLabel: "Board",
     fromPrevKey: "finish_to_board",
   },
+  {
+    key: "share",
+    label: "Share",
+    shortLabel: "Share",
+    fromPrevKey: "finish_to_share",
+  },
 ];
+
+const PER_CARD_SEQUENCE: ReadonlyArray<keyof DailyFunnelStepCounts> = [
+  "card_1",
+  "card_2",
+  "card_5",
+  "card_10",
+  "card_15_finish",
+  "share",
+];
+
+const DROPOFF_STEP_LABEL: Record<string, string> = {
+  card_1: "Card 1",
+  card_2: "Card 2",
+  card_5: "Card 5",
+  card_10: "Card 10",
+  card_15_finish: "Card 15",
+  share: "Share",
+};
+
+function computeLocalPerCardDropoff(
+  totals: DailyFunnelStepCounts,
+): DailyFunnelPerCardDropoff {
+  const transitions: DailyFunnelDropoffTransition[] = [];
+  let biggestDrop: DailyFunnelDropoffTransition | null = null;
+  for (let i = 0; i < PER_CARD_SEQUENCE.length - 1; i += 1) {
+    const fromStep = PER_CARD_SEQUENCE[i];
+    const toStep = PER_CARD_SEQUENCE[i + 1];
+    const fromCount = Math.max(0, totals[fromStep] ?? 0);
+    const toCount = Math.max(0, totals[toStep] ?? 0);
+    const dropCount = fromCount > 0 ? Math.max(0, fromCount - toCount) : 0;
+    const retainPct =
+      fromCount > 0 ? Math.round((toCount / fromCount) * 1000) / 10 : null;
+    const dropPct =
+      fromCount > 0
+        ? Math.round(Math.max(0, ((fromCount - toCount) / fromCount) * 1000)) / 10
+        : null;
+    const entry: DailyFunnelDropoffTransition = {
+      from_step: fromStep,
+      to_step: toStep,
+      from_count: fromCount,
+      to_count: toCount,
+      drop_count: dropCount,
+      retain_pct: retainPct,
+      drop_pct: dropPct,
+    };
+    transitions.push(entry);
+    if (
+      dropPct !== null &&
+      dropPct > 0 &&
+      (biggestDrop === null ||
+        dropPct > (biggestDrop.drop_pct ?? 0) ||
+        (dropPct === biggestDrop.drop_pct && dropCount > biggestDrop.drop_count))
+    ) {
+      biggestDrop = entry;
+    }
+  }
+  return {
+    steps: [...PER_CARD_SEQUENCE],
+    transitions,
+    biggest_drop: biggestDrop,
+  };
+}
+
+function stepLabel(step: string): string {
+  return DROPOFF_STEP_LABEL[step] ?? step;
+}
 
 function formatPct(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "—";
@@ -117,21 +215,27 @@ export default function DailyFunnelUtmCard({
   const totals: DailyFunnelStepCounts = data?.summary_totals ?? {
     landing: 0,
     card_1: 0,
+    card_2: 0,
     card_5: 0,
     card_10: 0,
     card_15_finish: 0,
     board_posted: 0,
+    share: 0,
   };
   const maxStep = Math.max(
     totals.landing,
     totals.card_1_tap ?? 0,
     totals.card_1,
+    totals.card_2 ?? 0,
     totals.card_5,
     totals.card_10,
     totals.card_15_finish,
     totals.board_posted,
+    totals.share ?? 0,
     1,
   );
+  const perCardDropoff = data?.per_card_dropoff ?? computeLocalPerCardDropoff(totals);
+  const biggestDrop = perCardDropoff.biggest_drop;
   const sources = data?.filters.utm_sources ?? [];
   const campaigns = data?.filters.utm_campaigns ?? [];
   const devices = data?.filters.device_classes ?? ["mobile", "tablet", "desktop", "unknown"];
@@ -139,7 +243,7 @@ export default function DailyFunnelUtmCard({
   return (
     <section
       data-testid="daily-funnel-utm-card"
-      className="rounded-xl border border-surface-border bg-surface-card p-4 sm:p-5 space-y-4"
+      className="min-w-0 max-w-full overflow-hidden rounded-xl border border-surface-border bg-surface-card p-4 sm:p-5 space-y-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
@@ -159,25 +263,25 @@ export default function DailyFunnelUtmCard({
 
       {/* Filters */}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <label className="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
+        <label className="flex min-w-0 flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
           Window
           <select
             aria-label="Daily funnel window"
             value={String(days)}
             onChange={(e) => onDaysChange(Number(e.target.value))}
-            className="min-h-[40px] rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
+            className="min-h-[40px] w-full min-w-0 rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
           >
             <option value="1">Today (PT)</option>
             <option value="7">Last 7 PT days</option>
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
+        <label className="flex min-w-0 flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
           Source
           <select
             aria-label="Filter by utm_source"
             value={utmSource}
             onChange={(e) => onUtmSourceChange(e.target.value)}
-            className="min-h-[40px] rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
+            className="min-h-[40px] w-full min-w-0 rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
           >
             <option value="">All sources</option>
             {sources.map((src) => (
@@ -187,13 +291,13 @@ export default function DailyFunnelUtmCard({
             ))}
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
+        <label className="flex min-w-0 flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
           Campaign
           <select
             aria-label="Filter by utm_campaign"
             value={utmCampaign}
             onChange={(e) => onUtmCampaignChange(e.target.value)}
-            className="min-h-[40px] rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
+            className="min-h-[40px] w-full min-w-0 rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
           >
             <option value="">All campaigns</option>
             {campaigns.map((camp) => (
@@ -203,13 +307,13 @@ export default function DailyFunnelUtmCard({
             ))}
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
+        <label className="flex min-w-0 flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
           Device
           <select
             aria-label="Filter by device class"
             value={deviceClass}
             onChange={(e) => onDeviceClassChange(e.target.value)}
-            className="min-h-[40px] rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
+            className="min-h-[40px] w-full min-w-0 rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
           >
             <option value="">All devices</option>
             {devices.map((dev) => (
@@ -238,8 +342,102 @@ export default function DailyFunnelUtmCard({
 
       {!error && data && (
         <>
-          {/* Summary 7-step funnel strip */}
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7">
+          {/* Per-Card Drop-Off view (#15273) */}
+          <div
+            data-testid="daily-funnel-per-card-dropoff"
+            className="rounded-xl border border-surface-border bg-surface-elevated p-3.5 sm:p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-text-primary">
+                  Per-Card Drop-Off
+                </h4>
+                <p className="text-[11px] text-text-secondary-strong">
+                  Card 1 → Card 2 → Card 5 → Card 10 → Card 15 → Share (adjacent event counts; skips zero denominators)
+                </p>
+              </div>
+              {biggestDrop ? (
+                <span
+                  data-testid="daily-funnel-biggest-drop"
+                  className="inline-flex max-w-full flex-wrap items-center rounded-lg border border-accent-danger/40 bg-surface-card px-2.5 py-1 text-[11px] font-bold leading-snug tabular-nums text-accent-danger sm:rounded-full"
+                >
+                  Biggest drop-off: {stepLabel(biggestDrop.from_step)} → {stepLabel(biggestDrop.to_step)} · -{formatPct(biggestDrop.drop_pct)} ({biggestDrop.drop_count.toLocaleString()} dropped)
+                </span>
+              ) : (
+                <span
+                  data-testid="daily-funnel-biggest-drop"
+                  className="inline-flex max-w-full items-center rounded-full border border-surface-border bg-surface-card px-2.5 py-1 text-[11px] font-semibold text-text-secondary-strong"
+                >
+                  No measured drop-off yet
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              {perCardDropoff.transitions.map((t) => {
+                const isBiggest =
+                  biggestDrop !== null &&
+                  biggestDrop.from_step === t.from_step &&
+                  biggestDrop.to_step === t.to_step;
+                const retainBar =
+                  t.retain_pct == null ? 0 : Math.max(0, Math.min(100, Math.round(t.retain_pct)));
+                return (
+                  <div
+                    key={`${t.from_step}->${t.to_step}`}
+                    data-testid={`daily-funnel-dropoff-${t.from_step}-to-${t.to_step}`}
+                    className={`rounded-lg border p-2.5 ${
+                      isBiggest
+                        ? "border-accent-danger/50 bg-surface-card"
+                        : "border-surface-border bg-surface-card"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-bold text-text-primary">
+                        {stepLabel(t.from_step)} → {stepLabel(t.to_step)}
+                      </span>
+                      {isBiggest && (
+                        <span className="rounded bg-accent-danger px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-surface-card">
+                          Biggest
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 flex items-baseline justify-between gap-1">
+                      <span className="text-xs font-semibold tabular-nums text-text-secondary-strong">
+                        {t.from_count.toLocaleString()} → {t.to_count.toLocaleString()}
+                      </span>
+                      <span
+                        className={`text-sm font-bold tabular-nums ${
+                          isBiggest ? "text-accent-danger" : "text-text-primary"
+                        }`}
+                      >
+                        {t.drop_pct == null ? "—" : `-${formatPct(t.drop_pct)}`}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-kit-track">
+                      <div
+                        className={`h-full rounded-full ${
+                          isBiggest ? "bg-accent-danger" : "bg-kit-accent"
+                        }`}
+                        style={{ width: `${retainBar}%` }}
+                      />
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[10px] tabular-nums text-text-secondary-strong">
+                      <span>{t.retain_pct == null ? "No prior events" : `${formatPct(t.retain_pct)} kept`}</span>
+                      <span>{t.from_count > 0 ? `${t.drop_count.toLocaleString()} dropped` : "—"}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {((totals.card_2 ?? 0) === 0 || (totals.share ?? 0) === 0) && (
+              <p className="text-[11px] text-text-secondary">
+                Earlier days before Card 2 or Share tracking shipped read as 0. Switch to Today (PT) for same-window comparisons.
+              </p>
+            )}
+          </div>
+
+          {/* Summary step funnel strip */}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
             {STEP_META.map((step) => {
               const count = totals[step.key] ?? 0;
               const pct = step.fromPrevKey
@@ -289,6 +487,12 @@ export default function DailyFunnelUtmCard({
                 {formatPct(data.conversion_rates.landing_to_board)}
               </strong>
             </span>
+            <span>
+              Overall share:{" "}
+              <strong className="tabular-nums text-text-primary">
+                {formatPct(data.conversion_rates.landing_to_share)}
+              </strong>
+            </span>
             <span className="text-text-secondary">
               {data.start_day} to {data.end_day} (PT)
             </span>
@@ -301,7 +505,7 @@ export default function DailyFunnelUtmCard({
             </div>
           ) : (
             <div className="overflow-x-auto rounded-lg border border-surface-border">
-              <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+              <table className="w-full min-w-[760px] border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-surface-border bg-surface-elevated text-[11px] font-semibold uppercase tracking-wide text-text-secondary-strong">
                     <th className="px-3 py-2">Source / Campaign</th>
@@ -370,7 +574,7 @@ export default function DailyFunnelUtmCard({
                 By Pacific Day
               </div>
               <div className="overflow-x-auto rounded-lg border border-surface-border">
-                <table className="w-full min-w-[480px] border-collapse text-left text-xs">
+                <table className="w-full min-w-[580px] border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-surface-border bg-surface-elevated text-[11px] font-semibold text-text-secondary-strong">
                       <th className="px-3 py-1.5">Day (PT)</th>

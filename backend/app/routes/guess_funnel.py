@@ -19,7 +19,9 @@ Privacy & safety invariants:
 - Conversion ratios compare aggregate step event counts rather than unique
   visitors (a returning tab records a fresh ``landing`` event).
 - ``card_1_tap`` is the first tap on a card 1 answer; ``card_1`` is that answer
-  locked in. Days stored before the tap step existed read as 0 taps.
+  locked in; ``card_2`` is card 2 locked in; ``share`` is a completed native
+  share or link copy from the Daily results screen (tracked separately from
+  ``board_posted``). Days stored before these steps existed read as 0.
 - Each stored count also writes one ``daily_funnel_count`` line to the private
   server log with that campaign row's running totals for the Pacific day. It
   holds the same aggregate values as the snapshot and nothing else, so a
@@ -60,21 +62,33 @@ DAILY_FUNNEL_STEPS: Tuple[str, ...] = (
     "landing",
     "card_1_tap",
     "card_1",
+    "card_2",
     "card_5",
     "card_10",
     "card_15_finish",
     "board_posted",
+    "share",
 )
 DAILY_FUNNEL_DEVICES: Tuple[str, ...] = ("mobile", "tablet", "desktop", "unknown")
+PER_CARD_DROPOFF_SEQUENCE: Tuple[str, ...] = (
+    "card_1",
+    "card_2",
+    "card_5",
+    "card_10",
+    "card_15_finish",
+    "share",
+)
 
 DailyFunnelStep = Literal[
     "landing",
     "card_1_tap",
     "card_1",
+    "card_2",
     "card_5",
     "card_10",
     "card_15_finish",
     "board_posted",
+    "share",
 ]
 DailyFunnelDevice = Literal["mobile", "tablet", "desktop", "unknown"]
 
@@ -140,19 +154,71 @@ def _rates_for_counts(counts: Dict[str, int]) -> Dict[str, Optional[float]]:
     landing = counts.get("landing", 0)
     card_1_tap = counts.get("card_1_tap", 0)
     card_1 = counts.get("card_1", 0)
+    card_2 = counts.get("card_2", 0)
     card_5 = counts.get("card_5", 0)
     card_10 = counts.get("card_10", 0)
     finish = counts.get("card_15_finish", 0)
     board = counts.get("board_posted", 0)
+    share = counts.get("share", 0)
     return {
         "landing_to_card_1_tap": _pct(card_1_tap, landing),
         "landing_to_card_1": _pct(card_1, landing),
+        "card_1_to_card_2": _pct(card_2, card_1),
+        "card_2_to_card_5": _pct(card_5, card_2),
         "card_1_to_card_5": _pct(card_5, card_1),
         "card_5_to_card_10": _pct(card_10, card_5),
         "card_10_to_finish": _pct(finish, card_10),
         "finish_to_board": _pct(board, finish),
+        "finish_to_share": _pct(share, finish),
         "landing_to_finish": _pct(finish, landing),
         "landing_to_board": _pct(board, landing),
+        "landing_to_share": _pct(share, landing),
+    }
+
+
+def compute_per_card_dropoff(counts: Dict[str, int]) -> Dict[str, Any]:
+    """Build adjacent Card 1 -> Card 2 -> Card 5 -> Card 10 -> Card 15 -> Share drop-offs.
+
+    Skips zero denominators when selecting ``biggest_drop``.
+    """
+    transitions: List[Dict[str, Any]] = []
+    biggest_drop: Optional[Dict[str, Any]] = None
+    for idx in range(len(PER_CARD_DROPOFF_SEQUENCE) - 1):
+        from_step = PER_CARD_DROPOFF_SEQUENCE[idx]
+        to_step = PER_CARD_DROPOFF_SEQUENCE[idx + 1]
+        from_count = max(0, int(counts.get(from_step, 0) or 0))
+        to_count = max(0, int(counts.get(to_step, 0) or 0))
+        if from_count > 0:
+            drop_count = max(0, from_count - to_count)
+            retain_pct = _pct(to_count, from_count)
+            drop_pct = round(max(0.0, ((from_count - to_count) / from_count) * 100.0), 1)
+        else:
+            drop_count = 0
+            retain_pct = None
+            drop_pct = None
+        entry: Dict[str, Any] = {
+            "from_step": from_step,
+            "to_step": to_step,
+            "from_count": from_count,
+            "to_count": to_count,
+            "drop_count": drop_count,
+            "retain_pct": retain_pct,
+            "drop_pct": drop_pct,
+        }
+        transitions.append(entry)
+        if drop_pct is not None and drop_pct > 0:
+            if biggest_drop is None or (
+                drop_pct > biggest_drop["drop_pct"]
+                or (
+                    drop_pct == biggest_drop["drop_pct"]
+                    and drop_count > biggest_drop["drop_count"]
+                )
+            ):
+                biggest_drop = entry
+    return {
+        "steps": list(PER_CARD_DROPOFF_SEQUENCE),
+        "transitions": transitions,
+        "biggest_drop": biggest_drop,
     }
 
 
@@ -513,6 +579,7 @@ async def get_daily_funnel_summary(
         "end_day": target_end.isoformat(),
         "summary_totals": summary_totals,
         "conversion_rates": _rates_for_counts(summary_totals),
+        "per_card_dropoff": compute_per_card_dropoff(summary_totals),
         "rows": rows_payload,
         "by_day": by_day_rows,
         "filters": {

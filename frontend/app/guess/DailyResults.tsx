@@ -24,6 +24,7 @@ import {
   pendingCardRatingCount,
 } from "@/lib/guess/ratingRetry";
 import { trackGuessLinkShare, trackGuessResultsTap } from "@/lib/guess/analytics";
+import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { dailyCheckInPrompt, effectiveComeBackAskAnswer } from "@/lib/guess/dailyCheckIn";
 import { ACCOUNT_SAVE_RETRY_COPY } from "@/lib/guess/sync";
 import { loadLastPlayerName, markSendNameAskAnswered, normalizeBlockedBoardName } from "@/lib/guess/storage";
@@ -337,6 +338,9 @@ export function dailyResults(daily: Daily) {
       setChecklistDoneState(saveChecklistDone(pack.id, { challenge: true }));
       acceptReturnAsk("challenge");
       recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+      if (!isLegacyPack && isToday) {
+        recordDailyFunnelStep("share", { roundKey: pack.id });
+      }
       trackGuessLinkShare({
         guess_day: pack.id,
         share_method: method,
@@ -786,6 +790,9 @@ export function dailyResults(daily: Daily) {
               setChecklistDoneState(saveChecklistDone(pack.id, { challenge: true }));
               acceptReturnAsk("challenge");
               recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+              if (!isLegacyPack && isToday) {
+                recordDailyFunnelStep("share", { roundKey: pack.id });
+              }
               trackGuessLinkShare({
                 guess_day: pack.id,
                 share_method: method,

@@ -75,7 +75,17 @@ def test_post_records_aggregate_counts_without_pii():
          patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
          patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas):
         client = TestClient(app)
-        for step in ("landing", "card_1_tap", "card_1", "card_5", "card_10", "card_15_finish", "board_posted"):
+        for step in (
+            "landing",
+            "card_1_tap",
+            "card_1",
+            "card_2",
+            "card_5",
+            "card_10",
+            "card_15_finish",
+            "board_posted",
+            "share",
+        ):
             res = client.post(
                 "/api/guess/funnel/event",
                 json={
@@ -106,10 +116,12 @@ def test_post_records_aggregate_counts_without_pii():
         "landing": 1,
         "card_1_tap": 1,
         "card_1": 1,
+        "card_2": 1,
         "card_5": 1,
         "card_10": 1,
         "card_15_finish": 1,
         "board_posted": 1,
+        "share": 1,
     }
 
 
@@ -269,13 +281,13 @@ def test_each_stored_count_logs_running_totals_per_ad_without_pii(caplog):
     assert lines[1] == (
         "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_b device=mobile step=landing "
-        "landing=1 card_1_tap=0 card_1=0 card_5=0 card_10=0 card_15_finish=0 board_posted=0"
+        "landing=1 card_1_tap=0 card_1=0 card_2=0 card_5=0 card_10=0 card_15_finish=0 board_posted=0 share=0"
     )
-    assert " step=card_1_tap landing=2 card_1_tap=1 card_1=0 " in lines[3]
+    assert " step=card_1_tap landing=2 card_1_tap=1 card_1=0 card_2=0 " in lines[3]
     assert lines[4] == (
         "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_a device=mobile step=card_1 "
-        "landing=2 card_1_tap=1 card_1=1 card_5=0 card_10=0 card_15_finish=0 board_posted=0"
+        "landing=2 card_1_tap=1 card_1=1 card_2=0 card_5=0 card_10=0 card_15_finish=0 board_posted=0 share=0"
     )
     assert "SecretBrowser" not in " ".join(lines)
     assert "203.0.113.42" not in " ".join(lines)
@@ -324,7 +336,7 @@ def test_a_day_stored_before_the_tap_step_keeps_its_counts():
         step="card_1_tap",
     )
     assert payload["rows"][dim_key] == {
-        "landing": 7, "card_1_tap": 1, "card_1": 3, "card_5": 2, "card_10": 1, "card_15_finish": 1, "board_posted": 0,
+        "landing": 7, "card_1_tap": 1, "card_1": 3, "card_2": 0, "card_5": 2, "card_10": 1, "card_15_finish": 1, "board_posted": 0, "share": 0,
     }
 
 
@@ -358,8 +370,18 @@ def test_admin_read_requires_auth_refuses_query_secret_and_filters_correctly():
          patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas), \
          patch.object(guess_funnel, "_check_admin_secret", return_value=None):
         client = TestClient(app)
-        # Seed meta (2 landing -> 1 card_1 -> 1 finish -> 1 board) and reddit (1 landing -> 1 card_1)
-        for step in ("landing", "card_1_tap", "card_1", "card_5", "card_10", "card_15_finish", "board_posted"):
+        # Seed meta (2 landing -> 1 card_1 -> 1 card_2 -> ... -> 1 finish -> 1 board -> 1 share) and reddit (1 landing)
+        for step in (
+            "landing",
+            "card_1_tap",
+            "card_1",
+            "card_2",
+            "card_5",
+            "card_10",
+            "card_15_finish",
+            "board_posted",
+            "share",
+        ):
             client.post(
                 "/api/guess/funnel/event",
                 json={
@@ -411,8 +433,21 @@ def test_admin_read_requires_auth_refuses_query_secret_and_filters_correctly():
         assert filtered["summary_totals"]["card_1"] == 1
         assert filtered["conversion_rates"]["landing_to_card_1_tap"] == 50.0
         assert filtered["conversion_rates"]["landing_to_card_1"] == 50.0
+        assert filtered["conversion_rates"]["card_1_to_card_2"] == 100.0
+        assert filtered["conversion_rates"]["card_2_to_card_5"] == 100.0
+        assert filtered["conversion_rates"]["finish_to_share"] == 100.0
         assert filtered["conversion_rates"]["landing_to_finish"] == 50.0
         assert filtered["conversion_rates"]["finish_to_board"] == 100.0
+        assert filtered["conversion_rates"]["landing_to_share"] == 50.0
+        assert filtered["per_card_dropoff"]["steps"] == [
+            "card_1",
+            "card_2",
+            "card_5",
+            "card_10",
+            "card_15_finish",
+            "share",
+        ]
+        assert filtered["per_card_dropoff"]["biggest_drop"] is None
         assert len(filtered["rows"]) == 1
         assert filtered["rows"][0]["utm_source"] == "meta"
 
@@ -488,3 +523,41 @@ def test_write_path_logs_malformed_snapshot_status_and_preserves_generation(capl
     assert captured["expected_generation"] == 42
     assert captured["generation"] > 42
     assert any("write read returned status=malformed" in rec.message for rec in caplog.records)
+
+
+def test_compute_per_card_dropoff_picks_largest_adjacent_drop_and_skips_zero_denominators():
+    dropoff = guess_funnel.compute_per_card_dropoff(
+        {
+            "card_1": 100,
+            "card_2": 58,   # -42.0% (42 dropped) -> biggest
+            "card_5": 46,   # -20.7% (12 dropped)
+            "card_10": 38,  # -17.4% (8 dropped)
+            "card_15_finish": 30,  # -21.1% (8 dropped)
+            "share": 21,    # -30.0% (9 dropped)
+        }
+    )
+    assert dropoff["steps"] == [
+        "card_1",
+        "card_2",
+        "card_5",
+        "card_10",
+        "card_15_finish",
+        "share",
+    ]
+    assert len(dropoff["transitions"]) == 5
+    assert dropoff["biggest_drop"] == {
+        "from_step": "card_1",
+        "to_step": "card_2",
+        "from_count": 100,
+        "to_count": 58,
+        "drop_count": 42,
+        "retain_pct": 58.0,
+        "drop_pct": 42.0,
+    }
+
+    # Zero denominators are skipped without dividing by zero.
+    empty = guess_funnel.compute_per_card_dropoff(
+        {"card_1": 0, "card_2": 0, "card_5": 0, "card_10": 0, "card_15_finish": 0, "share": 0}
+    )
+    assert empty["biggest_drop"] is None
+    assert all(t["retain_pct"] is None and t["drop_pct"] is None for t in empty["transitions"])

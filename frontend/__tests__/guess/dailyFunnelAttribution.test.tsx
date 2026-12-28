@@ -23,20 +23,85 @@ const SAMPLE_DATA: DailyFunnelUtmData = {
     landing: 420,
     card_1_tap: 333,
     card_1: 298,
-    card_5: 204,
-    card_10: 156,
+    card_2: 194,
+    card_5: 156,
+    card_10: 132,
     card_15_finish: 121,
     board_posted: 64,
+    share: 82,
   },
   conversion_rates: {
     landing_to_card_1_tap: 79.3,
     landing_to_card_1: 71.0,
-    card_1_to_card_5: 68.5,
-    card_5_to_card_10: 76.5,
-    card_10_to_finish: 77.6,
+    card_1_to_card_2: 65.1,
+    card_2_to_card_5: 80.4,
+    card_1_to_card_5: 52.3,
+    card_5_to_card_10: 84.6,
+    card_10_to_finish: 91.7,
     finish_to_board: 52.9,
+    finish_to_share: 67.8,
     landing_to_finish: 28.8,
     landing_to_board: 15.2,
+    landing_to_share: 19.5,
+  },
+  per_card_dropoff: {
+    steps: ["card_1", "card_2", "card_5", "card_10", "card_15_finish", "share"],
+    transitions: [
+      {
+        from_step: "card_1",
+        to_step: "card_2",
+        from_count: 298,
+        to_count: 194,
+        drop_count: 104,
+        retain_pct: 65.1,
+        drop_pct: 34.9,
+      },
+      {
+        from_step: "card_2",
+        to_step: "card_5",
+        from_count: 194,
+        to_count: 156,
+        drop_count: 38,
+        retain_pct: 80.4,
+        drop_pct: 19.6,
+      },
+      {
+        from_step: "card_5",
+        to_step: "card_10",
+        from_count: 156,
+        to_count: 132,
+        drop_count: 24,
+        retain_pct: 84.6,
+        drop_pct: 15.4,
+      },
+      {
+        from_step: "card_10",
+        to_step: "card_15_finish",
+        from_count: 132,
+        to_count: 121,
+        drop_count: 11,
+        retain_pct: 91.7,
+        drop_pct: 8.3,
+      },
+      {
+        from_step: "card_15_finish",
+        to_step: "share",
+        from_count: 121,
+        to_count: 82,
+        drop_count: 39,
+        retain_pct: 67.8,
+        drop_pct: 32.2,
+      },
+    ],
+    biggest_drop: {
+      from_step: "card_1",
+      to_step: "card_2",
+      from_count: 298,
+      to_count: 194,
+      drop_count: 104,
+      retain_pct: 65.1,
+      drop_pct: 34.9,
+    },
   },
   rows: [
     {
@@ -200,13 +265,17 @@ describe("dailyFunnelAttribution (cookieless first-party)", () => {
     expect(recordDailyFunnelStep("landing", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(false);
     expect(recordDailyFunnelStep("card_1_tap", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("card_1", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
+    expect(recordDailyFunnelStep("card_2", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
+    expect(recordDailyFunnelStep("card_2", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(false);
     expect(recordDailyFunnelStep("card_5", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("card_10", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("card_15_finish", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("board_posted", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("board_posted", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(false);
+    expect(recordDailyFunnelStep("share", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
+    expect(recordDailyFunnelStep("share", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(false);
 
-    expect(globalThis.fetch).toHaveBeenCalledTimes(7);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(9);
     const [url, init] = jest.mocked(globalThis.fetch).mock.calls[0];
     expect(String(url)).toContain("/api/guess/funnel/event");
     expect(init?.keepalive).toBe(true);
@@ -277,15 +346,79 @@ describe("DailyFunnelUtmCard", () => {
     expect(text).toContain("winter_launch");
     expect(text).toContain("sports_feed");
     expect(host.querySelector('[data-testid="daily-funnel-step-card_1_tap"]')?.textContent).toContain("33379.3%");
-    // Rows from a server without the tap step still render.
-    expect(host.querySelector("tbody tr")?.textContent).toContain("2200154");
+    // Rows from a server without the tap/card_2/share steps still render.
+    expect(host.querySelector("tbody tr")?.textContent).toContain("22001540");
+    expect(host.querySelector('[data-testid="daily-funnel-step-card_2"]')?.textContent).toContain("19465.1%");
+    expect(host.querySelector('[data-testid="daily-funnel-step-share"]')?.textContent).toContain("8267.8%");
+    expect(host.querySelector('[data-testid="daily-funnel-biggest-drop"]')?.textContent).toContain(
+      "Biggest drop-off: Card 1 → Card 2 · -34.9% (104 dropped)",
+    );
+    expect(
+      host.querySelector('[data-testid="daily-funnel-dropoff-card_1-to-card_2"]')?.textContent,
+    ).toContain("Biggest");
     expect(text).toContain("71.0%");
     expect(text).toContain("28.8%");
     expect(text).toContain("15.2%");
+    expect(text).toContain("19.5%");
     expect(text).toContain("Step ratios compare event totals, not unique visitors");
     expect(text).toContain("2024-06-10");
     expect(text).toContain("420");
     expect(text).toContain("64");
+  });
+
+  test("falls back cleanly to local drop-off calculation and handles zero denominators", async () => {
+    const emptyData: DailyFunnelUtmData = {
+      ...SAMPLE_DATA,
+      summary_totals: {
+        landing: 0,
+        card_1_tap: 0,
+        card_1: 0,
+        card_2: 0,
+        card_5: 0,
+        card_10: 0,
+        card_15_finish: 0,
+        board_posted: 0,
+        share: 0,
+      },
+      conversion_rates: {
+        landing_to_card_1_tap: null,
+        landing_to_card_1: null,
+        card_1_to_card_2: null,
+        card_2_to_card_5: null,
+        card_1_to_card_5: null,
+        card_5_to_card_10: null,
+        card_10_to_finish: null,
+        finish_to_board: null,
+        finish_to_share: null,
+        landing_to_finish: null,
+        landing_to_board: null,
+        landing_to_share: null,
+      },
+      per_card_dropoff: undefined,
+      rows: [],
+    };
+    await act(async () => {
+      root.render(
+        <DailyFunnelUtmCard
+          data={emptyData}
+          loading={false}
+          error={undefined}
+          days={1}
+          onDaysChange={jest.fn()}
+          utmSource=""
+          onUtmSourceChange={jest.fn()}
+          utmCampaign=""
+          onUtmCampaignChange={jest.fn()}
+          deviceClass=""
+          onDeviceClassChange={jest.fn()}
+        />,
+      );
+    });
+
+    expect(host.querySelector('[data-testid="daily-funnel-biggest-drop"]')?.textContent).toContain(
+      "No measured drop-off yet",
+    );
+    expect(host.textContent).toContain("Earlier days before Card 2 or Share tracking shipped read as 0");
   });
 
   test("renders honest error state without showing stale or zero counts on non-200 failure", async () => {
@@ -329,5 +462,33 @@ describe("board_posted restoration guard (#16804)", () => {
     expect(source).toMatch(
       /setSaveStatus\("saved"\);\s+if \(!isLegacyPack && isTodayRef\.current\) \{\s+recordDailyFunnelStep\("board_posted", \{ roundKey: pack\.id \}\);\s+\}\s+setPublicRefreshTick/,
     );
+  });
+
+  test("useDailyGame emits card_2 on index 1 and DailyResults emits share separately from board_posted", () => {
+    const fs = require("node:fs") as typeof import("node:fs");
+    const path = require("node:path") as typeof import("node:path");
+    const useDailySource = fs.readFileSync(
+      path.join(__dirname, "../../app/guess/useDailyGame.ts"),
+      "utf8",
+    );
+    const resultsSource = fs.readFileSync(
+      path.join(__dirname, "../../app/guess/DailyResults.tsx"),
+      "utf8",
+    );
+    const cardSource = fs.readFileSync(
+      path.join(__dirname, "../../components/admin/DailyFunnelUtmCard.tsx"),
+      "utf8",
+    );
+
+    expect(useDailySource).toMatch(
+      /else if \(game\.index === 1 && !isLegacyPack && isToday\) \{\s+recordDailyFunnelStep\("card_2", \{ roundKey: pack\.id \}\);/,
+    );
+    const shareCalls = resultsSource.match(/recordDailyFunnelStep\("share"/g) ?? [];
+    expect(shareCalls).toHaveLength(2);
+    expect(resultsSource).not.toContain('recordDailyFunnelStep("board_posted"');
+    // Light-mode design token guard (3- or 6-digit hex colors, dark: prefix, slate palette)
+    expect(cardSource).not.toMatch(/\bdark:/);
+    expect(cardSource).not.toMatch(/\bbg-slate-/);
+    expect(cardSource).not.toMatch(/#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b/);
   });
 });
