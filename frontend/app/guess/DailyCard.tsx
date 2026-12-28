@@ -61,7 +61,7 @@ export function formatBetCheckReply(
 export function dailyCard(daily: Daily) {
   const {
     pack, isLegacyPack, isToday, betCheckYesPct, isDesktop, game, canShare, groupCode, boardError,
-    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckStage, betCheckAnswer,
+    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, betCheckIndex, betCheckAnswer,
     boardGraphsOpen, setBoardGraphsOpen, handleBetCheck, browserSaved, liveReturnForecast,
     effectiveReturnStage, chooseReturnSelfForecast, retryReturnForecastSync, loadBoard, leaveFailedGroup,
     card, step, ownEntryIdSet, visiblePeople, coinOn, board, done, dotOf, boardSkills, rows, line, draft,
@@ -103,13 +103,13 @@ export function dailyCard(daily: Daily) {
   );
 
   if (game.phase === "play") {
-    if (game.index === 0 && betCheckStage === "ask") {
+    if (betCheckUp) {
       return (
         <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="bet-check-screen">
           <div className="mx-auto max-w-md pt-6">
             <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-5 space-y-4 shadow-sm" data-testid="bet-check-gate">
               <h2 className="text-xl font-semibold leading-snug text-text-primary">
-                Quick one before you start: can you <strong className="font-black">bet</strong> on anything here?
+                {betCheckIndex === 0 ? "Quick one before you start" : "Quick one before the next card"}: can you <strong className="font-black">bet</strong> on anything here?
               </h2>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <button
@@ -171,12 +171,12 @@ export function dailyCard(daily: Daily) {
             currentPlayed={false}
             stepLabel={`${game.index + 1} of ${total}`}
           />
-          {game.index === 0 && (betCheckAnswer !== null || coinOn) && (
+          {((game.index === betCheckIndex && betCheckAnswer !== null) || (game.index === 0 && coinOn)) && (
             <div
               className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3 space-y-1"
               data-testid="card1-intro-box"
             >
-              {betCheckAnswer !== null && (
+              {game.index === betCheckIndex && betCheckAnswer !== null && (
                 <p
                   className="text-base font-bold text-text-primary"
                   data-testid="bet-check-reply"
@@ -184,7 +184,7 @@ export function dailyCard(daily: Daily) {
                   {formatBetCheckReply(betCheckAnswer, betCheckYesPct)}
                 </p>
               )}
-              {coinOn && (
+              {game.index === 0 && coinOn && (
                 <p
                   className="flex items-center gap-2 text-sm font-normal text-text-primary"
                   data-testid="pure-luck-intro"
