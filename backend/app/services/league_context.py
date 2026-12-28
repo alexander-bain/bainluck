@@ -389,6 +389,7 @@ async def get_league_context(
                     _LEAGUE_CONTEXT_MEMO_FROM_STALE.discard(memo_key)
                     return refreshed_ctx
             except Exception:
+                # Best-effort shared cache check during stale-memo serve; keep returning memoized context if Redis is unavailable.
                 pass
             return memo_entry[1]
 
