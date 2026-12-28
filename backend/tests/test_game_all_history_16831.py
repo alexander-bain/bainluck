@@ -753,6 +753,10 @@ async def test_the_rule_holds_for_games_nobody_thought_of(seed):
         # One reading cannot draw a line, so the window leaves it out. All has more.
         window["win_prob_history"].pop("polymarket", None)
     _ends_as_the_window(whole, window, hours)
+    # The blend may know more than the window about its first hours: what a venue said
+    # before it. Where it stands now is one number.
+    now = [(view["aggregate_line"] or [])[-1:] for view in (window, whole)]
+    assert now[0] == now[1]
     for source, pairs in read.items():
         name = "venue:polymarket" if source == "polymarket" else f"book:{source}"
         if len(pairs) < 4:
