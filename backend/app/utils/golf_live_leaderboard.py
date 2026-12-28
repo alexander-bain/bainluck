@@ -826,6 +826,49 @@ def _base_player_key(name: str | None) -> str:
     return " ".join(tokens)
 
 
+def _shared_base_names(rows: Sequence[Mapping[str, Any]]) -> set[str]:
+    """Suffix-stripped names that two or more of these rows share.
+
+    Each row is one player, so two rows with one base name ("Cam Harbor Jr." and
+    "Cam Harbor", or two ids both spelled "Cam Harbor") are two players. Whatever
+    is still joined to those rows by NAME cannot say which of them it belongs to.
+    """
+    seen: dict[str, int] = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        base = _base_player_key(str(row.get("name") or ""))
+        if base:
+            seen[base] = seen.get(base, 0) + 1
+    return {base for base, count in seen.items() if count > 1}
+
+
+def _without_shared_name_moves(
+    rows: Sequence[Mapping[str, Any]],
+    deltas_1h: dict[str, dict[str, float | None]],
+    movers_1h: list[dict[str, Any]],
+) -> tuple[dict[str, dict[str, float | None]], list[dict[str, Any]]]:
+    """Drop the one-hour move of every player who shares a base name with another.
+
+    The move is read off the blended timeline by name, and the timeline keeps
+    one line per base name. For two players who share one, that line cannot say
+    whose reading it holds, so neither row carries a move and neither is a mover.
+    """
+    shared = _shared_base_names(rows)
+    if not shared:
+        return deltas_1h, movers_1h
+    names = {
+        str(row.get("name") or "").strip()
+        for row in rows
+        if isinstance(row, Mapping) and _base_player_key(str(row.get("name") or "")) in shared
+    }
+    norms = {_norm_player_name(name) for name in names}
+    return (
+        {norm: delta for norm, delta in deltas_1h.items() if norm not in norms},
+        [m for m in movers_1h if str(m.get("name") or "").strip() not in names],
+    )
+
+
 def _match_leaderboard_entries(
     golfers: Sequence[Mapping[str, Any]],
     leaderboard: Sequence[Mapping[str, Any]],
@@ -1005,6 +1048,9 @@ def enrich_tournament_live_payload(
                 }
             )
             matched_entry_by_idx[new_idx] = entry
+
+    # After the unpriced rows are appended, so a namesake with no reading counts.
+    deltas_1h, movers_1h = _without_shared_name_moves(golfers, deltas_1h, movers_1h)
 
     for idx, g in enumerate(golfers):
         name = str(g.get("name") or "").strip()
@@ -1275,6 +1321,7 @@ def enrich_leaderboard_payload(
     movers_1h: list[dict[str, Any]] = []
     if live_state != "settled" and timeline_points:
         deltas_1h, movers_1h = compute_1h_movement_from_timeline(timeline_points, leaderboard_rows)
+        deltas_1h, movers_1h = _without_shared_name_moves(leaderboard_rows, deltas_1h, movers_1h)
 
     for row in leaderboard_rows:
         norm = _norm_player_name(str(row.get("name") or ""))

@@ -1499,10 +1499,21 @@ def _name_champion_as_the_card_does(t: dict) -> None:
         return
     key = _match_key(champion)
     field = t.get("_all_golfers") or t.get("golfers") or []
-    matched = next(
-        (g["name"] for g in field if g.get("name") and _match_key(g["name"]) == key),
-        None,
-    )
+    same_base = [g["name"] for g in field if g.get("name") and _match_key(g["name"]) == key]
+    if len(same_base) > 1:
+        # Two players share this base name. The champion is the row whose
+        # Jr./III matches ESPN's; if that does not pick exactly one row, nobody
+        # is marked (two rows spelled alike cannot be told apart by a name).
+        from app.utils.golf_live_leaderboard import _base_player_key
+
+        def _suffix(name: str) -> str:
+            canon = _canonical_player_key(name)
+            return canon[len(_base_player_key(name)):].strip()
+
+        same_base = [n for n in same_base if _suffix(n) == _suffix(champion)]
+        if len(same_base) != 1:
+            same_base = []
+    matched = same_base[0] if same_base else None
     if matched:
         t["champion"] = matched
     for g in field:
@@ -3725,16 +3736,30 @@ async def _attach_pregame(db, tournaments: list[dict], tournament_markets: dict,
         )
         if not as_of:
             continue
+        # Two players who share a base name each keep their OWN first-tee number.
+        # Both builds above ran over the same markets, so a namesake row carries
+        # the same DataGolf id (or the same exact spelling) in each of them.
+        colliding_bases, _colliding_canons = _colliding_player_keys_for_markets(tourn_markets)
+
+        def _pregame_key(row: dict) -> str:
+            base = _match_key(row.get("name") or "")
+            if not base or base not in colliding_bases:
+                return base
+            row_dg = row.get("dg_id")
+            if isinstance(row_dg, int) and not isinstance(row_dg, bool):
+                return f"dg:{row_dg}"
+            return _canonical_player_key(row.get("name") or "")
+
         pregame_by_key: dict[str, tuple[float, dict]] = {}
         for g in (as_of.get("_all_golfers") or as_of.get("golfers") or []):
-            key = _match_key(g.get("name") or "")
+            key = _pregame_key(g)
             if key and g.get("probability") is not None:
                 pregame_by_key[key] = (
                     round(float(g["probability"]), 4),
                     g["source_mark"],
                 )
         for golfer in (tourn.get("_all_golfers") or []) + (tourn.get("golfers") or []):
-            pregame = pregame_by_key.get(_match_key(golfer.get("name") or ""))
+            pregame = pregame_by_key.get(_pregame_key(golfer))
             if pregame is not None:
                 golfer["pregame_probability"], golfer["pregame_source_mark"] = pregame
         tourn["pregame_as_of"] = cutoff.isoformat()
@@ -5837,6 +5862,66 @@ async def get_golf_tournament(
             placement_market_ids[g["type"]] = g["market_ids"]
 
     placement_sources: dict[str, dict[str, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
+    # Checker 8137338395: which base names belong to two players is decided from
+    # EVERY identity this page knows, not only from the placement rows that carry
+    # a price on this poll. A namesake whose four placement readings were all left
+    # out has no priced placement row, and the scan used to stop seeing him: the
+    # other man's rows then fell back to the shared name key and both rows read
+    # them. The page's own golfer rows name both men by DataGolf id whether or not
+    # either has a placement reading.
+    from app.utils.golf_live_leaderboard import _base_player_key as _pl_base_player_key
+
+    placement_colliding_bases: set[str] = set()
+    _pl_dg_by_base: dict[str, set[int]] = defaultdict(set)
+    _pl_dg_by_canon: dict[str, set[int]] = defaultdict(set)
+    _pl_canon_by_base: dict[str, set[str]] = defaultdict(set)
+    _pl_has_suffix_base: set[str] = set()
+
+    def _note_placement_identity(name: str | None, dg_id) -> None:
+        base = _match_key(name or "")
+        if not base:
+            return
+        canon = _canonical_player_key(name or "")
+        base_canon = _pl_base_player_key(name or "")
+        if canon:
+            _pl_canon_by_base[base].add(canon)
+            if base_canon and canon != base_canon:
+                _pl_has_suffix_base.add(base)
+        if isinstance(dg_id, int) and not isinstance(dg_id, bool):
+            _pl_dg_by_base[base].add(dg_id)
+            if canon:
+                _pl_dg_by_canon[canon].add(dg_id)
+
+    def _settle_placement_collisions() -> None:
+        for base in set(_pl_canon_by_base) | set(_pl_dg_by_base):
+            if len(_pl_dg_by_base.get(base, ())) > 1 or (
+                base in _pl_has_suffix_base and len(_pl_canon_by_base.get(base, ())) > 1
+            ):
+                placement_colliding_bases.add(base)
+
+    def _golfer_placement_key(g: dict, keyed: dict) -> str:
+        """The key in `keyed` holding THIS golfer's placement readings, or "".
+
+        On a base name two players share, a row that says who it is (a DataGolf
+        id) reads only what is filed under that id: with nothing there his
+        readings are missing, and no name can fetch him another man's. A row with
+        no id reads its exact spelling, unless two ids share that spelling too.
+        """
+        g_dg = g.get("dg_id")
+        has_id = isinstance(g_dg, int) and not isinstance(g_dg, bool)
+        if has_id and f"dg:{g_dg}" in keyed:
+            return f"dg:{g_dg}"
+        base = _match_key(g.get("name") or "")
+        if base and base in placement_colliding_bases:
+            canon = _canonical_player_key(g.get("name") or "")
+            if has_id or len(_pl_dg_by_canon.get(canon, ())) > 1:
+                return ""
+            return canon if canon in keyed else ""
+        return base if base in keyed else ""
+
+    for g in golfers:
+        _note_placement_identity(g.get("name"), g.get("dg_id"))
+
     if placement_market_ids:
         # Collect all placement market IDs
         all_placement_ids = []
@@ -5872,31 +5957,13 @@ async def get_golf_tournament(
         # placeholders (compressed ~0.5), flattening Bubble Watch to ~50% for
         # everyone (#954). Prefer DataGolf when present; otherwise keep the
         # prior pairwise-average behavior across non-DataGolf sources.
-        from app.utils.golf_live_leaderboard import _base_player_key as _pl_base_player_key
-
         placement_probs: dict[str, dict[str, float]] = defaultdict(dict)
         _from_datagolf: dict[str, dict[str, bool]] = defaultdict(dict)
-        placement_colliding_bases: set[str] = set()
-        _pl_dg_by_base: dict[str, set[int]] = defaultdict(set)
-        _pl_canon_by_base: dict[str, set[str]] = defaultdict(set)
-        _pl_has_suffix_base: set[str] = set()
         for o in placement_outcomes:
-            base = _match_key(o.name)
-            canon = _canonical_player_key(o.name)
-            base_canon = _pl_base_player_key(o.name)
-            if base:
-                if canon:
-                    _pl_canon_by_base[base].add(canon)
-                    if base_canon and canon != base_canon:
-                        _pl_has_suffix_base.add(base)
-                o_dg = parse_datagolf_player_id(getattr(o, "external_id", None))
-                if o_dg is not None:
-                    _pl_dg_by_base[base].add(o_dg)
-        for base in set(_pl_canon_by_base) | set(_pl_dg_by_base):
-            if len(_pl_dg_by_base.get(base, ())) > 1 or (
-                base in _pl_has_suffix_base and len(_pl_canon_by_base.get(base, ())) > 1
-            ):
-                placement_colliding_bases.add(base)
+            _note_placement_identity(
+                o.name, parse_datagolf_player_id(getattr(o, "external_id", None))
+            )
+        _settle_placement_collisions()
 
         def _placement_lookup_key(name: str | None, dg_id: int | None) -> str:
             base = _match_key(name or "")
@@ -5933,14 +6000,7 @@ async def get_golf_tournament(
 
         # Merge into golfers (dg_id first, then canonical key for colliding bases)
         def _resolve_golfer_placement_key(g: dict) -> str:
-            g_dg = g.get("dg_id")
-            if isinstance(g_dg, int) and not isinstance(g_dg, bool) and f"dg:{g_dg}" in placement_probs:
-                return f"dg:{g_dg}"
-            base = _match_key(g.get("name") or "")
-            if base and base in placement_colliding_bases:
-                canon = _canonical_player_key(g.get("name") or "")
-                return canon if canon in placement_probs else ""
-            return base if base in placement_probs else ""
+            return _golfer_placement_key(g, placement_probs)
 
         for g in golfers:
             key = _resolve_golfer_placement_key(g)
