@@ -223,3 +223,18 @@ def test_no_matching_spare_plan_keeps_existing_fallback():
         )
         is None
     )
+
+
+@pytest.mark.parametrize("slot", [2, 4])
+def test_topics_stay_covered_in_a_set_built_around_a_great_pair(assemble, slot):
+    pools = _mains()
+    pools["easy"][slot - 1] = _card(slot, (slot - 1) % 3, "versus", pair=True)
+    pools["easy"].extend([_card(16, 2, "side"), _card(17, 0, "side")])
+    pools["medium"].extend([_card(18, 0, "leader"), _card(19, 1, "leader")])
+    pools["hard"].extend([_card(20, 0, "chance"), _card(21, 1, "chance")])
+    entry = assemble(
+        pools, max_daily_pairs=1, approved_pairs=frozenset({(slot, slot + 100)})
+    )
+    assert writer._uncovered_floor_topics(entry) == {}
+    pack, _ = daily.build_daily_pack(NOW.date(), entry, {}, NOW)
+    assert f"{slot:02}" in {card["id"] for card in pack["cards"][:5]}

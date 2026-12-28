@@ -400,12 +400,13 @@ def test_the_plan_gets_the_great_pair_even_when_the_chooser_leaves_it_out():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("taste_flag", ["0", "1"])
 @pytest.mark.parametrize("graded", [False, True])
-async def test_a_great_pair_goes_from_the_choice_to_the_finished_set(monkeypatch, graded):
+async def test_a_great_pair_goes_from_the_choice_to_the_finished_set(monkeypatch, graded, taste_flag):
     """The whole night with a scripted model that always plans the two-worlds pair and not the graded one."""
     from tests.test_guess_daily_writer_14482 import _plan_from_cards
 
-    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
+    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", taste_flag)
     by_step, markets = _day_with_two_pairs(_showdown_card())
     markets[SHOWDOWN] = _showdown_market()
     cards = [card for step in by_step.values() for card in step]

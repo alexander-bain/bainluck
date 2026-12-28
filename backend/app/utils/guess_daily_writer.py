@@ -4228,7 +4228,7 @@ def _build_day_entry(
         "spares": spares_out,
     }
     if wanted_id:
-        return _entry_holding_pair(
+        arranged = _entry_holding_pair(
             candidate_entry,
             wanted_id,
             leads=pair_leads,
@@ -4237,6 +4237,17 @@ def _build_day_entry(
             reference_time=reference_time,
             card_score=score_daily_card_taste if taste_enabled else None,
         )
+        if arranged is None:
+            return None
+        candidate_entry = arranged
+        chosen_primaries, spares_out = arranged["step_cards"], arranged["spares"]
+        # A spare may have stood in for a main, so count the mains again.
+        topic_counts = {t: 0 for t in ALLOWED_TOPICS}
+        for main in (c for cards in chosen_primaries.values() for c in cards):
+            topic_counts[main["topic"]] += 1
+            used_claim_fps.add(card_claim_fingerprint(main))
+            used_market_ids.update(_referenced_market_ids(main))
+            used_subject_keys.update(_card_subject_keys(main, market_details))
     try:
         build_daily_pack(day_pt, candidate_entry, market_details, reference_time)
     except Exception as exc:
@@ -4280,7 +4291,7 @@ def _build_day_entry(
             if spare.get("topic") == topic
             and _cand_is_fresh(spare, set(STEP_DESIRED_KINDS[step]))
             for slot, main in enumerate(chosen_primaries[step])
-            if topic_counts[main["topic"]] > 3
+            if topic_counts[main["topic"]] > 3 and str(main.get("id") or "") != wanted_id
         ]
 
         def _promotion_order(option: tuple[str, int, int]) -> tuple[bool, int, int]:
@@ -4327,7 +4338,7 @@ def _build_day_entry(
             used_subject_keys.update(_card_subject_keys(mains[slot], market_details))
             break
 
-    if taste_enabled and len(chosen_primaries["easy"]) > 1:
+    if taste_enabled and not wanted_id and len(chosen_primaries["easy"]) > 1:
         easy_cards = chosen_primaries["easy"]
         opener_taste = score_daily_card_taste(easy_cards[0])
         ranked_indices = sorted(
@@ -6552,8 +6563,6 @@ async def write_guess_daily_day(
         if not pool_for_choose:
             stopped_reason = "no_candidate_markets"
             return None
-        from app.utils.live_taste_model import is_live_taste_scoring_enabled
-
         choose_msgs = _build_choose_messages(
             target_day=target_day,
             candidates=pool_for_choose,
@@ -6627,7 +6636,7 @@ async def write_guess_daily_day(
                 tuple(sorted(_cross_market_pair_ids(card) or ())) in (ranking_approved_pairs or ())
                 for card in validated_by_step["easy"]
             )
-            if is_live_taste_scoring_enabled() and any(extracted_plan.values()) and not day_pair_is_great:
+            if any(extracted_plan.values()) and not day_pair_is_great:
                 extracted_plan = _plan_great_pair_first(
                     extracted_plan,
                     candidates=pool_for_choose,
