@@ -128,12 +128,37 @@ function repricedCard(market: FuturesMarket, top: Rows, all: Rows, served: Futur
 }
 
 /**
+ * The newest prices the book holds for options of this board that the card does
+ * not list, highest first, withheld ones last.
+ *
+ * `adoptSearchPriceCards` keeps every leg a fresh answer carries, and the feed
+ * scorer's top options need not be rows Search chose. The card's rows are never
+ * swapped for them, but a place is counted over the whole board: an option the
+ * card never showed that is now priced above a listed row puts that row one
+ * place lower. Dropping these is how a runner-up went on reading "#2 of 6" with
+ * two options priced above it.
+ */
+function unlistedPrices(market: FuturesMarket, legs: Map<number, HeldLeg>): (number | null)[] {
+  const listed = new Set<number>();
+  for (const rows of [market.outcomes, market.top_outcomes]) {
+    for (const row of rows ?? []) listed.add(row.id);
+  }
+  const prices: (number | null)[] = [];
+  for (const [id, leg] of legs) {
+    if (!listed.has(id)) prices.push(leg.probability);
+  }
+  return prices.sort((a, b) => (b ?? -1) - (a ?? -1));
+}
+
+/**
  * The search card with its shown rows re-priced from the book. Returns
  * `market` itself when nothing changed, so memoised children do not re-render.
  */
 export function patchSearchFutures(market: FuturesMarket, book: SearchPriceBook): FuturesMarket {
   const legs = book.get(market.id);
   if (!legs || !searchFuturesStreamable(market)) return market;
+  const unlisted = unlistedPrices(market, legs);
+  const counted: FuturesMarket = unlisted.length ? { ...market, live_unlisted_prices: unlisted } : market;
   const patchRows = (rows: FuturesMarket['outcomes']) => {
     if (!rows) return rows;
     let changed = false;
@@ -147,8 +172,12 @@ export function patchSearchFutures(market: FuturesMarket, book: SearchPriceBook)
   };
   const top = patchRows(market.top_outcomes);
   const all = patchRows(market.outcomes);
-  if (top === market.top_outcomes && all === market.outcomes) return market;
-  return repricedCard(market, top, all);
+  if (top === market.top_outcomes && all === market.outcomes) {
+    // No listed row moved. An unlisted option may still have moved past the
+    // named one, so its place is recounted; the rows keep everything they hold.
+    return counted === market ? market : matchedOutcomeRepriced(market, counted);
+  }
+  return repricedCard(counted, top, all, market);
 }
 
 /**

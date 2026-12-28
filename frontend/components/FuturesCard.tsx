@@ -19,6 +19,7 @@ import { fadeIn, staggerContainer, staggerItem } from "@/lib/animations";
 import { outcomeDisplayNames } from "@/lib/outcomeLabels";
 import { answerRung, inThresholdOrder, ladderSlice, leaderFirstSlice } from "@/lib/discover/leaderOrder";
 import { renderedOutcomeRowPercents } from "@/lib/renderedPercent";
+import { unlistedAhead } from "@/lib/searchMatchedOutcome";
 import { renderedPricesAsOf } from "@/lib/futuresCardPriceAge";
 import { AsOfStamp } from "@/components/AsOfStamp";
 // #5552 — the SAME predicate `components/futures/OutcomeRow` uses, imported rather
@@ -333,7 +334,7 @@ export default function FuturesCard({
               <motion.div key={row.outcome.id} variants={staggerItem}>
                 <OutcomeRow
                   outcome={row.outcome}
-                  rank={boardRank(row.outcome, index)}
+                  rank={boardRank(row.outcome, index, market)}
                   isLeader={row === highlighted}
                   isResolved={isResolved}
                   marketCategory={market.llm_sport_category}
@@ -396,12 +397,17 @@ export default function FuturesCard({
  *  fallback: once its price has moved, the pinned row can sit third in the list
  *  while the row under it is badged "4" from its own index, and the served "4"
  *  left on the pinned row made two fourth places on one card. */
-function boardRank(outcome: FuturesOutcome, index: number): number | null {
+function boardRank(outcome: FuturesOutcome, index: number, market: FuturesMarket): number | null {
   if (outcome.query_match && outcome.matched_rank === null) return null;
   if (outcome.query_match && typeof outcome.matched_rank === "number" && outcome.matched_rank >= 1) {
     return outcome.matched_rank;
   }
-  return index + 1;
+  // #14073: a Search card's live price book can hold an option the card does not
+  // list. Priced above this row, it is one more option ahead of it: the rows are
+  // never swapped for it, so the index alone would badge this row a place too
+  // high (and beside the named option's recounted place, the same place twice).
+  const price = outcome.probability;
+  return index + 1 + (typeof price === "number" ? unlistedAhead(market, price) : 0);
 }
 
 function OutcomeRow({

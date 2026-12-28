@@ -721,3 +721,199 @@ describe("#14073 — the whole percent rounded from the old price goes with the 
     expect(text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={live} />))).toBe("Marlow · 3%");
   });
 });
+
+describe("#14073 — an option the card does not list, priced past the named one by the live book", () => {
+  // Checker's replay. A six-option board of 25, 20, 18, 15, 12, 10; Search lists
+  // five rows with the 20 named and second. A newer same-source answer carries the
+  // feed's top three: the leader, the former sixth option (never listed) and the
+  // named one. The book held all three legs, the card patched only its own rows,
+  // and the line and the row went on saying second with two options priced above.
+  const SIX = (source: string): FuturesMarket =>
+    market(
+      903,
+      "Riverton League Winner",
+      [
+        row(1, "Lakeside", 0.25, { rendered_percent: 25 }),
+        row(7, "Marlow", 0.2, { query_match: true, matched_rank: 2, rendered_percent: 20 }),
+        row(2, "Hillside", 0.18, { rendered_percent: 18 }),
+        row(3, "Eastmere", 0.15, { rendered_percent: 15 }),
+        row(4, "Northgate", 0.12, { rendered_percent: 12 }),
+      ],
+      {
+        source,
+        outcome_count: 6,
+        mutually_exclusive: false,
+        matched_outcome: { id: 7, name: "Marlow", probability: 0.2, rank: 2, entity_id: null },
+      },
+    );
+  const SERVED: [string, string][] = [
+    ["Lakeside", "1"],
+    ["Marlow", "2"],
+    ["Hillside", "3"],
+    ["Eastmere", "4"],
+    ["Northgate", "5"],
+  ];
+  const UNLISTED = 6; // the former sixth option: on the board, not on the card
+  const digits = (rows: [string, string][]) => rows.map(([, badge]) => badge).filter((badge) => badge !== "");
+  const noPlaceTwice = (rows: [string, string][]) => expect(new Set(digits(rows)).size).toBe(digits(rows).length);
+
+  /** The page's own path: the hook's `liveSearchMarket` over the book, no preview. */
+  const live = (card: FuturesMarket, answers: DiscoverPriceCards[]) => {
+    let book: SearchPriceBook = new Map();
+    for (const next of answers) book = adoptSearchPriceCards(book, [card], next, new Set([card.id]));
+    const drawn = liveSearchMarket(card, book, {}, NOW);
+    return { drawn, line: text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={drawn} />)) };
+  };
+
+  describe.each(["kalshi", "polymarket"])("%s", (source) => {
+    test("as served: second on the line and on its row", () => {
+      const shown = page([SIX(source)], [], []);
+      expect(shown.line(903)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.badges(903)).toEqual(SERVED);
+    });
+
+    test.each([
+      ["the named price rising", 0.21, "21%"],
+      ["the named price unchanged", 0.2, "20%"],
+    ])("two successive updates put the unlisted option ahead, %s: third on the line and on its row", (_label, named, percent) => {
+      const answers = [
+        answer(SIX(source), [{ id: 1, p: 0.25, at: 11 }, { id: UNLISTED, p: 0.23, at: 11 }, { id: 7, p: 0.2, at: 11 }]),
+        answer(SIX(source), [{ id: 1, p: 0.25, at: 12 }, { id: UNLISTED, p: 0.23, at: 12 }, { id: 7, p: named, at: 12 }]),
+      ];
+      const shown = page([SIX(source)], [], answers);
+      expect(shown.line(903)).toBe(`Marlow · ${percent} #3 of 6`);
+      // The served rows stay; each is badged with its place on the whole board.
+      expect(shown.badges(903)).toEqual([
+        ["Lakeside", "1"],
+        ["Marlow", "3"],
+        ["Hillside", "4"],
+        ["Eastmere", "5"],
+        ["Northgate", "6"],
+      ]);
+      noPlaceTwice(shown.badges(903));
+      expect(shown.market(903).matched_outcome).toMatchObject({ probability: named, rank: 3 });
+      // And through the function the page's hook calls, with no preview active.
+      expect(live(SIX(source), answers).line).toBe(`Marlow · ${percent} #3 of 6`);
+      expect(live(SIX(source), answers).drawn.top_outcomes?.find((o) => o.id === 7)?.matched_rank).toBe(3);
+    });
+
+    test("after the first update alone, with no listed row moved, it is already third", () => {
+      const first = [answer(SIX(source), [{ id: 1, p: 0.25 }, { id: UNLISTED, p: 0.23 }, { id: 7, p: 0.2 }])];
+      const shown = page([SIX(source)], [], first);
+      expect(shown.line(903)).toBe("Marlow · 20% #3 of 6");
+      expect(shown.badges(903).map(([, badge]) => badge)).toEqual(["1", "3", "4", "5", "6"]);
+      // No listed row moved, so every row keeps what the server stamped on it.
+      expect(shown.market(903).top_outcomes?.map((o) => o.probability)).toEqual([0.25, 0.2, 0.18, 0.15, 0.12]);
+      expect(shown.market(903).top_outcomes?.map((o) => o.rendered_percent)).toEqual([25, 20, 18, 15, 12]);
+    });
+
+    test.each([
+      ["rising", 0.21, "21%"],
+      ["unchanged", 0.2, "20%"],
+    ])("the control: a listed option moves ahead instead, named price %s: third, and the rows renumber", (_label, named, percent) => {
+      const shown = page([SIX(source)], [], [
+        answer(SIX(source), [{ id: 1, p: 0.25, at: 11 }, { id: 4, p: 0.23, at: 11 }, { id: 7, p: 0.2, at: 11 }]),
+        answer(SIX(source), [{ id: 1, p: 0.25, at: 12 }, { id: 4, p: 0.23, at: 12 }, { id: 7, p: named, at: 12 }]),
+      ]);
+      expect(shown.line(903)).toBe(`Marlow · ${percent} #3 of 6`);
+      expect(shown.badges(903)).toEqual([
+        ["Lakeside", "1"],
+        ["Northgate", "2"],
+        ["Marlow", "3"],
+        ["Hillside", "4"],
+        ["Eastmere", "5"],
+      ]);
+    });
+
+    test("the unlisted option falls back behind it: second again, the served badges again", () => {
+      const shown = page([SIX(source)], [], [
+        answer(SIX(source), [{ id: UNLISTED, p: 0.23, at: 11 }]),
+        answer(SIX(source), [{ id: UNLISTED, p: 0.1, at: 12 }]),
+      ]);
+      expect(shown.line(903)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.badges(903)).toEqual(SERVED);
+    });
+
+    test("an unlisted option priced between two lower rows moves only the rows under it", () => {
+      const shown = page([SIX(source)], [], [answer(SIX(source), [{ id: UNLISTED, p: 0.16 }])]);
+      expect(shown.line(903)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.badges(903).map(([, badge]) => badge)).toEqual(["1", "2", "3", "5", "6"]);
+    });
+
+    test("an unlisted option tied with it is not ahead of it, only of the rows below", () => {
+      const shown = page([SIX(source)], [], [answer(SIX(source), [{ id: UNLISTED, p: 0.2 }])]);
+      expect(shown.line(903)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.badges(903).map(([, badge]) => badge)).toEqual(["1", "2", "4", "5", "6"]);
+    });
+
+    test("an unlisted option whose price is withheld is ahead of nothing", () => {
+      const shown = page([SIX(source)], [], [answer(SIX(source), [{ id: UNLISTED, p: null }])]);
+      expect(shown.line(903)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.badges(903)).toEqual(SERVED);
+    });
+
+    test("an older revision of the unlisted option does not undo a newer one", () => {
+      const shown = page([SIX(source)], [], [
+        answer(SIX(source), [{ id: UNLISTED, p: 0.23, at: 12 }]),
+        answer(SIX(source), [{ id: UNLISTED, p: 0.1, at: 11 }]),
+      ]);
+      expect(shown.line(903)).toBe("Marlow · 20% #3 of 6");
+    });
+
+    test("a preview on a listed row keeps the unlisted option counted", () => {
+      const card = SIX(source);
+      let book: SearchPriceBook = new Map();
+      book = adoptSearchPriceCards(book, [card], answer(card, [{ id: UNLISTED, p: 0.23, at: 11 }]), new Set([903]));
+      const previews = {
+        903: {
+          source,
+          legs: { 3: { p: 0.17, observedAt: "2026-03-01T11:59:59Z", expiresAt: NOW + 1000 } },
+        },
+      } as unknown as MarketPreviews;
+      const drawn = liveSearchMarket(card, book, previews, NOW);
+      expect(text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={drawn} />))).toBe("Marlow · 20% #3 of 6");
+      expect(drawn.top_outcomes?.find((o) => o.id === 7)?.matched_rank).toBe(3);
+    });
+  });
+
+  test("with unseen options ahead of it, a re-priced unlisted option leaves the place out, above and on the row", () => {
+    // Fourth of 74 as the server counted it, but only two of the three ahead are
+    // listed here: the unlisted one may or may not be the third.
+    const deep = (): FuturesMarket =>
+      market(
+        904,
+        "Men's 2030 College Basketball Champion",
+        [
+          row(1, "Lakeside", 0.265),
+          row(2, "Hillside", 0.11),
+          row(7, "Marlow", 0.07, { query_match: true, matched_rank: 4 }),
+          row(4, "Northgate", 0.05),
+        ],
+        { outcome_count: 74, matched_outcome: { id: 7, name: "Marlow", probability: 0.07, rank: 4, entity_id: null } },
+      );
+    for (const p of [0.09, 0.03]) {
+      const shown = page([deep()], [], [answer(deep(), [{ id: 50, p }])]);
+      expect(shown.line(904)).toBe("Marlow · 7%");
+      expect(shown.badges(904).find(([label]) => label === "Marlow")).toEqual(["Marlow", ""]);
+      noPlaceTwice(shown.badges(904));
+    }
+    // With nothing unlisted in the book the served place stands,
+    expect(page([deep()], [], [answer(deep(), [{ id: 1, p: 0.3 }])]).line(904)).toBe("Marlow · 7% #4 of 74");
+    // and is corrected by the listed rows seen to cross it: one passing it,
+    expect(page([deep()], [], [answer(deep(), [{ id: 4, p: 0.08 }])]).line(904)).toBe("Marlow · 7% #5 of 74");
+    // one falling behind it,
+    expect(page([deep()], [], [answer(deep(), [{ id: 2, p: 0.06 }])]).line(904)).toBe("Marlow · 7% #3 of 74");
+    // and one whose price is withheld, which is ahead of nothing.
+    expect(page([deep()], [], [answer(deep(), [{ id: 2, p: null }])]).line(904)).toBe("Marlow · 7% #3 of 74");
+    const passed = page([deep()], [], [answer(deep(), [{ id: 4, p: 0.08 }])]);
+    expect(passed.badges(904).find(([label]) => label === "Marlow")).toEqual(["Marlow", "5"]);
+  });
+
+  test("a card the book holds nothing unlisted for is the same object, with no new field", () => {
+    const card = SIX("kalshi");
+    const book = adoptSearchPriceCards(new Map(), [card], answer(card, [{ id: 1, p: 0.25 }]), new Set([903]));
+    const drawn = patchSearchFutures(card, book);
+    expect(drawn).toBe(card);
+    expect("live_unlisted_prices" in drawn).toBe(false);
+  });
+});

@@ -100,24 +100,37 @@ function rowsAhead(prices: Map<number, number | null>, probability: number): num
   return ahead;
 }
 
+/** How many options the card does not list are now priced strictly above
+ *  `probability`, by the live price book (`FuturesMarket.live_unlisted_prices`). */
+export function unlistedAhead(market: FuturesMarket, probability: number): number {
+  let ahead = 0;
+  for (const price of market.live_unlisted_prices ?? []) {
+    if (printable(price) && price > probability) ahead += 1;
+  }
+  return ahead;
+}
+
 /**
  * The option's place after a live re-price turned `before` into `after` (the same
  * card, some rows at newer prices), or null when it can no longer be known.
  *
- * With the whole board on the card it is counted afresh. With part of it, a row
- * the card does not hold has not moved, and that leaves two cases where the place
- * is still exact:
+ * With the whole board on the card it is counted afresh. With part of it, an
+ * option the card does not list has not moved unless the live book says so
+ * (`live_unlisted_prices`), and that leaves the place exact in these cases:
  *
- *   - the option's own price stands: the served place is corrected by the rows
- *     seen to cross it;
- *   - its own price rose, and every option that was ahead of it is on the card
- *     (as many rows ahead as its place says there are): the rows the card does
- *     not hold were all at or below its old price, so they are below its new one,
- *     and its place is counted from the rows.
+ *   - every option that was ahead of it is on the card (as many rows ahead as
+ *     its served place says there are) and its own price has not fallen: the
+ *     options the card does not list were all at or below its old price, so the
+ *     only ones above it now are the listed rows above it and the unlisted ones
+ *     the book prices above it. The place is one more than those.
+ *   - there were unseen options ahead of it, its own price stands, and the book
+ *     holds no unlisted option: the served place is corrected by the rows seen
+ *     to cross it.
  *
  * Otherwise it is not known. A price that fell may have dropped past rows the card
- * does not hold, and a price that rose with unseen options ahead may have passed
- * some of them.
+ * does not hold; a price that rose with unseen options ahead may have passed some
+ * of them; and an unlisted option the book has re-priced may or may not have been
+ * one of the unseen options ahead, so it can neither be counted nor left out.
  */
 function placeAfterReprice(before: FuturesMarket, after: FuturesMarket, id: number): number | null {
   const now = pricesById(after);
@@ -131,10 +144,10 @@ function placeAfterReprice(before: FuturesMarket, after: FuturesMarket, id: numb
   const was = pricesById(before);
   const ownBefore = was.has(id) ? was.get(id) : before.matched_outcome?.probability;
   if (!printable(ownBefore)) return null;
-  if (own > ownBefore) {
-    return rowsAhead(was, ownBefore) === rank - 1 ? 1 + rowsAhead(now, own) : null;
-  }
   if (own < ownBefore) return null;
+  const everyOptionAheadListed = rowsAhead(was, ownBefore) === rank - 1;
+  if (everyOptionAheadListed) return 1 + rowsAhead(now, own) + unlistedAhead(after, own);
+  if (own > ownBefore || (after.live_unlisted_prices ?? []).length > 0) return null;
   let place = rank;
   for (const [other, price] of now) {
     if (other === id) continue;

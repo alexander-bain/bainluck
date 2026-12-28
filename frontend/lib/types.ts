@@ -1088,6 +1088,16 @@ export interface FuturesMarket {
    * board's leader follows it. Read it through `lib/searchMatchedOutcome`.
    */
   matched_outcome?: SearchMatchedOutcome | null;
+  /**
+   * #14073 — never served; set on a Search card by `lib/searchFuturesStream`.
+   * The newest prices the live price book holds for options of this board that
+   * the card does NOT list (null = withheld), highest first. A live answer can
+   * carry an option the card never showed, and once it is priced above a listed
+   * row that row is one place lower on the board than the rows alone say: the
+   * named option's place (`matchedOutcomeRepriced`) and the card's row badges
+   * (`FuturesCard`) both count these. Absent when the book holds none.
+   */
+  live_unlisted_prices?: (number | null)[];
   outcomes?: FuturesOutcome[];
   outcome_count: number;
   bookmakers?: string[];
