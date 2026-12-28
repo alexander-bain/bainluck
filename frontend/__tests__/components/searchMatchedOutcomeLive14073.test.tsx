@@ -102,8 +102,12 @@ const stamped = (id = 902): FuturesMarket =>
 
 type Leg = { id: number; p: number | null; at?: number };
 
-/** One `price-cards` answer for a card, with the card's own id and source. */
-const answer = (card: FuturesMarket, legs: Leg[]): DiscoverPriceCards => {
+/**
+ * One `price-cards` answer for a card, with the card's own id and source.
+ * `dated` is the route's `outcome_revision_at`: the revision minute of options
+ * the answer dates without pricing (it prices its top three and dates them all).
+ */
+const answer = (card: FuturesMarket, legs: Leg[], dated: Record<number, number> = {}): DiscoverPriceCards => {
   const item = {
     type: "futures",
     data: {
@@ -111,6 +115,10 @@ const answer = (card: FuturesMarket, legs: Leg[]): DiscoverPriceCards => {
       name: card.name,
       source: card.source,
       status: "open",
+      outcome_revision_at: Object.fromEntries([
+        ...legs.map((leg) => [String(leg.id), AT(leg.at ?? 10)]),
+        ...Object.entries(dated).map(([id, minute]) => [String(id), AT(minute)]),
+      ]),
       top_outcomes: legs.map((leg) => ({
         id: leg.id,
         name: String(leg.id),
@@ -873,6 +881,150 @@ describe("#14073 — an option the card does not list, priced past the named one
       const drawn = liveSearchMarket(card, book, previews, NOW);
       expect(text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={drawn} />))).toBe("Marlow · 20% #3 of 6");
       expect(drawn.top_outcomes?.find((o) => o.id === 7)?.matched_rank).toBe(3);
+    });
+  });
+
+  describe.each(["kalshi", "polymarket"])("%s: the unlisted option leaves the answer's top three", (source) => {
+    // Coordinator's replay of the real reply shape. The route prices three
+    // options and dates every one. The former sixth crosses above the named
+    // option; the next answers price the leader, the named option and the next
+    // runner, and only DATE the sixth, later than the price held for it.
+    const crossed = () => answer(SIX(source), [{ id: 1, p: 0.25, at: 11 }, { id: UNLISTED, p: 0.23, at: 11 }, { id: 7, p: 0.2, at: 11 }]);
+    const departed = (minute: number) =>
+      answer(
+        SIX(source),
+        [{ id: 1, p: 0.25, at: minute }, { id: 7, p: 0.2, at: minute }, { id: 2, p: 0.18, at: minute }],
+        { [UNLISTED]: minute },
+      );
+    const NO_PLACES: [string, string][] = SERVED.map(([label]) => [label, ""]);
+
+    test.each([
+      ["one reply", [12]],
+      ["two replies", [12, 13]],
+    ])("after %s that dates it later without a price, the stale third is gone and nothing states a place", (_label, minutes) => {
+      const answers = [crossed(), ...minutes.map(departed)];
+      const shown = page([SIX(source)], [], answers);
+      expect(shown.line(903)).toBe("Marlow · 20%");
+      expect(shown.badges(903)).toEqual(NO_PLACES);
+      expect(shown.market(903).matched_outcome).toMatchObject({ probability: 0.2, rank: null });
+      expect(shown.market(903).live_unlisted_prices).toEqual([]);
+      expect(shown.book.get(903)?.get(UNLISTED)).toMatchObject({ probability: null, unpriced: true });
+      // The same through the function the page's hook calls.
+      expect(live(SIX(source), answers).line).toBe("Marlow · 20%");
+    });
+
+    test("starting from that final reply alone, the served place stands", () => {
+      const shown = page([SIX(source)], [], [departed(12)]);
+      expect(shown.line(903)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.badges(903)).toEqual(SERVED);
+      expect(shown.book.get(903)?.has(UNLISTED)).toBe(false);
+    });
+
+    test("a reply that dates it no later than the price held keeps that price", () => {
+      const same = answer(
+        SIX(source),
+        [{ id: 1, p: 0.25, at: 12 }, { id: 7, p: 0.2, at: 12 }, { id: 2, p: 0.18, at: 12 }],
+        { [UNLISTED]: 11 },
+      );
+      for (const next of [same, answer(SIX(source), [{ id: 1, p: 0.25, at: 12 }])]) {
+        const shown = page([SIX(source)], [], [crossed(), next]);
+        expect(shown.line(903)).toBe("Marlow · 20% #3 of 6");
+        expect(shown.badges(903).map(([, badge]) => badge)).toEqual(["1", "3", "4", "5", "6"]);
+      }
+    });
+
+    test("when it is priced again the places come back, counted from that price", () => {
+      const back = (p: number) => answer(SIX(source), [{ id: UNLISTED, p, at: 14 }]);
+      const below = page([SIX(source)], [], [crossed(), departed(12), back(0.1)]);
+      expect(below.line(903)).toBe("Marlow · 20% #2 of 6");
+      expect(below.badges(903)).toEqual(SERVED);
+      const above = page([SIX(source)], [], [crossed(), departed(12), back(0.22)]);
+      expect(above.line(903)).toBe("Marlow · 20% #3 of 6");
+      expect(above.badges(903).map(([, badge]) => badge)).toEqual(["1", "3", "4", "5", "6"]);
+    });
+
+    test("a price older than the date it left with does not bring the stale place back", () => {
+      const shown = page([SIX(source)], [], [
+        crossed(),
+        departed(13),
+        answer(SIX(source), [{ id: UNLISTED, p: 0.23, at: 12 }]),
+      ]);
+      expect(shown.line(903)).toBe("Marlow · 20%");
+      expect(shown.badges(903)).toEqual(NO_PLACES);
+    });
+
+    test("a listed row the answer dates without pricing keeps the price it holds and its place", () => {
+      const shown = page([SIX(source)], [], [
+        answer(SIX(source), [{ id: 4, p: 0.13, at: 11 }, { id: 3, p: 0.15, at: 11 }]),
+        answer(SIX(source), [{ id: 1, p: 0.26, at: 12 }], { 4: 12, 3: 12 }),
+      ]);
+      expect(shown.line(903)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.badges(903)).toEqual(SERVED);
+      expect(shown.inside(903, "Northgate")).toBe("13%");
+      expect(shown.market(903).live_unlisted_unknown).toBeUndefined();
+    });
+
+    test("an option the answer prices is taken at that price, whatever date the answer also gives it", () => {
+      const shown = page([SIX(source)], [], [
+        crossed(),
+        answer(SIX(source), [{ id: UNLISTED, p: 0.22, at: 12 }, { id: 7, p: 0.2, at: 12 }], { [UNLISTED]: 13 }),
+      ]);
+      expect(shown.line(903)).toBe("Marlow · 20% #3 of 6");
+      expect(shown.badges(903).map(([, badge]) => badge)).toEqual(["1", "3", "4", "5", "6"]);
+    });
+  });
+
+  describe.each(["kalshi", "polymarket"])("%s: the family row names a leader only when it leads the board", (source) => {
+    // Coordinator's replay. Two successive committed answers move the unlisted
+    // sixth above the old leader and keep it first. The flat card badged the old
+    // leader second; the family row went on saying the old leader "leads".
+    const first = (minute: number, sixth: number) =>
+      answer(SIX(source), [{ id: UNLISTED, p: sixth, at: minute }, { id: 1, p: 0.25, at: minute }, { id: 7, p: 0.2, at: minute }]);
+    const other = (id: number): FuturesMarket =>
+      market(id, "Riverton Cup Winner", [row(11, "Ashby", 0.6), row(12, "Brook", 0.4)], { source });
+    const positions: [string, (card: FuturesMarket) => FuturesFamily, (shown: ReturnType<typeof page>) => string | null][] = [
+      ["headline", (card) => family(card), (shown) => shown.card(903)],
+      ["member", (card) => family(other(950), [card]), (shown) => shown.card(950)],
+    ];
+
+    describe.each(positions)("as the family's %s", (_position, build, read) => {
+      test("as served the old leader leads", () => {
+        expect(read(page([], [build(SIX(source))], []))).toContain("Lakeside 25% leads");
+      });
+
+      test("after two answers with the unlisted option first, nobody is said to lead", () => {
+        const shown = page([], [build(SIX(source))], [first(11, 0.27), first(12, 0.28)]);
+        const text = read(shown) ?? "";
+        expect(text).toContain("Marlow · 20%");
+        expect(text).not.toContain("leads");
+        expect(text).not.toContain("Lakeside 25%");
+        // The flat card of the same market agrees: the old leader is second.
+        const flat = page([SIX(source)], [], [first(11, 0.27), first(12, 0.28)]);
+        expect(flat.badges(903).map(([, badge]) => badge)).toEqual(["2", "3", "4", "5", "6"]);
+        expect(flat.line(903)).toBe("Marlow · 20% #3 of 6");
+      });
+
+      test("the return crossing: back below the old leader, the old leader leads again", () => {
+        const shown = page([], [build(SIX(source))], [first(11, 0.27), first(12, 0.28), first(13, 0.22)]);
+        expect(read(shown)).toContain("Lakeside 25% leads");
+        const below = page([], [build(SIX(source))], [first(11, 0.27), first(12, 0.28), first(13, 0.1)]);
+        expect(read(below)).toContain("Lakeside 25% leads");
+      });
+
+      test("level with the old leader it is not ahead of it", () => {
+        expect(read(page([], [build(SIX(source))], [first(11, 0.25)]))).toContain("Lakeside 25% leads");
+      });
+
+      test("when it leaves with a later date and no price, nobody is said to lead", () => {
+        const gone = answer(
+          SIX(source),
+          [{ id: 1, p: 0.25, at: 13 }, { id: 7, p: 0.2, at: 13 }, { id: 2, p: 0.18, at: 13 }],
+          { [UNLISTED]: 13 },
+        );
+        const text = read(page([], [build(SIX(source))], [first(11, 0.27), first(12, 0.28), gone])) ?? "";
+        expect(text).toContain("Marlow · 20%");
+        expect(text).not.toContain("leads");
+      });
     });
   });
 

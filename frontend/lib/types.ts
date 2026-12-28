@@ -1098,6 +1098,15 @@ export interface FuturesMarket {
    * (`FuturesCard`) both count these. Absent when the book holds none.
    */
   live_unlisted_prices?: (number | null)[];
+  /**
+   * #14073 — never served; set beside `live_unlisted_prices`. True when the book
+   * knows an unlisted option has a newer price than the one it last held and was
+   * not sent that price (a live answer prices only its top options, but dates
+   * every option). Where that option now stands is not known, so nothing on the
+   * card states a place while this is set: not the named option's line, not a
+   * row badge, not "<name> leads".
+   */
+  live_unlisted_unknown?: boolean;
   outcomes?: FuturesOutcome[];
   outcome_count: number;
   bookmakers?: string[];
