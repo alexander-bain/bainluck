@@ -157,9 +157,9 @@ describe("evals freshness registry (Call 572)", () => {
     expect(watcherItem.note).toContain(`${health.overdue} overdue`);
   });
 
-  it("tracks all 19 committed /evals files and keeps watcher group unavailable while 3 lack receipts", () => {
+  it("tracks all 20 committed /evals files and keeps watcher group unavailable while 3 lack receipts", () => {
     const report = evaluateEvalsFreshness(PINNED_NOW, buildDefaultEvalSources());
-    expect(report.counts.total).toBe(19);
+    expect(report.counts.total).toBe(20);
     expect(report.counts.unavailable).toBe(1); // watchers: 9 fresh, 0 overdue, 3 missing
     // Partial coverage (9 fresh, 0 overdue, 3 missing) must stay unavailable at group level.
     expect(report.entries.find((e) => e.id === "watchers")?.status).toBe("unavailable");
@@ -176,6 +176,7 @@ describe("evals freshness registry (Call 572)", () => {
     expect(report.entries.find((e) => e.id === "speed")?.ownerLane).toBe("Builder E");
     expect(report.entries.find((e) => e.id === "card-quality")?.status).toBe("fresh");
     expect(report.entries.find((e) => e.id === "combinations-study")?.status).toBe("dated_study");
+    expect(report.entries.find((e) => e.id === "cu-fault-library")?.status).toBe("dated_study");
   });
 
   it("flips anchor-schedule-sentinel-daily and matching-reconciliation at exact elapsed 48 hours and catches the 71-hour control", () => {

@@ -11,7 +11,7 @@
 
 import { ALL_COPY_BANS, SUPPLIER_PROSE_BANS, findBannedCopy, type CopyBan } from "@/lib/copyBans";
 import * as copy from "@/lib/evals/copy";
-import { CU_FIELD_WORDS, CU_SLICE_GROUP_WORDS, CU_SLICE_WORDS } from "@/lib/evals/contentUnderstanding";
+import { CU_FIELD_WORDS, CU_SLICE_GROUP_WORDS, CU_SLICE_WORDS, loadCuFaultLibrary } from "@/lib/evals/contentUnderstanding";
 import { EVALS_COPY_RULES } from "@/lib/evals/copyRules";
 import { GAPS } from "@/lib/evals/gaps";
 import { loadReviewerResults } from "@/lib/evals/reviewerResults";
@@ -53,6 +53,7 @@ function readerStrings(): string[] {
     ...Object.values(CU_FIELD_WORDS),
     ...Object.values(CU_SLICE_WORDS),
     ...Object.values(CU_SLICE_GROUP_WORDS),
+    ...(loadCuFaultLibrary()?.groups ?? []).map((g) => g.label),
     ...Object.values(RESULT_WORD),
     ageLabel(0),
     ageLabel(1),

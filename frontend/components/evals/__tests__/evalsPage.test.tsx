@@ -322,6 +322,10 @@ describe("/evals S1 renders the shell", () => {
     expect(chip?.getAttribute("data-truth")).toBe("reviewed");
     expect(chip?.textContent?.startsWith(`LAST REVIEWED · ${REVIEWED_LABEL}`)).toBe(true);
     expect(chip?.querySelector("[data-age-days]")?.textContent).toBe("today");
+    expect(GAP_TARGETS.gaps["cu-scorecard-numbers"].issue).toBe(13900);
+    const cuGapText = page.querySelector('[data-gap-id="cu-scorecard-numbers"]')?.textContent ?? "";
+    expect(cuGapText).toContain("#13900");
+    expect(cuGapText).not.toContain("#13901");
     const planned = page.querySelector('[data-gap-id="cu-scorecard-numbers"] [data-planned-item]');
     expect(planned?.textContent).toMatch(/PLANNED\s*waiting on two-person labels on the sealed set #13900/);
   });
