@@ -30,7 +30,7 @@ Privacy & safety invariants:
   cards; ``five_card_share`` is a completed share or copy from that screen. Neither
   is a finish: ``card_15_finish`` still means all fifteen cards. A friend who opens
   that link lands on their own row, ``utm_source=share`` ``utm_content=five_card``.
-  Days stored before these two steps existed read as 0.
+  A row stored before these two steps existed never tracks them as a zero.
 """
 
 from __future__ import annotations

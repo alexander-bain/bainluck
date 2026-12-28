@@ -340,9 +340,24 @@ def test_a_day_stored_before_the_tap_step_keeps_its_counts():
         step="card_1_tap",
     )
     assert payload["rows"][dim_key] == {
-        "landing": 7, "card_1_tap": 1, "card_1": 3, "card_5": 2,
-        "five_card_result": 0, "five_card_share": 0, "card_10": 1, "card_15_finish": 1, "board_posted": 0,
+        "landing": 7, "card_1_tap": 1, "card_1": 3, "card_5": 2, "card_10": 1, "card_15_finish": 1, "board_posted": 0,
     }
+
+    # A fresh row measures every step from its first count.
+    fresh, _, fresh_key = guess_funnel._apply_increment_to_payload(
+        None,
+        day_pt=FIXED_PT_DAY,
+        utm_source="meta",
+        utm_medium="paid_social",
+        utm_campaign="made_up",
+        utm_content="ad_b",
+        device_class="mobile",
+        step="landing",
+    )
+    assert fresh["rows"][fresh_key] == {
+        step: int(step == "landing") for step in guess_funnel.DAILY_FUNNEL_STEPS
+    }
+    assert {"five_card_result", "five_card_share"} <= set(fresh["row_tracked_steps"][fresh_key])
 
 
 def test_only_the_stored_attempt_logs_a_count(caplog):
