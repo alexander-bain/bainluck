@@ -9,7 +9,9 @@ jest.mock("@/hooks", () => ({
 }));
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
+import { GAME_STICKY_CTA_CLASS } from "@/app/guess/playStyles";
 import { isPaidAdLink } from "@/lib/guess/adLink";
+import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { emptyEntry } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { hasAnsweredBetCheck, saveGame } from "@/lib/guess/storage";
@@ -58,6 +60,19 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
     await settle(() => ["card", "bet-check-gate", "guess-home-container"].some((id) => find(id) !== null));
   }
 
+  /** True when the first part comes before the second on the page. */
+  const comesBefore = (first: Element | null, second: Element | null) =>
+    Boolean(first && second && first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  const board = () => host.querySelector('[aria-label="The board"]');
+
+  function countedSteps(): string[] {
+    return jest
+      .mocked(globalThis.fetch)
+      .mock.calls.filter(([input]) => String(input).includes("/api/guess/funnel/event"))
+      .map(([, init]) => JSON.parse(String(init?.body)).step as string);
+  }
+
   async function close(): Promise<void> {
     await act(async () => root?.unmount());
     root = null;
@@ -70,6 +85,7 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
     });
     window.localStorage.clear();
     window.sessionStorage.clear();
+    resetDailyFunnelAttributionForTests();
     window.scrollTo = jest.fn();
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -131,6 +147,50 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
     expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
     expect(find("bet-check-reply")?.textContent).toBe("Right: nothing to bet, nothing to buy. You just guess.");
     expect(find("pure-luck-intro")).toBeNull();
+  });
+
+  it("puts an ad visitor's answers first, and pins the button only once one is tapped", async () => {
+    await open(`/guess${META_AD}`);
+    const card = find("card");
+    expect(comesBefore(card, board())).toBe(true);
+    expect(comesBefore(card, find("pure-luck-intro"))).toBe(true);
+    expect(find("lock-button-sticky")?.className).toBe("mt-3");
+
+    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
+    expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
+
+    // Card 2 is laid out as it is for everyone.
+    await click(find("lock-button"));
+    await click(find("next-button"));
+    await click(find("bet-check-no"));
+    expect(comesBefore(board(), find("card"))).toBe(true);
+    expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
+  });
+
+  it("leaves card 1 as it was for everyone who presses Play", async () => {
+    await open("/guess?from=start");
+    await click(find("bet-check-no"));
+    expect(comesBefore(board(), find("card"))).toBe(true);
+    expect(comesBefore(find("pure-luck-intro"), find("card"))).toBe(true);
+    expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
+  });
+
+  it("counts the first tap on card 1 once, before the answer is locked in", async () => {
+    await open(`/guess${META_AD}`);
+    expect(countedSteps()).toEqual(["landing"]);
+
+    const taps = host.querySelectorAll<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]');
+    await click(taps[0]);
+    await click(taps[1]);
+    expect(countedSteps()).toEqual(["landing", "card_1_tap"]);
+
+    await click(find("lock-button"));
+    expect(countedSteps()).toEqual(["landing", "card_1_tap", "card_1"]);
+
+    await click(find("next-button"));
+    await click(find("bet-check-no"));
+    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
+    expect(countedSteps()).toEqual(["landing", "card_1_tap", "card_1"]);
   });
 
   // The check belongs to the game, not to the link it is reopened from.
