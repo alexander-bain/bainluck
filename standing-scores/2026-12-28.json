@@ -1,0 +1,1360 @@
+{
+  "base_url": "https://api.bainluck.com",
+  "date": "2026-12-28",
+  "generated_at": "2026-12-28T20:01:36.068042+00:00",
+  "http_errors": [],
+  "http_errors_count": 0,
+  "list_vs_page": {
+    "disagreements": [
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:03:41+00:00",
+          "fetched_at": "2026-12-28T20:03:42.134863+00:00",
+          "reading_age_seconds": 3.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:03:37.062031+00:00",
+          "summary": "copy 0s (fresh), read 4s"
+        },
+        "detail_value": 11,
+        "event_id": 15359435,
+        "fetch_gap_seconds": 3.5,
+        "field": "headline_percent",
+        "matchup": "Army Black Knights @ Virginia Tech Hokies",
+        "reason": "copies_of_different_ages",
+        "sport_key": "americanfootball_ncaaf",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 11.9,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2026-12-28T20:03:25.100000+00:00",
+          "fetched_at": "2026-12-28T20:03:38.619043+00:00",
+          "reading_age_seconds": 15.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:03:21.807744+00:00",
+          "summary": "copy 12s (page_base_hit), read 15s"
+        },
+        "surface_value": 10
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:03:41+00:00",
+          "fetched_at": "2026-12-28T20:03:42.134863+00:00",
+          "reading_age_seconds": 3.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:03:37.062031+00:00",
+          "summary": "copy 0s (fresh), read 4s"
+        },
+        "detail_value": 10,
+        "event_id": 15359435,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.polymarket",
+        "matchup": "Army Black Knights @ Virginia Tech Hokies",
+        "reason": "copies_of_different_ages",
+        "sport_key": "americanfootball_ncaaf",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 11.9,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2026-12-28T20:03:25.100000+00:00",
+          "fetched_at": "2026-12-28T20:03:38.619043+00:00",
+          "reading_age_seconds": 15.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:03:21.807744+00:00",
+          "summary": "copy 12s (page_base_hit), read 15s"
+        },
+        "surface_value": 9
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.1,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:04:10.900000+00:00",
+          "fetched_at": "2026-12-28T20:04:18.108702+00:00",
+          "reading_age_seconds": 10.1,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:04:06.949664+00:00",
+          "summary": "copy 6s (cached), read 10s"
+        },
+        "detail_value": 30,
+        "event_id": 15365054,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.polymarket",
+        "matchup": "Arouca @ Gil Vicente",
+        "reason": "copies_of_different_ages",
+        "sport_key": "soccer_portugal_primeira_liga",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 18.6,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2026-12-28T20:03:54.400000+00:00",
+          "fetched_at": "2026-12-28T20:04:14.626348+00:00",
+          "reading_age_seconds": 30.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:03:42.580341+00:00",
+          "summary": "copy 19s (page_base_hit), read 30s"
+        },
+        "surface_value": 29
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 5.9,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:05:12.100000+00:00",
+          "fetched_at": "2026-12-28T20:05:19.301684+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 6s (cached), read ?"
+        },
+        "detail_value": 2,
+        "event_id": 15365029,
+        "fetch_gap_seconds": 3.6,
+        "field": "bookmaker_count",
+        "matchup": "New Zealand @ Australia",
+        "sport_key": "cricket_test_match",
+        "surface": "GET /api/events?status=scheduled",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2026-12-28T20:05:15.730035+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy ?, read ?"
+        },
+        "surface_value": 1
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.9,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:05:12.100000+00:00",
+          "fetched_at": "2026-12-28T20:05:26.502359+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 14s (cached), read ?"
+        },
+        "detail_value": 2,
+        "event_id": 15365029,
+        "fetch_gap_seconds": 3.6,
+        "field": "bookmaker_count",
+        "matchup": "New Zealand @ Australia",
+        "sport_key": "cricket_test_match",
+        "surface": "GET /api/leagues/cricket_test_match",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 179.1,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2026-12-28T20:02:22.900000+00:00",
+          "fetched_at": "2026-12-28T20:05:22.909950+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 3.0m, read ?"
+        },
+        "surface_value": 1
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:06:05+00:00",
+          "fetched_at": "2026-12-28T20:06:06.143967+00:00",
+          "reading_age_seconds": 0.8,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:06:04.216586+00:00",
+          "summary": "copy 0s (fresh), read 1s"
+        },
+        "detail_value": 100,
+        "event_id": 15362320,
+        "fetch_gap_seconds": 3.5,
+        "field": "headline_percent",
+        "matchup": "Wisconsin-Superior Yellowjackets @ St. Thomas (MN) Tommies",
+        "reason": "copies_of_different_ages",
+        "sport_key": "basketball_wncaab",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2026-12-28T20:06:02.604660+00:00",
+          "reading_age_seconds": 27.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:05:33.709530+00:00",
+          "summary": "copy ?, read 27s"
+        },
+        "surface_value": 99
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:06:05+00:00",
+          "fetched_at": "2026-12-28T20:06:06.143967+00:00",
+          "reading_age_seconds": 0.8,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:06:04.216586+00:00",
+          "summary": "copy 0s (fresh), read 1s"
+        },
+        "detail_value": 100,
+        "event_id": 15362320,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.polymarket",
+        "matchup": "Wisconsin-Superior Yellowjackets @ St. Thomas (MN) Tommies",
+        "reason": "copies_of_different_ages",
+        "sport_key": "basketball_wncaab",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2026-12-28T20:06:02.604660+00:00",
+          "reading_age_seconds": 27.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:05:33.709530+00:00",
+          "summary": "copy ?, read 27s"
+        },
+        "surface_value": 99
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 5.9,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:06:06.100000+00:00",
+          "fetched_at": "2026-12-28T20:06:13.309804+00:00",
+          "reading_age_seconds": 7.8,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:06:04.216586+00:00",
+          "summary": "copy 6s (cached), read 8s"
+        },
+        "detail_value": 100,
+        "event_id": 15362320,
+        "fetch_gap_seconds": 3.3,
+        "field": "headline_percent",
+        "matchup": "Wisconsin-Superior Yellowjackets @ St. Thomas (MN) Tommies",
+        "sport_key": "basketball_wncaab",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 14.7,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2026-12-28T20:05:54.300000+00:00",
+          "fetched_at": "2026-12-28T20:06:09.983221+00:00",
+          "reading_age_seconds": 35.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:05:33.709530+00:00",
+          "summary": "copy 15s (page_base_hit), read 35s"
+        },
+        "surface_value": 99
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 5.9,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:06:06.100000+00:00",
+          "fetched_at": "2026-12-28T20:06:13.309804+00:00",
+          "reading_age_seconds": 7.8,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:06:04.216586+00:00",
+          "summary": "copy 6s (cached), read 8s"
+        },
+        "detail_value": 100,
+        "event_id": 15362320,
+        "fetch_gap_seconds": 3.3,
+        "field": "source.polymarket",
+        "matchup": "Wisconsin-Superior Yellowjackets @ St. Thomas (MN) Tommies",
+        "sport_key": "basketball_wncaab",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 14.7,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2026-12-28T20:05:54.300000+00:00",
+          "fetched_at": "2026-12-28T20:06:09.983221+00:00",
+          "reading_age_seconds": 35.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:05:33.709530+00:00",
+          "summary": "copy 15s (page_base_hit), read 35s"
+        },
+        "surface_value": 99
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.7,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:07:25.300000+00:00",
+          "fetched_at": "2026-12-28T20:07:32.505561+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 7s (cached), read ?"
+        },
+        "detail_value": 2,
+        "event_id": 15364807,
+        "fetch_gap_seconds": 3.6,
+        "field": "bookmaker_count",
+        "matchup": "England @ South Africa",
+        "sport_key": "cricket_test_match",
+        "surface": "GET /api/events?status=scheduled",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2026-12-28T20:07:28.907398+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy ?, read ?"
+        },
+        "surface_value": 1
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.7,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:07:25.300000+00:00",
+          "fetched_at": "2026-12-28T20:07:39.706221+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 14s (cached), read ?"
+        },
+        "detail_value": 2,
+        "event_id": 15364807,
+        "fetch_gap_seconds": 3.6,
+        "field": "bookmaker_count",
+        "matchup": "England @ South Africa",
+        "sport_key": "cricket_test_match",
+        "surface": "GET /api/leagues/cricket_test_match",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 312.1,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2026-12-28T20:02:22.900000+00:00",
+          "fetched_at": "2026-12-28T20:07:36.117137+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 5.2m, read ?"
+        },
+        "surface_value": 1
+      }
+    ],
+    "disagreements_at_different_ages_count": 5,
+    "disagreements_count": 11,
+    "games_selected": 60,
+    "games_verified": 60,
+    "live_tick_drifts": [
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:03:34+00:00",
+          "fetched_at": "2026-12-28T20:03:34.939215+00:00",
+          "reading_age_seconds": 4.6,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:03:29.352263+00:00",
+          "summary": "copy 0s (fresh), read 5s"
+        },
+        "event_id": 15359435,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:26+00:00",
+              "fetched_at": "2026-12-28T20:03:27.740764+00:00",
+              "reading_age_seconds": 2.8,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:23.204220+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 10,
+            "event_id": 15359435,
+            "fetch_gap_seconds": 104.2,
+            "field": "headline_percent",
+            "matchup": "Army Black Knights @ Virginia Tech Hokies",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:01:43.515445+00:00",
+              "reading_age_seconds": 4.2,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:37.834815+00:00",
+              "summary": "copy ?, read 4s"
+            },
+            "surface_value": 14
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:26+00:00",
+              "fetched_at": "2026-12-28T20:03:27.740764+00:00",
+              "reading_age_seconds": 2.8,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:23.204220+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 12,
+            "event_id": 15359435,
+            "fetch_gap_seconds": 104.2,
+            "field": "source.betting",
+            "matchup": "Army Black Knights @ Virginia Tech Hokies",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:01:43.515445+00:00",
+              "reading_age_seconds": 4.2,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:37.834815+00:00",
+              "summary": "copy ?, read 4s"
+            },
+            "surface_value": 17
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:26+00:00",
+              "fetched_at": "2026-12-28T20:03:27.740764+00:00",
+              "reading_age_seconds": 2.8,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:23.204220+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 17,
+            "event_id": 15359435,
+            "fetch_gap_seconds": 104.2,
+            "field": "source.espn",
+            "matchup": "Army Black Knights @ Virginia Tech Hokies",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:01:43.515445+00:00",
+              "reading_age_seconds": 4.2,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:37.834815+00:00",
+              "summary": "copy ?, read 4s"
+            },
+            "surface_value": 29
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:26+00:00",
+              "fetched_at": "2026-12-28T20:03:27.740764+00:00",
+              "reading_age_seconds": 2.8,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:23.204220+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 9,
+            "event_id": 15359435,
+            "fetch_gap_seconds": 104.2,
+            "field": "source.polymarket",
+            "matchup": "Army Black Knights @ Virginia Tech Hokies",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:01:43.515445+00:00",
+              "reading_age_seconds": 4.2,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:37.834815+00:00",
+              "summary": "copy ?, read 4s"
+            },
+            "surface_value": 10
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:26+00:00",
+              "fetched_at": "2026-12-28T20:03:27.740764+00:00",
+              "reading_age_seconds": 2.8,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:23.204220+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 6,
+            "event_id": 15359435,
+            "fetch_gap_seconds": 104.2,
+            "field": "source.stat_model",
+            "matchup": "Army Black Knights @ Virginia Tech Hokies",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:01:43.515445+00:00",
+              "reading_age_seconds": 4.2,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:37.834815+00:00",
+              "summary": "copy ?, read 4s"
+            },
+            "surface_value": 19
+          }
+        ],
+        "is_live": true,
+        "matchup": "Army Black Knights @ Virginia Tech Hokies",
+        "sport_key": "americanfootball_ncaaf",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2026-12-28T20:03:31.369421+00:00",
+          "reading_age_seconds": 0.6,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:03:29.352263+00:00",
+          "summary": "copy ?, read 1s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 5.9,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:03:42.100000+00:00",
+          "fetched_at": "2026-12-28T20:03:49.308445+00:00",
+          "reading_age_seconds": 10.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:03:37.062031+00:00",
+          "summary": "copy 6s (cached), read 11s"
+        },
+        "event_id": 15359435,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:26+00:00",
+              "fetched_at": "2026-12-28T20:03:27.740764+00:00",
+              "reading_age_seconds": 2.8,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:23.204220+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 10,
+            "event_id": 15359435,
+            "fetch_gap_seconds": 96.8,
+            "field": "headline_percent",
+            "matchup": "Army Black Knights @ Virginia Tech Hokies",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/leagues/americanfootball_ncaaf",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2026-12-28T20:01:49+00:00",
+              "fetched_at": "2026-12-28T20:01:50.946834+00:00",
+              "reading_age_seconds": 55.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:00:53.583025+00:00",
+              "summary": "copy 0s, read 55s"
+            },
+            "surface_value": 12
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:26+00:00",
+              "fetched_at": "2026-12-28T20:03:27.740764+00:00",
+              "reading_age_seconds": 2.8,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:23.204220+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 12,
+            "event_id": 15359435,
+            "fetch_gap_seconds": 96.8,
+            "field": "source.betting",
+            "matchup": "Army Black Knights @ Virginia Tech Hokies",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/leagues/americanfootball_ncaaf",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2026-12-28T20:01:49+00:00",
+              "fetched_at": "2026-12-28T20:01:50.946834+00:00",
+              "reading_age_seconds": 55.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:00:53.583025+00:00",
+              "summary": "copy 0s, read 55s"
+            },
+            "surface_value": 17
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:26+00:00",
+              "fetched_at": "2026-12-28T20:03:27.740764+00:00",
+              "reading_age_seconds": 2.8,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:23.204220+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": 6,
+            "event_id": 15359435,
+            "fetch_gap_seconds": 96.8,
+            "field": "source.stat_model",
+            "matchup": "Army Black Knights @ Virginia Tech Hokies",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/leagues/americanfootball_ncaaf",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2026-12-28T20:01:49+00:00",
+              "fetched_at": "2026-12-28T20:01:50.946834+00:00",
+              "reading_age_seconds": 55.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:00:53.583025+00:00",
+              "summary": "copy 0s, read 55s"
+            },
+            "surface_value": 19
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:26+00:00",
+              "fetched_at": "2026-12-28T20:03:27.740764+00:00",
+              "reading_age_seconds": 2.8,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:23.204220+00:00",
+              "summary": "copy 0s (fresh), read 3s"
+            },
+            "detail_value": [
+              "betting",
+              "espn",
+              "kalshi",
+              "polymarket",
+              "stat_model"
+            ],
+            "event_id": 15359435,
+            "fetch_gap_seconds": 96.8,
+            "field": "source_keys",
+            "matchup": "Army Black Knights @ Virginia Tech Hokies",
+            "sport_key": "americanfootball_ncaaf",
+            "surface": "GET /api/leagues/americanfootball_ncaaf",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2026-12-28T20:01:49+00:00",
+              "fetched_at": "2026-12-28T20:01:50.946834+00:00",
+              "reading_age_seconds": 55.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:00:53.583025+00:00",
+              "summary": "copy 0s, read 55s"
+            },
+            "surface_value": [
+              "betting",
+              "kalshi",
+              "polymarket",
+              "stat_model"
+            ]
+          }
+        ],
+        "is_live": true,
+        "matchup": "Army Black Knights @ Virginia Tech Hokies",
+        "sport_key": "americanfootball_ncaaf",
+        "surface": "GET /api/leagues/americanfootball_ncaaf",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "in_play_read_at",
+          "copy_made_at": "2026-12-28T20:03:44+00:00",
+          "fetched_at": "2026-12-28T20:03:45.757597+00:00",
+          "reading_age_seconds": 52.6,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:02:51.353438+00:00",
+          "summary": "copy 0s, read 53s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:04:03+00:00",
+          "fetched_at": "2026-12-28T20:04:03.749911+00:00",
+          "reading_age_seconds": 3.8,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:03:59.207090+00:00",
+          "summary": "copy 0s (fresh), read 4s"
+        },
+        "event_id": 15365054,
+        "fetch_gap_seconds": 3.4,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:55+00:00",
+              "fetched_at": "2026-12-28T20:03:56.620683+00:00",
+              "reading_age_seconds": 12.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:42.580341+00:00",
+              "summary": "copy 0s (fresh), read 12s"
+            },
+            "detail_value": 29,
+            "event_id": 15365054,
+            "fetch_gap_seconds": 57.1,
+            "field": "source.betting",
+            "matchup": "Arouca @ Gil Vicente",
+            "sport_key": "soccer_portugal_primeira_liga",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:02:59.531568+00:00",
+              "reading_age_seconds": 16.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:02:40.261561+00:00",
+              "summary": "copy ? (miss), read 17s"
+            },
+            "surface_value": 30
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:55+00:00",
+              "fetched_at": "2026-12-28T20:03:56.620683+00:00",
+              "reading_age_seconds": 12.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:42.580341+00:00",
+              "summary": "copy 0s (fresh), read 12s"
+            },
+            "detail_value": 29,
+            "event_id": 15365054,
+            "fetch_gap_seconds": 57.1,
+            "field": "source.polymarket",
+            "matchup": "Arouca @ Gil Vicente",
+            "sport_key": "soccer_portugal_primeira_liga",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:02:59.531568+00:00",
+              "reading_age_seconds": 16.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:02:40.261561+00:00",
+              "summary": "copy ? (miss), read 17s"
+            },
+            "surface_value": 28
+          }
+        ],
+        "is_live": true,
+        "matchup": "Arouca @ Gil Vicente",
+        "sport_key": "soccer_portugal_primeira_liga",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2026-12-28T20:04:00.317826+00:00",
+          "reading_age_seconds": 0.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:03:59.207090+00:00",
+          "summary": "copy ? (hit), read 0s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:04:10+00:00",
+          "fetched_at": "2026-12-28T20:04:10.944201+00:00",
+          "reading_age_seconds": 3.1,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:04:06.949664+00:00",
+          "summary": "copy 0s (fresh), read 3s"
+        },
+        "event_id": 15365054,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:55+00:00",
+              "fetched_at": "2026-12-28T20:03:56.620683+00:00",
+              "reading_age_seconds": 12.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:42.580341+00:00",
+              "summary": "copy 0s (fresh), read 12s"
+            },
+            "detail_value": 29,
+            "event_id": 15365054,
+            "fetch_gap_seconds": 133.1,
+            "field": "headline_percent",
+            "matchup": "Arouca @ Gil Vicente",
+            "sport_key": "soccer_portugal_primeira_liga",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:01:43.515445+00:00",
+              "reading_age_seconds": 3.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:38.713188+00:00",
+              "summary": "copy ?, read 3s"
+            },
+            "surface_value": 30
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:03:55+00:00",
+              "fetched_at": "2026-12-28T20:03:56.620683+00:00",
+              "reading_age_seconds": 12.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:03:42.580341+00:00",
+              "summary": "copy 0s (fresh), read 12s"
+            },
+            "detail_value": 29,
+            "event_id": 15365054,
+            "fetch_gap_seconds": 133.1,
+            "field": "source.betting",
+            "matchup": "Arouca @ Gil Vicente",
+            "sport_key": "soccer_portugal_primeira_liga",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:01:43.515445+00:00",
+              "reading_age_seconds": 3.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:38.713188+00:00",
+              "summary": "copy ?, read 3s"
+            },
+            "surface_value": 31
+          }
+        ],
+        "is_live": true,
+        "matchup": "Arouca @ Gil Vicente",
+        "sport_key": "soccer_portugal_primeira_liga",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2026-12-28T20:04:07.337861+00:00",
+          "reading_age_seconds": 0.1,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:04:06.949664+00:00",
+          "summary": "copy ?, read 0s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 5.9,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:05:30.100000+00:00",
+          "fetched_at": "2026-12-28T20:05:37.302266+00:00",
+          "reading_age_seconds": 233.6,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:01:42.426635+00:00",
+          "summary": "copy 6s (cached), read 3.9m"
+        },
+        "event_id": 15366399,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:05:29+00:00",
+              "fetched_at": "2026-12-28T20:05:30.135892+00:00",
+              "reading_age_seconds": 226.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:01:42.426635+00:00",
+              "summary": "copy 0s (fresh), read 3.8m"
+            },
+            "detail_value": 78,
+            "event_id": 15366399,
+            "fetch_gap_seconds": 228.8,
+            "field": "headline_percent",
+            "matchup": "5star @ Lynn Vision",
+            "sport_key": "esports",
+            "surface": "GET /api/events?status=scheduled",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:01:41.295125+00:00",
+              "reading_age_seconds": 28.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:10.705621+00:00",
+              "summary": "copy ?, read 28s"
+            },
+            "surface_value": 79
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:05:29+00:00",
+              "fetched_at": "2026-12-28T20:05:30.135892+00:00",
+              "reading_age_seconds": 226.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:01:42.426635+00:00",
+              "summary": "copy 0s (fresh), read 3.8m"
+            },
+            "detail_value": 78,
+            "event_id": 15366399,
+            "fetch_gap_seconds": 228.8,
+            "field": "source.kalshi",
+            "matchup": "5star @ Lynn Vision",
+            "sport_key": "esports",
+            "surface": "GET /api/events?status=scheduled",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:01:41.295125+00:00",
+              "reading_age_seconds": 28.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:10.705621+00:00",
+              "summary": "copy ?, read 28s"
+            },
+            "surface_value": 79
+          }
+        ],
+        "is_live": false,
+        "matchup": "5star @ Lynn Vision",
+        "sport_key": "esports",
+        "surface": "GET /api/events?status=scheduled",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2026-12-28T20:05:33.746815+00:00",
+          "reading_age_seconds": 230.6,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:01:42.426635+00:00",
+          "summary": "copy ?, read 3.8m"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 5.9,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:07:54.100000+00:00",
+          "fetched_at": "2026-12-28T20:08:01.331608+00:00",
+          "reading_age_seconds": 9.5,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:07:50.548820+00:00",
+          "summary": "copy 6s (cached), read 10s"
+        },
+        "event_id": 15366374,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:07:53+00:00",
+              "fetched_at": "2026-12-28T20:07:54.150886+00:00",
+              "reading_age_seconds": 2.5,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:07:50.548820+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 100,
+            "event_id": 15366374,
+            "fetch_gap_seconds": 370.6,
+            "field": "headline_percent",
+            "matchup": "Fort Lauderdale Eagles @ Jacksonville Dolphins",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:01:43.515445+00:00",
+              "reading_age_seconds": 3.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:38.257619+00:00",
+              "summary": "copy ?, read 4s"
+            },
+            "surface_value": 99
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:07:53+00:00",
+              "fetched_at": "2026-12-28T20:07:54.150886+00:00",
+              "reading_age_seconds": 2.5,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:07:50.548820+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 100,
+            "event_id": 15366374,
+            "fetch_gap_seconds": 370.6,
+            "field": "source.polymarket",
+            "matchup": "Fort Lauderdale Eagles @ Jacksonville Dolphins",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "copy_made_at": null,
+              "fetched_at": "2026-12-28T20:01:43.515445+00:00",
+              "reading_age_seconds": 3.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:38.257619+00:00",
+              "summary": "copy ?, read 4s"
+            },
+            "surface_value": 99
+          }
+        ],
+        "is_live": true,
+        "matchup": "Fort Lauderdale Eagles @ Jacksonville Dolphins",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "copy_made_at": null,
+          "fetched_at": "2026-12-28T20:07:57.754946+00:00",
+          "reading_age_seconds": 6.5,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:07:50.548820+00:00",
+          "summary": "copy ?, read 6s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 12.9,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:07:54.100000+00:00",
+          "fetched_at": "2026-12-28T20:08:08.514385+00:00",
+          "reading_age_seconds": 16.5,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:07:50.548820+00:00",
+          "summary": "copy 13s (cached), read 16s"
+        },
+        "event_id": 15366374,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:07:53+00:00",
+              "fetched_at": "2026-12-28T20:07:54.150886+00:00",
+              "reading_age_seconds": 2.5,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:07:50.548820+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 100,
+            "event_id": 15366374,
+            "fetch_gap_seconds": 367.0,
+            "field": "headline_percent",
+            "matchup": "Fort Lauderdale Eagles @ Jacksonville Dolphins",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 16.7,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2026-12-28T20:01:29.300000+00:00",
+              "fetched_at": "2026-12-28T20:01:47.109964+00:00",
+              "reading_age_seconds": 22.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:23.949546+00:00",
+              "summary": "copy 17s (page_base_hit), read 22s"
+            },
+            "surface_value": 99
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:07:53+00:00",
+              "fetched_at": "2026-12-28T20:07:54.150886+00:00",
+              "reading_age_seconds": 2.5,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:07:50.548820+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 100,
+            "event_id": 15366374,
+            "fetch_gap_seconds": 367.0,
+            "field": "source.polymarket",
+            "matchup": "Fort Lauderdale Eagles @ Jacksonville Dolphins",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 16.7,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2026-12-28T20:01:29.300000+00:00",
+              "fetched_at": "2026-12-28T20:01:47.109964+00:00",
+              "reading_age_seconds": 22.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-28T20:01:23.949546+00:00",
+              "summary": "copy 17s (page_base_hit), read 22s"
+            },
+            "surface_value": 99
+          }
+        ],
+        "is_live": true,
+        "matchup": "Fort Lauderdale Eagles @ Jacksonville Dolphins",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 10.4,
+          "copy_age_source": "envelope_built_at",
+          "copy_made_at": "2026-12-28T20:07:53.600000+00:00",
+          "fetched_at": "2026-12-28T20:08:05.034160+00:00",
+          "reading_age_seconds": 13.5,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-28T20:07:50.548820+00:00",
+          "summary": "copy 10s (page_base_hit), read 14s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 20.9,
+          "copy_age_source": "state_read",
+          "copy_made_at": "2026-12-28T20:07:54.100000+00:00",
+          "fetched_at": "2026-12-28T20:08:15.714368+00:00",
+          "reading_age_seconds": 24.5,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-28T20:07:50.548820+00:00",
+          "summary": "copy 21s (cached), read 24s"
+        },
+        "event_id": 15366374,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:07:53+00:00",
+              "fetched_at": "2026-12-28T20:07:54.150886+00:00",
+              "reading_age_seconds": 2.5,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:07:50.548820+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 100,
+            "event_id": 15366374,
+            "fetch_gap_seconds": 344.6,
+            "field": "headline_percent",
+            "matchup": "Fort Lauderdale Eagles @ Jacksonville Dolphins",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/leagues/basketball_ncaab",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2026-12-28T20:02:07+00:00",
+              "fetched_at": "2026-12-28T20:02:09.554842+00:00",
+              "reading_age_seconds": null,
+              "reading_age_source": null,
+              "reading_observed_at": null,
+              "summary": "copy 0s, read ?"
+            },
+            "surface_value": 99
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "copy_made_at": "2026-12-28T20:07:53+00:00",
+              "fetched_at": "2026-12-28T20:07:54.150886+00:00",
+              "reading_age_seconds": 2.5,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-28T20:07:50.548820+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 100,
+            "event_id": 15366374,
+            "fetch_gap_seconds": 344.6,
+            "field": "source.polymarket",
+            "matchup": "Fort Lauderdale Eagles @ Jacksonville Dolphins",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/leagues/basketball_ncaab",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "envelope_built_at",
+              "copy_made_at": "2026-12-28T20:02:07+00:00",
+              "fetched_at": "2026-12-28T20:02:09.554842+00:00",
+              "reading_age_seconds": null,
+              "reading_age_source": null,
+              "reading_observed_at": null,
+              "summary": "copy 0s, read ?"
+            },
+            "surface_value": 99
+          }
+        ],
+        "is_live": true,
+        "matchup": "Fort Lauderdale Eagles @ Jacksonville Dolphins",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/leagues/basketball_ncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "in_play_read_at",
+          "copy_made_at": "2026-12-28T20:08:11+00:00",
+          "fetched_at": "2026-12-28T20:08:12.238639+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 0s, read ?"
+        }
+      }
+    ],
+    "live_tick_drifts_count": 8,
+    "rechecks_matched_count": 8,
+    "sports_covered": [
+      "americanfootball_ncaaf",
+      "americanfootball_nfl",
+      "basketball_euroleague",
+      "basketball_nba",
+      "basketball_nbl",
+      "basketball_ncaab",
+      "basketball_other",
+      "basketball_wncaab",
+      "cricket_big_bash",
+      "cricket_test_match",
+      "esports",
+      "icehockey_ahl",
+      "icehockey_liiga",
+      "icehockey_mestis",
+      "icehockey_nhl",
+      "icehockey_pwhl",
+      "icehockey_sweden_allsvenskan",
+      "icehockey_sweden_hockey_league",
+      "mma_mixed_martial_arts",
+      "soccer_australia_aleague",
+      "soccer_efl_champ",
+      "soccer_england_league1",
+      "soccer_england_league2",
+      "soccer_epl",
+      "soccer_other",
+      "soccer_portugal_primeira_liga",
+      "soccer_spl"
+    ],
+    "surface_comparisons": 121,
+    "unconfirmed_disagreements": [],
+    "unconfirmed_disagreements_count": 0
+  },
+  "live_commit": "0af4e33b",
+  "overall_status": "FAIL",
+  "pace_seconds": 3.6,
+  "requests_made": 118,
+  "schema_version": 1,
+  "stale_sportsbook_census": {
+    "scheduled_total": 456,
+    "scheduled_with_betting": 144,
+    "stale_games": [],
+    "stale_over_threshold_count": 0,
+    "stale_threshold_hours": 72.0
+  },
+  "status_summary": "11 list-vs-page disagreement(s) across 60 game(s) read."
+}
