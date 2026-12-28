@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock
@@ -13,7 +14,9 @@ from app.tasks import guess_daily as guess_tasks
 from app.utils import guess_daily_lead_questions as leads
 from app.utils import guess_daily_writer as writer
 from app.utils.guess_daily import LONGEST_LINE, build_daily_pack, versus_prompt_is_valid
+from app.utils.guess_sheet_v3_pairings import DAILY_MAX_TWO_MARKET_CARDS
 from tests.test_daily_two_worlds_opener import (
+    BRIDGE,
     CUBS,
     DAY,
     DODGERS,
@@ -92,16 +95,21 @@ def test_a_missing_or_broken_file_means_no_lead(tmp_path):
     assert leads.load_daily_lead_questions(path) == {DAY: _lead()}
 
 
-def test_the_chosen_card_leads_over_another_two_worlds_pair():
+@pytest.mark.parametrize("max_pairs", [DAILY_MAX_TWO_MARKET_CARDS, 2])
+def test_the_chosen_card_leads_over_another_two_worlds_pair(max_pairs):
     by_step, markets = _day_with_pair()
     chosen = {**_lead(), "id": "chosen"}
-    by_step["easy"].append(chosen)
+    # One pair a day leaves the sample a single short, so it gets one more.
+    single = {**copy.deepcopy(by_step["easy"][0]), "id": "single", "topic": "Odd stuff"}
+    single.update(prompt="North Bridge holds a parade", short="A parade at North Bridge", context="It runs in spring.")
+    single["source"] = {"market_id": BRIDGE, "outcome_name": "Yes"}
+    by_step["easy"] += [single, chosen]
     entry = writer._assemble_day_entry(
         by_step,
         day_pt=DAY,
         market_details=markets,
         reference_time=NOW,
-        max_daily_pairs=2,
+        max_daily_pairs=max_pairs,
         lead_card_id="chosen",
     )
     pack, _ = build_daily_pack(DAY, entry, markets, NOW)
