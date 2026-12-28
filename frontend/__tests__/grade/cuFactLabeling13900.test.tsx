@@ -1056,4 +1056,132 @@ describe("CuFactsLabelPage", () => {
     expect(host.querySelector('[data-testid="cu-summary-unsure"]')?.textContent).toBe("1");
     expect(host.querySelector('[data-testid="cu-summary-revised"]')?.textContent).toBe("1");
   });
+
+  test("marks summary unavailable when hidden-retry queue reconciliation fails, retries read only without resubmitting, and matches reopen", async () => {
+    const retryItems: CuFactQueueItem[] = [
+      { ...INVENTED_ITEM_1, market_id: 900311, own_label: null, is_retry: true },
+      { ...INVENTED_ITEM_2, market_id: 900312, own_label: null, is_retry: true },
+      {
+        ...INVENTED_ITEM_1,
+        market_id: 900313,
+        title: "Cedar Bay bridge tolls change in 2024?",
+        own_label: null,
+        is_retry: true,
+      },
+    ];
+    const savedRows = new Map<number, { flagged_unsure: boolean; revision_count: number }>();
+    for (let i = 0; i < 7; i += 1) {
+      savedRows.set(900500 + i, { flagged_unsure: false, revision_count: 0 });
+    }
+    for (const item of retryItems) {
+      savedRows.set(item.market_id, { flagged_unsure: true, revision_count: 1 });
+    }
+
+    let postCount = 0;
+    let queueGetCount = 0;
+    let failNextQueueGet = false;
+    const queuePaths: string[] = [];
+
+    mockAdminFetchJSON.mockImplementation(
+      async (path: string, _secret: string, init?: RequestInit) => {
+        if (path.includes("/cu-labeling/queue")) {
+          queueGetCount += 1;
+          queuePaths.push(path);
+          if (failNextQueueGet) {
+            failNextQueueGet = false;
+            throw new Error("Queue temporarily unavailable (503)");
+          }
+          const all = Array.from(savedRows.values());
+          return queuePayload({
+            split: "practice",
+            scope: "all",
+            total_in_scope: 10,
+            completed_by_rater: savedRows.size,
+            remaining: retryItems.length,
+            own_revision_summary: {
+              total_finished: savedRows.size,
+              flagged_unsure_count: all.filter((r) => r.flagged_unsure).length,
+              cards_revised: all.filter((r) => r.revision_count > 0).length,
+              answers_changed: 0,
+            },
+            items: retryItems.map((it) => ({ ...it, own_label: null, is_retry: true })),
+          });
+        }
+        if (path.includes("/cu-labeling/label")) {
+          postCount += 1;
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          const mid = Number(body.market_id);
+          const prev = savedRows.get(mid) ?? { flagged_unsure: false, revision_count: 0 };
+          const updated = {
+            flagged_unsure: Boolean(body.flagged_unsure),
+            revision_count: prev.revision_count + 1,
+          };
+          savedRows.set(mid, updated);
+          if (postCount === 3) {
+            // Fail ONLY the follow-up queue GET after the 3rd successful save.
+            failNextQueueGet = true;
+          }
+          return {
+            saved: true,
+            label: {
+              ...body,
+              flagged_unsure: updated.flagged_unsure,
+              revision_count: updated.revision_count,
+            },
+          };
+        }
+        return null;
+      },
+    );
+
+    await act(async () => root.render(<CuFactsLabelPage />));
+    await flush();
+
+    const click = async (testId: string) => {
+      const btn = host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+      if (!btn) throw new Error(`Missing button ${testId}`);
+      await act(async () => btn.click());
+    };
+
+    const subjects = ["cu-subject-Harbor City", "cu-subject-Port Lark", "cu-subject-Harbor City"];
+    const geos = ["cu-geo-local", "cu-geo-us", "cu-geo-global"];
+    for (let i = 0; i < 3; i += 1) {
+      await click(subjects[i]);
+      await click("cu-date-2024-06-10");
+      await click(geos[i]);
+      await click("cu-stakes-2");
+      await click("cu-breadth-3");
+      await click("cu-facts-save");
+      await flush();
+    }
+
+    // All 3 saves succeeded once; the 3rd follow-up reconciliation read failed.
+    expect(postCount).toBe(3);
+    expect(host.querySelector('[data-testid="cu-facts-notice"]')?.textContent).toContain("Revised.");
+    expect(host.querySelector('[data-testid="cu-summary-unavailable"]')).not.toBeNull();
+    expect(host.textContent).toContain("Totals unavailable");
+    expect(host.querySelector('[data-testid="cu-summary-finished"]')?.textContent).toBe("—");
+    expect(host.querySelector('[data-testid="cu-summary-unsure"]')?.textContent).toBe("—");
+    expect(host.querySelector('[data-testid="cu-summary-revised"]')?.textContent).toBe("—");
+
+    // Retry totals performs a read-only GET (no POST resubmit, no include_completed=true) and recovers to 10, 0, 3.
+    const getsBeforeRetry = queueGetCount;
+    await click("cu-summary-retry-refresh");
+    await flush();
+    expect(postCount).toBe(3);
+    expect(queueGetCount).toBe(getsBeforeRetry + 1);
+    expect(queuePaths.some((p) => p.includes("include_completed=true"))).toBe(false);
+    expect(host.querySelector('[data-testid="cu-summary-unavailable"]')).toBeNull();
+    expect(host.querySelector('[data-testid="cu-summary-finished"]')?.textContent).toBe("10");
+    expect(host.querySelector('[data-testid="cu-summary-unsure"]')?.textContent).toBe("0");
+    expect(host.querySelector('[data-testid="cu-summary-revised"]')?.textContent).toBe("3");
+
+    // Reopen via fresh mount matches the exact recovered totals (10, 0, 3) with zero extra POSTs.
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<CuFactsLabelPage />));
+    await flush();
+    expect(postCount).toBe(3);
+    expect(host.textContent).toContain("10 of 10 done");
+  });
 });

@@ -165,6 +165,8 @@ function CuFactsSession() {
   const [priorUnsureCount, setPriorUnsureCount] = useState(0);
   const [revisedMarketIds, setRevisedMarketIds] = useState<number[]>([]);
   const [priorRevisedCount, setPriorRevisedCount] = useState(0);
+  const [summaryUnavailable, setSummaryUnavailable] = useState(false);
+  const [retryingSummary, setRetryingSummary] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -224,6 +226,7 @@ function CuFactsSession() {
         ),
       );
       setSavedDraftsByMarket({});
+      setSummaryUnavailable(false);
       setQueue(nextItems);
       setIndex(0);
       setHistory([]);
@@ -270,6 +273,76 @@ function CuFactsSession() {
         selectedSubjects: nextNames,
       };
     });
+  };
+
+  const reconcileRetrySummary = useCallback(
+    async (
+      completedIds: number[],
+      unsureIds: number[],
+      revisedIds: number[],
+      queueLength: number,
+    ): Promise<boolean> => {
+      if (!secret || !rater) return false;
+      try {
+        const params = new URLSearchParams({ split, role, scope, rater });
+        const freshQueue = await adminFetchJSON<CuFactQueueResponse>(
+          `/api/admin/cu-labeling/queue?${params}`,
+          secret,
+        );
+        const reconciledCompleted =
+          typeof freshQueue?.completed_by_rater === "number"
+            ? freshQueue.completed_by_rater
+            : priorCompletedCount + completedIds.length;
+        const reconciledUnsure =
+          freshQueue?.own_revision_summary?.flagged_unsure_count ??
+          priorUnsureCount + unsureIds.length;
+        const reconciledRevised =
+          freshQueue?.own_revision_summary?.cards_revised ??
+          priorRevisedCount + revisedIds.length;
+        setPriorCompletedCount(Math.max(0, reconciledCompleted - completedIds.length));
+        setPriorUnsureCount(Math.max(0, reconciledUnsure - unsureIds.length));
+        setPriorRevisedCount(Math.max(0, reconciledRevised - revisedIds.length));
+        setQueueData((prev) =>
+          prev
+            ? {
+                ...prev,
+                completed_by_rater: reconciledCompleted,
+                remaining: Math.max(0, (prev.total_in_scope ?? queueLength) - reconciledCompleted),
+                own_revision_summary: {
+                  total_finished: reconciledCompleted,
+                  flagged_unsure_count: reconciledUnsure,
+                  cards_revised: reconciledRevised,
+                  answers_changed:
+                    freshQueue?.own_revision_summary?.answers_changed ??
+                    prev.own_revision_summary?.answers_changed ??
+                    0,
+                },
+              }
+            : prev,
+        );
+        setSummaryUnavailable(false);
+        return true;
+      } catch {
+        setSummaryUnavailable(true);
+        return false;
+      }
+    },
+    [secret, rater, split, role, scope, priorCompletedCount, priorUnsureCount, priorRevisedCount],
+  );
+
+  const handleRetrySummaryRefresh = async () => {
+    if (retryingSummary) return;
+    setRetryingSummary(true);
+    try {
+      await reconcileRetrySummary(
+        completedMarketIds,
+        unsureMarketIds,
+        revisedMarketIds,
+        queue.length,
+      );
+    } finally {
+      setRetryingSummary(false);
+    }
   };
 
   const handleReviewCompleted = () => {
@@ -367,34 +440,14 @@ function CuFactsSession() {
           : [...revisedMarketIds, currentItem.market_id]
         : revisedMarketIds.filter((id) => id !== currentItem.market_id);
       const nextRevisedTotal = priorRevisedCount + nextRevisedIds.length;
-      let reconciledCompletedTotal = nextCompletedTotal;
-      let reconciledUnsureTotal = nextUnsureTotal;
-      let reconciledRevisedTotal = nextRevisedTotal;
-      let nextPriorCompleted = priorCompletedCount;
-      let nextPriorUnsure = priorUnsureCount;
-      let nextPriorRevised = priorRevisedCount;
+      let reconciledOk = true;
       if (currentItem.is_retry) {
-        try {
-          const params = new URLSearchParams({ split, role, scope, rater });
-          const freshQueue = await adminFetchJSON<CuFactQueueResponse>(
-            `/api/admin/cu-labeling/queue?${params}`,
-            secret,
-          );
-          if (typeof freshQueue?.completed_by_rater === "number") {
-            reconciledCompletedTotal = freshQueue.completed_by_rater;
-            nextPriorCompleted = Math.max(0, reconciledCompletedTotal - nextCompletedIds.length);
-          }
-          if (freshQueue?.own_revision_summary) {
-            reconciledUnsureTotal =
-              freshQueue.own_revision_summary.flagged_unsure_count ?? reconciledUnsureTotal;
-            reconciledRevisedTotal =
-              freshQueue.own_revision_summary.cards_revised ?? reconciledRevisedTotal;
-            nextPriorUnsure = Math.max(0, reconciledUnsureTotal - nextUnsureIds.length);
-            nextPriorRevised = Math.max(0, reconciledRevisedTotal - nextRevisedIds.length);
-          }
-        } catch {
-          // Keep local totals if the reconciliation fetch fails; the label save already succeeded.
-        }
+        reconciledOk = await reconcileRetrySummary(
+          nextCompletedIds,
+          nextUnsureIds,
+          nextRevisedIds,
+          nextQueue.length,
+        );
       }
       const entry: CuFactHistoryEntry = {
         marketId: currentItem.market_id,
@@ -406,32 +459,34 @@ function CuFactsSession() {
       setQueue(nextQueue);
       setSavedDraftsByMarket(nextSavedDrafts);
       setCompletedMarketIds(nextCompletedIds);
-      setPriorCompletedCount(nextPriorCompleted);
       setUnsureMarketIds(nextUnsureIds);
-      setPriorUnsureCount(nextPriorUnsure);
       setRevisedMarketIds(nextRevisedIds);
-      setPriorRevisedCount(nextPriorRevised);
       setHistory((prev) => [...prev, entry]);
       setNotice(alreadyCompleted ? "Revised." : "Saved.");
       const nextIdx = index + 1;
-      setQueueData((prev) =>
-        prev
-          ? {
-              ...prev,
-              completed_by_rater: reconciledCompletedTotal,
-              remaining: Math.max(
-                0,
-                (prev.total_in_scope ?? nextQueue.length) - reconciledCompletedTotal,
-              ),
-              own_revision_summary: {
-                total_finished: reconciledCompletedTotal,
-                flagged_unsure_count: reconciledUnsureTotal,
-                cards_revised: reconciledRevisedTotal,
-                answers_changed: prev.own_revision_summary?.answers_changed ?? 0,
-              },
-            }
-          : prev,
-      );
+      if (!currentItem.is_retry) {
+        setSummaryUnavailable(false);
+        setQueueData((prev) =>
+          prev
+            ? {
+                ...prev,
+                completed_by_rater: nextCompletedTotal,
+                remaining: Math.max(
+                  0,
+                  (prev.total_in_scope ?? nextQueue.length) - nextCompletedTotal,
+                ),
+                own_revision_summary: {
+                  total_finished: nextCompletedTotal,
+                  flagged_unsure_count: nextUnsureTotal,
+                  cards_revised: nextRevisedTotal,
+                  answers_changed: prev.own_revision_summary?.answers_changed ?? 0,
+                },
+              }
+            : prev,
+        );
+      } else if (!reconciledOk) {
+        setSummaryUnavailable(true);
+      }
       if (nextIdx < nextQueue.length) {
         const nextItem = nextQueue[nextIdx];
         setIndex(nextIdx);
@@ -477,7 +532,7 @@ function CuFactsSession() {
             <p className="mt-0.5 text-xs text-text-secondary-strong">
               Signed in as <strong className="font-semibold text-text-primary">{rater}</strong>
               {" · "}
-              {completedCount} of {totalInScope} done
+              {summaryUnavailable ? "Totals unavailable" : `${completedCount} of ${totalInScope} done`}
             </p>
           </div>
           <span
@@ -629,7 +684,7 @@ function CuFactsSession() {
                     data-testid="cu-summary-finished"
                     className="text-lg font-bold tabular-nums text-text-primary"
                   >
-                    {completedCount}
+                    {summaryUnavailable ? "—" : completedCount}
                   </div>
                   <div className="text-[11px] text-text-secondary-strong">Finished</div>
                 </div>
@@ -638,7 +693,7 @@ function CuFactsSession() {
                     data-testid="cu-summary-unsure"
                     className="text-lg font-bold tabular-nums text-text-primary"
                   >
-                    {unsureCount}
+                    {summaryUnavailable ? "—" : unsureCount}
                   </div>
                   <div className="text-[11px] text-text-secondary-strong">Unsure</div>
                 </div>
@@ -647,11 +702,29 @@ function CuFactsSession() {
                     data-testid="cu-summary-revised"
                     className="text-lg font-bold tabular-nums text-text-primary"
                   >
-                    {revisedCount}
+                    {summaryUnavailable ? "—" : revisedCount}
                   </div>
                   <div className="text-[11px] text-text-secondary-strong">Revised</div>
                 </div>
               </div>
+              {summaryUnavailable && (
+                <div
+                  role="alert"
+                  data-testid="cu-summary-unavailable"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent-danger/40 bg-surface-card px-3 py-2 text-xs text-text-primary"
+                >
+                  <span>Saved. Totals could not refresh yet.</span>
+                  <button
+                    type="button"
+                    data-testid="cu-summary-retry-refresh"
+                    disabled={retryingSummary}
+                    onClick={() => void handleRetrySummaryRefresh()}
+                    className="min-h-[36px] rounded-md border border-surface-border bg-surface-elevated px-2.5 font-semibold text-accent-brand disabled:opacity-50"
+                  >
+                    {retryingSummary ? "Refreshing…" : "Retry totals"}
+                  </button>
+                </div>
+              )}
               <div className="flex flex-wrap gap-2">
                 {history.length > 0 && (
                   <button
