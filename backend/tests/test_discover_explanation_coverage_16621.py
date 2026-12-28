@@ -1,6 +1,8 @@
 """#16621 — the final public feed, including projected and cached cards."""
 
 import json
+import subprocess
+import sys
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
@@ -14,6 +16,37 @@ from app.utils.feed_quality_debug import build_feed_quality_debug
 from app.utils.feed_reasons import humanize_outcome_names_for_feed
 
 flow_sentinel = import_module("app.tasks.flow_sentinel")
+
+
+@pytest.mark.parametrize(
+    "first", ["container_nfl_leaders_cache", "feed_opening_explanations"]
+)
+def test_cold_feed_check_does_not_load_the_roundup_builder_or_diagnostics(first):
+    # A warm pytest process hides cycles. Exercise both the page and the
+    # why-now floor, including imports deferred until the first real card.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from importlib import import_module
+
+import_module("app.utils." + sys.argv[1])
+from app.utils.container_nfl_leaders_cache import filter_week_leader_cards
+from app.utils.feed_market_quality import lacks_a_why_now
+
+card = {"type": "futures", "reason": "", "data": {"name": "Birch result?"}}
+assert lacks_a_why_now(card)
+assert filter_week_leader_cards({"items": [card], "offset": 0}, 0)["items"] == [card]
+for module in ("discover_opening_mix", "roundup_containers", "feed_quality_debug"):
+    assert "app.utils." + module not in sys.modules, module
+""",
+            first,
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+    )
 
 
 def future(key):

@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from app.utils.discover_odd_filter import is_odd_discover_card
-from app.utils.discover_opening_mix import (
+from app.utils.discover_opening_forms import (
     OPENING_MIX_MAX_PER_FORM,
     card_visual_form_id,
 )

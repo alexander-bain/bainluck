@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from app.utils.feed_opening_explanations import explain_feed_opening
 from app.utils.grouping_licence_registry import is_kind_licensed
 from app.utils.nfl_week_identity import parse_nfl_week_slug
 
@@ -185,7 +186,6 @@ def filter_week_leader_cards(payload: dict, now: float) -> dict:
     available = _unexpired_leader_cards(payload, now)
     if "offset" not in available or not isinstance(available.get("items"), list):
         return available
-    from app.utils.feed_opening_explanations import explain_feed_opening
 
     items = explain_feed_opening(available["items"], offset=available["offset"])
     return available if items is available["items"] else {**available, "items": items}
