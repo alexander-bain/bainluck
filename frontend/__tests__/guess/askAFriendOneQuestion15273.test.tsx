@@ -219,6 +219,28 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     expect(steps()).toEqual(["landing", "card_1_tap", "card_1"]);
   });
 
+  test.each(["a reload before the next card", "a reload before any answer"])("still says there is no betting after %s", async (when) => {
+    await open(FRIEND_LINK);
+    if (when.includes("next card")) await click(find("tap-0"));
+    await act(async () => root?.unmount());
+    root = null;
+
+    await open(FRIEND_LINK);
+    await click(find("carry-on"));
+    expect(find("bet-check-gate")).toBeNull();
+    if (find("reveal") === null) await click(find("tap-0"));
+    jest.setSystemTime(Date.now() + 1000);
+    await click(find("next-button"));
+    expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
+    expect(find("no-betting-note")).not.toBeNull();
+    // A friend's game is not an ad visitor's.
+    const kept = Array.from({ length: window.localStorage.length }, (_, i) =>
+      window.localStorage.getItem(window.localStorage.key(i) ?? ""),
+    ).join(" ");
+    expect(kept).toContain("fromFriendQuestion");
+    expect(kept).not.toContain("betCheckBeforeCardTwo");
+  });
+
   it("keeps a returning friend's game, compares the answer they had given, and counts them apart", async () => {
     await open("/guess?utm_medium=paid");
     await click(find("tap-1"));

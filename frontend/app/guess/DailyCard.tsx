@@ -88,8 +88,8 @@ export function dailyCard(daily: Daily) {
 
   const tint = tintFor(card.topic);
   // Someone who came from an ad, or for one question a friend sent, has not seen the first screen.
-  const { friendPick } = daily;
-  const opensOnCard = adGame || friendPick !== null;
+  const { friendPick, friendGame } = daily;
+  const opensOnCard = adGame || friendGame;
   const adFirstCard = game.index === 0 && opensOnCard;
   const askedPick = game.index === 0 ? friendPick : null;
   const context = game.index === 0 ? withoutMarketWord(card.context) : card.context;

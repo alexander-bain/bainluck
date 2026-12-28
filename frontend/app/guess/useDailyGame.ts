@@ -751,6 +751,8 @@ export function useDailyGame({
   const betCheckUp = betCheckStage === "ask" && game.phase === "play" && game.index === 0;
   // This game was started from an ad. It stays an ad visitor's game when it is reopened another way.
   const [adGame, setAdGame] = useState(false);
+  // The same for a game started from one question a friend sent. It is never counted as a paid visit.
+  const [friendGame, setFriendGame] = useState(false);
   const [boardGraphsOpen, setBoardGraphsOpen] = useState(false);
 
   useEffect(() => {
@@ -1573,6 +1575,7 @@ export function useDailyGame({
         setBetCheckAnswer(null);
         setBetCheckStage(startedFromAd || friendPick !== null || hasAnsweredBetCheck() ? "hidden" : "ask");
         setAdGame(startedFromAd);
+        setFriendGame(friendPick !== null);
         if (!autoStartedRef.current) {
           autoStartedRef.current = true;
           trackGuessGameStart({
@@ -1624,6 +1627,7 @@ export function useDailyGame({
           ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
           ...(packChanged ? { packChanged: true } : {}),
           ...(adGame ? { betCheckBeforeCardTwo: true } : {}),
+          ...(friendGame ? { fromFriendQuestion: true } : {}),
           groupCode: pendingJoinBoard || unconfirmedResultsGroup ? (joinedGroups[0] ?? null) : groupCode,
           joinedGroups,
           groupEntries,
@@ -1641,7 +1645,7 @@ export function useDailyGame({
     } else {
       setBrowserSaved(false);
     }
-  }, [game, pack.id, packChanged, groupCode, joinedGroups, groupEntries, resultOwnerUid, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId, adGame]);
+  }, [game, pack.id, packChanged, groupCode, joinedGroups, groupEntries, resultOwnerUid, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId, adGame, friendGame]);
 
   const card: PackCard = pack.cards[Math.min(game.index, total - 1)];
   const step = stepOf(pack, Math.min(game.index, total - 1));
@@ -2103,6 +2107,7 @@ export function useDailyGame({
     setSaveStatus("idle");
     setSaveError(null);
     setAdGame(startedFromAd);
+    setFriendGame(friendPick !== null);
     if (!startedFromAd && friendPick === null && !hasAnsweredBetCheck()) {
       setBetCheckAnswer(null);
       setBetCheckStage("ask");
@@ -2148,7 +2153,9 @@ export function useDailyGame({
     // The saved game decides whether it is an ad visitor's, not the link it was reopened from.
     const savedAdGame = saved.betCheckBeforeCardTwo === true;
     setAdGame(savedAdGame);
-    if (!savedAdGame && friendPick === null && saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
+    const savedFriendGame = saved.fromFriendQuestion === true || (friendPick !== null && !savedAdGame);
+    setFriendGame(savedFriendGame);
+    if (!savedAdGame && !savedFriendGame && saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
       setBetCheckAnswer(null);
       setBetCheckStage("ask");
     } else {
@@ -2348,7 +2355,7 @@ export function useDailyGame({
 
   // On an ad visitor's first card, and on one a friend sent, the tap is the answer. A slider
   // still needs its button, and so does a phone being passed around.
-  const answersInOneTap = game.index === 0 && (adGame || friendPick !== null) && isTap(card) && game.here.length === 1;
+  const answersInOneTap = game.index === 0 && (adGame || friendGame) && isTap(card) && game.here.length === 1;
   const answerInOneTap = useCallback((value: number) => {
     setDraft(value);
     oneTapAnsweredAt.current = Date.now();
@@ -5218,7 +5225,7 @@ export function useDailyGame({
     handleUnblockName, flushDailyAndForecastPending, persistOddlyFunReminder, startReminderSignIn,
     activeRefusedBoardName, commitUnnamedPlayerName, renameUnnamedBoardEntry, renameConflictAndSave,
     retrySave, voteFun, hashPart, shareCarriesOwnAnswers, buildChallengeShareUrl, url, boardAdminModeration,
-    boardReport, boardBlock, friendPick,
+    boardReport, boardBlock, friendPick, friendGame,
   };
 }
 
