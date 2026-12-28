@@ -141,7 +141,8 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
         headlineLabel="Leader"
       />
     );
-    expect(html).toContain("Commentary withheld — latest verified quote is stale.");
+    expect(html).toContain("Commentary withheld — latest verified quote is out of date.");
+    expect(html.toLowerCase()).not.toContain("stale");
     expect(html).toContain("&gt;99%");
     expect(html).not.toContain("100%");
     expect(html).not.toContain("Live: Buffalo Bills");

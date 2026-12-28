@@ -61,7 +61,7 @@ export const PHASE_BADGE_LABELS: Record<StoryPhase, string> = {
 };
 
 export const WITHHELD_COPY: Record<string, string> = {
-  stale_quote: "Commentary withheld — latest verified quote is stale.",
+  stale_quote: "Commentary withheld — latest verified quote is out of date.",
   missing_timestamp: "Commentary withheld — quote timestamp unavailable.",
   missing_probability: "Commentary withheld — no current probability reading.",
   missing_subject: "Commentary withheld — subject unavailable.",

@@ -356,6 +356,7 @@ def build_grounded_commentary(
     baseline_label: str | None = None,
     swing_1h_pts: float | None = None,
     source_label: str | None = None,
+    observed_at: datetime | str | None = None,
     last_updated: datetime | str | None = None,
     max_age_hours: float = DEFAULT_COMMENTARY_MAX_AGE_HOURS,
     now: datetime | None = None,
@@ -375,7 +376,7 @@ def build_grounded_commentary(
     opponent = (opponent_label or "").strip() or None
     source = (source_label or "").strip() or None
     clock = _parse_utc(now) if now is not None else datetime.now(timezone.utc)
-    updated_ts = _parse_utc(last_updated)
+    updated_ts = _parse_utc(observed_at if observed_at is not None else last_updated)
 
     def _withheld(reason: str) -> dict[str, Any]:
         return {
@@ -655,9 +656,9 @@ def build_event_story_stack(
     source_label = _GENERIC_SOURCE_LABELS.get(hero_src)
 
     # Prefer the quote's own capture timestamp; never fabricate `now`.
-    last_updated = current_odds.get("captured_at")
-    if not last_updated and phase == "settled":
-        last_updated = event_payload.get("completed_at") or event_payload.get("score_observed_at")
+    quote_observed_at = current_odds.get("captured_at")
+    if not quote_observed_at and phase == "settled":
+        quote_observed_at = event_payload.get("completed_at") or event_payload.get("score_observed_at")
 
     winner_label: str | None = None
     margin_label: str | None = None
@@ -672,7 +673,7 @@ def build_event_story_stack(
         baseline_prob=base_p,
         baseline_label="opening" if base_p is not None else None,
         source_label=source_label,
-        last_updated=last_updated,
+        observed_at=quote_observed_at,
         now=now,
         winner_label=winner_label,
         margin_label=margin_label,
