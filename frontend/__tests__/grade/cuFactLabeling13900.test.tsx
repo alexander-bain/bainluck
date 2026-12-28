@@ -726,31 +726,47 @@ describe("CuFactsLabelPage", () => {
         is_retry: true,
       },
     ];
+    const savedRows = new Map<number, { flagged_unsure: boolean; revision_count: number }>();
+    for (let i = 0; i < 7; i += 1) {
+      savedRows.set(900300 + i, { flagged_unsure: false, revision_count: 0 });
+    }
+    for (const item of retryItems) {
+      savedRows.set(item.market_id, { flagged_unsure: false, revision_count: 0 });
+    }
 
     mockAdminFetchJSON.mockImplementation(async (path: string, _secret: string, init?: RequestInit) => {
       if (path.includes("/cu-labeling/queue")) {
+        const all = Array.from(savedRows.values());
         return queuePayload({
           split: "practice",
           scope: "all",
           total_in_scope: 10,
-          completed_by_rater: 10,
-          remaining: 3,
+          completed_by_rater: savedRows.size,
+          remaining: retryItems.length,
           own_revision_summary: {
-            total_finished: 10,
-            flagged_unsure_count: 0,
-            cards_revised: 0,
+            total_finished: savedRows.size,
+            flagged_unsure_count: all.filter((r) => r.flagged_unsure).length,
+            cards_revised: all.filter((r) => r.revision_count > 0).length,
             answers_changed: 0,
           },
-          items: retryItems,
+          items: retryItems.map((it) => ({ ...it, own_label: null, is_retry: true })),
         });
       }
       if (path.includes("/cu-labeling/label")) {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const mid = Number(body.market_id);
+        const prev = savedRows.get(mid) ?? { flagged_unsure: false, revision_count: 0 };
+        const updated = {
+          flagged_unsure: Boolean(body.flagged_unsure),
+          revision_count: prev.revision_count + 1,
+        };
+        savedRows.set(mid, updated);
         return {
           saved: true,
           label: {
             ...body,
-            revision_count: 1,
+            flagged_unsure: updated.flagged_unsure,
+            revision_count: updated.revision_count,
           },
         };
       }
@@ -803,6 +819,147 @@ describe("CuFactsLabelPage", () => {
     expect(host.textContent).not.toContain("13 of 10 done");
     expect(host.querySelector('[data-testid="cu-summary-finished"]')?.textContent).toBe("10");
     expect(host.querySelector('[data-testid="cu-summary-unsure"]')?.textContent).toBe("1");
+    expect(host.querySelector('[data-testid="cu-summary-revised"]')?.textContent).toBe("3");
+  });
+
+  test("reconciles hidden Practice retry Unsure and Revised totals without doubling or revealing hidden answers", async () => {
+    const retryItems: CuFactQueueItem[] = [
+      { ...INVENTED_ITEM_1, market_id: 900211, own_label: null, is_retry: true },
+      { ...INVENTED_ITEM_2, market_id: 900212, own_label: null, is_retry: true },
+      {
+        ...INVENTED_ITEM_1,
+        market_id: 900213,
+        title: "Cedar Bay bridge tolls change in 2024?",
+        own_label: null,
+        is_retry: true,
+      },
+    ];
+
+    const runScenario = async (initialUnsureIds: number[], toggleUnsureOnFirstPass: boolean[]) => {
+      const savedRows = new Map<number, { flagged_unsure: boolean; revision_count: number }>();
+      for (let i = 0; i < 7; i += 1) {
+        savedRows.set(900400 + i, { flagged_unsure: false, revision_count: 0 });
+      }
+      for (const item of retryItems) {
+        savedRows.set(item.market_id, {
+          flagged_unsure: initialUnsureIds.includes(item.market_id),
+          revision_count: 1,
+        });
+      }
+      const queuePaths: string[] = [];
+
+      mockAdminFetchJSON.mockReset();
+      mockAdminFetchJSON.mockImplementation(
+        async (path: string, _secret: string, init?: RequestInit) => {
+          if (path.includes("/cu-labeling/queue")) {
+            queuePaths.push(path);
+            const all = Array.from(savedRows.values());
+            return queuePayload({
+              split: "practice",
+              scope: "all",
+              total_in_scope: 10,
+              completed_by_rater: savedRows.size,
+              remaining: retryItems.length,
+              own_revision_summary: {
+                total_finished: savedRows.size,
+                flagged_unsure_count: all.filter((r) => r.flagged_unsure).length,
+                cards_revised: all.filter((r) => r.revision_count > 0).length,
+                answers_changed: 0,
+              },
+              // Hidden prior answers stay null when include_completed is absent.
+              items: retryItems.map((it) => ({ ...it, own_label: null, is_retry: true })),
+            });
+          }
+          if (path.includes("/cu-labeling/label")) {
+            const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            const mid = Number(body.market_id);
+            const prev = savedRows.get(mid) ?? { flagged_unsure: false, revision_count: 0 };
+            const updated = {
+              flagged_unsure: Boolean(body.flagged_unsure),
+              revision_count: prev.revision_count + 1,
+            };
+            savedRows.set(mid, updated);
+            return {
+              saved: true,
+              label: {
+                ...body,
+                flagged_unsure: updated.flagged_unsure,
+                revision_count: updated.revision_count,
+              },
+            };
+          }
+          return null;
+        },
+      );
+
+      act(() => root.unmount());
+      root = createRoot(host);
+      await act(async () => root.render(<CuFactsLabelPage />));
+      await flush();
+
+      const click = async (testId: string) => {
+        const btn = host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+        if (!btn) throw new Error(`Missing button ${testId}`);
+        await act(async () => btn.click());
+      };
+
+      const subjects = ["cu-subject-Harbor City", "cu-subject-Port Lark", "cu-subject-Harbor City"];
+      const geos = ["cu-geo-local", "cu-geo-us", "cu-geo-global"];
+      for (let i = 0; i < 3; i += 1) {
+        await click(subjects[i]);
+        await click("cu-date-2024-06-10");
+        await click(geos[i]);
+        await click("cu-stakes-2");
+        await click("cu-breadth-3");
+        if (toggleUnsureOnFirstPass[i]) await click("cu-flag-unsure");
+        await click("cu-facts-save");
+        await flush();
+        expect(host.textContent).toContain("10 of 10 done");
+      }
+
+      // Reconciliation fetches must NEVER pass include_completed=true (keep hidden answers hidden).
+      expect(queuePaths.some((p) => p.includes("include_completed=true"))).toBe(false);
+      expect(queuePaths.length).toBeGreaterThanOrEqual(4);
+      return { click, queuePaths };
+    };
+
+    // Case A: 3 already-revised retries, retry #1 previously Unsure -> clear all flags -> 10, 0, 3 (never 10, 1, 6).
+    const { click } = await runScenario([900211], [false, false, false]);
+    expect(host.querySelector('[data-testid="cu-summary-finished"]')?.textContent).toBe("10");
+    expect(host.querySelector('[data-testid="cu-summary-unsure"]')?.textContent).toBe("0");
+    expect(host.querySelector('[data-testid="cu-summary-revised"]')?.textContent).toBe("3");
+
+    // Back x2 from summary -> toggle Unsure ON for retry #2 -> save retry #2 and #3 -> 10, 1, 3.
+    await click("cu-facts-back-summary");
+    await flush();
+    await click("cu-facts-back");
+    await flush();
+    await click("cu-flag-unsure");
+    await click("cu-facts-save");
+    await flush();
+    await click("cu-facts-save");
+    await flush();
+    expect(host.querySelector('[data-testid="cu-summary-finished"]')?.textContent).toBe("10");
+    expect(host.querySelector('[data-testid="cu-summary-unsure"]')?.textContent).toBe("1");
+    expect(host.querySelector('[data-testid="cu-summary-revised"]')?.textContent).toBe("3");
+
+    // Fresh mount / reopen matches the saved queue identically (10, 1, 3).
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<CuFactsLabelPage />));
+    await flush();
+    expect(host.textContent).toContain("10 of 10 done");
+
+    // Case B: all 3 retries previously Unsure -> re-flag all 3 -> stays 10, 3, 3 (never 10, 6, 3).
+    await runScenario([900211, 900212, 900213], [true, true, true]);
+    expect(host.querySelector('[data-testid="cu-summary-finished"]')?.textContent).toBe("10");
+    expect(host.querySelector('[data-testid="cu-summary-unsure"]')?.textContent).toBe("3");
+    expect(host.querySelector('[data-testid="cu-summary-revised"]')?.textContent).toBe("3");
+
+    // Case C: all 3 retries previously Unsure -> clear all 3 -> 10, 0, 3.
+    await runScenario([900211, 900212, 900213], [false, false, false]);
+    expect(host.querySelector('[data-testid="cu-summary-finished"]')?.textContent).toBe("10");
+    expect(host.querySelector('[data-testid="cu-summary-unsure"]')?.textContent).toBe("0");
     expect(host.querySelector('[data-testid="cu-summary-revised"]')?.textContent).toBe("3");
   });
 

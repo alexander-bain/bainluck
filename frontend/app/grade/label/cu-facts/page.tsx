@@ -367,6 +367,35 @@ function CuFactsSession() {
           : [...revisedMarketIds, currentItem.market_id]
         : revisedMarketIds.filter((id) => id !== currentItem.market_id);
       const nextRevisedTotal = priorRevisedCount + nextRevisedIds.length;
+      let reconciledCompletedTotal = nextCompletedTotal;
+      let reconciledUnsureTotal = nextUnsureTotal;
+      let reconciledRevisedTotal = nextRevisedTotal;
+      let nextPriorCompleted = priorCompletedCount;
+      let nextPriorUnsure = priorUnsureCount;
+      let nextPriorRevised = priorRevisedCount;
+      if (currentItem.is_retry) {
+        try {
+          const params = new URLSearchParams({ split, role, scope, rater });
+          const freshQueue = await adminFetchJSON<CuFactQueueResponse>(
+            `/api/admin/cu-labeling/queue?${params}`,
+            secret,
+          );
+          if (typeof freshQueue?.completed_by_rater === "number") {
+            reconciledCompletedTotal = freshQueue.completed_by_rater;
+            nextPriorCompleted = Math.max(0, reconciledCompletedTotal - nextCompletedIds.length);
+          }
+          if (freshQueue?.own_revision_summary) {
+            reconciledUnsureTotal =
+              freshQueue.own_revision_summary.flagged_unsure_count ?? reconciledUnsureTotal;
+            reconciledRevisedTotal =
+              freshQueue.own_revision_summary.cards_revised ?? reconciledRevisedTotal;
+            nextPriorUnsure = Math.max(0, reconciledUnsureTotal - nextUnsureIds.length);
+            nextPriorRevised = Math.max(0, reconciledRevisedTotal - nextRevisedIds.length);
+          }
+        } catch {
+          // Keep local totals if the reconciliation fetch fails; the label save already succeeded.
+        }
+      }
       const entry: CuFactHistoryEntry = {
         marketId: currentItem.market_id,
         item: updatedItem,
@@ -377,8 +406,11 @@ function CuFactsSession() {
       setQueue(nextQueue);
       setSavedDraftsByMarket(nextSavedDrafts);
       setCompletedMarketIds(nextCompletedIds);
+      setPriorCompletedCount(nextPriorCompleted);
       setUnsureMarketIds(nextUnsureIds);
+      setPriorUnsureCount(nextPriorUnsure);
       setRevisedMarketIds(nextRevisedIds);
+      setPriorRevisedCount(nextPriorRevised);
       setHistory((prev) => [...prev, entry]);
       setNotice(alreadyCompleted ? "Revised." : "Saved.");
       const nextIdx = index + 1;
@@ -386,12 +418,15 @@ function CuFactsSession() {
         prev
           ? {
               ...prev,
-              completed_by_rater: nextCompletedTotal,
-              remaining: Math.max(0, (prev.total_in_scope ?? nextQueue.length) - nextCompletedTotal),
+              completed_by_rater: reconciledCompletedTotal,
+              remaining: Math.max(
+                0,
+                (prev.total_in_scope ?? nextQueue.length) - reconciledCompletedTotal,
+              ),
               own_revision_summary: {
-                total_finished: nextCompletedTotal,
-                flagged_unsure_count: nextUnsureTotal,
-                cards_revised: nextRevisedTotal,
+                total_finished: reconciledCompletedTotal,
+                flagged_unsure_count: reconciledUnsureTotal,
+                cards_revised: reconciledRevisedTotal,
                 answers_changed: prev.own_revision_summary?.answers_changed ?? 0,
               },
             }
