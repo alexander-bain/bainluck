@@ -45,6 +45,7 @@ from app.services.durable_snapshots import (
     read_snapshot,
 )
 from app.utils.durable_state import DurableEnvelope, generation_for
+from app.utils.log_safe import log_safe
 
 logger = logging.getLogger(__name__)
 
@@ -210,8 +211,9 @@ def _log_running_totals(
 ) -> None:
     """Log one campaign row's running totals for the day, after they are stored.
 
-    Totals only rise, so a reader takes the highest value per row and day, and a
-    lost or out-of-order line corrects itself on the row's next count.
+    Totals only rise within a stored day, so a reader takes the highest value per
+    row and day, and a lost or out-of-order line corrects itself on the row's next
+    count. If a day's snapshot is ever rebuilt from empty, its totals restart.
     """
     parsed = _parse_dim_key(dim_key)
     if parsed is None:
@@ -222,12 +224,12 @@ def _log_running_totals(
         "daily_funnel_count day_pt=%s utm_source=%s utm_medium=%s utm_campaign=%s "
         "utm_content=%s device=%s step=%s %s",
         day_pt.isoformat(),
-        src,
-        med,
-        camp,
-        content,
-        dev,
-        step,
+        log_safe(src),
+        log_safe(med),
+        log_safe(camp),
+        log_safe(content),
+        log_safe(dev),
+        log_safe(step),
         totals,
     )
 
