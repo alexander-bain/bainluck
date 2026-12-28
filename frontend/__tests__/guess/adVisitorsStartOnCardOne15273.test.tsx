@@ -66,6 +66,14 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
 
   const board = () => host.querySelector('[aria-label="The board"]');
 
+  const firstTap = () => host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]');
+
+  /** An ad visitor's one tap, and the moment it takes to read the result. */
+  async function answerCardOne(): Promise<void> {
+    await click(firstTap());
+    jest.setSystemTime(Date.now() + 1000);
+  }
+
   function countedSteps(): string[] {
     return jest
       .mocked(globalThis.fetch)
@@ -131,8 +139,7 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
     expect(find("guess-home-container")).toBeNull();
     expect(find("bet-check-gate")).toBeNull();
 
-    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
-    await click(find("lock-button"));
+    await answerCardOne();
     expect(find("reveal")).not.toBeNull();
     expect(find("bet-check-gate")).toBeNull();
 
@@ -149,22 +156,38 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
     expect(find("pure-luck-intro")).toBeNull();
   });
 
-  it("puts an ad visitor's answers first, and pins the button only once one is tapped", async () => {
+  it("puts an ad visitor's answers first, and one tap is the answer", async () => {
     await open(`/guess${META_AD}`);
     const card = find("card");
     expect(comesBefore(card, board())).toBe(true);
     expect(comesBefore(card, find("pure-luck-intro"))).toBe(true);
-    expect(find("lock-button-sticky")?.className).toBe("mt-3");
+    expect(find("one-tap-hint")?.textContent).toBe("Tap your answer");
+    expect(find("lock-button")).toBeNull();
 
-    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
-    expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
+    await answerCardOne();
+    expect(find("reveal")).not.toBeNull();
 
-    // Card 2 is laid out as it is for everyone.
-    await click(find("lock-button"));
+    // Card 2 is laid out as it is for everyone, and waits for Lock in.
     await click(find("next-button"));
     await click(find("bet-check-no"));
     expect(comesBefore(board(), find("card"))).toBe(true);
+    expect(find("one-tap-hint")).toBeNull();
+    await click(firstTap());
+    expect(find("reveal")).toBeNull();
     expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
+    await click(find("lock-button"));
+    expect(find("reveal")).not.toBeNull();
+  });
+
+  it("keeps the result up when an ad visitor double taps an answer", async () => {
+    await open(`/guess${META_AD}`);
+    await click(firstTap());
+    await click(find("next-button"));
+    expect(find("reveal")).not.toBeNull();
+
+    jest.setSystemTime(Date.now() + 1000);
+    await click(find("next-button"));
+    expect(find("bet-check-gate")).not.toBeNull();
   });
 
   it("leaves card 1 as it was for everyone who presses Play", async () => {
@@ -172,11 +195,17 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
     await click(find("bet-check-no"));
     expect(comesBefore(board(), find("card"))).toBe(true);
     expect(comesBefore(find("pure-luck-intro"), find("card"))).toBe(true);
+    expect(find("one-tap-hint")).toBeNull();
     expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
+    await click(firstTap());
+    expect(find("reveal")).toBeNull();
+    await click(find("lock-button"));
+    expect(find("reveal")).not.toBeNull();
   });
 
   it("counts the first tap on card 1 once, before the answer is locked in", async () => {
-    await open(`/guess${META_AD}`);
+    await open("/guess?from=start");
+    await click(find("bet-check-no"));
     expect(countedSteps()).toEqual(["landing"]);
 
     const taps = host.querySelectorAll<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]');
@@ -186,10 +215,17 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
 
     await click(find("lock-button"));
     expect(countedSteps()).toEqual(["landing", "card_1_tap", "card_1"]);
+  });
+
+  it("counts an ad visitor's one tap as both steps, and nothing on card 2", async () => {
+    await open(`/guess${META_AD}`);
+    expect(countedSteps()).toEqual(["landing"]);
+    await answerCardOne();
+    expect(countedSteps()).toEqual(["landing", "card_1_tap", "card_1"]);
 
     await click(find("next-button"));
     await click(find("bet-check-no"));
-    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
+    await click(firstTap());
     expect(countedSteps()).toEqual(["landing", "card_1_tap", "card_1"]);
   });
 
@@ -201,8 +237,7 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
     ["the check", "a plain link", "/guess"],
   ])("still asks an ad visitor who left at %s and came back by %s", async (leftAt, _by, address) => {
     await open(`/guess${META_AD}`);
-    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
-    await click(find("lock-button"));
+    await answerCardOne();
     if (leftAt === "the check") {
       await click(find("next-button"));
       expect(find("bet-check-gate")).not.toBeNull();
@@ -231,8 +266,7 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
     ["the check", "/guess"],
   ])("still asks after leaving at %s, starting an earlier day, and coming back by %s", async (leftAt, address) => {
     await open(`/guess${META_AD}`);
-    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
-    await click(find("lock-button"));
+    await answerCardOne();
     if (leftAt === "the check") await click(find("next-button"));
     await close();
 
@@ -260,8 +294,7 @@ describe("#15273: an ad opens on card 1, and the bet check waits for card 2", ()
   it("never asks twice", async () => {
     window.localStorage.setItem("bainluck_guess_bet_check_v1", "yes");
     await open(`/guess${META_AD}`);
-    await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
-    await click(find("lock-button"));
+    await answerCardOne();
     await click(find("next-button"));
     expect(find("bet-check-gate")).toBeNull();
     expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);

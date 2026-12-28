@@ -18,6 +18,7 @@ import {
   coinEntry,
   COIN_NAME,
   emptyEntry,
+  isTap,
   isValidGuess,
   MAX_CARD_SECONDS,
   pointsFor,
@@ -263,6 +264,9 @@ function replaceGroupShareAddress(group: string, day: string, includeDay: boolea
   window.history.replaceState(null, "", `${pathname}${search}${hash}`);
 }
 
+/** Two taps closer together than this are one double tap. */
+const DOUBLE_TAP_MS = 500;
+
 /** What the page hands the game. */
 export interface DailyGameProps {
   pack: GamePack;
@@ -442,6 +446,7 @@ export function useDailyGame({
   const returnActivityRef = useRef<Set<string>>(new Set());
   // When the card in front of the current player was shown, to time the decision.
   const shownAt = useRef<{ at: string; time: number }>({ at: "", time: 0 });
+  const oneTapAnsweredAt = useRef(0);
   const savedKeysRef = useRef<Set<string>>(new Set());
   const boardRecoveryGenRef = useRef(0);
   const autoSubmittedRef = useRef<string | null>(null);
@@ -2292,8 +2297,8 @@ export function useDailyGame({
     window.scrollTo(0, 0);
   }, [isToday, isLegacyPack, boardNickname, boardEntryId, game.here, rememberOwnEntryIds, rememberOwnedGroupReceipt, pack.id, packVersion, restartAfterPackChange]);
 
-  const lockIn = useCallback(() => {
-    if (draft === null || !isValidGuess(card, draft)) return;
+  const answerCard = useCallback((guess: number | null) => {
+    if (guess === null || !isValidGuess(card, guess)) return;
     localInteractionGenRef.current += 1;
     const waited = shownAt.current.at === draftAt ? (Date.now() - shownAt.current.time) / 1000 : 0;
     const seconds = Math.max(0, Math.min(MAX_CARD_SECONDS, Math.round(waited * 10) / 10));
@@ -2327,7 +2332,7 @@ export function useDailyGame({
         i === g.turn
           ? {
               ...p,
-              guesses: p.guesses.map((v, c) => (c === g.index ? draft : v)),
+              guesses: p.guesses.map((v, c) => (c === g.index ? guess : v)),
               times: p.times.map((t, s) => (s === inStep ? t + seconds : t)),
             }
           : p,
@@ -2335,7 +2340,18 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [draft, card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack, isToday]);
+  }, [card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack, isToday]);
+
+  const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
+
+  // On an ad visitor's first card (its bet check waits for card 2) the tap is the answer. A slider
+  // still needs its button, and so does a phone being passed around.
+  const answersInOneTap = game.index === 0 && betCheckIndex === 1 && isTap(card) && game.here.length === 1;
+  const answerInOneTap = useCallback((value: number) => {
+    setDraft(value);
+    oneTapAnsweredAt.current = Date.now();
+    answerCard(value);
+  }, [answerCard, setDraft]);
 
   const voteKey = useCallback((cardId: string, target: CardRatingTarget) => `${pack.id}:${cardId}:${target}`, [pack.id]);
 
@@ -2409,6 +2425,8 @@ export function useDailyGame({
 
   const next = useCallback(
     (rating: number) => {
+      // The second half of a double tap on the answer must not skip past the result.
+      if (Math.abs(Date.now() - oneTapAnsweredAt.current) < DOUBLE_TAP_MS) return;
       localInteractionGenRef.current += 1;
       if (game.index + 1 === pack.perRound) {
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
@@ -5190,7 +5208,8 @@ export function useDailyGame({
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,
     answerNotifyChannel, answerDailyCheckIn, skipDailyCheckIn, handleGetAppTap, loadBoard, leaveFailedGroup,
     card, step, isUnnamedSolo, accountMatchedOwnNames, ownEntryIdSet, visiblePeople, hiddenGroupBlockedNames,
-    coinOn, board, done, dotOf, boardSkills, rows, stepRows, line, draft, setDraft, ready, myChance, addName,
+    coinOn, board, done, dotOf, boardSkills, rows, stepRows, line, draft, setDraft, ready, answersInOneTap,
+    answerInOneTap, myChance, addName,
     firstNameSuggestion, acceptFirstNameSuggestion, start, carryOn, startOver, restartAfterPackChange,
     playAgain, lockIn, submitRating, submitDownReason, next, leaveRound, isResultOwnerMismatchForCurrentAuth,
     submitFinishedPlayers, primaryEntryId, myEntryIds, foreignOrPendingJoinedOwner, handleUnhideEntry,
