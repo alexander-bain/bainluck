@@ -1509,6 +1509,8 @@ def _is_parked_rodeo_card_row(row: GuessRodeoCard) -> bool:
 
 def _is_owner_good_machine_row(row: GuessRodeoCard) -> bool:
     """Return True when ``row`` is an owner-rated ``'good'`` or ``'great'`` machine card."""
+    if getattr(row, "market_id", None) is None or getattr(row, "outcome_id", None) is None:
+        return False
     row_tags = row.tags or {}
     if row_tags.get("rejected_faults") or row_tags.get("skip_reason"):
         return False

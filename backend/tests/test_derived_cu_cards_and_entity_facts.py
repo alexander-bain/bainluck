@@ -16,7 +16,9 @@ from app.utils.entity_verified_facts import (
 )
 from app.utils.guess_rodeo_bank import (
     _compute_live_rodeo_card_answer,
+    _is_owner_good_machine_row,
     load_served_rodeo_cards,
+    refresh_guess_rodeo_cards_bank,
     sync_derived_rodeo_cards_for_markets,
 )
 from app.utils.guess_rodeo_card_kinds import (
@@ -701,3 +703,87 @@ class TestDerivedRodeoProposersAndLiveServing:
 
         old_ebf = next(c for c in added if c.card_kind == "everyone_but_favorite")
         assert old_ebf.active is False
+
+    @pytest.mark.asyncio
+    async def test_refresh_bank_survives_owner_rated_derived_card_without_outcome_id(self):
+        now = datetime(2024, 6, 15, 20, 0, tzinfo=timezone.utc)
+        market = SimpleNamespace(
+            id=7004,
+            name="2028 Best Actor Award",
+            status="open",
+            mutually_exclusive=True,
+            outcome_prices_are_independent=False,
+            market_shape="one_winner_field",
+            market_type="one_winner",
+            event_id=None,
+            group_id=None,
+            canonical_market_key=None,
+            resolution_date=now + timedelta(days=90),
+            description="Single winner field.",
+            volume_24h=75000.0,
+            market_metadata={"discover_llm_view": {"domain": "entertainment", "sub_category": "awards"}},
+            sport=None,
+        )
+        outcomes = [
+            SimpleNamespace(id=41, market_id=7004, name="Alpha", current_probability=0.42, kalshi_no_bid=False, is_winner=None, resolution_source=None),
+            SimpleNamespace(id=42, market_id=7004, name="Bravo", current_probability=0.28, kalshi_no_bid=False, is_winner=None, resolution_source=None),
+            SimpleNamespace(id=43, market_id=7004, name="Charlie", current_probability=0.18, kalshi_no_bid=False, is_winner=None, resolution_source=None),
+            SimpleNamespace(id=44, market_id=7004, name="Delta", current_probability=0.12, kalshi_no_bid=False, is_winner=None, resolution_source=None),
+        ]
+        derived_card = SimpleNamespace(
+            id=200,
+            card_kind="everyone_but_favorite",
+            market_id=7004,
+            outcome_id=None,
+            event_id=None,
+            formula={"favorite_outcome_id": 41},
+            card_key="derived:ebf:7004:41",
+            prompt="Someone other than Alpha wins the 2028 Best Actor Award",
+            sub="Every other contender in the field besides Alpha.",
+            topic="Screen and music",
+            tags={"source": "derived_cu", "card_kind": "everyone_but_favorite"},
+            active=True,
+            version=1,
+            updated_at=now,
+        )
+
+        # Even if the owner rates the derived card's prompt "good", it must not enter single-outcome owner_good_rows.
+        with patch("app.utils.guess_rodeo_bank.owner_card_rating_for_statement", return_value="good"):
+            assert _is_owner_good_machine_row(derived_card) is False
+
+        call_seq = {"n": 0}
+
+        async def _fake_scalars(_stmt):
+            call_seq["n"] += 1
+            if call_seq["n"] == 1:
+                return SimpleNamespace(all=lambda: [derived_card])
+            return SimpleNamespace(all=lambda: outcomes)
+
+        db = SimpleNamespace(
+            scalars=_fake_scalars,
+            commit=AsyncMock(),
+            add=lambda _obj: None,
+        )
+
+        with (
+            patch("app.utils.guess_rodeo_bank.scan_rodeo_open_markets", AsyncMock(return_value=[market])),
+            patch("app.utils.guess_rodeo_bank.withheld_price_outcome_ids_for_markets", AsyncMock(return_value={7004: set()})),
+            patch("app.utils.guess_rodeo_bank._load_grade_block_entries", AsyncMock(return_value={})),
+            patch("app.utils.guess_rodeo_bank._load_thumbs_down_retired_card_ids", AsyncMock(return_value=set())),
+            patch("app.utils.guess_rodeo_bank._load_rodeo_player_rating_rows", AsyncMock(return_value=[])),
+            patch("app.utils.guess_rodeo_bank.load_owner_card_ratings_rows", return_value=[]),
+            patch("app.utils.guess_rodeo_bank.owner_card_rating_for_statement", return_value="good"),
+            patch("app.utils.guess_rodeo_bank._market_route_outcome_percents", return_value={41: 42, 42: 28, 43: 18, 44: 12}),
+            patch("app.utils.guess_rodeo_bank._market_route_outcome_probabilities", return_value={41: 0.42, 42: 0.28, 43: 0.18, 44: 0.12}),
+            patch("app.utils.guess_rodeo_bank.set_committed_value", side_effect=lambda obj, attr, val: setattr(obj, attr, val)),
+        ):
+            summary = await refresh_guess_rodeo_cards_bank(
+                db,
+                now_utc=now,
+                stock_cards=[],
+                max_new_cards=0,
+                max_derived_per_run=0,
+            )
+
+        assert summary["terminal"] == "complete"
+        assert derived_card.active is True
