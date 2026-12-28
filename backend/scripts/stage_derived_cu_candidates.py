@@ -6,8 +6,10 @@ Run from backend with python scripts/stage_derived_cu_candidates.py markets.json
 id, name and probability (0..1). An optional catalog-local seed_id must agree
 with the exact name and domain. No aliases, source copy or inline facts.
 
-The output is a private staging artifact with answers and evidence. Only counts
-go to stdout. No database, network, writer or serving path is involved.
+The original offline export contains answers and evidence. For an answer-free
+/grade/label batch, add --review-batch --max-derived-per-run 30. Use --synthetic
+instead of a snapshot for practice. Only --local-inbox-socket writes to a local
+review database. Nothing here writes to the Rodeo bank or authorizes release.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     sys.path.insert(0, str(BACKEND))
 
+from app.utils.derived_cu_review import review_batch
 from app.utils.entity_verified_facts import (
     CrossWorldCandidate,
     make_outcome_fact_resolver,
@@ -40,9 +43,11 @@ from app.utils.guess_rodeo_card_kinds import (
     check_single_winner_market,
     compute_group_by_fact,
     context_line_faults,
+    propose_derived_market_rodeo_specs,
 )
 from app.utils.guess_rodeo_rules import (
     has_context_lean_language,
+    is_dealable,
     is_disallowed_rodeo_subject,
     machine_sub_faults,
     statement_faults,
@@ -383,7 +388,23 @@ def _duels(candidates, prices, titles):
         }
 
 
-def stage(markets, catalog):
+def _rodeo_specs(field):
+    # Use the same deterministic arithmetic as the bank without ever syncing it.
+    prices = [o["rendered_percent"] for o in field["outcomes"]]
+    for spec in propose_derived_market_rodeo_specs(field):
+        if is_dealable(spec.answer_rp) and _copy_ok(
+            spec.default_prompt, spec.default_sub, [spec.answer_rp, *prices], field["name"]
+        ):
+            yield {
+                "card_kind": spec.card_kind,
+                "market_id": field["id"],
+                "formula": dict(spec.formula),
+                "prompt": spec.default_prompt,
+                "sub": spec.default_sub,
+            }
+
+
+def stage(markets, catalog, *, include_rodeo=False):
     """Stage only eligible cards. A rejected field never supplies a duel side."""
     if not isinstance(markets, list) or any(
         not isinstance(m, dict) or not _id(m.get("id")) for m in markets
@@ -401,6 +422,8 @@ def stage(markets, catalog):
             rejected[str(rejection)] += 1
             continue
         cards.extend(_groups(field, meta))
+        if include_rodeo:
+            cards.extend(_rodeo_specs(field))
         for row in field["outcomes"]:
             item = meta[row["id"]]
             if not item:
@@ -424,22 +447,56 @@ def stage(markets, catalog):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("snapshot", type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("snapshot", type=Path, nargs="?")
+    source.add_argument("--synthetic", action="store_true")
+    parser.add_argument("--review-batch", action="store_true")
+    parser.add_argument("--max-derived-per-run", type=int)
+    parser.add_argument("--local-inbox-socket", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
+    if not args.review_batch and (
+        args.local_inbox_socket or args.synthetic or args.max_derived_per_run is not None
+    ):
+        parser.error("Review options require --review-batch")
     try:
-        snapshot = _read(args.snapshot)
-        if not isinstance(snapshot, dict) or snapshot.keys() != {"markets"}:
-            raise ValueError("invalid_snapshot")
-        result = stage(snapshot["markets"], load_catalog())
+        catalog = load_catalog()
+        if args.synthetic:
+            from scripts.derived_cu_fixtures import synthetic_markets
+
+            markets = synthetic_markets(catalog)
+        else:
+            snapshot = _read(args.snapshot)
+            if not isinstance(snapshot, dict) or snapshot.keys() != {"markets"}:
+                raise ValueError("invalid_snapshot")
+            markets = snapshot["markets"]
+        result = stage(markets, catalog, include_rodeo=args.review_batch)
+        if args.review_batch:
+            import asyncio
+
+            from scripts.local_review_inbox import validate_batch
+
+            limit = args.max_derived_per_run if args.max_derived_per_run is not None else 30
+            result = review_batch(result["cards"], max_derived_per_run=limit, synthetic=args.synthetic)
+            counts = Counter(row["card"]["category"] for row in result["drafts"])
+            asyncio.run(validate_batch(result))
+        else:
+            counts = Counter(card["card_kind"] for card in result["cards"])
         payload = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
         with open(
             args.output, "x", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)
         ) as out:
             out.write(payload + "\n")
     except (ValueError, KeyError, TypeError, OSError):
-        parser.error("Invalid snapshot or catalog, or output could not be created")
-    print(json.dumps(Counter(card["card_kind"] for card in result["cards"])))
+        parser.error("Invalid snapshot, review limit or catalog, or output could not be created")
+    if args.local_inbox_socket:
+        from scripts.local_review_inbox import save_and_verify
+
+        try:
+            counts["reopened"] = asyncio.run(save_and_verify(result, args.local_inbox_socket))
+        except Exception:  # noqa: BLE001 -- DB errors can include private card text.
+            parser.error("Private file saved. Local review import or verification failed.")
+    print(json.dumps(counts))
 
 
 if __name__ == "__main__":
