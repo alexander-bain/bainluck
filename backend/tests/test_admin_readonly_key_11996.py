@@ -32,6 +32,7 @@ ALEX_USER_ID = 364
 PINNED_READONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("GET", "/api/admin/analytics/acquisition"),
+        ("GET", "/api/admin/analytics/daily-funnel"),
         ("GET", "/api/admin/analytics/discover"),
         ("GET", "/api/admin/analytics/funnel"),
         ("GET", "/api/admin/analytics/overview"),

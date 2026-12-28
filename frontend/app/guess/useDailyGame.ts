@@ -8,6 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
+import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
@@ -2278,6 +2279,13 @@ export function useDailyGame({
     if (game.turn === game.here.length - 1) {
       if (game.index === 0) {
         recordFunnelStep("G", "first_card_answered");
+        if (!isLegacyPack && isToday) {
+          recordDailyFunnelStep("card_1", { roundKey: pack.id });
+        }
+      } else if (game.index === 4 && !isLegacyPack && isToday) {
+        recordDailyFunnelStep("card_5", { roundKey: pack.id });
+      } else if (game.index === 9 && !isLegacyPack && isToday) {
+        recordDailyFunnelStep("card_10", { roundKey: pack.id });
       }
       trackGuessStepCardAnswer({
         guess_day: pack.id,
@@ -2306,7 +2314,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [draft, card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack]);
+  }, [draft, card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack, isToday]);
 
   const voteKey = useCallback((cardId: string, target: CardRatingTarget) => `${pack.id}:${cardId}:${target}`, [pack.id]);
 
@@ -2364,6 +2372,9 @@ export function useDailyGame({
     const totalSeconds = primary ? Math.round(primary.times.reduce((sum, t) => sum + t, 0)) : 0;
     justFinishedRef.current = true;
     recordFunnelStep("G", "all_fifteen_finished", { flushImmediately: true });
+    if (!isLegacyPack && isToday) {
+      recordDailyFunnelStep("card_15_finish", { roundKey: pack.id });
+    }
     trackGuessGameFinish({
       guess_day: pack.id,
       total_cards: total,
@@ -2373,7 +2384,7 @@ export function useDailyGame({
       has_group: Boolean(groupCode),
       is_legacy_pack: isLegacyPack,
     });
-  }, [total, game.here, pack, groupCode, isLegacyPack]);
+  }, [total, game.here, pack, groupCode, isLegacyPack, isToday]);
 
   const next = useCallback(
     (rating: number) => {
@@ -3320,6 +3331,9 @@ export function useDailyGame({
         }
         setPendingJoinBoard(false);
         setSaveStatus("saved");
+        if (!isLegacyPack && isTodayRef.current) {
+          recordDailyFunnelStep("board_posted", { roundKey: pack.id });
+        }
         setPublicRefreshTick((t) => t + 1);
       } finally {
         if (reqGen === submitGenRef.current) {
