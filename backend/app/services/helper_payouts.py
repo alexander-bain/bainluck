@@ -499,20 +499,37 @@ def _schedule_kind_rates_cents(sched: Any) -> dict[str, int]:
 
 
 def _legacy_entry_debit_cents(
-    entry: Mapping[str, Any], window: Mapping[str, Any], fallback_cents: int
+    entry: Mapping[str, Any],
+    window: Mapping[str, Any],
+    fallback_cents: int,
+    *,
+    plan_kind_rates: Optional[Mapping[str, Any]] = None,
 ) -> int:
-    """Rate charged against a legacy receipt's residual budget for one hydrated item."""
+    """Rate charged against a legacy receipt's residual budget for one hydrated item.
+
+    Priority order matches how ``01155f3738`` wrote legacy receipts:
+    1. Explicit ``payment["schedule"]`` rates stored directly on the receipt.
+    2. Live ``plan["rates"]`` from ``cu_label_inbox.read_plan`` (legacy ``record_paid``
+       hydrated A temporarily with the current edited plan without persisting A's
+       schedule into ``book["schedules"]``).
+    3. Retained schedule rates from ``book["schedules"]`` (only when no plan exists).
+    4. Caller-supplied fallback ``item_rate``.
+    """
     from app.services import cu_label_inbox
 
-    kind_rates = window.get("kind_rates")
-    if isinstance(kind_rates, Mapping) and kind_rates:
-        surf = str(entry.get("surface") or "").strip().lower()
-        kind = cu_label_inbox._SURFACE_TO_LEDGER_KIND.get(surf)
-        if kind and kind in kind_rates:
-            try:
-                return max(0, int(kind_rates[kind]))
-            except (TypeError, ValueError):
-                pass
+    surf = str(entry.get("surface") or "").strip().lower()
+    kind = cu_label_inbox._SURFACE_TO_LEDGER_KIND.get(surf)
+    if kind:
+        for source in (
+            window.get("kind_rates"),
+            plan_kind_rates,
+            window.get("fallback_kind_rates"),
+        ):
+            if isinstance(source, Mapping) and kind in source:
+                try:
+                    return max(0, int(source[kind]))
+                except (TypeError, ValueError):
+                    continue
     return max(0, int(fallback_cents))
 
 
@@ -599,12 +616,13 @@ def extract_label_settlement_state(payload: Any) -> dict[str, Any]:
         if not p_closed or "settled_grade_fps" in payment:
             continue
         p_start = str(payment.get("legacy_plan_start_day") or "")
-        sched: Optional[Mapping[str, Any]] = None
-        if not p_start:
-            sched_id = str(payment.get("schedule") or "")
-            raw_sched = schedules.get(sched_id) if sched_id else None
-            if isinstance(raw_sched, Mapping):
-                sched = raw_sched
+        explicit_sched: Optional[Mapping[str, Any]] = None
+        fallback_sched: Optional[Mapping[str, Any]] = None
+        sched_id = str(payment.get("schedule") or "")
+        raw_sched = schedules.get(sched_id) if sched_id else None
+        if isinstance(raw_sched, Mapping):
+            explicit_sched = raw_sched
+            if not p_start:
                 p_start = str(raw_sched.get("start_day") or "")
         if not p_start and schedules:
             candidates = sorted(
@@ -618,7 +636,7 @@ def extract_label_settlement_state(payload: Any) -> dict[str, Any]:
                 key=lambda pair: pair[0],
             )
             if candidates:
-                p_start, sched = candidates[0]
+                p_start, fallback_sched = candidates[0]
         try:
             p_rec = int(payment.get("recorded_cents", 0) or 0)
         except (TypeError, ValueError):
@@ -653,7 +671,9 @@ def extract_label_settlement_state(payload: Any) -> dict[str, Any]:
                     "start_day": p_start,
                     "has_work_on_or_before": has_work_on_or_before,
                     "residual_cents": win_residual,
-                    "kind_rates": _schedule_kind_rates_cents(sched),
+                    "explicit_schedule": explicit_sched is not None,
+                    "kind_rates": _schedule_kind_rates_cents(explicit_sched),
+                    "fallback_kind_rates": _schedule_kind_rates_cents(fallback_sched),
                 }
             )
     return {
@@ -664,6 +684,7 @@ def extract_label_settlement_state(payload: Any) -> dict[str, Any]:
         "legacy_hydrated_windows": legacy_hydrated_windows,
         "legacy_hydrated_closed_day": legacy_hydrated_windows[-1]["closed_day"] if legacy_hydrated_windows else "",
         "legacy_plan_start_day": "",
+        "legacy_plan_kind_rates": {},
         "work_ids": work_ids,
         "settled_work_ids": settled_work_ids,
         "settled_grade_keys": settled_grade_keys,
@@ -687,12 +708,16 @@ async def load_label_inbox_settlement_state(
         if read.ok and read.envelope is not None:
             state = extract_label_settlement_state(read.envelope.payload)
             windows = state.get("legacy_hydrated_windows") or []
-            if any(not w.get("start_day") for w in windows):
+            if any(not w.get("start_day") or not w.get("explicit_schedule") for w in windows):
                 try:
                     plan, _ = await cu_label_inbox.read_plan(db)
-                    state["legacy_plan_start_day"] = str((plan or {}).get("start_day") or "")
+                    if any(not w.get("start_day") for w in windows):
+                        state["legacy_plan_start_day"] = str((plan or {}).get("start_day") or "")
+                    state["legacy_plan_kind_rates"] = _schedule_kind_rates_cents(plan)
                 except Exception:  # noqa: BLE001 — optional plan lookup
-                    state["legacy_plan_start_day"] = ""
+                    if any(not w.get("start_day") for w in windows):
+                        state["legacy_plan_start_day"] = ""
+                    state["legacy_plan_kind_rates"] = {}
             return state
     except Exception:  # noqa: BLE001 — optional legacy read
         return _empty_label_settlement_state()
@@ -764,6 +789,11 @@ def compute_unified_balance(
                 }
             ]
         legacy_default_start_day = str(eff_label.get("legacy_plan_start_day") or "")
+        legacy_plan_kind_rates = (
+            eff_label.get("legacy_plan_kind_rates")
+            if isinstance(eff_label.get("legacy_plan_kind_rates"), Mapping)
+            else {}
+        )
         hydratable_surfaces = (
             {"label_triage", "label_compare", "label_claim", "label_outside_100", "discover", "discover_groupings"}
             | LABEL_CU_SURFACES
@@ -826,7 +856,9 @@ def compute_unified_balance(
                         and (not win_start or c[2] >= win_start)
                     ]
                     for entry, gkey, _pt_day, _fp, item_rate in in_window:
-                        debit = _legacy_entry_debit_cents(entry, w, item_rate)
+                        debit = _legacy_entry_debit_cents(
+                            entry, w, item_rate, plan_kind_rates=legacy_plan_kind_rates
+                        )
                         if debit > 0 and debit <= remaining:
                             legacy_covered_gkeys.add(gkey)
                             remaining -= debit
@@ -840,7 +872,9 @@ def compute_unified_balance(
                             reverse=True,
                         )
                         for entry, gkey, _pt_day, _fp, item_rate in before_window:
-                            debit = _legacy_entry_debit_cents(entry, w, item_rate)
+                            debit = _legacy_entry_debit_cents(
+                                entry, w, item_rate, plan_kind_rates=legacy_plan_kind_rates
+                            )
                             if debit > 0 and debit <= remaining:
                                 legacy_covered_gkeys.add(gkey)
                                 remaining -= debit

@@ -2757,3 +2757,255 @@ def test_grading_display_and_record_ignore_partial_on_pre_plan_item(role, partia
         acc_after = client.get("/api/admin/helper-payouts").json()["helpers"][0]
         assert acc_after["owed_cents"] == 25 - partial_a
         assert acc_after["lifetime_paid_cents"] == 25 + partial_a
+
+
+@pytest.mark.parametrize(
+    "history,plan_start_day,sched_start_day",
+    [
+        ("role_change_same_start", "2025-06-12", "2025-06-12"),
+        ("earlier_start_moved_back", "2025-06-12", "2025-06-13"),
+    ],
+)
+def test_legacy_receipt_lowered_rate_edit_keeps_both_reviews_settled(
+    history, plan_start_day, sched_start_day
+):
+    """Checker #8128552986: edit -> legacy receipt -> upgrade -> reload -> replay -> second confirm.
+
+    On 01155f3738, A (day 1, paid admin) is hydrated temporarily using the lowered
+    ordinary review rate (10c), while B (day 2, labeler) keeps its retained schedule
+    rate (25c) in ``book["schedules"]``. The legacy confirmation records 35c total
+    with no ``settled_grade_fps`` and no ``schedule`` key on the payment. After
+    upgrade, Access, Arena, and Grading must all show 0 owed and 35c paid, replaying
+    the receipt stays idempotent, and a second Access confirm is refused so A is
+    never paid twice.
+    """
+    from app.utils.durable_state import checksum_payload
+
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="jordan@example.test",
+        display_name="Jordan Example",
+        access_level="labeler",
+        deletion_retry_at=None,
+    )
+    day_1_dt = datetime(2025, 6, 12, 18, 0, tzinfo=timezone.utc)
+    day_2_dt = datetime(2025, 6, 13, 18, 0, tzinfo=timezone.utc)
+    grade_rows = [
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "s1", f"adm-{history}", "great", {}, day_1_dt, 1),
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "s1", f"lbl-{history}", "great", {}, day_2_dt, 2),
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+
+    sched_b = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": sched_start_day,
+    }
+    lowered_plan = {
+        **sched_b,
+        "start_day": plan_start_day,
+        "rates": {
+            **sched_b["rates"],
+            "triage": "0.10",
+        },
+    }
+    sched_id = checksum_payload(sched_b)
+    fp_b = cu_label_inbox.inbox.fingerprint(["label_triage", "s1", f"lbl-{history}"])
+
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=lowered_plan,
+        source="labeling",
+    )
+    # Legacy receipt written by 01155f3738: NO settled_grade_fps, NO schedule key.
+    # B (25c retained) + A (10c lowered) = 35c recorded.
+    store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"] = DurableEnvelope.build(
+        identity=f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}",
+        schema_version=cu_label_inbox.SCHEMA,
+        payload={
+            **cu_label_inbox.inbox.new_book(),
+            "schedules": {sched_id: sched_b},
+            "work": [
+                {
+                    "id": fp_b,
+                    "kind": "triage",
+                    "day": "2025-06-13",
+                    "plan": sched_id,
+                    "check": None,
+                    "over": False,
+                    "elapsed_ms": None,
+                    "catch": None,
+                }
+            ],
+            "payments": [
+                {
+                    "at": "2025-06-14T20:00:00+00:00",
+                    "receipt": f"legacy-lowered-{history}",
+                    "amount": {"cents": 35, "text": "$0.35"},
+                    "recorded_by": "owner",
+                    "closed_day": "2025-06-13",
+                    "recorded_cents": 35,
+                    "through_cents": 0,
+                }
+            ],
+        },
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    def _req(uid: int, level: str):
+        from fastapi import Request
+
+        req = Request({"type": "http", "headers": [], "query_string": b"", "app": app})
+        setattr(req.state, admin_utils.ACCOUNT_USER_ID_STATE_ATTR, uid)
+        setattr(req.state, admin_utils.ACCOUNT_ACCESS_LEVEL_STATE_ATTR, level)
+        if level == "owner":
+            setattr(req.state, admin_utils.ACCOUNT_USER_EMAIL_STATE_ATTR, "owner@example.test")
+        return req
+
+    def _fake_helper_accounts(_db):
+        async def _gen():
+            yield SYNTH_HELPER_ID, "Jordan Example", True
+        return _gen()
+
+    with _patch_stores(fake_read, fake_publish, fake_cas), patch(
+        "app.services.cu_label_inbox.helper_accounts", _fake_helper_accounts
+    ):
+        client = TestClient(app)
+        # Reload multiple times across Access, Arena, and Grading.
+        for _ in range(3):
+            acc = client.get("/api/admin/helper-payouts").json()["helpers"][0]
+            ov = client.get("/api/admin/taste-arena/owner/overview").json()["helpers"][0]
+            assert acc["owed_cents"] == 0, f"{history}: {acc}"
+            assert acc["lifetime_paid_cents"] == 35, f"{history}: {acc}"
+            assert ov["unpaid_balance_cents"] == 0, f"{history}: {ov}"
+            assert ov["lifetime_paid_cents"] == 35, f"{history}: {ov}"
+
+        with patch(
+            "app.services.cu_label_inbox.utc_now",
+            return_value=datetime(2025, 6, 15, 20, 0, tzinfo=timezone.utc),
+        ):
+            rep_helper = asyncio.run(
+                cu_label_inbox.report(db, _req(SYNTH_HELPER_ID, "labeler"), personal_only=True)
+            )["personal"]
+            rep_owner = asyncio.run(
+                cu_label_inbox.report(db, _req(SYNTH_OWNER_ID, "owner"))
+            )["helpers"][0]
+            # Replaying the legacy confirmation stays strictly idempotent.
+            assert asyncio.run(
+                cu_label_inbox.record_paid(db, SYNTH_OWNER_ID, f"legacy-lowered-{history}")
+            ) == {"status": "ok"}
+
+        assert rep_helper["earnings"]["unpaid"]["cents"] == 0
+        assert rep_owner["earnings"]["unpaid"]["cents"] == 0
+        assert len(store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"].payload["payments"]) == 1
+
+        # Second confirmation in Access must be refused (0 owed; cannot pay A twice).
+        pay_res = client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={
+                "user_id": SYNTH_HELPER_ID,
+                "amount_cents": 25,
+                "note": "Must not double-pay A",
+                "idempotency_key": f"idem-lowered-{history}",
+            },
+        )
+        assert pay_res.status_code in (400, 409, 422), pay_res.text
+
+
+def test_legacy_receipt_lowered_rate_edit_preserves_unpaid_control():
+    """Unpaid control: if lowered rate is on the plan, an unpaid earlier review stays owed."""
+    from app.utils.durable_state import checksum_payload
+
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="jordan@example.test",
+        display_name="Jordan Example",
+        access_level="labeler",
+        deletion_retry_at=None,
+    )
+    day_0_dt = datetime(2025, 6, 11, 18, 0, tzinfo=timezone.utc)
+    day_1_dt = datetime(2025, 6, 12, 18, 0, tzinfo=timezone.utc)
+    day_2_dt = datetime(2025, 6, 13, 18, 0, tzinfo=timezone.utc)
+    grade_rows = [
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "s1", "adm-unpaid-0", "great", {}, day_0_dt, 1),
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "s1", "adm-paid-1", "great", {}, day_1_dt, 2),
+        (f"user:{SYNTH_HELPER_ID}", "label_triage", "s1", "lbl-paid-2", "great", {}, day_2_dt, 3),
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+
+    sched_b = {
+        "rates": {k: "0.25" for k in cu_label_inbox.ledger.KINDS},
+        "catch_bonus": "0",
+        "daily_cap": None,
+        "minimum_checks": "1",
+        "recent_checks": "5",
+        "zero_percent": "50",
+        "full_percent": "90",
+        "start_day": "2025-06-12",
+    }
+    lowered_plan = {**sched_b, "rates": {**sched_b["rates"], "triage": "0.10"}}
+    sched_id = checksum_payload(sched_b)
+    fp_b = cu_label_inbox.inbox.fingerprint(["label_triage", "s1", "lbl-paid-2"])
+
+    store["label-inbox:shared-terms"] = DurableEnvelope.build(
+        identity="label-inbox:shared-terms",
+        schema_version=cu_label_inbox._PLAN_VERSION,
+        payload=lowered_plan,
+        source="labeling",
+    )
+    # Paid 35c = B (25c) + day-1 A (10c). Day-0 review was NOT paid and must remain owed (25c).
+    store[f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"] = DurableEnvelope.build(
+        identity=f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}",
+        schema_version=cu_label_inbox.SCHEMA,
+        payload={
+            **cu_label_inbox.inbox.new_book(),
+            "schedules": {sched_id: sched_b},
+            "work": [
+                {
+                    "id": fp_b,
+                    "kind": "triage",
+                    "day": "2025-06-13",
+                    "plan": sched_id,
+                    "check": None,
+                    "over": False,
+                    "elapsed_ms": None,
+                    "catch": None,
+                }
+            ],
+            "payments": [
+                {
+                    "at": "2025-06-14T20:00:00+00:00",
+                    "receipt": "legacy-lowered-with-unpaid",
+                    "amount": {"cents": 35, "text": "$0.35"},
+                    "recorded_by": "owner",
+                    "closed_day": "2025-06-13",
+                    "recorded_cents": 35,
+                    "through_cents": 0,
+                }
+            ],
+        },
+        source="labeling",
+    )
+    app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+
+    def _fake_helper_accounts(_db):
+        async def _gen():
+            yield SYNTH_HELPER_ID, "Jordan Example", True
+        return _gen()
+
+    with _patch_stores(fake_read, fake_publish, fake_cas), patch(
+        "app.services.cu_label_inbox.helper_accounts", _fake_helper_accounts
+    ):
+        acc = TestClient(app).get("/api/admin/helper-payouts").json()["helpers"][0]
+        assert acc["owed_cents"] == 25, acc
+        assert acc["lifetime_paid_cents"] == 35, acc
+
