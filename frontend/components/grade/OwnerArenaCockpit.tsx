@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { X } from "lucide-react";
 import {
   ISSUE_TAG_LABELS,
@@ -196,6 +197,13 @@ export default function OwnerArenaCockpit({
           </div>
         ) : (
           <div className="mt-4 space-y-3">
+            <p className="rounded-md border border-surface-border bg-surface-elevated px-3 py-2 text-xs text-text-secondary">
+              One combined balance across Arena, Labeling, and invite links lives on{" "}
+              <Link href="/admin/access" className="font-semibold text-kit-accent underline">
+                Access &amp; Balances
+              </Link>
+              .
+            </p>
             {actionError ? (
               <p
                 data-testid="cockpit-action-error"

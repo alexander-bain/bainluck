@@ -75,7 +75,7 @@
     "box_score": null,
     "cache": {
       "availability": "live",
-      "build_id": "rf-v1",
+      "build_id": "rf-v2",
       "created_at": "2026-10-15T18:00:00+00:00",
       "generation": 3,
       "lifecycle_watermark": null,
@@ -163,6 +163,31 @@
     "series_context": null,
     "series_markets": [],
     "series_question_matrix": null,
+    "story_composition": {
+      "filtered_prop_count": 0,
+      "modules": [
+        {
+          "item_count": 1,
+          "kind": "final_recap",
+          "rank": 1,
+          "reason": "event_settled",
+          "score": 100.0,
+          "title": "Final Recap"
+        }
+      ],
+      "phase": "settled",
+      "ripple_context": {
+        "edge_types": [],
+        "game_price_fresh": false,
+        "shared_conference": null,
+        "shared_division": null,
+        "withheld_stale_count": 4,
+        "withheld_unmoved_count": 0
+      },
+      "ripples": [],
+      "schema_version": 1,
+      "surface": "team_event"
+    },
     "summary": null,
     "total_count": 4
   },
@@ -2560,7 +2585,7 @@
     "box_score": null,
     "cache": {
       "availability": "live",
-      "build_id": "rf-v1",
+      "build_id": "rf-v2",
       "created_at": "2026-10-15T18:00:00+00:00",
       "generation": 3,
       "lifecycle_watermark": null,
@@ -4928,6 +4953,31 @@
     "series_context": null,
     "series_markets": [],
     "series_question_matrix": null,
+    "story_composition": {
+      "filtered_prop_count": 0,
+      "modules": [
+        {
+          "item_count": 1,
+          "kind": "final_recap",
+          "rank": 1,
+          "reason": "event_settled",
+          "score": 100.0,
+          "title": "Final Recap"
+        }
+      ],
+      "phase": "settled",
+      "ripple_context": {
+        "edge_types": [],
+        "game_price_fresh": false,
+        "shared_conference": null,
+        "shared_division": null,
+        "withheld_stale_count": 125,
+        "withheld_unmoved_count": 0
+      },
+      "ripples": [],
+      "schema_version": 1,
+      "surface": "team_event"
+    },
     "summary": null,
     "total_count": 125
   },
@@ -5014,7 +5064,7 @@
     "box_score": null,
     "cache": {
       "availability": "live",
-      "build_id": "rf-v1",
+      "build_id": "rf-v2",
       "created_at": "2026-10-15T18:00:00+00:00",
       "generation": 3,
       "lifecycle_watermark": null,
@@ -7389,6 +7439,22 @@
     "series_context": null,
     "series_markets": [],
     "series_question_matrix": null,
+    "story_composition": {
+      "filtered_prop_count": 0,
+      "modules": [],
+      "phase": "in_play",
+      "ripple_context": {
+        "edge_types": [],
+        "game_price_fresh": false,
+        "shared_conference": null,
+        "shared_division": null,
+        "withheld_stale_count": 64,
+        "withheld_unmoved_count": 0
+      },
+      "ripples": [],
+      "schema_version": 1,
+      "surface": "team_event"
+    },
     "summary": null,
     "total_count": 64
   },
@@ -9786,7 +9852,7 @@
     "box_score": null,
     "cache": {
       "availability": "live",
-      "build_id": "rf-v1",
+      "build_id": "rf-v2",
       "created_at": "2026-10-15T18:00:00+00:00",
       "generation": 3,
       "lifecycle_watermark": null,
@@ -12154,6 +12220,31 @@
     "series_context": null,
     "series_markets": [],
     "series_question_matrix": null,
+    "story_composition": {
+      "filtered_prop_count": 0,
+      "modules": [
+        {
+          "item_count": 1,
+          "kind": "final_recap",
+          "rank": 1,
+          "reason": "event_settled",
+          "score": 100.0,
+          "title": "Final Recap"
+        }
+      ],
+      "phase": "settled",
+      "ripple_context": {
+        "edge_types": [],
+        "game_price_fresh": false,
+        "shared_conference": null,
+        "shared_division": null,
+        "withheld_stale_count": 125,
+        "withheld_unmoved_count": 0
+      },
+      "ripples": [],
+      "schema_version": 1,
+      "surface": "team_event"
+    },
     "summary": null,
     "total_count": 125
   },
@@ -12202,7 +12293,7 @@
     "box_score": null,
     "cache": {
       "availability": "live",
-      "build_id": "rf-v1",
+      "build_id": "rf-v2",
       "created_at": "2026-10-15T18:00:00+00:00",
       "generation": 3,
       "lifecycle_watermark": null,
@@ -14577,6 +14668,39 @@
     "series_context": null,
     "series_markets": [],
     "series_question_matrix": null,
+    "story_composition": {
+      "filtered_prop_count": 0,
+      "modules": [
+        {
+          "item_count": 1,
+          "kind": "prop_spotlight",
+          "rank": 1,
+          "reason": "phase_eligible_props",
+          "score": 80.0,
+          "title": "Key Props"
+        },
+        {
+          "item_count": 1,
+          "kind": "threshold_sweat",
+          "rank": 2,
+          "reason": "competitive_threshold_band",
+          "score": 60.0,
+          "title": "On the Bubble"
+        }
+      ],
+      "phase": "pre_event",
+      "ripple_context": {
+        "edge_types": [],
+        "game_price_fresh": false,
+        "shared_conference": null,
+        "shared_division": null,
+        "withheld_stale_count": 62,
+        "withheld_unmoved_count": 0
+      },
+      "ripples": [],
+      "schema_version": 1,
+      "surface": "team_event"
+    },
     "summary": null,
     "total_count": 63
   }

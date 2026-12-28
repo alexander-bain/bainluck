@@ -11754,7 +11754,9 @@ async def _backfill_all_winners(dry_run: bool = False, limit: int = 5000):
     if _cannot_afford("calibration_prices"):
         return _partial_result("calibration_prices")
     _mark("calibration_prices")
-    cal_price_stats = await _compute_calibration_prices()
+    cal_price_stats = await _compute_calibration_prices(
+        deadline=_pipeline_start + _SOFT_LIMIT_S - _BUDGET_MARGIN_S
+    )
 
     # #137 calibration-integrity repairs — run AFTER cal-price sets cp so we
     # correct the freshly-computed values. All three are cheap set-based UPDATEs
@@ -13454,7 +13456,7 @@ def _part_a_repair_sql(would_churn: str) -> str:
                     """
 
 
-async def _compute_calibration_prices():
+async def _compute_calibration_prices(deadline: float | None = None):
     """Pre-compute calibration_probability on resolved outcomes.
 
     Uses the RIGHT price for calibration based on market type:
@@ -13509,6 +13511,7 @@ async def _compute_calibration_prices():
 
     _cal_start = _cal_time.monotonic()
     _CAL_DEADLINE_S = 540.0  # soft_time_limit=600, keep a 60s margin
+    _cal_stop_at = _effective_stop_at(_cal_start, _CAL_DEADLINE_S, deadline)
     _CAL_BATCH = 20000  # small enough that one batch stays well under the margin
     # reset_a2 only runs while this much budget remains, so its A2 refill (the very
     # next Part) always has time to run — guarantees net-positive drain per run.
@@ -13516,10 +13519,10 @@ async def _compute_calibration_prices():
     stats["stopped_at"] = None
 
     def _cal_remaining() -> float:
-        return _CAL_DEADLINE_S - (_cal_time.monotonic() - _cal_start)
+        return _cal_stop_at - _cal_time.monotonic()
 
-    async def _bound_next_statement(session, reserve_s: float = 10.0) -> None:
-        """Cap the NEXT statement at what is actually left of the budget.
+    async def _bound_next_statement(session, reserve_s: float = 10.0) -> int | None:
+        """Cap the NEXT statement at what is actually left after reserve_s.
 
         Queue 300: the wall-clock deadline was checked BETWEEN batches only, so
         a single long statement could — and did — sail past it. The last
@@ -13529,11 +13532,19 @@ async def _compute_calibration_prices():
         soft limit. Bounding the loop is not bounding the work (the
         budget-guard-inner-op lesson); this bounds the longest single
         uninterrupted op, which is the thing that was overrunning.
+        #16638: never impose a floor above ``remaining - reserve_s``; a 5s floor
+        spends into the promised 150s refill reserve (e.g. 152s left -> 5s timeout
+        leaves 147s) and fires tail queries with 2s left on the ordinary path.
         """
-        budget_ms = max(int((_cal_remaining() - reserve_s) * 1000), 5_000)
+        budget_ms = int((_cal_remaining() - reserve_s) * 1000)
+        if budget_ms <= 0:
+            return None
         await session.execute(text(f"SET LOCAL statement_timeout = {budget_ms}"))
+        return budget_ms
 
-    async def _run_bounded(session, sql, params, part: str):
+    async def _run_bounded(
+        session, sql, params, part: str, *, reserve_s: float = 10.0
+    ):
         """Run ONE bounded batch, containing its timeout to this Part.
 
         The first organic beat on the bounded version (14:18:52 UTC) proved the
@@ -13545,8 +13556,14 @@ async def _compute_calibration_prices():
         another costume). A timed-out batch now ends its own Part, records
         where it stopped, and lets the rest of the run proceed.
         """
+        if _cal_remaining() <= reserve_s:
+            stats["stopped_at"] = stats.get("stopped_at") or part
+            return None
         try:
-            await _bound_next_statement(session)
+            armed = await _bound_next_statement(session, reserve_s=reserve_s)
+            if armed is None:
+                stats["stopped_at"] = stats.get("stopped_at") or part
+                return None
             return await session.execute(sql, params)
         except Exception as exc:  # noqa: BLE001 — classified, then contained
             await session.rollback()
@@ -13566,7 +13583,7 @@ async def _compute_calibration_prices():
     # window (73,885 rows on the first one). Cap its share so A2/B/C/D always
     # get a slice and every part stays net-positive per run — the same reasoning
     # as _RESET_MIN_BUDGET_S, applied to the part that can now actually finish.
-    _PART_A_BUDGET_S = _CAL_DEADLINE_S * 0.55
+    _PART_A_BUDGET_S = min(_CAL_DEADLINE_S, max(0.0, _cal_stop_at - _cal_start)) * 0.55
 
     # Queue 300 — the Part-B/Part-D fixed point. Part D nulls any outcome whose
     # calibration price is just its (extreme, illiquid) opening probability.
@@ -13795,7 +13812,9 @@ async def _compute_calibration_prices():
             # resolution (gotcha #21, never guess). Requires the event to have
             # actually resolved (resolution_date <= now, falling back to
             # commence_time when resolution_date is missing).
-            dg_result = await session.execute(text("""
+            dg_result = await _run_bounded(
+                session,
+                text("""
                     UPDATE futures_outcomes fo
                     SET calibration_probability = fo.opening_probability
                     FROM futures_markets fm
@@ -13805,9 +13824,15 @@ async def _compute_calibration_prices():
                       AND fo.calibration_probability IS NULL
                       AND fo.opening_probability IS NOT NULL
                       AND COALESCE(fm.resolution_date, fm.commence_time) <= NOW()
-                """))
-            await session.commit()
-            stats["datagolf_direct"] = dg_result.rowcount
+                """),
+                {},
+                "datagolf_direct",
+            )
+            if dg_result is not None:
+                await session.commit()
+                stats["datagolf_direct"] = dg_result.rowcount
+            else:
+                stats["datagolf_direct"] = 0
 
             # Part A2: Non-event markets with commence_time on the market itself.
             # Kalshi/DataGolf golf markets have event_id IS NULL but DO have
@@ -13854,7 +13879,9 @@ async def _compute_calibration_prices():
                 if _cal_remaining() <= _RESET_MIN_BUDGET_S:
                     stats["stopped_at"] = stats["stopped_at"] or "reset_a2"
                     break
-                reset_a2 = await session.execute(text("""
+                reset_a2 = await _run_bounded(
+                    session,
+                    text("""
                         WITH targets AS (
                             SELECT fo.id
                             FROM futures_outcomes fo
@@ -13882,7 +13909,13 @@ async def _compute_calibration_prices():
                         SET calibration_probability = NULL
                         FROM targets t
                         WHERE fo.id = t.id
-                """))
+                    """),
+                    {},
+                    "reset_a2",
+                    reserve_s=_RESET_MIN_BUDGET_S,
+                )
+                if reset_a2 is None:
+                    break
                 await session.commit()
                 reset_a2_total += reset_a2.rowcount
                 if reset_a2.rowcount == 0:
@@ -14123,7 +14156,14 @@ async def _compute_calibration_prices():
                 if _cal_remaining() <= 0:
                     stats["stopped_at"] = stats["stopped_at"] or "part_c"
                     break
-                result_c = await session.execute(text(_part_c_calibration_sql()))
+                result_c = await _run_bounded(
+                    session,
+                    text(_part_c_calibration_sql()),
+                    {},
+                    "part_c",
+                )
+                if result_c is None:
+                    break
                 await session.commit()
                 if result_c.rowcount == 0:
                     break
@@ -14143,7 +14183,11 @@ async def _compute_calibration_prices():
             # idempotent cleanup that runs every beat, so skipping it on an
             # exhausted budget costs one cycle and protects the whole run.
             stats["illiquid_tails_nulled"] = 0
-            illiquid_result = await _run_bounded(session, text("""
+            if _cal_remaining() <= 0:
+                stats["stopped_at"] = stats.get("stopped_at") or "part_d"
+                illiquid_result = None
+            else:
+                illiquid_result = await _run_bounded(session, text("""
                     UPDATE futures_outcomes fo
                     SET calibration_probability = NULL
                     FROM futures_markets fm
