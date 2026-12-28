@@ -93,7 +93,7 @@ export const TOP_COPY = {
   rigorItems: [
     {
       label: "Checked against reality",
-      body: "Finished outcomes score our probabilities across the whole scale every day.",
+      body: "Finished outcomes score the source probabilities we show across the whole scale.",
     },
     {
       label: "Testing the testers",
@@ -101,15 +101,15 @@ export const TOP_COPY = {
     },
     {
       label: "Unseen sets and hidden decoys",
-      body: "Grading sheets keep back test examples and slip in unmarked decoys.",
+      body: "The matching exam holds pairs back, and the AI reviewer study slips in harmless decoys.",
     },
     {
       label: "Fixed rules first, AI second",
-      body: "Rules handle what code can verify, and every AI run publishes its cost.",
+      body: "Rules handle what code can verify, and recorded AI evaluations publish what they cost.",
     },
     {
       label: "No green mark on trust",
-      body: "Anything unverified, missing, or out of date loses its green mark automatically.",
+      body: "Missing records stay blank, planned checks stay unmarked, and overdue watchers lose green.",
     },
   ],
 } as const;
@@ -398,7 +398,7 @@ export const STORY_COPY = {
     title: "Knowing who and what each market is about",
     paragraphs: [
       "Every market starts as a plain title from a source site. Before we search, group, or rank it, fixed rules and AI read who and what it names, what it measures, and what time window it covers.",
-      "We score each field separately against two-person labels, publish what each run costs, and turn every past mistake into a permanent check that runs with no AI call.",
+      "Per-field accuracy is still waiting on two-person labels, so the visible checks below cover how many markets have been profiled, how often a second try changes, and permanent checks that run with no AI call.",
     ],
   },
   matching: {
@@ -638,7 +638,8 @@ export const TOPIC_COPY = {
     faultExamples: "examples across",
     faultGroups: "rule groups",
     faultAiCalls: "AI calls",
-    detailsNote: "Per-field scores, rules-versus-AI splits, and run cost sit in the full record below.",
+    plannedNote: "Per-field accuracy, rules-versus-AI splits, and run cost wait on two-person labels in the full record below.",
+    measuredNote: "Per-field scores, rules-versus-AI splits, and run cost sit in the full record below.",
   },
 } as const;
 

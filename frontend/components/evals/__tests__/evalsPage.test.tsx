@@ -467,6 +467,38 @@ describe("/evals S1 renders the shell", () => {
     expect(unmeasured?.textContent).toContain("Not measured yet as of Nov 27");
     expect(unmeasured?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
   });
+
+  it("keeps the visible Understanding chapter aligned with the unmeasured full record and dates each source separately (#16812)", async () => {
+    const page = await mountPage();
+    const chapter = page.querySelector("#chapter-understanding");
+    expect(chapter).not.toBeNull();
+    expect(chapter?.closest('details[data-evals-fold="record"]')).toBeNull();
+    expect(chapter?.textContent).toContain("waiting on two-person labels");
+    expect(chapter?.textContent).not.toContain("We score each field separately against two-person labels");
+
+    const picture = chapter?.querySelector('[data-chapter-picture="understanding"]');
+    expect(picture?.getAttribute("data-truth-scope")).toBe("planned");
+    expect(picture?.textContent).toContain("#13900");
+
+    const covTile = chapter?.querySelector('[data-understanding-tile="coverage"]');
+    const repTile = chapter?.querySelector('[data-understanding-tile="repeatability"]');
+    const libTile = chapter?.querySelector('[data-understanding-tile="fault-library"]');
+    expect(covTile?.getAttribute("data-truth-scope")).toBe("last_run");
+    expect(covTile?.textContent).toContain("NOV 28");
+    expect(repTile?.getAttribute("data-truth-scope")).toBe("last_run");
+    expect(repTile?.textContent).toContain("NOV 27");
+    expect(libTile?.getAttribute("data-truth-scope")).toBe("last_run");
+    expect(libTile?.textContent).toContain("DEC 27");
+
+    // Step label clears sticky header when navigated by fragment anchor.
+    expect(chapter?.className).toContain("scroll-mt-20");
+
+    // Expanded record agrees: per-field accuracy remains unmeasured with zero figures.
+    const cuSection = page.querySelector('[data-evals-section="market-understanding"]');
+    const unmeasured = cuSection?.querySelector('[data-testid="evals-cu-unmeasured"]');
+    expect(unmeasured?.textContent).toContain("Not measured yet as of Nov 27");
+    expect(unmeasured?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
+  });
 });
 
 describe("the truth rules hold on the rendered page", () => {
