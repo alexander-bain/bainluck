@@ -99,7 +99,7 @@ def flagship_review_batch(snapshot: Snapshot) -> Batch:
         raise ValueError("missing_timezone")
     pages = _preview_pages(snapshot, captured.astimezone(UTC))
     date_line = captured.astimezone(ZoneInfo("America/Los_Angeles")).strftime(
-        "%b %-d, %Y · %-I:%M %p PT"
+        "As it looked %b %-d, %Y · %-I:%M %p PT"
     )
     rows: list[tuple[str, str, int, Card]] = []
     for page in pages:

@@ -39,6 +39,9 @@ def test_deterministic_editions_match_the_worker_and_bind_the_exact_review():
         "NFL Playoffs",
         "PGA opener",
     ]
+    assert {d.card.date_line for d in batch.drafts} == {
+        "As it looked Jan 8, 2032 · 12:00 PM PT"
+    }
     assert len({d.draft_id for d in batch.drafts}) == 4
     markets = {m["id"]: m for m in snapshot.markets}
     for draft in batch.drafts:
@@ -236,6 +239,7 @@ async def test_owner_import_reopen_and_grade_leave_public_index_and_pending_hubs
         items = (await owner.get(path)).json()["items"]
         assert [i["item_key"] for i in items] == keys
         for record, draft in zip(items, batch["drafts"], strict=True):
+            assert record["card"]["date_line"] == draft["card"]["date_line"]
             assert record["card"]["headline"] == draft["card"]["prompt_text"]
             assert record["card"]["title"] == draft["card"]["sub_text"]
         response = await owner.post(
