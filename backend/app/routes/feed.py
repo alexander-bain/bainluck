@@ -17563,8 +17563,6 @@ async def _render_sports_mode_from_pers_base(
                 tag_filter=tag_filter,
                 static_tag_filter=static_tag_filter,
                 sports_mode=True,
-                share_inputs=False,
-                share_scored_events=False,
                 preloaded_scored_items=_spb_copy.deepcopy(raw_events),
             )
         )
@@ -17594,7 +17592,6 @@ async def _render_sports_mode_from_pers_base(
             sport_filter,
             ctx,
             my_teams_only=False,
-            share_inputs=False,
             preloaded_scored_items=_spb_copy.deepcopy(raw_futures),
         )
         feed_items.extend(_dedupe_futures_by_canonical(f_items))
