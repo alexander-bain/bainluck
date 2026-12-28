@@ -642,3 +642,72 @@ async def test_a_spelling_two_ids_share_is_no_baseline_key(monkeypatch):
     finally:
         sync_db.close()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name_a,name_b",
+    [
+        ("Harbor, Cam", "Harbor, Cam"),
+        ("Hárbor, Cam", "Harbor, Cam"),
+        ("Harbor Jr., Cam", "Harbor, Cam"),
+    ],
+    ids=["identical", "accent", "suffix-control"],
+)
+@pytest.mark.parametrize("reverse_order", [False, True], ids=["forward", "reversed"])
+async def test_champion_recap_omits_ambiguous_opening_and_rank(name_a, name_b, reverse_order):
+    """Checker #8139209348 / Coordinator #8139227945: when two distinct players
+    share a spelling (identical or accent-folded) with no unique is_winner mark,
+    _build_champion_recap MUST omit opening & favorite rank instead of picking
+    the first stored row. Distinct-suffix control stays stable in both orders.
+    """
+    from app.utils import golf_live_leaderboard as glb
+
+    disp_a = glb.normalize_golfer_display_name_with_suffix(name_a)
+    disp_b = glb.normalize_golfer_display_name_with_suffix(name_b)
+    pair = [
+        {
+            "dg_id": 7001,
+            "name": disp_a,
+            "position": "1",
+            "total_score_display": "-12",
+            "pre_tournament_win_prob": 10.0,
+            "pre_tournament_rank": 2,
+            "is_winner": None,
+        },
+        {
+            "dg_id": 7002,
+            "name": disp_b,
+            "position": "2",
+            "total_score_display": "-11",
+            "pre_tournament_win_prob": 50.0,
+            "pre_tournament_rank": 1,
+            "is_winner": None,
+        },
+    ]
+    others = [
+        {
+            "dg_id": 8000 + i,
+            "name": f"Field Player {i}",
+            "position": str(3 + i),
+            "total_score_display": "-5",
+            "pre_tournament_win_prob": None,
+            "pre_tournament_rank": None,
+            "is_winner": None,
+        }
+        for i in range(10)
+    ]
+    golfers = (list(reversed(pair)) if reverse_order else pair) + others
+    recap = glb._build_champion_recap(
+        champion=disp_a,
+        golfers=golfers,
+        champion_lowest_in_play_prob=None,
+    )
+    if name_a == "Harbor Jr., Cam":
+        assert recap is not None
+        assert recap["pre_tournament_win_prob"] == 10.0
+        assert recap["pre_tournament_rank"] == 2
+    else:
+        assert recap is None or (
+            recap["pre_tournament_win_prob"] is None and recap["pre_tournament_rank"] is None
+        )

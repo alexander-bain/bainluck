@@ -639,11 +639,24 @@ def _build_champion_recap(
     champ_name = str(champion or "").strip()
     if not champ_name:
         return None
+    champ_canon = _canonical_player_key(champ_name)
     champ_norm = _norm_player_name(champ_name)
-    champ_row = next(
-        (g for g in golfers if _norm_player_name(str(g.get("name") or "")) == champ_norm),
-        None,
-    )
+    matches = [
+        g for g in golfers
+        if champ_canon and _canonical_player_key(str(g.get("name") or "")) == champ_canon
+    ]
+    if not matches:
+        matches = [
+            g for g in golfers
+            if _norm_player_name(str(g.get("name") or "")) == champ_norm
+        ]
+    champ_row: Mapping[str, Any] | None = None
+    if len(matches) == 1:
+        champ_row = matches[0]
+    elif len(matches) > 1:
+        winner_matches = [g for g in matches if g.get("is_winner") is True]
+        if len(winner_matches) == 1:
+            champ_row = winner_matches[0]
     pre_pct = (
         champ_row.get("pre_tournament_win_prob")
         if champ_row and champ_row.get("pre_tournament_win_prob") is not None

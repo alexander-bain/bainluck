@@ -401,5 +401,35 @@ describe("Golf 2027 Wave 2 (#16771)", () => {
       />,
     );
     expect(withoutRecap).not.toContain('data-testid="golf-how-it-was-won"');
+
+    // Ambiguous colliding champion: opening/rank are omitted (null), never printed as 10%/50% or #1/#2 fav.
+    const ambiguousRecap = renderToStaticMarkup(
+      <GolfLiveLeaderboardView
+        data={makePayload({
+          tournament: {
+            ...makePayload().tournament,
+            schedule_status: "completed",
+            live_state: "settled",
+            champion: "Cam Harbor",
+            current_round: 4,
+            champion_recap: {
+              champion: "Cam Harbor",
+              pre_tournament_win_prob: null,
+              pre_tournament_rank: null,
+              lowest_in_play_win_prob: null,
+              top_outperformers: [
+                { name: "Longshot Five", position: "T5", total_score_display: "-10", pre_tournament_win_prob: 1.5, pre_tournament_rank: 35 },
+              ],
+            },
+          },
+        })}
+        slug="harbor-classic"
+        showChart={false}
+      />,
+    );
+    expect(ambiguousRecap).toContain('data-testid="golf-how-it-was-won"');
+    expect(ambiguousRecap).not.toContain("Pre-Tournament");
+    expect(ambiguousRecap).not.toContain("fav");
+    expect(ambiguousRecap).toContain("Longshot Five");
   });
 });
