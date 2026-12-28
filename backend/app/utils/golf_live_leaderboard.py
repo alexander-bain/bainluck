@@ -17,10 +17,11 @@ leaderboard contract once on the server so Web and iPhone stay in lockstep:
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from datetime import datetime, timezone
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Sequence
 
 from app.utils.discover_image_policy import (
     _fold_ascii,
@@ -28,7 +29,9 @@ from app.utils.discover_image_policy import (
     compute_initials,
     is_pexels_url,
 )
-from app.utils.event_concept import (
+from app.utils.golf_blended_timeline import _ensure_utc
+from app.utils.golf_source_mark import golfer_finish_mark, golfer_result_mark
+from app.utils.golf_status_helpers import (
     _golf_leaderboard_has_live_rows,
     _golf_leaderboard_is_fresh,
     _golf_start_in_future,
@@ -36,9 +39,9 @@ from app.utils.event_concept import (
     _golf_within_play_window,
     _norm_player_name,
 )
-from app.utils.golf_blended_timeline import _ensure_utc
-from app.utils.golf_source_mark import golfer_finish_mark, golfer_result_mark
 from app.utils.source_mark import no_source_mark
+
+logger = logging.getLogger(__name__)
 
 _DELAY_STATUS_TOKENS: frozenset[str] = frozenset(
     {
@@ -239,7 +242,8 @@ def _infer_current_round(
             if 1 <= r <= 6:
                 return r
         except (TypeError, ValueError):
-            pass
+            # Ignore non-integer metadata current_round values and fall back to row rounds.
+            logger.debug("Ignoring non-integer metadata current_round: %r", raw)
     rounds: list[int] = []
     for entry in leaderboard or ():
         er = entry.get("current_round") if isinstance(entry, Mapping) else None
@@ -249,7 +253,8 @@ def _infer_current_round(
                 if 1 <= val <= 6:
                     rounds.append(val)
             except (TypeError, ValueError):
-                pass
+                # Skip entries with non-integer round values when inferring the active round.
+                logger.debug("Skipping non-integer leaderboard entry current_round: %r", er)
     return max(rounds) if rounds else None
 
 
