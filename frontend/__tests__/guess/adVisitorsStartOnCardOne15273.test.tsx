@@ -221,8 +221,10 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
   });
 
   test.each([
-    ["The Mets are also in this market, which runs through November 1.", "The Mets are also in this question, which runs through November 1."],
-    ["Both markets close on March 1.", "Both questions close on March 1."],
+    ["The Mets are also in this market, which runs through November 1.", "The Mets are also in this group, which runs through November 1."],
+    ["Both markets close on March 1.", "Both close on March 1."],
+    ["This market closes on March 1.", "This card closes on March 1."],
+    ["Each market needs an official result.", "Each one needs an official result."],
     ["The stock market has to close higher.", "The stock market has to close higher."],
     ["This market cap has to pass $5 trillion.", "This market cap has to pass $5 trillion."],
     ["", ""],

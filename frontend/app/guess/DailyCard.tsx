@@ -58,12 +58,17 @@ export function formatBetCheckReply(
   return "Right: nothing to bet, nothing to buy. You just guess.";
 }
 
-// "This market" on the first card made people think of a prediction market. Only phrases that
-// point at the card's own question change, so "the stock market" and "market value" stay.
-const OWN_MARKET = /\b(this|that|these|those|both|each|either|same|two) market(s?)\b(?! (?:cap|share|value|price))/gi;
+// "This market" on the first card made people think of a prediction market. Only words that
+// point at the card's own market change, so "the stock market" and "market value" stay.
+const OWN_MARKET: [RegExp, string][] = [
+  [/\bin (this|that|the same) market\b(?! (?:cap|share|value|price))/gi, "in $1 group"],
+  [/\b(this|that) market\b(?! (?:cap|share|value|price))/gi, "$1 card"],
+  [/\b(each|either) market\b(?! (?:cap|share|value|price))/gi, "$1 one"],
+  [/\b(both|these|those) markets\b/gi, "$1"],
+];
 
 export function withoutMarketWord(text: string): string {
-  return text.replace(OWN_MARKET, "$1 question$2");
+  return OWN_MARKET.reduce((words, [found, instead]) => words.replace(found, instead), text);
 }
 
 /** A card to answer, and the same card once it is answered. */
