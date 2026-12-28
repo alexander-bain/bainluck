@@ -678,15 +678,16 @@ class DerivedRodeoCardSpec:
 def propose_derived_market_rodeo_specs(
     market: Any,
     *,
-    entity_metadata_by_outcome_id: Optional[Mapping[int, Mapping[str, Any]]] = None,
+    fact_resolver: Optional[Callable[[Any, str], Optional[str]]] = None,
+    verified_facts_snapshot: Optional[Mapping[int, Mapping[str, Any]]] = None,
     group_fact_targets: Sequence[tuple[str, str, str]] = (),
 ) -> list[DerivedRodeoCardSpec]:
     """Deterministically propose validated derived Rodeo card specs for one market.
 
     Returns specs for ``everyone_but_favorite``, ``sum_of_named_outcomes``,
-    ``one_of_two``, and (when ``entity_metadata_by_outcome_id`` and
-    ``group_fact_targets`` are provided) ``group_by_fact`` — each passing
-    ``context_line_faults`` and copy-ban/spoiler guards.
+    ``one_of_two``, and (when ``fact_resolver`` and ``group_fact_targets`` are
+    provided) ``group_by_fact`` — each passing ``context_line_faults`` and
+    copy-ban/spoiler guards.
     """
     specs: list[DerivedRodeoCardSpec] = []
     market_name = str(_get(market, "name") or "").strip().rstrip("?").strip()
@@ -708,7 +709,7 @@ def propose_derived_market_rodeo_specs(
         fav_pcts = tuple(
             int(_outcome_rp(o) or 0) for o in priced if int(_get(o, "id")) == fav_id
         )
-        prompt_ebf = f"Someone other than {fav_clean} wins: {market_name}"
+        prompt_ebf = f"Someone other than {fav_clean} wins the {market_name}"
         sub_ebf = f"Every other contender in the field besides {fav_clean}."
         ebf_allowed = tuple(
             t
@@ -736,6 +737,7 @@ def propose_derived_market_rodeo_specs(
                 )
             )
     except CardEligibilityError:
+        # Market ineligible for everyone_but_favorite; continue proposing other kinds.
         pass
 
     # 2. one_of_two (top two priced contenders).
@@ -777,6 +779,7 @@ def propose_derived_market_rodeo_specs(
                     )
                 )
         except CardEligibilityError:
+            # Market ineligible for one_of_two; continue proposing other kinds.
             pass
 
     # 3. sum_of_named_outcomes (ranks #2-#4 contenders together, or #2-#3 if sum exceeds 95).
@@ -792,7 +795,7 @@ def propose_derived_market_rodeo_specs(
                 if len(subset_names) == 2
                 else f"{', '.join(subset_names[:-1])}, or {subset_names[-1]}"
             )
-            prompt_sum = f"{joined} wins: {market_name}"
+            prompt_sum = f"{joined} wins the {market_name}"
             sub_sum = f"Any of {joined} in {market_name}."
             sum_allowed = tuple(
                 t
@@ -820,25 +823,21 @@ def propose_derived_market_rodeo_specs(
                     )
                 )
         except CardEligibilityError:
+            # Market ineligible for sum_of_named_outcomes; continue proposing other kinds.
             pass
 
-    # 4. group_by_fact (only when explicit verified metadata resolver is available).
-    if entity_metadata_by_outcome_id and group_fact_targets:
-        from app.utils.entity_verified_facts import make_outcome_fact_resolver
-
-        resolver = make_outcome_fact_resolver(
-            entity_metadata_by_outcome_id, for_full_field_sum=True
-        )
+    # 4. group_by_fact (only when explicit verified fact resolver is supplied).
+    if fact_resolver is not None and group_fact_targets:
         for fact_key, target_value, label in group_fact_targets:
             try:
                 ans_grp, matched_ids, unknown_share = compute_group_by_fact(
                     market,
                     fact_key=fact_key,
                     target_value=target_value,
-                    resolver=resolver,
+                    resolver=fact_resolver,
                 )
                 clean_label = str(label or target_value).strip()
-                prompt_grp = f"{clean_label}: {market_name}"
+                prompt_grp = f"{clean_label} the {market_name}"
                 sub_grp = f"Contenders verified from {target_value} in {market_name}."
                 grp_allowed = tuple(
                     t
@@ -855,15 +854,22 @@ def propose_derived_market_rodeo_specs(
                         allowed_numbers=grp_allowed,
                     )
                 ):
+                    formula_grp: dict[str, Any] = {
+                        "fact_key": fact_key,
+                        "target_value": target_value,
+                        "matched_outcome_ids": matched_ids,
+                        "unknown_share": unknown_share,
+                    }
+                    if verified_facts_snapshot is not None:
+                        formula_grp["entity_metadata_by_outcome_id"] = {
+                            str(int(k)): dict(v)
+                            for k, v in verified_facts_snapshot.items()
+                            if isinstance(v, Mapping)
+                        }
                     specs.append(
                         DerivedRodeoCardSpec(
                             card_kind="group_by_fact",
-                            formula={
-                                "fact_key": fact_key,
-                                "target_value": target_value,
-                                "matched_outcome_ids": matched_ids,
-                                "unknown_share": unknown_share,
-                            },
+                            formula=formula_grp,
                             default_prompt=prompt_grp,
                             default_sub=sub_grp,
                             answer_rp=ans_grp,

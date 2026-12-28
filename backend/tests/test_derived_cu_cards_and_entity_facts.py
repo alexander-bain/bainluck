@@ -17,6 +17,7 @@ from app.utils.entity_verified_facts import (
 from app.utils.guess_rodeo_bank import (
     _compute_live_rodeo_card_answer,
     load_served_rodeo_cards,
+    sync_derived_rodeo_cards_for_markets,
 )
 from app.utils.guess_rodeo_card_kinds import (
     CardEligibilityError,
@@ -251,7 +252,8 @@ class TestDerivedRodeoProposersAndLiveServing:
         }
         specs = propose_derived_market_rodeo_specs(
             market,
-            entity_metadata_by_outcome_id=meta,
+            fact_resolver=make_outcome_fact_resolver(meta, for_full_field_sum=True),
+            verified_facts_snapshot=meta,
             group_fact_targets=[("country", "United States", "An American wins")],
         )
         by_kind = {s.card_kind: s for s in specs}
@@ -261,10 +263,12 @@ class TestDerivedRodeoProposersAndLiveServing:
             "sum_of_named_outcomes",
             "group_by_fact",
         }
+        assert by_kind["everyone_but_favorite"].formula == {"favorite_outcome_id": 11}
         assert by_kind["everyone_but_favorite"].answer_rp == 58
         assert by_kind["one_of_two"].answer_rp == 60
         assert by_kind["sum_of_named_outcomes"].answer_rp == 58
         assert by_kind["group_by_fact"].answer_rp == 70
+        assert "entity_metadata_by_outcome_id" in by_kind["group_by_fact"].formula
 
     def test_compute_live_rodeo_card_answer_withholds_when_constituent_withheld(self):
         outcomes = [
@@ -282,7 +286,16 @@ class TestDerivedRodeoProposersAndLiveServing:
             14: _verified("country", "Canada", source="wikidata", source_id="Q4"),
         }
 
-        ebf_card = SimpleNamespace(card_kind="everyone_but_favorite", outcome_id=None, formula={})
+        ebf_card = SimpleNamespace(
+            card_kind="everyone_but_favorite",
+            outcome_id=None,
+            formula={"favorite_outcome_id": 11},
+        )
+        ebf_no_id_card = SimpleNamespace(
+            card_kind="everyone_but_favorite",
+            outcome_id=None,
+            formula={},
+        )
         sum_card = SimpleNamespace(card_kind="sum_of_named_outcomes", outcome_id=None, formula={"outcome_ids": [12, 13]})
         oot_card = SimpleNamespace(card_kind="one_of_two", outcome_id=None, formula={"outcome_a_id": 11, "outcome_b_id": 12})
         grp_card = SimpleNamespace(
@@ -292,6 +305,7 @@ class TestDerivedRodeoProposersAndLiveServing:
         )
 
         assert _compute_live_rodeo_card_answer(ebf_card, market, outcomes, route_pcts) == 60
+        assert _compute_live_rodeo_card_answer(ebf_no_id_card, market, outcomes, route_pcts) is None
         assert _compute_live_rodeo_card_answer(sum_card, market, outcomes, route_pcts) == 50
         assert _compute_live_rodeo_card_answer(oot_card, market, outcomes, route_pcts) == 57
         assert _compute_live_rodeo_card_answer(
@@ -324,6 +338,31 @@ class TestDerivedRodeoProposersAndLiveServing:
         assert _compute_live_rodeo_card_answer(
             grp_card, market, outcomes, route_pcts, withheld_outcome_ids={12}, entity_metadata_by_outcome_id=meta
         ) is None
+
+        # Saved favorite_outcome_id mismatch (favorite flips 11 -> 12) must withhold the card.
+        flipped_outcomes = [
+            _outcome(11, "Alpha", 0.25, 25),
+            _outcome(12, "Bravo", 0.50, 50),
+            _outcome(13, "Charlie", 0.15, 15),
+            _outcome(14, "Delta", 0.10, 10),
+        ]
+        flipped_pcts = {11: 25, 12: 50, 13: 15, 14: 10}
+        assert _compute_live_rodeo_card_answer(ebf_card, market, flipped_outcomes, flipped_pcts) is None
+
+        # Route-blended probabilities override raw outcome probabilities for one_of_two.
+        raw_tied_outcomes = [
+            _outcome(11, "Alpha", 0.40, 40),
+            _outcome(12, "Bravo", 0.40, 40),
+            _outcome(13, "Charlie", 0.10, 10),
+            _outcome(14, "Delta", 0.10, 10),
+        ]
+        assert _compute_live_rodeo_card_answer(
+            oot_card,
+            market,
+            raw_tied_outcomes,
+            {11: 55, 12: 25, 13: 10, 14: 10},
+            route_probabilities={11: 0.55, 12: 0.25, 13: 0.10, 14: 0.10},
+        ) == 69
 
     @pytest.mark.asyncio
     async def test_load_served_rodeo_cards_serves_derived_kinds_and_withholds_stale_constituents(self):
@@ -363,7 +402,7 @@ class TestDerivedRodeoProposersAndLiveServing:
             ),
             SimpleNamespace(
                 id=2, card_kind="everyone_but_favorite", market_id=7001, outcome_id=None,
-                formula={}, prompt="Someone other than Alpha wins the 2028 Best Actor Award",
+                formula={"favorite_outcome_id": 11}, prompt="Someone other than Alpha wins the 2028 Best Actor Award",
                 sub="Every other contender in the field besides Alpha.", topic="Screen and music",
                 tags={"source": "daily_stock"}, version=1, active=True,
             ),
@@ -412,6 +451,10 @@ class TestDerivedRodeoProposersAndLiveServing:
                 return_value={11: 40, 12: 30, 13: 20, 14: 10},
             ),
             patch(
+                "app.utils.guess_rodeo_bank._market_route_outcome_probabilities",
+                return_value={11: 0.40, 12: 0.30, 13: 0.20, 14: 0.10},
+            ),
+            patch(
                 "app.utils.guess_rodeo_bank.set_committed_value",
                 side_effect=lambda obj, attr, val: setattr(obj, attr, val),
             ),
@@ -446,6 +489,10 @@ class TestDerivedRodeoProposersAndLiveServing:
                 return_value={11: 40, 13: 20, 14: 10},
             ),
             patch(
+                "app.utils.guess_rodeo_bank._market_route_outcome_probabilities",
+                return_value={11: 0.40, 13: 0.20, 14: 0.10},
+            ),
+            patch(
                 "app.utils.guess_rodeo_bank.set_committed_value",
                 side_effect=lambda obj, attr, val: setattr(obj, attr, val),
             ),
@@ -458,3 +505,199 @@ class TestDerivedRodeoProposersAndLiveServing:
             )
 
         assert [c["card_kind"] for c in res_withheld["cards"]] == ["single_outcome"]
+
+    @pytest.mark.asyncio
+    async def test_favorite_flip_id_consistency_and_route_blended_one_of_two(self):
+        now = datetime(2024, 6, 15, 20, 0, tzinfo=timezone.utc)
+        market = SimpleNamespace(
+            id=7002,
+            name="2028 Best Actor Award",
+            status="open",
+            mutually_exclusive=True,
+            outcome_prices_are_independent=False,
+            market_shape="one_winner_field",
+            market_type="one_winner",
+            event_id=None,
+            resolution_date=now + timedelta(days=90),
+            description="Single winner field.",
+            volume_24h=50000.0,
+            sport=None,
+        )
+        # Raw probabilities intentionally tie (0.40 vs 0.40) while route blend favors Alpha (0.55 vs 0.25).
+        outcomes = [
+            SimpleNamespace(id=21, market_id=7002, name="Alpha", current_probability=0.40, kalshi_no_bid=False, is_winner=None, resolution_source=None),
+            SimpleNamespace(id=22, market_id=7002, name="Bravo", current_probability=0.40, kalshi_no_bid=False, is_winner=None, resolution_source=None),
+            SimpleNamespace(id=23, market_id=7002, name="Charlie", current_probability=0.10, kalshi_no_bid=False, is_winner=None, resolution_source=None),
+            SimpleNamespace(id=24, market_id=7002, name="Delta", current_probability=0.10, kalshi_no_bid=False, is_winner=None, resolution_source=None),
+        ]
+        cards = [
+            SimpleNamespace(
+                id=10, card_kind="everyone_but_favorite", market_id=7002, outcome_id=None,
+                formula={"favorite_outcome_id": 21},
+                prompt="Someone other than Alpha wins the 2028 Best Actor Award",
+                sub="Every other contender in the field besides Alpha.", topic="Screen and music",
+                tags={"source": "derived_cu"}, version=1, active=True,
+            ),
+            SimpleNamespace(
+                id=11, card_kind="one_of_two", market_id=7002, outcome_id=None,
+                formula={"outcome_a_id": 21, "outcome_b_id": 22},
+                prompt="Between Alpha and Bravo, Alpha finishes ahead",
+                sub="Alpha against Bravo.", topic="Screen and music",
+                tags={"source": "derived_cu"}, version=1, active=True,
+            ),
+        ]
+        fake_result = SimpleNamespace(all=lambda: [(c, market) for c in cards])
+        db = SimpleNamespace(execute=AsyncMock(return_value=fake_result))
+
+        async def _fake_scalars(_db, _stmt):
+            return outcomes
+
+        # Same-ID control: Alpha stays #1 at 45% (route blend 0.55 vs 0.25 for one_of_two -> 69%).
+        with (
+            patch("app.utils.guess_rodeo_bank._blocked_daily_market_ids_today_and_ahead", AsyncMock(return_value=set())),
+            patch("app.utils.guess_rodeo_bank._db_scalars_all", side_effect=_fake_scalars),
+            patch("app.utils.guess_rodeo_bank._db_scalar", AsyncMock(return_value=None)),
+            patch("app.utils.guess_rodeo_bank.withheld_price_outcome_ids_for_markets", AsyncMock(return_value={7002: set()})),
+            patch("app.utils.guess_rodeo_bank._market_route_outcome_percents", return_value={21: 55, 22: 25, 23: 10, 24: 10}),
+            patch("app.utils.guess_rodeo_bank._market_route_outcome_probabilities", return_value={21: 0.55, 22: 0.25, 23: 0.10, 24: 0.10}),
+            patch("app.utils.guess_rodeo_bank.set_committed_value", side_effect=lambda obj, attr, val: setattr(obj, attr, val)),
+        ):
+            same_id_res = await load_served_rodeo_cards(db, now_utc=now, include_all=True)
+
+        same_answers = {c["card_kind"]: c["answer"] for c in same_id_res["cards"]}
+        assert same_answers == {
+            "everyone_but_favorite": 45,
+            "one_of_two": 69,  # Route-blended 0.55 / (0.55 + 0.25), NOT raw 0.40 / 0.80 = 50%
+        }
+
+        # Favorite flips: Bravo (22) overtakes Alpha (21) -> everyone_but_favorite withheld!
+        with (
+            patch("app.utils.guess_rodeo_bank._blocked_daily_market_ids_today_and_ahead", AsyncMock(return_value=set())),
+            patch("app.utils.guess_rodeo_bank._db_scalars_all", side_effect=_fake_scalars),
+            patch("app.utils.guess_rodeo_bank._db_scalar", AsyncMock(return_value=None)),
+            patch("app.utils.guess_rodeo_bank.withheld_price_outcome_ids_for_markets", AsyncMock(return_value={7002: set()})),
+            patch("app.utils.guess_rodeo_bank._market_route_outcome_percents", return_value={21: 25, 22: 55, 23: 10, 24: 10}),
+            patch("app.utils.guess_rodeo_bank._market_route_outcome_probabilities", return_value={21: 0.25, 22: 0.55, 23: 0.10, 24: 0.10}),
+            patch("app.utils.guess_rodeo_bank.set_committed_value", side_effect=lambda obj, attr, val: setattr(obj, attr, val)),
+        ):
+            flipped_res = await load_served_rodeo_cards(db, now_utc=now, include_all=True)
+
+        flipped_answers = {c["card_kind"]: c["answer"] for c in flipped_res["cards"]}
+        assert "everyone_but_favorite" not in flipped_answers
+        assert flipped_answers == {"one_of_two": 31}
+
+    @pytest.mark.asyncio
+    async def test_sync_derived_cards_persists_embedded_facts_and_serves_without_read_side_meta(self):
+        now = datetime(2024, 6, 15, 20, 0, tzinfo=timezone.utc)
+        market = SimpleNamespace(
+            id=7003,
+            name="2028 Best Actor Award",
+            status="open",
+            mutually_exclusive=True,
+            outcome_prices_are_independent=False,
+            market_shape="one_winner_field",
+            market_type="one_winner",
+            event_id=None,
+            resolution_date=now + timedelta(days=90),
+            description="Single winner field.",
+            volume_24h=75000.0,
+            market_metadata={"discover_llm_view": {"domain": "entertainment", "sub_category": "awards"}},
+            sport=None,
+        )
+        outcomes = [
+            SimpleNamespace(id=31, market_id=7003, name="Alpha", current_probability=0.42, kalshi_no_bid=False, is_winner=None, resolution_source=None),
+            SimpleNamespace(id=32, market_id=7003, name="Bravo", current_probability=0.28, kalshi_no_bid=False, is_winner=None, resolution_source=None),
+            SimpleNamespace(id=33, market_id=7003, name="Charlie", current_probability=0.18, kalshi_no_bid=False, is_winner=None, resolution_source=None),
+            SimpleNamespace(id=34, market_id=7003, name="Delta", current_probability=0.12, kalshi_no_bid=False, is_winner=None, resolution_source=None),
+        ]
+        meta = {
+            31: _verified("country", "United States", source="wikidata", source_id="Q1"),
+            32: _verified("country", "United States", source="wikidata", source_id="Q2"),
+            33: _verified("country", "France", source="wikidata", source_id="Q3"),
+            34: _verified("country", "France", source="wikidata", source_id="Q4"),
+        }
+        added: list = []
+        sync_db = SimpleNamespace(add=lambda obj: added.append(obj))
+        existing_derived: dict = {}
+        by_topic = {"Sports": 0, "Screen and music": 0, "Space and tech": 0, "World and money": 0}
+
+        with (
+            patch("app.utils.guess_rodeo_bank.get_discover_llm_view", return_value={"domain": "entertainment", "sub_category": "awards"}),
+            patch("app.utils.guess_rodeo_bank.rodeo_topic", return_value="Screen and music"),
+            patch("app.utils.guess_rodeo_bank._market_route_outcome_percents", return_value={31: 42, 32: 28, 33: 18, 34: 12}),
+            patch("app.utils.guess_rodeo_bank._market_route_outcome_probabilities", return_value={31: 0.42, 32: 0.28, 33: 0.18, 34: 0.12}),
+        ):
+            synced = await sync_derived_rodeo_cards_for_markets(
+                sync_db,
+                markets=[market],
+                outcomes_by_market={7003: outcomes},
+                withheld_by_market={7003: set()},
+                events_by_id={},
+                existing_derived_by_key=existing_derived,
+                by_topic=by_topic,
+                max_per_topic=50,
+                max_derived_per_run=6,
+                now=now,
+                entity_metadata_by_outcome_id=meta,
+                group_fact_targets=[("country", "United States", "An American wins")],
+            )
+
+        assert synced == 4
+        assert {c.card_kind for c in added} == {
+            "everyone_but_favorite",
+            "one_of_two",
+            "sum_of_named_outcomes",
+            "group_by_fact",
+        }
+        for idx, card in enumerate(added, start=100):
+            card.id = idx
+            assert card.outcome_id is None
+            assert card.tags["source"] == "derived_cu"
+
+        # Serve persisted cards WITHOUT passing entity_metadata_by_outcome_id on read!
+        fake_result = SimpleNamespace(all=lambda: [(c, market) for c in added])
+        read_db = SimpleNamespace(execute=AsyncMock(return_value=fake_result))
+
+        async def _fake_scalars(_db, _stmt):
+            return outcomes
+
+        with (
+            patch("app.utils.guess_rodeo_bank._blocked_daily_market_ids_today_and_ahead", AsyncMock(return_value=set())),
+            patch("app.utils.guess_rodeo_bank._db_scalars_all", side_effect=_fake_scalars),
+            patch("app.utils.guess_rodeo_bank._db_scalar", AsyncMock(return_value=None)),
+            patch("app.utils.guess_rodeo_bank.withheld_price_outcome_ids_for_markets", AsyncMock(return_value={7003: set()})),
+            patch("app.utils.guess_rodeo_bank._market_route_outcome_percents", return_value={31: 42, 32: 28, 33: 18, 34: 12}),
+            patch("app.utils.guess_rodeo_bank._market_route_outcome_probabilities", return_value={31: 0.42, 32: 0.28, 33: 0.18, 34: 0.12}),
+            patch("app.utils.guess_rodeo_bank.set_committed_value", side_effect=lambda obj, attr, val: setattr(obj, attr, val)),
+        ):
+            served = await load_served_rodeo_cards(read_db, now_utc=now, include_all=True)
+
+        assert {c["card_kind"]: c["answer"] for c in served["cards"]} == {
+            "everyone_but_favorite": 58,
+            "one_of_two": 60,
+            "sum_of_named_outcomes": 58,
+            "group_by_fact": 70,
+        }
+
+        # Re-run sync after favorite flips (32 overtakes 31) -> old everyone_but_favorite deactivates!
+        with (
+            patch("app.utils.guess_rodeo_bank.get_discover_llm_view", return_value={"domain": "entertainment", "sub_category": "awards"}),
+            patch("app.utils.guess_rodeo_bank.rodeo_topic", return_value="Screen and music"),
+            patch("app.utils.guess_rodeo_bank._market_route_outcome_percents", return_value={31: 20, 32: 50, 33: 18, 34: 12}),
+            patch("app.utils.guess_rodeo_bank._market_route_outcome_probabilities", return_value={31: 0.20, 32: 0.50, 33: 0.18, 34: 0.12}),
+        ):
+            await sync_derived_rodeo_cards_for_markets(
+                sync_db,
+                markets=[market],
+                outcomes_by_market={7003: outcomes},
+                withheld_by_market={7003: set()},
+                events_by_id={},
+                existing_derived_by_key=existing_derived,
+                by_topic={"Sports": 0, "Screen and music": 0, "Space and tech": 0, "World and money": 0},
+                max_per_topic=50,
+                max_derived_per_run=0,
+                now=now,
+            )
+
+        old_ebf = next(c for c in added if c.card_kind == "everyone_but_favorite")
+        assert old_ebf.active is False
