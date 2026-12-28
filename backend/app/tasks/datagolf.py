@@ -94,6 +94,70 @@ INPLAY_SKIP_WARN_TTL = 7 * 86400
 # Tours to poll — all tours that DataGolf covers
 POLL_TOURS = ["pga", "euro", "kft", "opp", "alt"]
 
+# #16615: DataGolf's `get-schedule` endpoint rejects `tour=opp` with HTTP 400.
+# Opposite-field PGA Tour events live on the `pga` schedule; `opp` is valid
+# only for predictions (`preds/pre-tournament`, `preds/in-play`) and fields.
+_SCHEDULE_TOUR_ALIASES = {"opp": "pga"}
+
+
+def _schedule_tour(tour: str) -> str:
+    """Return the tour code accepted by DataGolf's `get-schedule` endpoint (#16615)."""
+    return _SCHEDULE_TOUR_ALIASES.get(tour, tour)
+
+
+def _normalize_event_name(name: str | None) -> str:
+    """Lowercase and collapse internal whitespace without stripping qualifiers (#16615)."""
+    return " ".join((name or "").lower().split())
+
+
+def _market_event_name(market_name: str | None) -> str:
+    """Extract a market's event name, stripping only a known market-type suffix (#16615).
+
+    Preserves qualifiers such as ``"Aster Cup - Coast - Winner"`` ->
+    ``"aster cup - coast"`` while collapsing internal whitespace.
+    """
+    normalized = _normalize_event_name(market_name)
+    for suffix in _MARKET_LABEL_SUFFIXES:
+        if normalized.endswith(suffix):
+            return normalized[: -len(suffix)].rstrip()
+    return normalized
+
+
+def _match_opp_schedule_event(
+    schedule,
+    *,
+    event_id: str,
+    event_name: str,
+    now_str: str | None = None,
+):
+    """Match an ``opp`` prediction payload to its unique row on the ``pga`` schedule (#16615).
+
+    Matches strictly by valid ``event_id`` or exact normalized ``event_name``
+    (preserving qualifiers such as ``" - Coast"``). Returns ``None`` when no row
+    matches OR when more than one row matches. Never falls back to the first
+    open PGA event (which is the marquee event).
+    """
+    has_id = _has_valid_event_id(event_id)
+    target_name = _normalize_event_name(event_name)
+    if not has_id and not target_name:
+        return None
+    matches = []
+    for cand in schedule or ():
+        if not _has_valid_event_id(cand.event_id):
+            continue
+        if cand.status == "completed":
+            continue
+        if now_str and cand.end_date and cand.end_date < now_str:
+            continue
+        if has_id and str(cand.event_id) != event_id:
+            continue
+        if target_name and _normalize_event_name(cand.event_name) != target_name:
+            continue
+        matches.append(cand)
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
 #: Placeholder event IDs returned by upstream schedules must never mint or alias
 #: a reusable `datagolf:{tour}:TBD:...` market across unrelated weeks.
 _INVALID_EVENT_IDS = frozenset({"", "tbd", "none", "null", "n/a", "na", "unknown"})
@@ -308,8 +372,7 @@ async def _find_edition_market(session, tour: str, event, market_type: str):
 
 
 def _normalize_event_label(name: str | None) -> str:
-    base = (name or "").lower().rsplit(" - ", 1)[0]
-    return " ".join(base.split())
+    return _market_event_name(name)
 
 
 def _event_names_match_strict(name_a: str | None, name_b: str | None) -> bool:
@@ -367,10 +430,10 @@ def _in_play_event_matches(market_name: str | None, in_play_event_name: str | No
     in-play event name is unknown, do not block on identity (the future-date
     guard still applies at the call site).
     """
-    ip = (in_play_event_name or "").lower().strip()
+    ip = _normalize_event_name(in_play_event_name)
     if not ip:
         return True
-    mkt_event = (market_name or "").lower().rsplit(" - ", 1)[0].strip()
+    mkt_event = _market_event_name(market_name)
     if not mkt_event:
         return True
     return ip in mkt_event or mkt_event in ip
@@ -546,185 +609,188 @@ async def _poll_datagolf_markets() -> dict:
                 )
                 stats["markets_restored"] = restore_result.rowcount
 
+            schedule_cache: dict[str, list] = {}
+
+            async def _get_cached_schedule(tour_code: str) -> list:
+                sched_tour = _schedule_tour(tour_code)
+                if sched_tour not in schedule_cache:
+                    schedule_cache[sched_tour] = await service.get_schedule(tour=sched_tour)
+                return schedule_cache[sched_tour]
+
             for tour in POLL_TOURS:
                 try:
-                    # 1. Fetch schedule
-                    schedule = await service.get_schedule(tour=tour)
-                    if not schedule:
-                        logger.info("DataGolf: no schedule for tour=%s", tour)
-                        stats["debug"][tour] = "no_schedule"
-                        continue
-
-                    # Find the current/next event (first non-completed event)
                     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-                    current_event = None
-                    for t in schedule:
-                        # Prefer status-based detection (API provides "completed" etc.)
-                        if t.status and t.status != "completed":
-                            current_event = t
-                            break
-                        # Fallback: check computed end_date
-                        if t.end_date and t.end_date >= now_str:
-                            current_event = t
-                            break
 
-                    if not current_event:
-                        logger.info("DataGolf: no upcoming event for tour=%s", tour)
-                        stats["debug"][tour] = f"no_upcoming_event (schedule_count={len(schedule)}, now={now_str})"
-                        if schedule:
-                            stats["debug"][f"{tour}_last_end_date"] = schedule[-1].end_date
-                            stats["debug"][f"{tour}_first_start_date"] = schedule[0].start_date
-                            # Sample first event for diagnosis
-                            stats["debug"][f"{tour}_sample"] = {
-                                "name": schedule[0].event_name,
-                                "start": schedule[0].start_date,
-                                "end": schedule[0].end_date,
-                                "id": schedule[0].event_id,
-                            }
-                        continue
+                    if tour == "opp":
+                        # #16615: `get-schedule?tour=opp` returns HTTP 400. Fetch `opp`
+                        # pre-tournament predictions first, then locate the named event on
+                        # the `pga` schedule by id or exact name — never taking the first
+                        # open PGA tournament (which is the marquee event).
+                        if hasattr(service, "get_pre_tournament_with_info"):
+                            players, pre_info = await service.get_pre_tournament_with_info(
+                                tour=tour
+                            )
+                        else:
+                            players = await service.get_pre_tournament(tour=tour)
+                            pre_info = {}
+                        if not players:
+                            logger.info("DataGolf: no pre-tournament data for tour=%s", tour)
+                            stats["debug"][tour] = "no_pre_tournament_data"
+                            continue
 
-                    if not _has_valid_event_id(current_event.event_id):
-                        logger.warning(
-                            "DataGolf: skipping schedule row with placeholder event_id=%r (%s) for tour=%s",
-                            current_event.event_id,
-                            current_event.event_name,
-                            tour,
+                        schedule = await _get_cached_schedule(tour)
+                        if not schedule:
+                            logger.info("DataGolf: no schedule for tour=%s", tour)
+                            stats["debug"][tour] = "no_schedule"
+                            continue
+
+                        pre_event_name = str((pre_info or {}).get("event_name") or "").strip()
+                        pre_event_id = str((pre_info or {}).get("event_id") or "").strip()
+                        current_event = _match_opp_schedule_event(
+                            schedule,
+                            event_id=pre_event_id,
+                            event_name=pre_event_name,
+                            now_str=now_str,
                         )
-                        stats["invalid_event_id_skipped"] = (
-                            stats.get("invalid_event_id_skipped", 0) + 1
-                        )
-                        continue
-
-                    stats["debug"][f"{tour}_event"] = f"{current_event.event_name} ({current_event.event_id})"
-
-                    # #144: if TODAY is inside this event's [start, end] window,
-                    # raise the in-play window flag so the dedicated 90s beat wakes
-                    # up (schedule DATES are reliable even though the schedule
-                    # STATUS string is not — the reason the event page needs the
-                    # leaderboard-presence fallback). Belt: also set when status is
-                    # a live-ish string, in case dates are missing.
-                    #
-                    # ── #7935: ONE WRITER PER PHASE ─────────────────────────
-                    # The same boolean that WAKES the in-play beat also decides
-                    # whether this poll may still write prices, and until now it
-                    # only did the first half. `get_pre_tournament` returns
-                    # numbers computed BEFORE the event started, so once play is
-                    # under way this poll was stamping a stale pre-cut price
-                    # onto an outcome the 90s beat had just graded — both under
-                    # `bookmaker="datagolf_model"`, and write-time dedup (below)
-                    # compares only against the LATEST snapshot whoever wrote
-                    # it, so the two families always disagree, both always
-                    # insert, and each sets the other's `valid_until`. Measured
-                    # on three post-cut tournaments: BMW PGA Make-the-Cut 4,176
-                    # snapshots carrying 146 distinct values (~144 pre-cut
-                    # player prices + 0.0 + 1.0), Biltmore 3,930/132, Nationwide
-                    # Children's 3,277/115 — every leg alternating between its
-                    # stale pre-cut price and its graded value every ~62-96 min,
-                    # which is a settled golf chart saw-toothing between 84% and
-                    # 0% forty times. Dedup cannot fix it: the values genuinely
-                    # differ, so any correct dedup keeps both.
-                    #
-                    # TWO SIGNALS, AND BOTH ARE PER-TOUR:
-                    #   (1) `event_in_play` — THIS tour's current event's own
-                    #       window, computed locally. Never `INPLAY_WINDOW_KEY`:
-                    #       that key is fleet-wide across POLL_TOURS, so gating
-                    #       on it would let a live pga event starve pre-tournament
-                    #       writes for a euro event that has not teed off.
-                    #   (2) `INPLAY_OWNER_KEY_PREFIX:{tour}` must name THIS event.
-                    #       Without a second signal, a tour inside its date window
-                    #       whose event DataGolf does not cover in-play (or any
-                    #       morning before tee-off) would have no writer at all:
-                    #       prices frozen and `last_updated` going stale for days,
-                    #       which is a worse defect than the one being fixed.
-                    #
-                    #       ── #7958 ──────────────────────────────────────────
-                    #       This signal was `LIVE_KEY_PREFIX:{tour}` and that key
-                    #       cannot carry it. The live poll raises it as soon as
-                    #       the in-play endpoint returns a board — before
-                    #       `_in_play_event_matches` and before the commit — so a
-                    #       stale event-A board over our event-B markets (#191's
-                    #       case) meant the beat wrote nothing, claimed the tour
-                    #       anyway, and this poll stood down: the no-writer-at-all
-                    #       freeze described two lines up, arrived at by the very
-                    #       guard meant to prevent it. The owner key is published
-                    #       only after a committed price write and names the event
-                    #       written, so "someone is writing" became "the beat is
-                    #       writing THIS event".
-                    # The conjunction costs no coverage — the ping-pong requires
-                    # the in-play beat to be writing, which is exactly what (2)
-                    # reports — and every failure mode of either signal (a Redis
-                    # hiccup, a missing flag, a raise) falls through to the old
-                    # behaviour rather than to silence.
-                    inplay_owns_prices = _resolve_inplay_ownership(
-                        current_event, now_str, tour, stats
-                    )
-
-                    # 2. Fetch pre-tournament predictions (plus event identity when available)
-                    if hasattr(service, "get_pre_tournament_with_info"):
-                        players, pre_info = await service.get_pre_tournament_with_info(
-                            tour=tour
-                        )
-                    else:
-                        players = await service.get_pre_tournament(tour=tour)
-                        pre_info = {}
-                    if not players:
-                        logger.info("DataGolf: no pre-tournament data for tour=%s", tour)
-                        stats["debug"][tour] = "no_pre_tournament_data"
-                        continue
-
-                    # Verify payload event identity matches the selected schedule event so
-                    # next week's pre-tournament board cannot overwrite last week's
-                    # finished market when the schedule status lags.
-                    pre_event_name = str((pre_info or {}).get("event_name") or "").strip()
-                    pre_event_id = str((pre_info or {}).get("event_id") or "").strip()
-                    name_mismatch = bool(
-                        pre_event_name
-                        and not _event_names_match_strict(
-                            current_event.event_name, pre_event_name
-                        )
-                    )
-                    id_mismatch = bool(
-                        _has_valid_event_id(pre_event_id)
-                        and pre_event_id != str(current_event.event_id)
-                    )
-                    if name_mismatch or id_mismatch:
-                        matched_next = None
-                        for cand in schedule:
-                            if not _has_valid_event_id(cand.event_id):
-                                continue
-                            if cand.status == "completed":
-                                continue
-                            if cand.end_date and cand.end_date < now_str:
-                                continue
-                            if _has_valid_event_id(pre_event_id) and str(cand.event_id) != pre_event_id:
-                                continue
-                            if pre_event_name and not _event_names_match_strict(
-                                cand.event_name, pre_event_name
-                            ):
-                                continue
-                            matched_next = cand
-                            break
-                        if matched_next is None:
+                        if current_event is None:
                             logger.warning(
                                 "DataGolf: pre-tournament payload '%s' (%s) does not match "
-                                "schedule event '%s' (%s) on tour=%s — refusing writes",
+                                "any open pga schedule event for tour=%s — refusing writes",
                                 pre_event_name,
                                 pre_event_id,
-                                current_event.event_name,
-                                current_event.event_id,
                                 tour,
                             )
                             stats["pre_tournament_event_mismatch"] = (
                                 stats.get("pre_tournament_event_mismatch", 0) + 1
                             )
                             continue
-                        current_event = matched_next
+
                         stats["debug"][f"{tour}_event"] = (
                             f"{current_event.event_name} ({current_event.event_id})"
                         )
                         inplay_owns_prices = _resolve_inplay_ownership(
                             current_event, now_str, tour, stats
                         )
+                    else:
+                        # 1. Fetch schedule
+                        schedule = await _get_cached_schedule(tour)
+                        if not schedule:
+                            logger.info("DataGolf: no schedule for tour=%s", tour)
+                            stats["debug"][tour] = "no_schedule"
+                            continue
+
+                        # Find the current/next event (first non-completed event)
+                        current_event = None
+                        for t in schedule:
+                            # Prefer status-based detection (API provides "completed" etc.)
+                            if t.status and t.status != "completed":
+                                current_event = t
+                                break
+                            # Fallback: check computed end_date
+                            if t.end_date and t.end_date >= now_str:
+                                current_event = t
+                                break
+
+                        if not current_event:
+                            logger.info("DataGolf: no upcoming event for tour=%s", tour)
+                            stats["debug"][tour] = f"no_upcoming_event (schedule_count={len(schedule)}, now={now_str})"
+                            if schedule:
+                                stats["debug"][f"{tour}_last_end_date"] = schedule[-1].end_date
+                                stats["debug"][f"{tour}_first_start_date"] = schedule[0].start_date
+                                # Sample first event for diagnosis
+                                stats["debug"][f"{tour}_sample"] = {
+                                    "name": schedule[0].event_name,
+                                    "start": schedule[0].start_date,
+                                    "end": schedule[0].end_date,
+                                    "id": schedule[0].event_id,
+                                }
+                            continue
+
+                        if not _has_valid_event_id(current_event.event_id):
+                            logger.warning(
+                                "DataGolf: skipping schedule row with placeholder event_id=%r (%s) for tour=%s",
+                                current_event.event_id,
+                                current_event.event_name,
+                                tour,
+                            )
+                            stats["invalid_event_id_skipped"] = (
+                                stats.get("invalid_event_id_skipped", 0) + 1
+                            )
+                            continue
+
+                        stats["debug"][f"{tour}_event"] = f"{current_event.event_name} ({current_event.event_id})"
+
+                        # #144 / #7935 / #7958: in-play ownership check per tour.
+                        inplay_owns_prices = _resolve_inplay_ownership(
+                            current_event, now_str, tour, stats
+                        )
+
+                        # 2. Fetch pre-tournament predictions (plus event identity when available)
+                        if hasattr(service, "get_pre_tournament_with_info"):
+                            players, pre_info = await service.get_pre_tournament_with_info(
+                                tour=tour
+                            )
+                        else:
+                            players = await service.get_pre_tournament(tour=tour)
+                            pre_info = {}
+                        if not players:
+                            logger.info("DataGolf: no pre-tournament data for tour=%s", tour)
+                            stats["debug"][tour] = "no_pre_tournament_data"
+                            continue
+
+                        # Verify payload event identity matches the selected schedule event so
+                        # next week's pre-tournament board cannot overwrite last week's
+                        # finished market when the schedule status lags.
+                        pre_event_name = str((pre_info or {}).get("event_name") or "").strip()
+                        pre_event_id = str((pre_info or {}).get("event_id") or "").strip()
+                        name_mismatch = bool(
+                            pre_event_name
+                            and not _event_names_match_strict(
+                                current_event.event_name, pre_event_name
+                            )
+                        )
+                        id_mismatch = bool(
+                            _has_valid_event_id(pre_event_id)
+                            and pre_event_id != str(current_event.event_id)
+                        )
+                        if name_mismatch or id_mismatch:
+                            matched_next = None
+                            for cand in schedule:
+                                if not _has_valid_event_id(cand.event_id):
+                                    continue
+                                if cand.status == "completed":
+                                    continue
+                                if cand.end_date and cand.end_date < now_str:
+                                    continue
+                                if _has_valid_event_id(pre_event_id) and str(cand.event_id) != pre_event_id:
+                                    continue
+                                if pre_event_name and not _event_names_match_strict(
+                                    cand.event_name, pre_event_name
+                                ):
+                                    continue
+                                matched_next = cand
+                                break
+                            if matched_next is None:
+                                logger.warning(
+                                    "DataGolf: pre-tournament payload '%s' (%s) does not match "
+                                    "schedule event '%s' (%s) on tour=%s — refusing writes",
+                                    pre_event_name,
+                                    pre_event_id,
+                                    current_event.event_name,
+                                    current_event.event_id,
+                                    tour,
+                                )
+                                stats["pre_tournament_event_mismatch"] = (
+                                    stats.get("pre_tournament_event_mismatch", 0) + 1
+                                )
+                                continue
+                            current_event = matched_next
+                            stats["debug"][f"{tour}_event"] = (
+                                f"{current_event.event_name} ({current_event.event_id})"
+                            )
+                            inplay_owns_prices = _resolve_inplay_ownership(
+                                current_event, now_str, tour, stats
+                            )
 
                     # ── #7985: an event's FORMAT decides which markets can exist ──
                     # Every type in MARKET_TYPES presupposes a cut and an
@@ -1178,6 +1244,14 @@ async def _poll_datagolf_live() -> dict:
         r = get_redis_client()
 
         async with get_task_session() as session:
+            schedule_cache: dict[str, list] = {}
+
+            async def _get_cached_schedule(tour_code: str) -> list:
+                sched_tour = _schedule_tour(tour_code)
+                if sched_tour not in schedule_cache:
+                    schedule_cache[sched_tour] = await service.get_schedule(tour=sched_tour)
+                return schedule_cache[sched_tour]
+
             for tour in POLL_TOURS:
                 try:
                     players, in_play_info = await service.get_in_play_with_info(tour=tour)
@@ -1190,8 +1264,24 @@ async def _poll_datagolf_live() -> dict:
                         # Resolve markets for completed events: if the
                         # schedule shows no active event for this tour but we
                         # still have open DataGolf markets, resolve them.
+                        # #16615: for `opp`, only read the `pga` schedule when
+                        # an open/closed `datagolf:opp:*` row actually exists.
                         try:
-                            schedule = await service.get_schedule(tour=tour)
+                            if tour == "opp":
+                                opp_active = (
+                                    await session.execute(
+                                        select(FuturesMarket)
+                                        .where(
+                                            FuturesMarket.source == "datagolf",
+                                            FuturesMarket.external_id.like("datagolf:opp:%"),
+                                            FuturesMarket.status.in_(["open", "closed"]),
+                                        )
+                                        .limit(1)
+                                    )
+                                ).scalar_one_or_none()
+                                if opp_active is None:
+                                    continue
+                            schedule = await _get_cached_schedule(tour)
                             completed_events = [
                                 t for t in (schedule or [])
                                 if t.status == "completed" and _has_valid_event_id(t.event_id)
@@ -1253,10 +1343,16 @@ async def _poll_datagolf_live() -> dict:
                         from app.utils.golf_first_play import note_first_play
 
                         _event_name = (in_play_info or {}).get("event_name") or ""
+                        _event_name_norm = _normalize_event_name(_event_name)
                         _first_play_ids = {
                             _event_id_of(m.external_id)
                             for m in markets
-                            if _event_name and (m.name or "").startswith(f"{_event_name} - ")
+                            if _event_name_norm
+                            and (
+                                _market_event_name(m.name) == _event_name_norm
+                                if tour == "opp"
+                                else (m.name or "").startswith(f"{_event_name} - ")
+                            )
                         }
                         _noted = note_first_play(
                             r, tour=tour, event_ids=_first_play_ids, players=players
@@ -1280,9 +1376,18 @@ async def _poll_datagolf_live() -> dict:
                         logger.info("DataGolf live: no open markets for tour=%s, checking schedule", tour)
                         stats["markets_created"] = 0
                         try:
-                            schedule = await service.get_schedule(tour=tour)
+                            schedule = await _get_cached_schedule(tour)
                             current_event = None
-                            if ip_event_name or _has_valid_event_id(ip_event_id):
+                            if tour == "opp":
+                                # #16615: match `opp` strictly by id or exact name on the
+                                # `pga` schedule — never fall back to the first open PGA
+                                # event (which is the marquee tournament).
+                                current_event = _match_opp_schedule_event(
+                                    schedule,
+                                    event_id=ip_event_id,
+                                    event_name=ip_event_name,
+                                )
+                            elif ip_event_name or _has_valid_event_id(ip_event_id):
                                 for t in schedule:
                                     if not _has_valid_event_id(t.event_id):
                                         continue
@@ -1455,6 +1560,19 @@ async def _poll_datagolf_live() -> dict:
                         for m in markets
                         if _normalize_event_label(m.name)
                     }
+                    ip_event_name_norm = _normalize_event_name(ip_event_name)
+                    ip_has_valid_id = _has_valid_event_id(ip_event_id)
+                    opp_name_event_ids: set[str] = set()
+                    if tour == "opp" and ip_event_name_norm and not ip_has_valid_id:
+                        for m in markets:
+                            if m.commence_time and m.commence_time > now:
+                                continue
+                            if _is_market_past_end_window(m, now):
+                                continue
+                            if _market_event_name(m.name) == ip_event_name_norm:
+                                eid = _event_id_of(m.external_id)
+                                if eid:
+                                    opp_name_event_ids.add(str(eid))
                     written_markets: list = []
                     tour_skipped_mismatch = 0
                     tour_skipped_ambiguous = 0
@@ -1473,35 +1591,71 @@ async def _poll_datagolf_live() -> dict:
                             stats["skipped_past_end"] = stats.get("skipped_past_end", 0) + 1
                             continue
 
-                        # When the in-play feed omits event_name while multiple open
-                        # events share this tour, fail closed instead of guessing.
-                        if not ip_event_name and len(open_event_names) > 1:
-                            stats["skipped_ambiguous_event"] = (
-                                stats.get("skipped_ambiguous_event", 0) + 1
-                            )
-                            tour_skipped_ambiguous += 1
-                            continue
-
-                        # Match explicit payload event_id when supplied upstream.
                         mkt_event_id = _event_id_of(market.external_id)
-                        if (
-                            _has_valid_event_id(ip_event_id)
-                            and mkt_event_id
-                            and str(ip_event_id) != str(mkt_event_id)
-                        ):
-                            stats["skipped_event_mismatch"] = (
-                                stats.get("skipped_event_mismatch", 0) + 1
-                            )
-                            tour_skipped_mismatch += 1
-                            continue
+                        if tour == "opp":
+                            # #16615: refuse unidentified or ambiguous `opp` live boards,
+                            # and match strictly by event_id and/or exact normalized name
+                            # (preserving qualifiers and collapsing internal whitespace).
+                            if not ip_has_valid_id and not ip_event_name_norm:
+                                stats["skipped_ambiguous_event"] = (
+                                    stats.get("skipped_ambiguous_event", 0) + 1
+                                )
+                                tour_skipped_ambiguous += 1
+                                continue
+                            if not ip_has_valid_id and len(opp_name_event_ids) > 1:
+                                stats["skipped_ambiguous_event"] = (
+                                    stats.get("skipped_ambiguous_event", 0) + 1
+                                )
+                                tour_skipped_ambiguous += 1
+                                continue
+                            if (
+                                ip_has_valid_id
+                                and mkt_event_id
+                                and str(ip_event_id) != str(mkt_event_id)
+                            ):
+                                stats["skipped_event_mismatch"] = (
+                                    stats.get("skipped_event_mismatch", 0) + 1
+                                )
+                                tour_skipped_mismatch += 1
+                                continue
+                            if (
+                                ip_event_name_norm
+                                and _market_event_name(market.name) != ip_event_name_norm
+                            ):
+                                stats["skipped_event_mismatch"] = (
+                                    stats.get("skipped_event_mismatch", 0) + 1
+                                )
+                                tour_skipped_mismatch += 1
+                                continue
+                        else:
+                            # When the in-play feed omits event_name while multiple open
+                            # events share this tour, fail closed instead of guessing.
+                            if not ip_event_name and len(open_event_names) > 1:
+                                stats["skipped_ambiguous_event"] = (
+                                    stats.get("skipped_ambiguous_event", 0) + 1
+                                )
+                                tour_skipped_ambiguous += 1
+                                continue
 
-                        # Only write to markets belonging to the in-play event.
-                        if not _in_play_event_matches(market.name, ip_event_name):
-                            stats["skipped_event_mismatch"] = (
-                                stats.get("skipped_event_mismatch", 0) + 1
-                            )
-                            tour_skipped_mismatch += 1
-                            continue
+                            # Match explicit payload event_id when supplied upstream.
+                            if (
+                                ip_has_valid_id
+                                and mkt_event_id
+                                and str(ip_event_id) != str(mkt_event_id)
+                            ):
+                                stats["skipped_event_mismatch"] = (
+                                    stats.get("skipped_event_mismatch", 0) + 1
+                                )
+                                tour_skipped_mismatch += 1
+                                continue
+
+                            # Only write to markets belonging to the in-play event.
+                            if not _in_play_event_matches(market.name, ip_event_name):
+                                stats["skipped_event_mismatch"] = (
+                                    stats.get("skipped_event_mismatch", 0) + 1
+                                )
+                                tour_skipped_mismatch += 1
+                                continue
 
                         written_markets.append(market)
 
@@ -1892,6 +2046,11 @@ def _market_label(market_type: str) -> str:
         "make_cut": "Make the Cut",
     }
     return labels.get(market_type, market_type.title())
+
+
+_MARKET_LABEL_SUFFIXES: tuple[str, ...] = tuple(
+    f" - {_market_label(mt).lower()}" for mt, _ in MARKET_TYPES
+)
 
 
 def _get_prob(player, market_type: str) -> Optional[float]:
