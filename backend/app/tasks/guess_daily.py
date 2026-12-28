@@ -28,10 +28,17 @@ from app.utils.guess_daily import (
     extract_edition_writer_meta,
     get_or_freeze_daily_edition,
     load_daily_schedule,
+    load_site_market_details,
     stage_written_daily_draft,
     stage_written_daily_failure,
     sweep_expired_guess_data,
     today_pt,
+)
+from app.utils.guess_daily_lead_questions import (
+    lead_question_market_ids,
+    lead_question_refusal,
+    load_daily_lead_questions,
+    markets_held_for_other_days,
 )
 from app.utils.guess_daily_precheck import _freeze_moment_utc
 from app.utils.guess_daily_writer import (
@@ -323,6 +330,8 @@ async def _run_write_guess_daily_cards_once(
         # Point 5: read candidates & played claims, close DB session, THEN call model.
         reserved_stories = None
         approved_pairs: Optional[frozenset[tuple[int, int]]] = None
+        lead_questions = load_daily_lead_questions()
+        lead_card = lead_questions.get(day)
         max_attempts = max(1, int(candidate_load_max_attempts))
         for attempt in range(1, max_attempts + 1):
             try:
@@ -335,6 +344,11 @@ async def _run_write_guess_daily_cards_once(
                     )
                     reserved_stories = await read_game_day_reservation(db, day, now=now)
                     approved_pairs = await load_owner_great_pairings(db)
+                    if lead_card is not None:
+                        market_details = {
+                            **market_details,
+                            **await load_site_market_details(db, sorted(lead_question_market_ids(lead_card))),
+                        }
                 break
             except Exception as exc:
                 if not is_candidate_load_statement_timeout(exc):
@@ -414,6 +428,24 @@ async def _run_write_guess_daily_cards_once(
             )
         )
 
+        held_market_ids = markets_held_for_other_days(lead_questions, day)
+        if held_market_ids:
+            candidates = [c for c in candidates if int(c["id"]) not in held_market_ids]
+        lead_refusal = None
+        if lead_card is not None:
+            lead_refusal = lead_question_refusal(
+                lead_card,
+                day=day,
+                market_details=market_details,
+                reference_time=now,
+                played_fps=played_fps,
+            )
+            if lead_refusal is not None:
+                logger.error(
+                    "guess_daily_lead_question refused day=%s reason=%s", day.isoformat(), lead_refusal
+                )
+                lead_card = None
+
         day_entry, metrics = await write_guess_daily_day(
             target_day=day,
             candidates=candidates,
@@ -429,7 +461,10 @@ async def _run_write_guess_daily_cards_once(
             max_daily_pairs=DAILY_MAX_TWO_MARKET_CARDS if approved_pairs is not None else None,
             enforce_pairing_groups=approved_pairs is not None,
             require_owner_pair_approval=False,
+            lead_card=lead_card,
         )
+        if lead_refusal is not None:
+            metrics["lead_question_refused"] = lead_refusal
     except SoftTimeLimitExceeded:
         reason = "soft_time_limit_exceeded"
         timeout_metrics: dict[str, Any] = {
