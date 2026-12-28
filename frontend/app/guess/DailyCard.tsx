@@ -65,7 +65,7 @@ export function dailyCard(daily: Daily) {
     boardGraphsOpen, setBoardGraphsOpen, handleBetCheck, browserSaved, liveReturnForecast,
     effectiveReturnStage, chooseReturnSelfForecast, retryReturnForecastSync, loadBoard, leaveFailedGroup,
     card, step, ownEntryIdSet, visiblePeople, coinOn, board, done, dotOf, boardSkills, rows, line, draft,
-    setDraft, ready, myChance, lockIn, submitRating, next, shareCarriesOwnAnswers, url,
+    setDraft, ready, answersInOneTap, answerInOneTap, myChance, lockIn, submitRating, next, shareCarriesOwnAnswers, url,
   } = daily;
 
   const tint = tintFor(card.topic);
@@ -212,20 +212,26 @@ export function dailyCard(daily: Daily) {
               </p>
             )}
             {cardHead(false)}
-            <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={setDraft} />
+            <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} />
           </section>
-          <div className={answersFirst && !ready ? "mt-3" : GAME_STICKY_CTA_CLASS} data-testid="lock-button-sticky">
-            <button
-              type="button"
-              className={`${PRIMARY} flex items-center justify-center gap-2 shadow-lg`}
-              onClick={lockIn}
-              disabled={!ready}
-              data-testid="lock-button"
-            >
-              {game.here.length > 1 && <span className={`h-3 w-3 shrink-0 rounded-full border-2 border-white ${dotOf(who.name)}`} aria-hidden="true" />}
-              <span data-testid="lock-label">{lockLabel}</span>
-            </button>
-          </div>
+          {answersInOneTap ? (
+            <p className="mt-3 text-center text-base font-bold text-text-primary" data-testid="one-tap-hint">
+              Tap your answer
+            </p>
+          ) : (
+            <div className={answersFirst && !ready ? "mt-3" : GAME_STICKY_CTA_CLASS} data-testid="lock-button-sticky">
+              <button
+                type="button"
+                className={`${PRIMARY} flex items-center justify-center gap-2 shadow-lg`}
+                onClick={lockIn}
+                disabled={!ready}
+                data-testid="lock-button"
+              >
+                {game.here.length > 1 && <span className={`h-3 w-3 shrink-0 rounded-full border-2 border-white ${dotOf(who.name)}`} aria-hidden="true" />}
+                <span data-testid="lock-label">{lockLabel}</span>
+              </button>
+            </div>
+          )}
           {earlier.length > 0 && (
             <p className="mt-3 text-center text-sm text-text-secondary">
               {joinNames(earlier)} played this card earlier. You see {earlier.length === 1 ? "that guess" : "those guesses"} after you lock in.
