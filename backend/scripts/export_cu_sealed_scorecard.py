@@ -31,7 +31,15 @@ from app.utils.cu_eval_scorecard import (  # noqa: E402
     score_cu_eval_run,
     write_scorecard_json,
 )
-from app.utils.cu_fact_labeling import build_answer_key_bundle  # noqa: E402
+from app.utils.cu_fact_labeling import (  # noqa: E402
+    EVENT_DATE_CANNOT_TELL,
+    EVENT_DATE_UNKNOWN,
+    _DATE_RE,
+    _is_helper_protocol,
+    build_answer_key_bundle,
+    normalize_geography_answer,
+    normalize_subjects_answer,
+)
 
 DEFAULT_SEALED_MARKETS_PATH = _BACKEND_DIR / "data" / "evals" / "cu_sealed_300_v1.json"
 
@@ -45,6 +53,114 @@ def _load_list_payload(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]
         if isinstance(rows, list):
             return rows, payload
     raise ValueError(f"Expected list or dict containing rows/labels/markets/predictions in {path}")
+
+
+def _normalized_rater(row: dict[str, Any]) -> str:
+    return " ".join(str(row.get("rater") or "").split()).strip().lower()
+
+
+def _is_complete_fact_row(row: dict[str, Any], *, split: str) -> bool:
+    """True when a label row carries valid, complete required fact answers."""
+    if not isinstance(row, dict) or row.get("dataset_split") != split:
+        return False
+    if not _normalized_rater(row):
+        return False
+    try:
+        int(row["market_id"])
+    except (KeyError, TypeError, ValueError):
+        return False
+
+    try:
+        normalize_subjects_answer(row.get("subjects_answer"))
+    except ValueError:
+        return False
+
+    try:
+        geo = normalize_geography_answer(row.get("geography_answer"))
+    except ValueError:
+        return False
+    if not geo:
+        return False
+
+    no_single_day = bool(row.get("no_single_day", False))
+    event_date_raw = row.get("event_date_answer")
+    event_date_token = str(event_date_raw).strip() if event_date_raw is not None else ""
+    event_date_low = event_date_token.lower()
+    if no_single_day:
+        if event_date_low in {EVENT_DATE_CANNOT_TELL, EVENT_DATE_UNKNOWN}:
+            return False
+        return True
+    if event_date_low in {EVENT_DATE_CANNOT_TELL, EVENT_DATE_UNKNOWN}:
+        return True
+    return bool(event_date_token and _DATE_RE.match(event_date_token))
+
+
+def _paired_market_ids(
+    label_rows: list[dict[str, Any]],
+    *,
+    split: str,
+) -> set[int]:
+    """Return market IDs backed by >= 2 distinct complete independent raters."""
+    split_rows = [r for r in label_rows if isinstance(r, dict) and r.get("dataset_split") == split]
+    helper_mode = _is_helper_protocol(split_rows, split=split)
+    by_market: dict[int, list[dict[str, Any]]] = {}
+    for row in split_rows:
+        try:
+            mid = int(row["market_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        by_market.setdefault(mid, []).append(row)
+
+    paired: set[int] = set()
+    for mid, mrows in by_market.items():
+        if helper_mode:
+            raters = {
+                _normalized_rater(r)
+                for r in mrows
+                if str(r.get("role") or "").strip().lower() == "helper"
+            }
+        else:
+            raters = {
+                _normalized_rater(r)
+                for r in mrows
+                if str(r.get("role") or "").strip().lower() in {"primary", "second"}
+            }
+        raters.discard("")
+        if len(raters) >= 2:
+            paired.add(mid)
+    return paired
+
+
+def _sanitize_agreement_for_public_scorecard(agreement: dict[str, Any]) -> dict[str, Any]:
+    """Keep only public aggregate counts and rates; strip rater names, disputed values, and titles."""
+    raw_taste = agreement.get("taste_comparison") or {}
+    raw_rev = agreement.get("revision_summary") or {}
+    extra_markets = agreement.get("extra_helper_markets") or []
+    return {
+        "split": agreement.get("split"),
+        "protocol_mode": agreement.get("protocol_mode"),
+        "paired_markets": int(agreement.get("paired_markets") or 0),
+        "needs_tiebreak": int(agreement.get("needs_tiebreak") or 0),
+        "resolved_tiebreaks": int(agreement.get("resolved_tiebreaks") or 0),
+        "below_80_fields": list(agreement.get("below_80_fields") or []),
+        "fields": list(agreement.get("fields") or []),
+        "taste_comparison": {
+            "mode": raw_taste.get("mode"),
+            "owner_taste_cards": int(raw_taste.get("owner_taste_cards") or 0),
+            "fields": list(raw_taste.get("fields") or []),
+        },
+        "revision_summary": {
+            "cards_revised": int(raw_rev.get("cards_revised") or 0),
+            "answers_changed": int(raw_rev.get("answers_changed") or 0),
+            "flagged_unsure_count": int(raw_rev.get("flagged_unsure_count") or 0),
+            "by_field": dict(raw_rev.get("by_field") or {}),
+        },
+        "extra_helper_market_count": len(extra_markets),
+        "event_date_disagreements_total": int(agreement.get("event_date_disagreements_total") or 0),
+        "event_date_unknown_disagreements": int(
+            agreement.get("event_date_unknown_disagreements") or 0
+        ),
+    }
 
 
 def build_sealed_scorecard_export(
@@ -61,13 +177,31 @@ def build_sealed_scorecard_export(
 ) -> dict[str, Any]:
     """Resolve two-grader labels offline and emit a ``cu-scorecard.json``-compatible dict.
 
-    Single-grader markets never produce resolved answers. Disagreements between
-    the two graders are withheld rather than guessed.
+    Single-grader markets, lone tiebreak rows, tiebreak + single helper rows, and
+    incomplete helper rows never produce resolved answers. Disagreements between
+    two complete graders are withheld unless resolved by a tiebreak.
     """
     markets_by_id = {int(m["market_id"]): m for m in markets}
-    bundle = build_answer_key_bundle(markets_by_id, label_rows, split=split)
-    answer_rows = bundle["rows"]
+    complete_rows = [
+        r
+        for r in label_rows
+        if isinstance(r, dict)
+        and r.get("dataset_split") == split
+        and _is_complete_fact_row(r, split=split)
+    ]
+    paired_ids = _paired_market_ids(complete_rows, split=split)
+    # Never let a lone tiebreak or tiebreak + single helper count as an independent pair.
+    paired_label_rows = [
+        r
+        for r in complete_rows
+        if int(r["market_id"]) in paired_ids
+        or str(r.get("role") or "").strip().lower() != "tiebreak"
+    ]
+
+    bundle = build_answer_key_bundle(markets_by_id, paired_label_rows, split=split)
+    answer_rows = [r for r in bundle["rows"] if int(r["market_id"]) in paired_ids]
     withheld = list(bundle["withheld_fields"])
+    public_agreement = _sanitize_agreement_for_public_scorecard(bundle["agreement"])
 
     if not answer_rows or all(not r.get("answers") for r in answer_rows):
         placeholder = build_unlabeled_scorecard(
@@ -76,7 +210,7 @@ def build_sealed_scorecard_export(
             model=model,
             dataset=split,
         )
-        placeholder["agreement"] = bundle["agreement"]
+        placeholder["agreement"] = public_agreement
         placeholder["withheld_fields"] = withheld
         placeholder["withheld_taste_fields"] = list(bundle["withheld_taste_fields"])
         return placeholder
@@ -92,7 +226,7 @@ def build_sealed_scorecard_export(
         run_id=run_id,
         withheld_fields=withheld,
     )
-    scorecard["agreement"] = bundle["agreement"]
+    scorecard["agreement"] = public_agreement
     scorecard["withheld_fields"] = withheld
     scorecard["withheld_taste_fields"] = list(bundle["withheld_taste_fields"])
     return scorecard

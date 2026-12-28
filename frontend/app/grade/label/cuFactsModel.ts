@@ -20,9 +20,8 @@ export interface CuOutcomeOption {
 }
 
 export interface CuSubjectsAnswer {
-  mode: CuFactSubjectMode | "custom";
-  names?: string[];
-  text?: string | null;
+  selection_kind: CuFactSubjectMode | "custom";
+  selected?: string[];
 }
 
 export interface CuClaimFrame {
@@ -211,13 +210,17 @@ export function buildInitialDraft(item: CuFactQueueItem): CuFactDraft {
 
   const draft = emptyDraft();
   const sub = own.subjects_answer;
-  if (sub?.mode === "none_of_these") {
+  if (sub?.selection_kind === "none_of_these") {
     draft.subjectMode = "none_of_these";
-  } else if (sub?.mode === "not_sure") {
+  } else if (sub?.selection_kind === "not_sure") {
     draft.subjectMode = "not_sure";
-  } else if (Array.isArray(sub?.names) && sub.names.length > 0) {
+  } else if (
+    (sub?.selection_kind === "candidate" || sub?.selection_kind === "custom") &&
+    Array.isArray(sub?.selected) &&
+    sub.selected.length > 0
+  ) {
     draft.subjectMode = "candidate";
-    draft.selectedSubjects = [...sub.names];
+    draft.selectedSubjects = [...sub.selected];
   }
 
   if (own.no_single_day) {
@@ -304,8 +307,8 @@ export function buildCuLabelPayload({
 }): Record<string, unknown> {
   const subjects_answer =
     draft.subjectMode === "candidate"
-      ? { mode: "candidate", names: draft.selectedSubjects }
-      : { mode: draft.subjectMode ?? "not_sure", names: [] };
+      ? { selection_kind: "candidate", selected: [...draft.selectedSubjects] }
+      : { selection_kind: draft.subjectMode ?? "not_sure", selected: [] };
 
   const no_single_day = draft.dateMode === "no_single_day";
   const event_date_answer =

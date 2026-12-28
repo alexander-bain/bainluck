@@ -174,8 +174,87 @@ describe("cuFactsModel", () => {
     });
     expect(payload.flagged_unsure).toBe(true);
     expect(payload.geography_answer).toBe("local");
-    expect(payload.subjects_answer).toEqual({ mode: "candidate", names: ["Harbor City"] });
+    expect(payload.subjects_answer).toEqual({
+      selection_kind: "candidate",
+      selected: ["Harbor City"],
+    });
     expect(String(payload.evidence_note)).toContain("threshold:abstain");
+  });
+
+  test("round-trips save and reopen using selection_kind/selected across all 3 choices, 2 roles, and 2 splits", () => {
+    const choices: Array<{
+      subjectMode: "candidate" | "none_of_these" | "not_sure";
+      selectedSubjects: string[];
+      expected: { selection_kind: string; selected: string[] };
+    }> = [
+      {
+        subjectMode: "candidate",
+        selectedSubjects: ["Harbor City", "Transit Board"],
+        expected: { selection_kind: "candidate", selected: ["Harbor City", "Transit Board"] },
+      },
+      {
+        subjectMode: "none_of_these",
+        selectedSubjects: [],
+        expected: { selection_kind: "none_of_these", selected: [] },
+      },
+      {
+        subjectMode: "not_sure",
+        selectedSubjects: [],
+        expected: { selection_kind: "not_sure", selected: [] },
+      },
+    ];
+    const roles: Array<"helper" | "primary"> = ["helper", "primary"];
+    const splits: Array<"sealed" | "dev"> = ["sealed", "dev"];
+
+    for (const split of splits) {
+      for (const role of roles) {
+        for (const choice of choices) {
+          const base = buildInitialDraft(INVENTED_ITEM_1);
+          const payload = buildCuLabelPayload({
+            split,
+            role,
+            rater: "Maya",
+            marketId: INVENTED_ITEM_1.market_id,
+            draft: {
+              ...base,
+              subjectMode: choice.subjectMode,
+              selectedSubjects: choice.selectedSubjects,
+              dateMode: "date",
+              eventDate: "2024-06-10",
+              geography: "local",
+              stakes: 2,
+              breadth: 3,
+            },
+          });
+          expect(payload.dataset_split).toBe(split);
+          expect(payload.role).toBe(role);
+          expect(payload.subjects_answer).toEqual(choice.expected);
+          expect(payload.subjects_answer).not.toHaveProperty("mode");
+          expect(payload.subjects_answer).not.toHaveProperty("names");
+
+          const reopened = buildInitialDraft({
+            ...INVENTED_ITEM_1,
+            own_label: payload as CuFactQueueItem["own_label"],
+          });
+          expect(reopened.subjectMode).toBe(choice.subjectMode);
+          expect(reopened.selectedSubjects).toEqual(choice.expected.selected);
+          expect(reopened.eventDate).toBe("2024-06-10");
+          expect(reopened.geography).toBe("local");
+          expect(reopened.stakes).toBe(2);
+          expect(reopened.breadth).toBe(3);
+        }
+      }
+    }
+
+    // Custom server answers reopen with selected names preserved.
+    const customReopened = buildInitialDraft({
+      ...INVENTED_ITEM_1,
+      own_label: {
+        subjects_answer: { selection_kind: "custom", selected: ["Metro Authority"] },
+      },
+    });
+    expect(customReopened.subjectMode).toBe("candidate");
+    expect(customReopened.selectedSubjects).toEqual(["Metro Authority"]);
   });
 });
 
@@ -250,6 +329,10 @@ describe("CuFactsLabelPage", () => {
     const sentBody = JSON.parse(String(saveCall?.[2]?.body));
     expect(sentBody.market_id).toBe(900101);
     expect(sentBody.role).toBe("helper");
+    expect(sentBody.subjects_answer).toEqual({
+      selection_kind: "candidate",
+      selected: ["Harbor City"],
+    });
     expect(sentBody.geography_answer).toBe("local");
     expect(sentBody.stakes).toBe(2);
     expect(sentBody.breadth).toBe(3);
