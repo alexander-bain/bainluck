@@ -15288,6 +15288,22 @@ async def get_event(
         latest_raw_snapshots=_latest_rows,
     )
 
+    # #16814 Slice 3 — additive, backwards-compatible ranked modules & grounded
+    # commentary derived strictly from already-loaded fields (zero DB queries,
+    # zero venue names, zero causal terms).
+    try:
+        from app.utils.story_commentary import build_event_story_stack
+
+        response["story_ranked_modules"], response["story_commentary"] = (
+            build_event_story_stack(response, now=datetime.now(timezone.utc))
+        )
+    except Exception as _story_stack_exc:
+        logger.warning(
+            "event detail %s: story_commentary skipped (%s)",
+            event.id,
+            _story_stack_exc,
+        )
+
     # Q050: cache under the id the caller ASKED FOR as well as the one we
     # served. `event_id` is rebound above when a duplicate resolves, so caching
     # only under it would make every request for a ghost url re-run the verdict

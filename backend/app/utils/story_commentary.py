@@ -558,3 +558,191 @@ def build_grounded_commentary(
         "source_label": source,
         "lines": safe_lines,
     }
+
+
+_INTERMISSION_MARKERS: tuple[str, ...] = (
+    "halftime",
+    "half time",
+    "half-time",
+    "intermission",
+    "end of",
+    "end 1st",
+    "end 2nd",
+    "end 3rd",
+    "end q",
+)
+
+# Blend-is-the-product rule: never emit venue names in commentary metadata.
+_GENERIC_SOURCE_LABELS: dict[str, str] = {
+    "blend": "Blended market",
+    "opening": "Opening line",
+    "settled": "Final result",
+}
+
+
+def resolve_event_story_phase(
+    status: str | None,
+    *,
+    period: str | None = None,
+    game_clock: str | None = None,
+) -> str | None:
+    """Resolve event detail status/period/clock into a canonical phase or ``None``."""
+    raw_status = (status or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if raw_status in ("live", "in_progress", "in_play", "active"):
+        period_l = (period or "").strip().lower()
+        clock_l = (game_clock or "").strip().lower()
+        if any(marker in period_l for marker in _INTERMISSION_MARKERS) or any(
+            marker in clock_l for marker in _INTERMISSION_MARKERS
+        ):
+            return "intermission"
+        return "in_play"
+    return normalize_story_phase(raw_status)
+
+
+def _settled_winner_and_margin(payload: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    home = str(payload.get("home_team") or "").strip() or None
+    away = str(payload.get("away_team") or "").strip() or None
+    hs = payload.get("home_score")
+    aws = payload.get("away_score")
+    if (
+        home is None
+        or away is None
+        or not isinstance(hs, int)
+        or isinstance(hs, bool)
+        or not isinstance(aws, int)
+        or isinstance(aws, bool)
+    ):
+        return None, None
+    if hs > aws:
+        return f"{home} wins", f"{hs}-{aws}"
+    if aws > hs:
+        return f"{away} wins", f"{aws}-{hs}"
+    return "Final tie", f"{hs}-{aws}"
+
+
+def build_event_story_stack(
+    event_payload: Mapping[str, Any],
+    *,
+    now: datetime | None = None,
+    max_modules: int = DEFAULT_MAX_MODULES,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build ``(story_ranked_modules, story_commentary)`` from an event detail payload.
+
+    Uses only fields already present on ``GET /api/events/{id}`` (zero extra DB
+    queries, zero venue names, zero causal claims, backwards-compatible).
+    """
+    phase = resolve_event_story_phase(
+        event_payload.get("status"),
+        period=event_payload.get("period"),
+        game_clock=event_payload.get("game_clock"),
+    )
+    home = str(event_payload.get("home_team") or "").strip()
+    away = str(event_payload.get("away_team") or "").strip() or None
+    current_odds = (
+        event_payload.get("current_odds")
+        if isinstance(event_payload.get("current_odds"), Mapping)
+        else {}
+    )
+    opening_odds = (
+        event_payload.get("opening_odds")
+        if isinstance(event_payload.get("opening_odds"), Mapping)
+        else {}
+    )
+
+    cur_p = _valid_prob(event_payload.get("hero_probability"))
+    base_p = _valid_prob(opening_odds.get("home_probability"))
+    hero_src = str(event_payload.get("hero_probability_source") or "").strip().lower()
+    source_label = _GENERIC_SOURCE_LABELS.get(hero_src)
+
+    # Prefer the quote's own capture timestamp; never fabricate `now`.
+    last_updated = current_odds.get("captured_at")
+    if not last_updated and phase == "settled":
+        last_updated = event_payload.get("completed_at") or event_payload.get("score_observed_at")
+
+    winner_label: str | None = None
+    margin_label: str | None = None
+    if phase == "settled":
+        winner_label, margin_label = _settled_winner_and_margin(event_payload)
+
+    commentary = build_grounded_commentary(
+        phase=phase,
+        subject_label=home,
+        opponent_label=away,
+        current_prob=cur_p,
+        baseline_prob=base_p,
+        baseline_label="opening" if base_p is not None else None,
+        source_label=source_label,
+        last_updated=last_updated,
+        now=now,
+        winner_label=winner_label,
+        margin_label=margin_label,
+    )
+
+    fresh_quote = commentary["status"] == "ready"
+    candidates: list[dict[str, Any]] = []
+
+    if cur_p is not None or base_p is not None:
+        candidates.append({
+            "kind": "pre_game_outlook",
+            "title": "Matchup Preview",
+            "item_count": 1,
+            "is_fresh": fresh_quote,
+            "grounded": True,
+            "reason": "opening_and_pregame_line",
+        })
+
+    if phase in ACTIVE_PHASES and cur_p is not None and base_p is not None:
+        delta_pts = (cur_p - base_p) * 100.0
+        if abs(delta_pts) >= DEFAULT_MIN_MEANINGFUL_DELTA_PTS:
+            candidates.append({
+                "kind": "live_swing",
+                "title": "Biggest Swing",
+                "item_count": 1,
+                "signal_boost": min(20.0, abs(delta_pts) / 2.0),
+                "is_fresh": fresh_quote,
+                "grounded": True,
+                "reason": "delta_from_opening",
+            })
+
+    if phase in ACTIVE_PHASES and cur_p is not None and 0.35 <= cur_p <= 0.65:
+        candidates.append({
+            "kind": "threshold_sweat",
+            "title": "Close Finish Watch",
+            "item_count": 1,
+            "is_fresh": fresh_quote,
+            "grounded": True,
+            "reason": "competitive_win_range",
+        })
+
+    if event_payload.get("has_price_history") is True:
+        candidates.append({
+            "kind": "prop_spotlight",
+            "title": "Key Markets",
+            "item_count": 1,
+            "is_fresh": True,
+            "grounded": True,
+            "reason": "price_history_available",
+        })
+
+    if event_payload.get("tournament_round") or event_payload.get("series_context"):
+        candidates.append({
+            "kind": "series_picture",
+            "title": "Series Picture",
+            "item_count": 1,
+            "is_fresh": True,
+            "grounded": True,
+            "reason": "series_context_present",
+        })
+
+    if phase == "settled":
+        candidates.append({
+            "kind": "final_recap",
+            "title": "Final Recap",
+            "item_count": 1,
+            "is_fresh": True,
+            "grounded": bool(winner_label or cur_p is not None or base_p is not None),
+            "reason": "event_settled",
+        })
+
+    ranked = rank_hero_modules(phase, candidates, max_modules=max_modules)
+    return ranked, commentary

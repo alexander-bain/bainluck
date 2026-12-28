@@ -13,6 +13,10 @@ import type { PregameProjection, PregameProjectionUnavailable } from "@/lib/fina
 // and the hub's result rows and an event page's settled hero are the SAME fact,
 // so they share the one type (#2443).
 import type { TournamentResult } from "@/lib/tournamentResults";
+import type {
+  GroundedCommentaryPayload,
+  StoryRankedModulesPayload,
+} from "@/lib/storyComposerModules";
 
 /**
  * The `events` table's state vocabulary — ONE definition, because three
@@ -472,6 +476,8 @@ export interface LeagueContextData {
 
 export interface EventDetailResponse extends Event {
   current_odds?: CurrentOdds;
+  story_ranked_modules?: StoryRankedModulesPayload | null;
+  story_commentary?: GroundedCommentaryPayload | null;
   /**
    * #8315 — the pre-game reading the game's CARD prints (Kalshi → Polymarket →
    * sportsbooks, resolved server-side by the same call `/api/feed` uses). Served

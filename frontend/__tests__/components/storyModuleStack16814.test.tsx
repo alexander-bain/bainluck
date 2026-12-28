@@ -1,4 +1,6 @@
 /** @jest-environment jsdom */
+import fs from "fs";
+import path from "path";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import StoryModuleStack from "@/components/events/StoryModuleStack";
@@ -240,5 +242,20 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
     expect(html).toContain("bg-surface-card");
     expect(html).toContain("border-surface-border");
     expect(html).not.toMatch(/\b(?:bg-white|(?:bg|text|border)-(?:stone|emerald|amber)-\d)/);
+  });
+
+  it("is mounted inside its own SectionErrorBoundary on the event detail page (#16814 Slice 3)", () => {
+    const pagePath = path.join(process.cwd(), "app/events/[id]/page.tsx");
+    const source = fs.readFileSync(pagePath, "utf8");
+    expect(source).toContain('import("@/components/events/StoryModuleStack")');
+    expect(source).toContain(
+      "!venueVoided && (event.story_ranked_modules || event.story_commentary)"
+    );
+    const boundaryIdx = source.indexOf('<SectionErrorBoundary label="Below the chart"');
+    const mountIdx = source.indexOf("<StoryModuleStack", boundaryIdx);
+    const closeIdx = source.indexOf("</SectionErrorBoundary>", mountIdx);
+    expect(boundaryIdx).toBeGreaterThan(-1);
+    expect(mountIdx).toBeGreaterThan(boundaryIdx);
+    expect(closeIdx).toBeGreaterThan(mountIdx);
   });
 });

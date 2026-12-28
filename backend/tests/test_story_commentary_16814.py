@@ -9,11 +9,13 @@ import pytest
 from app.utils.story_commentary import (
     FORBIDDEN_CAUSAL_TERMS,
     STORY_COMMENTARY_SCHEMA_VERSION,
+    build_event_story_stack,
     build_grounded_commentary,
     contains_causal_language,
     format_probability_pct,
     normalize_story_phase,
     rank_hero_modules,
+    resolve_event_story_phase,
 )
 
 FIXED_NOW = datetime(2026, 12, 28, 17, 0, 0, tzinfo=timezone.utc)
@@ -355,3 +357,203 @@ def test_grounded_commentary_settled_and_intermission_and_delayed_phases():
     assert settled["status"] == "ready"
     assert settled["lines"][0]["text"] == "Final: Buffalo Bills (24-17)."
     assert settled["lines"][1]["text"] == "Buffalo Bills entered at 52% (kickoff)."
+
+
+_FORBIDDEN_VENUE_NAMES = (
+    "kalshi",
+    "polymarket",
+    "draftkings",
+    "fanduel",
+    "betmgm",
+    "betrivers",
+    "bovada",
+    "caesars",
+    "bet365",
+    "espnbet",
+)
+
+
+def _assert_no_venues_or_causal(ranked: dict, commentary: dict) -> None:
+    joined = " ".join(
+        [
+            str(commentary.get("source_label") or ""),
+            *(line["text"] for line in commentary.get("lines", [])),
+            *(m.get("title", "") for m in ranked.get("modules", [])),
+        ]
+    ).lower()
+    for venue in _FORBIDDEN_VENUE_NAMES:
+        assert venue not in joined, f"venue leaked into story stack: {venue}"
+    assert not contains_causal_language(joined)
+
+
+def test_resolve_event_story_phase_detects_intermission_markers():
+    assert resolve_event_story_phase("live", period="Halftime") == "intermission"
+    assert resolve_event_story_phase("in_progress", game_clock="End 2nd") == "intermission"
+    assert resolve_event_story_phase("live", period="Q3", game_clock="8:14") == "in_play"
+    assert resolve_event_story_phase("scheduled") == "pre_event"
+    assert resolve_event_story_phase("delayed") == "delayed"
+    assert resolve_event_story_phase("final") == "settled"
+    assert resolve_event_story_phase("mysterious_state") is None
+
+
+def test_build_event_story_stack_all_phases_and_safety():
+    fresh_iso = FRESH_TS.isoformat()
+    stale_iso = STALE_TS.isoformat()
+
+    # 1. Pre-event with fresh opening quote
+    pre_ranked, pre_comm = build_event_story_stack(
+        {
+            "status": "scheduled",
+            "home_team": "Buffalo Bills",
+            "away_team": "Miami Dolphins",
+            "hero_probability": 0.58,
+            "hero_probability_source": "blend",
+            "opening_odds": {"home_probability": 0.55},
+            "current_odds": {"captured_at": fresh_iso},
+            "has_price_history": True,
+            "tournament_round": "Wild Card",
+        },
+        now=FIXED_NOW,
+    )
+    assert pre_ranked["phase"] == "pre_event"
+    assert [m["kind"] for m in pre_ranked["modules"]] == [
+        "pre_game_outlook",
+        "series_picture",
+        "prop_spotlight",
+    ]
+    assert pre_comm["status"] == "ready"
+    assert pre_comm["source_label"] == "Blended market"
+    _assert_no_venues_or_causal(pre_ranked, pre_comm)
+
+    # 2. In-play with meaningful swing and close-finish watch
+    live_ranked, live_comm = build_event_story_stack(
+        {
+            "status": "live",
+            "period": "Q4",
+            "game_clock": "3:12",
+            "home_team": "Buffalo Bills",
+            "away_team": "Miami Dolphins",
+            "hero_probability": 0.62,
+            "hero_probability_source": "kalshi",  # must never leak venue name
+            "opening_odds": {"home_probability": 0.50},
+            "current_odds": {"captured_at": fresh_iso},
+            "has_price_history": True,
+        },
+        now=FIXED_NOW,
+    )
+    assert live_ranked["phase"] == "in_play"
+    assert [m["kind"] for m in live_ranked["modules"][:2]] == [
+        "live_swing",
+        "threshold_sweat",
+    ]
+    assert live_comm["status"] == "ready"
+    assert live_comm["source_label"] is None
+    _assert_no_venues_or_causal(live_ranked, live_comm)
+
+    # 3. Intermission detected via period/clock
+    int_ranked, int_comm = build_event_story_stack(
+        {
+            "status": "live",
+            "period": "Halftime",
+            "home_team": "Boston Celtics",
+            "away_team": "New York Knicks",
+            "hero_probability": 0.54,
+            "hero_probability_source": "blend",
+            "opening_odds": {"home_probability": 0.50},
+            "current_odds": {"captured_at": fresh_iso},
+        },
+        now=FIXED_NOW,
+    )
+    assert int_ranked["phase"] == "intermission"
+    assert int_comm["phase"] == "intermission"
+    assert int_comm["status"] == "ready"
+    assert int_comm["lines"][0]["text"] == "Intermission: Boston Celtics holds at 54%."
+    _assert_no_venues_or_causal(int_ranked, int_comm)
+
+    # 4. Delayed with stale quote withholds commentary and quote-dependent modules
+    del_ranked, del_comm = build_event_story_stack(
+        {
+            "status": "delayed",
+            "home_team": "Buffalo Bills",
+            "away_team": "Miami Dolphins",
+            "hero_probability": 0.58,
+            "hero_probability_source": "blend",
+            "opening_odds": {"home_probability": 0.50},
+            "current_odds": {"captured_at": stale_iso},
+            "has_price_history": True,
+        },
+        now=FIXED_NOW,
+    )
+    assert del_ranked["phase"] == "delayed"
+    assert del_comm["status"] == "withheld"
+    assert del_comm["withheld_reason"] == "stale_quote"
+    withheld_reasons = {w["kind"]: w["reason"] for w in del_ranked["withheld_modules"]}
+    assert withheld_reasons.get("live_swing") == "stale"
+    assert withheld_reasons.get("threshold_sweat") == "stale"
+    assert withheld_reasons.get("pre_game_outlook") == "stale"
+    _assert_no_venues_or_causal(del_ranked, del_comm)
+
+    # 5. Missing captured_at in live play withholds commentary honestly
+    miss_ranked, miss_comm = build_event_story_stack(
+        {
+            "status": "live",
+            "home_team": "Buffalo Bills",
+            "hero_probability": 0.60,
+            "current_odds": {},
+        },
+        now=FIXED_NOW,
+    )
+    assert miss_comm["status"] == "withheld"
+    assert miss_comm["withheld_reason"] == "missing_timestamp"
+    assert miss_ranked["modules"] == []
+
+    # 6. Settled with final score margin even when quote timestamp is old
+    set_ranked, set_comm = build_event_story_stack(
+        {
+            "status": "final",
+            "home_team": "Buffalo Bills",
+            "away_team": "Miami Dolphins",
+            "home_score": 24,
+            "away_score": 17,
+            "hero_probability": 1.0,
+            "hero_probability_source": "settled",
+            "opening_odds": {"home_probability": 0.52},
+            "completed_at": stale_iso,
+            "series_context": {"round": "Week 17"},
+        },
+        now=FIXED_NOW,
+    )
+    assert set_ranked["phase"] == "settled"
+    assert [m["kind"] for m in set_ranked["modules"]] == ["final_recap", "series_picture"]
+    assert set_comm["status"] == "ready"
+    assert set_comm["source_label"] == "Final result"
+    assert set_comm["lines"][0]["text"] == "Final: Buffalo Bills wins (24-17)."
+    assert set_comm["lines"][1]["text"] == "Buffalo Bills entered at 52% (opening)."
+    _assert_no_venues_or_causal(set_ranked, set_comm)
+
+    # 7. Unrecognized status is withheld instead of defaulting to pre_event
+    unk_ranked, unk_comm = build_event_story_stack(
+        {
+            "status": "unknown_league_state",
+            "home_team": "Buffalo Bills",
+            "hero_probability": 0.55,
+            "current_odds": {"captured_at": fresh_iso},
+        },
+        now=FIXED_NOW,
+    )
+    assert unk_ranked["phase"] is None
+    assert unk_ranked["modules"] == []
+    assert unk_comm["status"] == "withheld"
+    assert unk_comm["withheld_reason"] == "unknown_phase"
+
+
+def test_events_route_wires_story_stack_without_touching_odds_history():
+    import inspect
+    from app.routes import events as events_route
+
+    detail_src = inspect.getsource(events_route.get_event)
+    assert "build_event_story_stack" in detail_src
+    assert 'response["story_ranked_modules"], response["story_commentary"]' in detail_src
+
+    hist_src = inspect.getsource(events_route.get_event_odds_history)
+    assert "build_event_story_stack" not in hist_src
