@@ -800,7 +800,25 @@ async def test_history_snapshot_queries_avoid_join_and_sql_order_and_dedup_exten
                 compiled_snapshot_sqls.append(sql)
                 window_call["n"] += 1
                 rows = initial_rows if window_call["n"] == 1 else extended_rows
-                return SimpleNamespace(scalars=lambda r=rows: SimpleNamespace(all=lambda: list(r)))
+                return SimpleNamespace(
+                    all=lambda r=rows: [
+                        (
+                            x.id,
+                            x.outcome_id,
+                            x.bookmaker,
+                            float(x.probability) if x.probability is not None else None,
+                            x.captured_at,
+                            x.american_odds,
+                            x.yes_bid,
+                            x.yes_ask,
+                            x.last_price,
+                            x.valid_until,
+                            getattr(x, "reading_count", 1) or 1,
+                        )
+                        for x in r
+                    ],
+                    scalars=lambda r=rows: SimpleNamespace(all=lambda: list(r)),
+                )
             return res
 
     from app.utils.kalshi_archive_reader import ArchiveHistory
@@ -824,7 +842,10 @@ async def test_history_snapshot_queries_avoid_join_and_sql_order_and_dedup_exten
     for sql in compiled_snapshot_sqls:
         assert "futures_outcomes" not in sql
         assert "ORDER BY" not in sql.upper()
-        assert "futures_odds_snapshots.outcome_id IN" in sql
+        assert (
+            "outcome_id = ANY(" in sql
+            or "futures_odds_snapshots.outcome_id IN" in sql
+        )
     assert cache_enqueue_flags[0] is True
     assert all(flag is False for flag in cache_enqueue_flags[1:])
     hist_a = next(o["history"] for o in payload["outcomes"] if o["outcome_id"] == 8011)

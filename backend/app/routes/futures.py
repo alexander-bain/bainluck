@@ -63,8 +63,10 @@ from app.utils.futures_single_outcome_history import (
 )
 from app.utils.futures_dated_trades import SWING_WINDOW, marked_trade_outcome_ids, volatile_outcomes
 from app.utils.folded_futures_snapshots import (
+    FoldedSnapshotPoint,
     expand_folded_snapshot_rows as _expand_folded_snapshot_rows,
     fetch_straddling_folded_rows as _fetch_straddling_folded_rows,
+    fetch_window_snapshot_points as _fetch_window_snapshot_points,
 )
 from app.utils.durable_venue_receipt import log_durable_venue_serve
 from app.utils.event_awards import (
@@ -5192,22 +5194,18 @@ def _drop_unsupported_snapshot_points(
     }
     row_verdict_cache: dict[tuple, bool] = {}
     kept = []
+    _pt_cls = FoldedSnapshotPoint
     for snapshot in snapshots:
         grade = grades.get(snapshot.outcome_id)
         if grade is not None:
-            yes_bid = getattr(snapshot, "yes_bid", None)
-            yes_ask = getattr(snapshot, "yes_ask", None)
-            last_price = getattr(snapshot, "last_price", None)
-            # When orderbook quotes and last trade are all absent, neither empty-book
-            # nor unsupported/refuted predicates can trigger (#14074).
-            if yes_bid is not None or yes_ask is not None or last_price is not None:
-                resolution_source, is_winner, carries_verdict, in_exclusive_field = grade
-                bm = snapshot.bookmaker
-                prob_f = _as_float(snapshot.probability)
-                bid_f = _as_float(yes_bid)
-                ask_f = _as_float(yes_ask)
-                lp_f = _as_float(last_price)
+            if type(snapshot) is _pt_cls:
+                bid_f = snapshot.yes_bid
+                ask_f = snapshot.yes_ask
+                lp_f = snapshot.last_price
                 if bid_f is not None or ask_f is not None or lp_f is not None:
+                    resolution_source, is_winner, carries_verdict, in_exclusive_field = grade
+                    bm = snapshot.bookmaker
+                    prob_f = snapshot.probability
                     cache_key = (
                         snapshot.outcome_id,
                         bm,
@@ -5234,6 +5232,46 @@ def _drop_unsupported_snapshot_points(
                         row_verdict_cache[cache_key] = refused
                     if refused:
                         continue
+            else:
+                yes_bid = getattr(snapshot, "yes_bid", None)
+                yes_ask = getattr(snapshot, "yes_ask", None)
+                last_price = getattr(snapshot, "last_price", None)
+                # When orderbook quotes and last trade are all absent, neither empty-book
+                # nor unsupported/refuted predicates can trigger (#14074).
+                if yes_bid is not None or yes_ask is not None or last_price is not None:
+                    resolution_source, is_winner, carries_verdict, in_exclusive_field = grade
+                    bm = snapshot.bookmaker
+                    prob_f = _as_float(snapshot.probability)
+                    bid_f = _as_float(yes_bid)
+                    ask_f = _as_float(yes_ask)
+                    lp_f = _as_float(last_price)
+                    if bid_f is not None or ask_f is not None or lp_f is not None:
+                        cache_key = (
+                            snapshot.outcome_id,
+                            bm,
+                            prob_f,
+                            bid_f,
+                            ask_f,
+                            lp_f,
+                        )
+                        refused = row_verdict_cache.get(cache_key)
+                        if refused is None:
+                            refused = (
+                                not carries_verdict
+                                and is_empty_book_midpoint(prob_f, bid_f, ask_f)
+                            ) or snapshot_price_is_unsupported(
+                                bm,
+                                resolution_source,
+                                prob_f,
+                                bid_f,
+                                ask_f,
+                                lp_f,
+                                is_winner=is_winner,
+                                in_exclusive_field=in_exclusive_field,
+                            )
+                            row_verdict_cache[cache_key] = refused
+                        if refused:
+                            continue
         kept.append(snapshot)
     return kept
 
@@ -9673,22 +9711,28 @@ async def get_probability_timeline(
                     _live_basis = FULL_RANGE_BASIS_LIVE
 
     if not _tl_from_cache:
-        snapshot_query = (
-            select(FuturesOddsSnapshot)
-            .where(
-                FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
-                FuturesOddsSnapshot.captured_at >= cutoff,
+        if _session_is_postgres(db):
+            _timeline_rows = await _chart_db_stage(
+                db,
+                lambda: _fetch_window_snapshot_points(db, all_outcome_ids, cutoff),
             )
-        )
+        else:
+            snapshot_query = (
+                select(FuturesOddsSnapshot)
+                .where(
+                    FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
+                    FuturesOddsSnapshot.captured_at >= cutoff,
+                )
+            )
 
-        result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
-        _timeline_rows = sorted(
-            result.scalars().all(),
-            key=lambda r: (
-                r.captured_at,
-                r.id if isinstance(getattr(r, "id", None), int) else 0,
-            ),
-        )
+            result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
+            _timeline_rows = sorted(
+                result.scalars().all(),
+                key=lambda r: (
+                    r.captured_at,
+                    r.id if isinstance(getattr(r, "id", None), int) else 0,
+                ),
+            )
         # #683 — `range=full` reaches OUR captures' lifetime as well as the archive's
         # (`full_range_live`), never on an in-play market, whose window is pinned to
         # the start for its own reason (#1138). Prepended before the support filter
@@ -10678,9 +10722,15 @@ def _measure_history_coverage(outcome_history: dict) -> dict:
     observations" and "an instant of observation" must not share a shape.
     """
     stamps = []
+    seen_raw: set[str] = set()
     for entry in outcome_history.values():
         for point in entry.get("history") or []:
-            parsed = _parse_stamp(point.get("timestamp"))
+            raw = point.get("timestamp")
+            if isinstance(raw, str):
+                if raw in seen_raw:
+                    continue
+                seen_raw.add(raw)
+            parsed = _parse_stamp(raw)
             if parsed is not None:
                 stamps.append(parsed)
 
@@ -11528,28 +11578,36 @@ async def get_futures_history(
                         actual_hours = full_range_hours_since(cutoff)
                         _live_basis = FULL_RANGE_BASIS_LIVE
         if not _hist_from_cache:
-            snapshot_query = select(FuturesOddsSnapshot)
-            if _all_field_outcome_ids:
-                snapshot_query = snapshot_query.where(
-                    FuturesOddsSnapshot.outcome_id.in_(_all_field_outcome_ids),
-                    FuturesOddsSnapshot.captured_at >= cutoff,
+            if _session_is_postgres(db):
+                field_rows = await _chart_db_stage(
+                    db,
+                    lambda: _fetch_window_snapshot_points(
+                        db, _all_field_outcome_ids, cutoff, market_id=market.id
+                    ),
                 )
             else:
-                snapshot_query = snapshot_query.join(
-                    FuturesOutcome,
-                    FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
-                ).where(
-                    FuturesOutcome.market_id == market.id,
-                    FuturesOddsSnapshot.captured_at >= cutoff,
+                snapshot_query = select(FuturesOddsSnapshot)
+                if _all_field_outcome_ids:
+                    snapshot_query = snapshot_query.where(
+                        FuturesOddsSnapshot.outcome_id.in_(_all_field_outcome_ids),
+                        FuturesOddsSnapshot.captured_at >= cutoff,
+                    )
+                else:
+                    snapshot_query = snapshot_query.join(
+                        FuturesOutcome,
+                        FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
+                    ).where(
+                        FuturesOutcome.market_id == market.id,
+                        FuturesOddsSnapshot.captured_at >= cutoff,
+                    )
+                result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
+                field_rows = sorted(
+                    result.scalars().all(),
+                    key=lambda r: (
+                        r.captured_at,
+                        r.id if isinstance(getattr(r, "id", None), int) else 0,
+                    ),
                 )
-            result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
-            field_rows = sorted(
-                result.scalars().all(),
-                key=lambda r: (
-                    r.captured_at,
-                    r.id if isinstance(getattr(r, "id", None), int) else 0,
-                ),
-            )
     # #683 — `range=full` reaches OUR captures' lifetime too, not only the
     # archive's (`full_range_live`). The older instants are prepended to the same
     # field rows, so every rule below runs on them unchanged, and the window then
@@ -11857,28 +11915,36 @@ async def get_futures_history(
                         _ext_from_cache = True
                         extended_field = _ext_hist_cache.rows
                 if not _ext_from_cache:
-                    ext_query = select(FuturesOddsSnapshot)
-                    if _all_field_outcome_ids:
-                        ext_query = ext_query.where(
-                            FuturesOddsSnapshot.outcome_id.in_(_all_field_outcome_ids),
-                            FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                    if _session_is_postgres(db):
+                        extended_field = await _chart_db_stage(
+                            db,
+                            lambda: _fetch_window_snapshot_points(
+                                db, _all_field_outcome_ids, extended_cutoff, market_id=market.id
+                            ),
                         )
                     else:
-                        ext_query = ext_query.join(
-                            FuturesOutcome,
-                            FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
-                        ).where(
-                            FuturesOutcome.market_id == market.id,
-                            FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                        ext_query = select(FuturesOddsSnapshot)
+                        if _all_field_outcome_ids:
+                            ext_query = ext_query.where(
+                                FuturesOddsSnapshot.outcome_id.in_(_all_field_outcome_ids),
+                                FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                            )
+                        else:
+                            ext_query = ext_query.join(
+                                FuturesOutcome,
+                                FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
+                            ).where(
+                                FuturesOutcome.market_id == market.id,
+                                FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                            )
+                        ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
+                        extended_field = sorted(
+                            ext_result.scalars().all(),
+                            key=lambda r: (
+                                r.captured_at,
+                                r.id if isinstance(getattr(r, "id", None), int) else 0,
+                            ),
                         )
-                    ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
-                    extended_field = sorted(
-                        ext_result.scalars().all(),
-                        key=lambda r: (
-                            r.captured_at,
-                            r.id if isinstance(getattr(r, "id", None), int) else 0,
-                        ),
-                    )
             if ext_target_ts is None:
                 if _session_is_postgres(db) and not _ext_from_cache:
                     _ext_hist_straddling = await _chart_db_stage(
@@ -12057,15 +12123,11 @@ async def get_futures_history(
     # already averaged across books can never be de-vigged afterwards. Built
     # from `field_rows` (the whole field) rather than `snapshots` (the ten
     # charted lines) for the reason given where they are partitioned.
-    raw_by_time: dict[datetime, dict[str, dict[int, float]]] = defaultdict(
-        lambda: defaultdict(dict)
-    )
-    raw_kalshi_no_bid_by_time: dict[datetime, dict[str, dict[int, bool]]] = defaultdict(
-        lambda: defaultdict(dict)
-    )
+    raw_by_time: dict[datetime, dict[str, dict[int, float]]] = {}
+    raw_kalshi_no_bid_by_time: dict[datetime, dict[str, dict[int, bool]]] = {}
     # #8296 — every instant each leg wrote a row, refused or not: the endpoint
     # arm below may not stand a carried price in for a row #5898 refused.
-    observed_at: dict[int, set] = defaultdict(set)
+    observed_at: dict[int, set] = {}
     resolved_ids = {
         o.id
         for o in charted_outcomes
@@ -12078,22 +12140,45 @@ async def get_futures_history(
         or getattr(o, "is_winner", None) is True
     }
     _market_is_open = getattr(market, "status", None) in {"open", "active"}
+    _pt_cls = FoldedSnapshotPoint
     for row in field_rows:
-        if row.probability is not None:
-            raw_by_time[row.captured_at][row.bookmaker][row.outcome_id] = float(
-                row.probability
-            )
+        is_pt = type(row) is _pt_cls
+        prob = row.probability
+        if prob is not None:
+            cap_at = row.captured_at
+            bk = row.bookmaker
+            oid = row.outcome_id
+            books = raw_by_time.get(cap_at)
+            if books is None:
+                raw_by_time[cap_at] = {bk: {oid: prob if is_pt else float(prob)}}
+            else:
+                col = books.get(bk)
+                if col is None:
+                    books[bk] = {oid: prob if is_pt else float(prob)}
+                else:
+                    col[oid] = prob if is_pt else float(prob)
             if (
                 _market_is_open
-                and row.bookmaker == "kalshi"
-                and row.outcome_id not in _kalshi_no_bid_exempt_ids
+                and bk == "kalshi"
+                and oid not in _kalshi_no_bid_exempt_ids
             ):
-                _row_bid = getattr(row, "yes_bid", None)
+                _row_bid = row.yes_bid if is_pt else getattr(row, "yes_bid", None)
                 if _row_bid is not None:
-                    raw_kalshi_no_bid_by_time[row.captured_at][row.bookmaker][
-                        row.outcome_id
-                    ] = (float(_row_bid) == 0.0)
-            observed_at[row.outcome_id].add(row.captured_at)
+                    kb_books = raw_kalshi_no_bid_by_time.get(cap_at)
+                    is_zero_bid = (_row_bid == 0.0) if is_pt else (float(_row_bid) == 0.0)
+                    if kb_books is None:
+                        raw_kalshi_no_bid_by_time[cap_at] = {bk: {oid: is_zero_bid}}
+                    else:
+                        kb_col = kb_books.get(bk)
+                        if kb_col is None:
+                            kb_books[bk] = {oid: is_zero_bid}
+                        else:
+                            kb_col[oid] = is_zero_bid
+            obs = observed_at.get(oid)
+            if obs is None:
+                observed_at[oid] = {cap_at}
+            else:
+                obs.add(cap_at)
 
     # #7935: read the grades ONCE for the whole board rather than per line — 74
     # outcomes on this market, and the mutex-contradiction check inside it is a
@@ -12137,20 +12222,32 @@ async def get_futures_history(
             _never_carried.add(_o.id)
         else:
             _cleared_until[_o.id] = _stamp
-    supported_history_keys = {
-        (r.outcome_id, r.bookmaker, r.captured_at) for r in _archive_claims
-    }
-    incomplete_history_times = {
-        r.captured_at for r in field_rows
-        if (r.outcome_id, r.bookmaker, r.captured_at) not in supported_history_keys
-        and not (
-            _market_is_open
-            and r.bookmaker == "kalshi"
-            and r.outcome_id not in _kalshi_no_bid_exempt_ids
-            and getattr(r, "yes_bid", None) is not None
-            and float(r.yes_bid) == 0.0
-        )
-    }
+    if len(_archive_claims) == len(field_rows):
+        incomplete_history_times: set[datetime] = set()
+    else:
+        supported_obj_ids = {id(r) for r in _archive_claims}
+        dropped_rows = [r for r in field_rows if id(r) not in supported_obj_ids]
+        dropped_ts = {r.captured_at for r in dropped_rows}
+        supported_keys_at_dropped = {
+            (r.outcome_id, r.bookmaker, r.captured_at)
+            for r in _archive_claims
+            if r.captured_at in dropped_ts
+        }
+        incomplete_history_times = set()
+        for r in dropped_rows:
+            if (r.outcome_id, r.bookmaker, r.captured_at) in supported_keys_at_dropped:
+                continue
+            if (
+                _market_is_open
+                and r.bookmaker == "kalshi"
+                and r.outcome_id not in _kalshi_no_bid_exempt_ids
+            ):
+                _rbid = r.yes_bid if type(r) is _pt_cls else getattr(r, "yes_bid", None)
+                if _rbid is not None and (
+                    _rbid == 0.0 if type(r) is _pt_cls else float(_rbid) == 0.0
+                ):
+                    continue
+            incomplete_history_times.add(r.captured_at)
     _so_carry_ms = 0
     _so_devig_ms = 0
     _chart_deadline = _CURRENT_CHART_DEADLINE.get()
@@ -12307,6 +12404,7 @@ async def get_futures_history(
         oid for oid in outcome_ids
         if oid in archive_by_outcome and oid not in _history_order
     ]
+    iso_cache: dict[datetime, str] = {}
     for oid in _history_order:
         time_groups = outcome_time_groups.get(oid) or {}
         history = []
@@ -12319,8 +12417,12 @@ async def get_futures_history(
             if point is None or oid not in point:
                 continue
             avg_prob = point[oid]
+            ts_iso = iso_cache.get(captured_at)
+            if ts_iso is None:
+                ts_iso = captured_at.isoformat()
+                iso_cache[captured_at] = ts_iso
             history.append({
-                "timestamp": captured_at.isoformat(),
+                "timestamp": ts_iso,
                 "probability": avg_prob,
                 # WITHHELD, NOT RECONVERTED (#5835's rule, two screens up in
                 # this file). A de-vigged, squeezed probability is not a price
@@ -12354,8 +12456,13 @@ async def get_futures_history(
                 ordered=True,
             )
             if _closing is not None:
+                _close_ts = _closing[0]
+                _close_iso = iso_cache.get(_close_ts)
+                if _close_iso is None:
+                    _close_iso = _close_ts.isoformat()
+                    iso_cache[_close_ts] = _close_iso
                 history.append({
-                    "timestamp": _closing[0].isoformat(),
+                    "timestamp": _close_iso,
                     "probability": _closing[1],
                     "american_odds": None,
                     "bookmaker": "consensus",

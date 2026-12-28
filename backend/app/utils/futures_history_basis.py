@@ -143,6 +143,8 @@ def carry_forward_quotes(
 
     completed: dict[datetime, dict[str, dict[int, float]]] = {}
     last: dict[str, dict[int, float]] = {}
+    no_dnc = not do_not_carry
+    no_until = not carry_until
     for idx, captured_at in enumerate(sorted(raw_by_time)):
         if deadline is not None and (idx & 63) == 0:
             remaining_budget_ms(deadline)
@@ -152,13 +154,24 @@ def carry_forward_quotes(
             standing = last.setdefault(bookmaker, {})
             if not column:
                 continue
+            if no_until:
+                if no_dnc:
+                    standing.update(column)
+                    column_by_book[bookmaker] = standing.copy()
+                else:
+                    filled = standing.copy()
+                    filled.update(column)
+                    column_by_book[bookmaker] = filled
+                    for key, value in column.items():
+                        if key not in do_not_carry:
+                            standing[key] = value
+                continue
             filled = {
                 key: value
                 for key, value in standing.items()
                 if key not in do_not_carry
                 and (
-                    carry_until is None
-                    or key not in carry_until
+                    key not in carry_until
                     or captured_at <= carry_until[key]
                 )
             }
@@ -360,14 +373,19 @@ def devigged_consensus_by_time(
         if not book_columns:
             continue
 
-        if (
-            not no_bid_ids
-            and len(book_columns) == 1
-            and expected_ids <= next(iter(book_columns.values())).keys()
-        ):
+        if not no_bid_ids and len(book_columns) == 1:
             only_col = next(iter(book_columns.values()))
-            if all(value is not None for value in only_col.values()):
-                complete_instant = captured_at not in _incomplete_set
+            if expected_ids <= only_col.keys():
+                if all(value is not None for value in only_col.values()):
+                    complete_instant = captured_at not in _incomplete_set
+                else:
+                    present_ids = {
+                        oid for oid, value in only_col.items() if value is not None
+                    }
+                    complete_instant = (
+                        captured_at not in _incomplete_set
+                        and expected_ids <= present_ids
+                    )
             else:
                 present_ids = {
                     oid for oid, value in only_col.items() if value is not None
