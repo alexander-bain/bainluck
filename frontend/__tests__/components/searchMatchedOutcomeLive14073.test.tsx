@@ -106,8 +106,12 @@ type Leg = { id: number; p: number | null; at?: number };
  * One `price-cards` answer for a card, with the card's own id and source.
  * `dated` is the route's `outcome_revision_at`: the revision minute of options
  * the answer dates without pricing (it prices its top three and dates them all).
+ * `ranks` numbers the priced options 1, 2, 3 in the order given, as the route
+ * does: that is its statement that these are the board's top options.
  */
-const answer = (card: FuturesMarket, legs: Leg[], dated: Record<number, number> = {}): DiscoverPriceCards => {
+const answer = (
+  card: FuturesMarket, legs: Leg[], dated: Record<number, number> = {}, ranks = false,
+): DiscoverPriceCards => {
   const item = {
     type: "futures",
     data: {
@@ -119,11 +123,11 @@ const answer = (card: FuturesMarket, legs: Leg[], dated: Record<number, number> 
         ...legs.map((leg) => [String(leg.id), AT(leg.at ?? 10)]),
         ...Object.entries(dated).map(([id, minute]) => [String(id), AT(minute)]),
       ]),
-      top_outcomes: legs.map((leg) => ({
+      top_outcomes: legs.map((leg, index) => ({
         id: leg.id,
         name: String(leg.id),
         probability: leg.p,
-        rank: null,
+        rank: ranks ? index + 1 : null,
         movement: null,
         price_revision_at: AT(leg.at ?? 10),
       })),
@@ -135,6 +139,10 @@ const answer = (card: FuturesMarket, legs: Leg[], dated: Record<number, number> 
     dispositions: { [`futures-${card.id}`]: "updated" },
   } as unknown as DiscoverPriceCards;
 };
+
+/** A reply in the route's own shape: its top options, ranked 1, 2, 3. */
+const ranked = (card: FuturesMarket, legs: Leg[], dated: Record<number, number> = {}): DiscoverPriceCards =>
+  answer(card, legs, dated, true);
 
 const family = (headline: FuturesMarket, members: FuturesMarket[] = []): FuturesFamily =>
   ({ family_key: "topic:hoops", label: "College Basketball", headline, members, more_count: 0, member_count: 1 + members.length }) as unknown as FuturesFamily;
@@ -1129,10 +1137,17 @@ describe("#14073 — an option the card does not list, priced past the named one
       expect(text(renderToStaticMarkup(<SearchMatchedOutcomeLine market={older} />))).toBe("Marlow · 20%");
     });
 
-    test("starting from the departing reply alone, the served places stand", () => {
-      const shown = page([SIX(source)], [], [departed(12)]);
-      expect(shown.line(903)).toBe("Marlow · 20% #2 of 6");
-      expect(shown.badges(903)).toEqual(SERVED);
+    test("the departing reply alone, ranked as the route ranks it, is the first-poll case: no place", () => {
+      // 25, 20 and 15 are the board's top three, so the displayed 18 is not 18.
+      const alone = ranked(
+        SIX(source),
+        [{ id: 1, p: 0.25, at: 12 }, { id: 7, p: 0.2, at: 12 }, { id: 3, p: 0.15, at: 12 }],
+        { [DISPLAYED]: 12 },
+      );
+      const shown = page([SIX(source)], [], [alone]);
+      expect(shown.line(903)).toBe("Marlow · 20%");
+      blank(shown.badges(903));
+      expect(shown.inside(903, "Hillside")).toBe("18%");
     });
 
     test("the named option itself leaves the same way: its line and its row print one number, and no place", () => {
@@ -1175,6 +1190,266 @@ describe("#14073 — an option the card does not list, priced past the named one
     test("priced again, it is counted again", () => {
       const shown = page([three()], [], [up, gone, answer(three(), [{ id: 2, p: 0.2, at: 13 }])]);
       expect(shown.line(900)).toBe("Marlow · 30% #2 of 3");
+    });
+  });
+
+  describe.each(["kalshi", "polymarket"])("%s: the first reply after a search omits a displayed row it should hold", (source) => {
+    // Checker's and Coordinator's replay. A fresh search starts with an empty
+    // book, so no date is held for any row. Six options at 21, 20, 19, 18, 12 and
+    // 10; five shown, the second named. Before the first poll the leader falls to
+    // 17. The first reply is the board's top three, ranked 1 to 3: 20, 19, 18. It
+    // dates the old leader and does not price it. Shown at 21, it cannot be 21.
+    const CLOSE = (): FuturesMarket =>
+      market(
+        904,
+        "Riverton League Winner",
+        [
+          row(1, "Lakeside", 0.21, { rendered_percent: 21 }),
+          row(7, "Marlow", 0.2, { query_match: true, matched_rank: 2, rendered_percent: 20 }),
+          row(2, "Hillside", 0.19, { rendered_percent: 19 }),
+          row(3, "Eastmere", 0.18, { rendered_percent: 18 }),
+          row(4, "Northgate", 0.12, { rendered_percent: 12 }),
+        ],
+        {
+          source,
+          outcome_count: 6,
+          mutually_exclusive: false,
+          matched_outcome: { id: 7, name: "Marlow", probability: 0.2, rank: 2, entity_id: null },
+        },
+      );
+    const SERVED_CLOSE: [string, string][] = [
+      ["Lakeside", "1"],
+      ["Marlow", "2"],
+      ["Hillside", "3"],
+      ["Eastmere", "4"],
+      ["Northgate", "5"],
+    ];
+    /** The first reply: the pinned option first, the old leader and the fifth row only dated. */
+    const first = (minute: number, datedAt = minute) =>
+      ranked(
+        CLOSE(),
+        [{ id: 7, p: 0.2, at: minute }, { id: 2, p: 0.19, at: minute }, { id: 3, p: 0.18, at: minute }],
+        { 1: datedAt, 4: datedAt },
+      );
+    const blank = (rows: [string, string][]) => {
+      expect(rows.map(([label]) => label).sort()).toEqual(["Eastmere", "Hillside", "Lakeside", "Marlow", "Northgate"]);
+      expect(rows.map(([, badge]) => badge)).toEqual(["", "", "", "", ""]);
+    };
+    const other = (id: number): FuturesMarket =>
+      market(id, "Riverton Cup Winner", [row(11, "Ashby", 0.6), row(12, "Brook", 0.4)], { source });
+    const positions: [string, (card: FuturesMarket) => FuturesFamily, (shown: ReturnType<typeof page>) => string | null][] = [
+      ["headline", (card) => family(card), (shown) => shown.card(904)],
+      ["member", (card) => family(other(951), [card]), (shown) => shown.card(951)],
+    ];
+    const REPEATS: [string, DiscoverPriceCards[]][] = [
+      ["the first reply", [first(12)]],
+      ["the same reply twice", [first(12), first(12)]],
+      ["the same reply three times", [first(12), first(12), first(12)]],
+      ["three replies a minute apart", [first(12), first(13), first(14)]],
+      ["three replies a minute apart that date it the same", [first(12, 12), first(13, 12), first(14, 12)]],
+    ];
+
+    test("as served: second on the line and on its row, and the old leader leads", () => {
+      const shown = page([CLOSE()], [], []);
+      expect(shown.line(904)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.badges(904)).toEqual(SERVED_CLOSE);
+    });
+
+    test.each(REPEATS)("after %s: the rows stay, and nothing states the old second place", (_label, answers) => {
+      const shown = page([CLOSE()], [], answers);
+      expect(shown.line(904)).toBe("Marlow · 20%");
+      blank(shown.badges(904));
+      // The old leader's row is still drawn, at the price the search served.
+      expect(shown.inside(904, "Lakeside")).toBe("21%");
+      expect(shown.market(904).top_outcomes?.map((o) => o.probability)).toEqual([0.21, 0.2, 0.19, 0.18, 0.12]);
+      expect(shown.market(904).matched_outcome).toMatchObject({ probability: 0.2, rank: null });
+      expect(shown.market(904).top_outcomes?.find((o) => o.id === 7)?.matched_rank).toBeNull();
+      expect(shown.market(904).live_place_unknown).toBe(true);
+      expect(shown.book.get(904)?.get(1)).toMatchObject({ probability: 0.21, unpriced: true });
+      // The fifth row is dated too, but nothing the reply prices contradicts it.
+      expect(shown.book.get(904)?.has(4)).toBe(false);
+      // The same through the function the page's hook calls.
+      expect(live(CLOSE(), answers).line).toBe("Marlow · 20%");
+      expect(live(CLOSE(), answers).drawn.top_outcomes?.find((o) => o.id === 7)?.matched_rank).toBeNull();
+    });
+
+    describe.each(positions)("as the family's %s", (_position, build, read) => {
+      test("as served the old leader leads", () => {
+        expect(read(page([], [build(CLOSE())], []))).toContain("Lakeside 21% leads");
+      });
+
+      test.each(REPEATS)("after %s nobody is said to lead", (_label, answers) => {
+        const text = read(page([], [build(CLOSE())], answers)) ?? "";
+        expect(text).toContain("Marlow · 20%");
+        expect(text).not.toContain("leads");
+        expect(text).not.toContain("Lakeside 21%");
+        expect(text).not.toContain("#");
+      });
+
+      test("the old leader priced again on its return is the leader the prices give", () => {
+        const back = ranked(CLOSE(), [{ id: 1, p: 0.22, at: 15 }, { id: 7, p: 0.2, at: 15 }, { id: 2, p: 0.19, at: 15 }]);
+        expect(read(page([], [build(CLOSE())], [first(12), first(13), first(14), back]))).toContain("Lakeside 22% leads");
+      });
+    });
+
+    test("the old leader priced again above the named option: second again, counted from that price", () => {
+      const back = ranked(CLOSE(), [{ id: 1, p: 0.22, at: 15 }, { id: 7, p: 0.2, at: 15 }, { id: 2, p: 0.19, at: 15 }]);
+      const shown = page([CLOSE()], [], [first(12), first(13), first(14), back]);
+      expect(shown.line(904)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.badges(904)).toEqual(SERVED_CLOSE);
+      expect(shown.inside(904, "Lakeside")).toBe("22%");
+      expect(shown.market(904).live_place_unknown).toBeUndefined();
+    });
+
+    test("the old leader priced again below the named option: the named option leads its card", () => {
+      const back = ranked(CLOSE(), [{ id: 7, p: 0.2, at: 15 }, { id: 1, p: 0.195, at: 15 }, { id: 2, p: 0.19, at: 15 }]);
+      const shown = page([CLOSE()], [], [first(12), first(13), first(14), back]);
+      expect(shown.market(904).matched_outcome).toMatchObject({ probability: 0.2, rank: 1 });
+      expect(shown.badges(904)).toEqual([
+        ["Marlow", "1"],
+        ["Lakeside", "2"],
+        ["Hillside", "3"],
+        ["Eastmere", "4"],
+        ["Northgate", "5"],
+      ]);
+    });
+
+    test("a price older than the date it was first given does not bring the place back", () => {
+      const old = ranked(CLOSE(), [{ id: 1, p: 0.22, at: 11 }, { id: 7, p: 0.2, at: 15 }, { id: 2, p: 0.19, at: 15 }]);
+      const shown = page([CLOSE()], [], [first(12), old]);
+      expect(shown.line(904)).toBe("Marlow · 20%");
+      blank(shown.badges(904));
+    });
+
+    test("with one earlier reply that priced the old leader, the same replies are caught by its date", () => {
+      const before = ranked(CLOSE(), [{ id: 1, p: 0.21, at: 11 }, { id: 7, p: 0.2, at: 11 }, { id: 2, p: 0.19, at: 11 }]);
+      const shown = page([CLOSE()], [], [before, first(12), first(13), first(14)]);
+      expect(shown.line(904)).toBe("Marlow · 20%");
+      blank(shown.badges(904));
+    });
+
+    test("a first reply that agrees with the rows leaves the served places standing", () => {
+      const agrees = ranked(CLOSE(), [{ id: 1, p: 0.21, at: 12 }, { id: 7, p: 0.2, at: 12 }, { id: 2, p: 0.19, at: 12 }], { 3: 12, 4: 12 });
+      const shown = page([CLOSE()], [], [agrees]);
+      expect(shown.line(904)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.badges(904)).toEqual(SERVED_CLOSE);
+      expect(shown.market(904).live_place_unknown).toBeUndefined();
+    });
+
+    test("a displayed row level with the lowest price the reply sends is not contradicted", () => {
+      // 21, 20 and an unlisted option at 19: Hillside, shown at 19, may be level with it.
+      const level = ranked(CLOSE(), [{ id: 1, p: 0.21, at: 12 }, { id: 7, p: 0.2, at: 12 }, { id: UNLISTED, p: 0.19, at: 12 }], { 2: 12 });
+      const shown = page([CLOSE()], [], [level]);
+      expect(shown.line(904)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.market(904).live_place_unknown).toBeUndefined();
+    });
+
+    test("the named row itself, omitted from a reply it should be in: its line and row print one number, no place", () => {
+      const without = ranked(CLOSE(), [{ id: 1, p: 0.21, at: 12 }, { id: 2, p: 0.19, at: 12 }, { id: 3, p: 0.18, at: 12 }], { 7: 12 });
+      const shown = page([CLOSE()], [], [without]);
+      expect(shown.line(904)).toBe("Marlow · 20%");
+      expect(shown.inside(904, "Marlow")).toBe("20%");
+      blank(shown.badges(904));
+    });
+
+    test("a row that prints a result is not a price for the reply to contradict", () => {
+      const card = CLOSE();
+      card.top_outcomes = card.top_outcomes!.map((o) => (o.id === 1 ? { ...o, resolution_source: "api_settlement" } : o));
+      const shown = page([card], [], [first(12)]);
+      expect(shown.book.get(904)?.has(1)).toBe(false);
+      expect(shown.market(904).live_place_unknown).toBeUndefined();
+    });
+
+    test("a ranked reply that carries no dates: its own options stand, the omitted leader does not", () => {
+      const undated = (reply: DiscoverPriceCards): DiscoverPriceCards => {
+        const copy = JSON.parse(JSON.stringify(reply));
+        for (const item of copy.items) {
+          delete item.data.outcome_revision_at;
+          for (const leg of item.data.top_outcomes) delete leg.price_revision_at;
+        }
+        return copy as DiscoverPriceCards;
+      };
+      const shown = page([CLOSE()], [], [undated(first(12)), undated(first(12))]);
+      expect(shown.line(904)).toBe("Marlow · 20%");
+      blank(shown.badges(904));
+      expect(shown.book.get(904)?.get(1)).toMatchObject({ probability: 0.21, revision: null, unpriced: true });
+      expect(shown.book.get(904)?.get(7)?.unpriced).toBeUndefined();
+      expect(shown.book.get(904)?.get(2)?.unpriced).toBeUndefined();
+      // Priced again, with or without a date, it is counted again.
+      const back = undated(ranked(CLOSE(), [{ id: 1, p: 0.22 }, { id: 7, p: 0.2 }, { id: 2, p: 0.19 }]));
+      expect(page([CLOSE()], [], [undated(first(12)), back]).line(904)).toBe("Marlow · 20% #2 of 6");
+    });
+
+    test("a reply with no ranks is not the route's top list and contradicts nothing", () => {
+      const loose = answer(CLOSE(), [{ id: 7, p: 0.2, at: 12 }, { id: 2, p: 0.19, at: 12 }, { id: 3, p: 0.18, at: 12 }], { 1: 12 });
+      const shown = page([CLOSE()], [], [loose]);
+      expect(shown.line(904)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.market(904).live_place_unknown).toBeUndefined();
+    });
+
+    test("a reply that prices none of its options contradicts nothing", () => {
+      const empty = ranked(CLOSE(), [{ id: 7, p: null, at: 12 }, { id: 2, p: null, at: 12 }], { 1: 12 });
+      const shown = page([CLOSE()], [], [empty]);
+      expect(shown.book.get(904)?.has(1)).toBe(false);
+      expect(shown.market(904).live_place_unknown).toBeUndefined();
+    });
+
+    test("a card that lists its whole board: the first reply omits the row that led it", () => {
+      // Three of three: Lakeside 45, Marlow 30 (named, second), Hillside 25.
+      const reply = () => ranked(three(), [{ id: 7, p: 0.3, at: 12 }, { id: 2, p: 0.25, at: 12 }], { 1: 12 });
+      for (const answers of [[reply()], [reply(), reply(), reply()]]) {
+        const shown = page([three()], [], answers);
+        expect(shown.line(900)).toBe("Marlow · 30%");
+        expect(shown.badges(900).map(([, badge]) => badge)).toEqual(["", "", ""]);
+        expect(shown.inside(900, "Lakeside")).toBe("45%");
+        const card = text(renderToStaticMarkup(<SearchFamilyCard family={family(shown.market(900))} />));
+        expect(card).toContain("Marlow · 30%");
+        expect(card).not.toContain("leads");
+      }
+    });
+  });
+
+  describe.each(["kalshi", "polymarket"])("%s: the earlier journeys with the route's ranks on every reply", (source) => {
+    // The cases above this block hand the book loose replies. These are the same
+    // journeys in the route's shape, to show the first-reply check leaves them be.
+    test("an unlisted option crosses above the named one: third, the rows renumbered", () => {
+      const reply = (minute: number) =>
+        ranked(SIX(source), [{ id: 1, p: 0.25, at: minute }, { id: UNLISTED, p: 0.23, at: minute }, { id: 7, p: 0.2, at: minute }]);
+      const shown = page([SIX(source)], [], [reply(11), reply(12)]);
+      expect(shown.line(903)).toBe("Marlow · 20% #3 of 6");
+      expect(shown.badges(903).map(([, badge]) => badge)).toEqual(["1", "3", "4", "5", "6"]);
+      expect(shown.market(903).live_place_unknown).toBeUndefined();
+    });
+
+    test("a first reply of the served top three changes nothing", () => {
+      const reply = ranked(SIX(source), [{ id: 1, p: 0.25, at: 11 }, { id: 7, p: 0.2, at: 11 }, { id: 2, p: 0.18, at: 11 }], { 3: 11, 4: 11, [UNLISTED]: 11 });
+      const shown = page([SIX(source)], [], [reply, reply]);
+      expect(shown.line(903)).toBe("Marlow · 20% #2 of 6");
+      expect(shown.badges(903)).toEqual(SERVED);
+    });
+
+    test("a row the book holds a date for is judged by its date, not by the reply's list", () => {
+      // Hillside priced at 23 and dated; the next reply leaves it out and dates it
+      // the same. The route's own date says its price has not been rewritten.
+      const crossed = ranked(SIX(source), [{ id: 1, p: 0.25, at: 11 }, { id: 2, p: 0.23, at: 11 }, { id: 7, p: 0.2, at: 11 }]);
+      const same = ranked(SIX(source), [{ id: 1, p: 0.25, at: 12 }, { id: 7, p: 0.2, at: 12 }, { id: 3, p: 0.15, at: 12 }], { 2: 11 });
+      const shown = page([SIX(source)], [], [crossed, same]);
+      expect(shown.line(903)).toBe("Marlow · 20% #3 of 6");
+      expect(shown.market(903).live_place_unknown).toBeUndefined();
+    });
+
+    test("a displayed option crosses above, leaves with a later date, and returns", () => {
+      const crossed = ranked(SIX(source), [{ id: 1, p: 0.25, at: 11 }, { id: 2, p: 0.23, at: 11 }, { id: 7, p: 0.2, at: 11 }]);
+      const departed = (minute: number) =>
+        ranked(SIX(source), [{ id: 1, p: 0.25, at: minute }, { id: 7, p: 0.2, at: minute }, { id: 3, p: 0.15, at: minute }], { 2: minute });
+      const back = ranked(SIX(source), [{ id: 1, p: 0.25, at: 15 }, { id: 7, p: 0.2, at: 15 }, { id: 2, p: 0.19, at: 15 }]);
+      expect(page([SIX(source)], [], [crossed]).line(903)).toBe("Marlow · 20% #3 of 6");
+      const gone = page([SIX(source)], [], [crossed, departed(12), departed(13), departed(14)]);
+      expect(gone.line(903)).toBe("Marlow · 20%");
+      expect(gone.badges(903).map(([, badge]) => badge)).toEqual(["", "", "", "", ""]);
+      const returned = page([SIX(source)], [], [crossed, departed(12), departed(13), departed(14), back]);
+      expect(returned.line(903)).toBe("Marlow · 20% #2 of 6");
+      expect(returned.badges(903)).toEqual(SERVED);
     });
   });
 
