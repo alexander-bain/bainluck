@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 import pytest
 
 from app.utils.container_presentation import market_destination
-from app.utils.event_hub_kit import build_event_page, display_shape
+from app.utils.container_proposer import display_shape
+from app.utils.event_hubs import build_event_page
 from app.utils.kit_v1_spec import validate_kit_v1_card
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)

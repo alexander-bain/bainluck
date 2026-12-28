@@ -38,6 +38,12 @@ def _roundup_containers_module() -> Any:
     return importlib.import_module("app.utils.roundup_containers")
 
 
+def _event_hubs_module() -> Any:
+    # Like the other two builders, load this only when the job runs. The
+    # renderer uses routes whose preview endpoint needs the Celery registry.
+    return importlib.import_module("app.utils.event_hubs")
+
+
 def compute_deck_id(pages: list[dict[str, Any]], *, snapshot_captured_at: str) -> str:
     """Deterministic immutable deck identifier over frozen page order and fingerprints."""
     fp_pairs = [
@@ -574,14 +580,14 @@ async def run_nightly_container_proposer(
     session_factory: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     """Stage proposals and replace the licensed event index from a complete DB pass."""
-    from app.utils import event_hubs
+    event_hubs = _event_hubs_module()
 
     # Replays with supplied data may stage previews, never publish or withdraw.
     worker_pass = all(value is None for value in (
         markets, covered_ids, covered_public_set_names, answered_keys, kept_keys,
     ))
     hub_markets = None
-    hub_feedback: event_hubs.Feedback = (frozenset(), {}, True, False)
+    hub_feedback = (frozenset(), {}, True, False)
     hub_failures: list[str] = []
     t_total_start = time.perf_counter()
     ref_now = now if now is not None else datetime.now(timezone.utc)

@@ -7,10 +7,11 @@ the option ids in #13903 are an unordered set, not a roster of title subjects.
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import date
-from typing import Any
+from typing import Any, Protocol
 
 from sqlalchemy import select
 
@@ -21,6 +22,24 @@ from app.utils.grouping_families import kalshi_series_code
 
 _MAX_ENTITIES = 24_000
 Market = dict[str, Any]
+EVENT_HUB_SLUG = re.compile(r"event-[0-9a-f]{20}")
+
+
+class EventHubReader(Protocol):
+    """Discover, Search and detail share the same verified edition."""
+
+    def enabled(self) -> bool: ...
+
+    async def published_hubs(
+        self, *, slug: str | None = None, budget: float = 0.3
+    ) -> list[dict]: ...
+
+    def summary(self, page: dict) -> dict: ...
+
+
+# The API wires the selector after routes load. Standalone readers without
+# a provider cannot advertise a page. The provider checks its licence per read.
+hub_reader: EventHubReader | None = None
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -118,10 +137,12 @@ def _window(frame: Mapping[str, Any]) -> str:
     suffix = {4: "-01-01", 7: "-01", 10: ""}.get(len(value))
     if suffix is not None:
         try:
-            if date.fromisoformat(value + suffix).isoformat() == value + suffix:
-                return value
+            parsed = date.fromisoformat(value + suffix)
         except ValueError:
-            pass
+            # An impossible date cannot establish a shared edition.
+            return ""
+        if parsed.isoformat() == value + suffix:
+            return value
     return ""
 
 

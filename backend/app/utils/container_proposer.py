@@ -28,6 +28,7 @@ from app.utils.kit_container_page_builder import (
     resolve_kicker,
 )
 from app.utils.market_interestingness import score_market_interestingness
+from app.utils.market_shape import classify_market_shape
 from app.utils.question_template_miner import (
     extract_question_shape,
     filter_podium_bundling,
@@ -1397,6 +1398,27 @@ def discover_candidate_families(
     return guarded_candidates, normalized
 
 
+def display_shape(market: dict) -> str:
+    """Use the same shape for variety scoring and rendering."""
+    meta = market.get("market_metadata")
+    contract = meta.get("shape") if isinstance(meta, dict) else None
+    winners = market.get("expected_winners")
+    if isinstance(contract, dict) and winners is None:
+        winners = contract.get("expected_winners")
+    shape, _ = classify_market_shape(
+        outcome_names=[
+            str(o.get("name") or "") for o in market.get("outcomes") or () if isinstance(o, dict)
+        ],
+        expected_winners=winners if isinstance(winners, int) else None,
+        source_kind=str(market.get("source_kind") or ""),
+    )
+    if shape in ("field", "duel") and (
+        market.get("mutually_exclusive") is False or market.get("market_type") == "participation"
+    ):
+        return "participation"
+    return shape
+
+
 def score_family_interest(
     family: Family,
     markets_by_id: Mapping[int, Mapping[str, Any]],
@@ -1437,8 +1459,6 @@ def score_family_interest(
     cross_venue_bonus = 8.0 if len({s for s in sources if s}) >= 2 else 0.0
     move_bonus = min(12.0, (max_move * 100.0 if max_move <= 1.0 else max_move) * 0.8)
     catalyst_bonus = 6.0 if near_catalyst else 0.0
-
-    from app.utils.event_hub_kit import display_shape
 
     shapes = {display_shape(m) for m in members} - {"unshaped"}
     breadth = min(8, len(members)) * 0.75

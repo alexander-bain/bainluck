@@ -113,6 +113,15 @@ def test_edition_boundaries_identity_over_label_and_option_only_is_not_a_subject
     assert rows == before
 
 
+@pytest.mark.parametrize("invalid", ["2023-13", "2023-02-29", "0000"])
+def test_invalid_windows_do_not_form_an_edition(invalid):
+    rows = [
+        {"id": i, "market_entities": [_entity(10)], "frame": {"window_date": window}}
+        for i, window in enumerate([invalid, invalid, "2024-02-29", "2024-02-29"], 1)
+    ]
+    assert _ids(rows) == [[3, 4]]
+
+
 def test_explicit_series_unites_multiple_games_but_each_game_alone_has_its_own_id():
     rows = [
         {

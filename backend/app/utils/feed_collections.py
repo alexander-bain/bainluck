@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import container_discovery
+from app.utils import event_relations
 from app.utils import request_cache as _rc
 from app.utils.container_corrections import PUBLICATION_COLUMN, REVISION_COLUMN
 
@@ -236,11 +237,12 @@ _event_cards: ContextVar[tuple[dict, ...] | None] = ContextVar("event_cards", de
 
 
 async def _event_cards_for_feed(budget):
-    from app.utils import event_hubs
-
+    reader = event_relations.hub_reader
+    if reader is None:
+        return ()
     return tuple(
-        {**event_hubs.summary(page), "matched_market_ids": page["covered_market_ids"]}
-        for page in await event_hubs.published_hubs(budget=min(0.25, budget))
+        {**reader.summary(page), "matched_market_ids": page["covered_market_ids"]}
+        for page in await reader.published_hubs(budget=min(0.25, budget))
     )
 
 
@@ -512,11 +514,9 @@ async def add_feed_collections(
     _event_cards.set(None)
     if hubs is None and budget_seconds > 0:
         hubs = await _event_cards_for_feed(budget_seconds)
-    if hubs:
-        from app.utils import event_hubs
-
-        if not event_hubs.enabled():
-            hubs = ()
+    reader = event_relations.hub_reader
+    if hubs and (reader is None or not reader.enabled()):
+        hubs = ()
     if hubs and not games and budget_seconds > 0:
         if observe is not None:
             observe(COLLECTIONS_READ, list(hubs))

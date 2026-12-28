@@ -43,6 +43,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import container_discovery
+from app.utils import event_relations
 
 logger = logging.getLogger(__name__)
 
@@ -200,12 +201,12 @@ async def attach_search_collections(
 
     async def read_cards():
         nonlocal degraded
-        from app.utils import event_hubs
         from app.utils.roundup_containers import ROUNDUP_PRODUCERS
 
-        if tokens and event_hubs.enabled():
+        reader = event_relations.hub_reader
+        if tokens and reader is not None and reader.enabled():
             matches = set() if titles_only else set(_page_market_ids(payload))
-            pages = await event_hubs.published_hubs(budget=min(0.25, timeout_s / 2))
+            pages = await reader.published_hubs(budget=min(0.25, timeout_s / 2))
             for page in pages:
                 terms = [page["title"]]
                 if not titles_only:
@@ -214,7 +215,7 @@ async def attach_search_collections(
                     continue
                 if sport_key and not await _roundup_matches_sport(db, page, sport_key):
                     continue
-                cards.append(event_hubs.summary(page))
+                cards.append(reader.summary(page))
                 if len(cards) >= SEARCH_COLLECTIONS_CAP:
                     break
             if cards:
@@ -370,7 +371,6 @@ async def _append_roundup_matches(
     db: Any, cards: list[dict], tokens: tuple[str, ...], *, sport_key: str | None = None
 ) -> bool:
     """Search the same licensed, cached sets their cards and pages already read."""
-    from app.utils.container_presentation import container_destination
     from app.utils.roundup_containers import (
         ROUNDUP_PRODUCERS,
         evaluate_roundup_producer,

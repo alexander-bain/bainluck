@@ -14,7 +14,7 @@ from app.models.models import Entity, FuturesMarket, FuturesOutcome, RankingJudg
 from app.routes.containers import get_container
 from app.tasks import container_proposer as task
 from app.utils import event_hubs as hubs
-from app.utils import feed_collections, search_collections, theme_collection_ref
+from app.utils import event_relations, feed_collections, search_collections, theme_collection_ref
 from app.utils.container_proposer import normalize_market_record
 from app.utils.event_relations import enrich_event_relations
 
@@ -101,6 +101,10 @@ class Store(dict):
 
 @pytest.fixture
 def replay(monkeypatch):
+    # Use the API's real reader binding, including reads outside a request.
+    from app.main import app
+
+    assert app.routes and event_relations.hub_reader is hubs
     # Real ORM reads, in-memory SQLite storage. Only the unrelated coverage graph,
     # wall clock, external licence registry and Redis transport are substituted.
     engine = create_engine("sqlite://")
@@ -473,6 +477,21 @@ async def test_bundle_anchor_and_cache_withdrawal(replay, monkeypatch):
     assert (
         await feed_collections.add_feed_collections(*args, rank_key=lambda x: x["score"]) == args[1]
     )
+
+
+async def test_unbound_reader_cannot_advertise_or_serve_a_hub(replay, monkeypatch):
+    await replay.run()
+    page = (await hubs.published_hubs())[0]
+    monkeypatch.setattr(event_relations, "hub_reader", None)
+    assert await feed_collections._event_cards_for_feed(0.25) == ()
+    for instant in (False, True):
+        results = await search_collections.attach_search_collections(
+            replay.db, {"query": page["title"][:4]}, titles_only=instant
+        )
+        assert hubs.summary(page) not in results.get("collections", [])
+    with pytest.raises(HTTPException) as exc:
+        await get_container(slug=page["slug"], db=replay.db)
+    assert exc.value.status_code == 404
 
 
 def test_shared_cache_cannot_replay_withdrawn_hubs(replay):
