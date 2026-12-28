@@ -2198,7 +2198,7 @@ class TestCalLoopConsolidatedFix:
 
     def test_calibration_drain_runs_before_candlestick(self):
         src = self._bw_src()
-        cal = src.find("_compute_calibration_prices()")
+        cal = src.find("_compute_calibration_prices(")
         cand = src.find("_backfill_candlestick_snapshots(")
         assert cal != -1 and cand != -1
         assert cal < cand, "calibration drain must run BEFORE candlestick (#107 reorder)"
