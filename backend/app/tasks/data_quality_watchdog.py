@@ -104,12 +104,13 @@ _SPARSE_LISTED_GAMES = (
     "              'americanfootball_nfl', 'icehockey_nhl', 'basketball_ncaab') "
     "AND e.commence_time < NOW() + INTERVAL '1 hour' "
     "AND e.commence_time > NOW() - INTERVAL '12 hours' "
+    "AND COALESCE(CAST(e.event_tags AS text), '') NOT LIKE '%provenance:duplicate-of:%' "
     "AND (s.key <> 'basketball_ncaab' "
     "     OR e.external_id ~ '^[0-9a-f]{32}$' "
     "     OR EXISTS (SELECT 1 FROM odds_snapshots seen WHERE seen.event_id = e.id)) "
     "AND (SELECT COUNT(*) FROM odds_snapshots os "
     "     WHERE os.event_id = e.id "
-    "     AND os.captured_at > NOW() - INTERVAL '48 hours') < 10"
+    "     AND COALESCE(os.valid_until, os.captured_at) > NOW() - INTERVAL '48 hours') < 10"
 )
 
 CHECKS: list[dict[str, Any]] = [
@@ -344,7 +345,19 @@ CHECKS: list[dict[str, Any]] = [
             "e.away_team_name || ' at ' || e.home_team_name AS game, "
             "e.commence_time AS starts, "
             "(SELECT COUNT(*) FROM odds_snapshots n WHERE n.event_id = e.id "
-            " AND n.captured_at > NOW() - INTERVAL '48 hours') AS readings_in_48h "
+            " AND COALESCE(n.valid_until, n.captured_at) > NOW() - INTERVAL '48 hours') AS readings_in_48h, "
+            "COALESCE(e.external_id ~ '^[0-9a-f]{32}$', FALSE) AS has_feed_id, "
+            "(SELECT sib.id FROM events sib "
+            " WHERE sib.id <> e.id "
+            "   AND sib.sport_id = e.sport_id "
+            "   AND sib.status IN ('live', 'scheduled') "
+            "   AND ABS(EXTRACT(EPOCH FROM (sib.commence_time - e.commence_time))) <= 900 "
+            "   AND LOWER(TRIM(sib.home_team_name)) = LOWER(TRIM(e.home_team_name)) "
+            "   AND LOWER(TRIM(sib.away_team_name)) = LOWER(TRIM(e.away_team_name)) "
+            "   AND (SELECT COUNT(*) FROM odds_snapshots os2 "
+            "        WHERE os2.event_id = sib.id "
+            "          AND COALESCE(os2.valid_until, os2.captured_at) > NOW() - INTERVAL '48 hours') >= 10 "
+            " ORDER BY sib.id ASC LIMIT 1) AS covered_sibling_id "
             f"{_SPARSE_LISTED_GAMES} ORDER BY e.commence_time, e.id LIMIT 10"
         ),
         "threshold": 0,
