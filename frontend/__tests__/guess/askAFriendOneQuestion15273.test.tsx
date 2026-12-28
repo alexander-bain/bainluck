@@ -150,7 +150,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     expect(counted().at(-1)).toMatchObject({ step: "question_share", utm_source: "meta", utm_content: "card_1" });
 
     const sent = share.mock.calls[1][0] as { text: string; url: string };
-    expect(sent.text).toBe("Which is more likely: a kite record, or Pie shortage? I said a kite record. What do you think?");
+    expect(sent.text).toBe("Which is more likely? A kite record, or a pie shortage. I said “A kite record.” What do you think?");
     expect(sent.text).not.toMatch(BANNED);
     expect(sent.text).not.toMatch(/71|18|right|wrong/);
     const link = new URL(sent.url);
@@ -181,7 +181,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     await click(find("ask-a-friend-send"));
     await settle(() => steps().includes("question_share"));
     expect(find("ask-a-friend-send")?.textContent).toBe("Copied. Now paste it to a friend");
-    expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/I said Pie shortage\. What do you think\?\nhttps:\/\//));
+    expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/I said “Pie shortage\.” What do you think\?\nhttps:\/\//));
   });
 
   it("opens a friend on the question, compares the two answers, and carries on into the game", async () => {
@@ -189,7 +189,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     expect(find("guess-home-container")).toBeNull();
     expect(find("bet-check-gate")).toBeNull();
     expect(find("prompt")?.textContent).toBe(LEAD.prompt);
-    expect(find("friend-ask")?.textContent).toContain("Your friend said Pie shortage. What do you think?");
+    expect(find("friend-ask")?.textContent).toContain("Your friend said “Pie shortage.” What do you think?");
     expect(find("friend-ask")?.textContent).not.toMatch(BANNED);
     expect(find("ad-visitor-identity")).toBeNull();
     expect(host.textContent).not.toContain("71%");
@@ -211,7 +211,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
 
   it("answers a question from an earlier day, then goes on to today's game", async () => {
     await open(`/guess?c=invite&day=${EARLIER_DAY}&ask=0&${TAGS}`);
-    expect(find("friend-ask")?.textContent).toContain("Your friend said a kite record.");
+    expect(find("friend-ask")?.textContent).toContain("Your friend said “A kite record.”");
     await click(find("tap-0"));
     expect(find("friend-compare")?.textContent).toBe("You and your friend both got it.");
     expect(find("next-button")).toBeNull();
@@ -238,7 +238,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
       rawAsk: params.get("ask"),
       rawUtmContent: params.get("utm_content"),
     });
-    expect(meta.openGraph?.title).toBe("Which is more likely: a kite record, or Pie shortage?");
+    expect(meta.openGraph?.title).toBe("Which is more likely? A kite record, or a pie shortage.");
     expect(meta.openGraph?.description).toBe(ONE_QUESTION_DESCRIPTION);
     expect(meta.openGraph?.images).toEqual([expect.objectContaining({ url: `/guess/share-image?q=1&day=${DAY}` })]);
     expect(String(meta.openGraph?.url)).toContain("ask=1");
@@ -255,6 +255,8 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
       "The kite lands by noon: above or below a 50% chance? I said above 50%. What do you think?",
     );
     expect(questionInWords(leader)).toBe("Who bakes the pie?");
+    // A pair with no line of its own falls back to the names on its two buttons.
+    expect(questionInWords({ ...LEAD, short: "Kites vs pies" })).toBe("Which is more likely? A kite record, or Pie shortage.");
     expect(fullGuess(LEAD)).toBe(0);
   });
 

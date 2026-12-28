@@ -71,7 +71,7 @@ export function FriendAsk({ card, pick }: { card: PackCard; pick: number }) {
   return (
     <div className="text-center" data-testid="friend-ask">
       <p className="text-lg font-black leading-tight text-text-primary">
-        Your friend said {pickInWords(card, pick)}. What do you think?
+        Your friend said {pickInWords(card, pick)} What do you think?
       </p>
       <p className="mt-0.5 text-sm leading-tight text-text-primary">Tap your answer. It&apos;s a free daily guessing game.</p>
     </div>

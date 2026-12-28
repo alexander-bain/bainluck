@@ -15,35 +15,44 @@ export const ONE_QUESTION_NEXT_TAG = "one_question_next";
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-/** "A Mars colony" in the middle of a sentence is "a Mars colony". Names keep their capital. */
-function midSentence(label: string): string {
-  return label.replace(/^(A|An|The)(?= )/, (word) => word.toLowerCase());
+/** The words with an end to them, unless they have one already. */
+function finished(words: string, end = "."): string {
+  const text = words.trim();
+  return /[?.!]$/.test(text) ? text : `${text}${end}`;
 }
 
 /** The question in words that make sense in a text message, with no number that gives it away. */
 export function questionInWords(card: PackCard): string {
   const prompt = card.prompt.trim();
   switch (card.kind) {
-    case "versus":
-      return `${prompt.replace(/[?:.]+$/, "")}: ${midSentence(card.options[0].short)}, or ${midSentence(card.options[1].short)}?`;
+    case "versus": {
+      // A pair's own short line is written to be read: "The 49ers win the Super Bowl, or the U.S.
+      // confirms aliens exist". Without one, the two buttons' short names stand in.
+      const pair = card.short.includes(", or ") ? card.short : card.options.map((option) => option.short).join(", or ");
+      return `${finished(prompt, "?")} ${finished(pair)}`;
+    }
     case "side":
       return `${prompt.replace(/[?:.]+$/, "")}: above or below a 50% chance?`;
     case "four":
       return `${prompt.replace(/[?:.]+$/, "")}: what's the chance?`;
     default:
-      return /[?.!]$/.test(prompt) ? prompt : `${prompt}.`;
+      return finished(prompt);
   }
 }
 
-/** A pick the way a person would say it: "a Mars colony", "above 50%". */
+/**
+ * A pick the way a person would say it, with its full stop. The two things on a pair are named in
+ * headline words ("U.S. confirms aliens"), so they are quoted.
+ */
 export function pickInWords(card: PackCard, pick: number): string {
   const label = guessLabel(card, pick);
-  return card.kind === "side" ? label.toLowerCase() : midSentence(label);
+  if (card.kind === "versus") return `“${finished(label)}”`;
+  return finished(card.kind === "side" ? label.toLowerCase() : label);
 }
 
 /** What the player sends. It holds their pick and never says whether it was right. */
 export function questionShareText(card: PackCard, pick: number): string {
-  return `${questionInWords(card)} I said ${pickInWords(card, pick)}. What do you think?`;
+  return `${questionInWords(card)} I said ${pickInWords(card, pick)} What do you think?`;
 }
 
 /** Where a friend goes on to when the question they were sent was from an earlier day. */
