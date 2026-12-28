@@ -397,8 +397,8 @@ def stage(markets, catalog):
     for market in sorted(markets, key=lambda m: m["id"]):
         try:
             field, meta = _field(market, catalog)
-        except ValueError as exc:
-            rejected[str(exc)] += 1
+        except ValueError as rejection:
+            rejected[str(rejection)] += 1
             continue
         cards.extend(_groups(field, meta))
         for row in field["outcomes"]:
