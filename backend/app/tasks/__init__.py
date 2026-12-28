@@ -2655,9 +2655,9 @@ def backfill_winners(self, dry_run: bool = False, limit: int = 2000):
 @celery_app.task(bind=True, name="app.tasks.check_snapshot_sparsity", soft_time_limit=600, time_limit=660)
 def check_snapshot_sparsity(self):
     """Daily check for sparse snapshot events + auto-backfill from historical API."""
-    from app.tasks.snapshot_sparsity import check_and_backfill_sparse_snapshots
+    from app.tasks.snapshot_sparsity import _check_and_backfill
     try:
-        result = _tracked_run("check_snapshot_sparsity", check_and_backfill_sparse_snapshots())
+        result = _tracked_run("check_snapshot_sparsity", _check_and_backfill())
         return result
     except Exception as exc:
         logger.exception("check_snapshot_sparsity failed")
