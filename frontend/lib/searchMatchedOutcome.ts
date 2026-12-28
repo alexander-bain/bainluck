@@ -130,19 +130,22 @@ export function unlistedAhead(market: FuturesMarket, probability: number): numbe
  * Otherwise it is not known. A price that fell may have dropped past rows the card
  * does not hold; a price that rose with unseen options ahead may have passed some
  * of them; an unlisted option the book has re-priced may or may not have been
- * one of the unseen options ahead, so it can neither be counted nor left out; and
- * an unlisted option known to have moved to a price that was not sent
- * (`live_unlisted_unknown`) could be anywhere.
+ * one of the unseen options ahead, so it can neither be counted nor left out.
+ *
+ * And whatever the card holds, an option known to have moved to a price that was
+ * not sent (`live_place_unknown`) could be anywhere: an unlisted one, or a row of
+ * the card still showing the price it left with. No place is counted over it, on
+ * a whole board either.
  */
 function placeAfterReprice(before: FuturesMarket, after: FuturesMarket, id: number): number | null {
   const now = pricesById(after);
   const served = after.matched_outcome;
   const own = now.has(id) ? now.get(id) : served?.probability;
   if (!printable(own)) return null;
+  // An option has moved to a price nobody sent: it may be above or below.
+  if (after.live_place_unknown) return null;
   const whole = wholeBoard(after);
   if (whole) return whole.some((o) => o.id === id) ? placeAmong(whole, own) : null;
-  // An unlisted option has moved to a price nobody sent: it may be above or below.
-  if (after.live_unlisted_unknown) return null;
   const rank = before.matched_outcome?.rank;
   if (typeof rank !== "number" || !Number.isInteger(rank) || rank < 1) return null;
   const was = pricesById(before);
@@ -230,9 +233,11 @@ export function matchedOutcomeDisplay(market: FuturesMarket): MatchedOutcomeDisp
   // patch (`matchedOutcomeRepriced`) keeps it true or nulls it.
   const total = market.outcome_count;
   const whole = wholeBoard(market);
-  const rank = whole
-    ? (row && whole.some((o) => o.id === matched.id) ? placeAmong(whole, probability) : null)
-    : matched.rank;
+  const rank = market.live_place_unknown
+    ? null
+    : whole
+      ? (row && whole.some((o) => o.id === matched.id) ? placeAmong(whole, probability) : null)
+      : matched.rank;
   const placed =
     typeof rank === "number" && Number.isInteger(rank) && rank >= 2 &&
     typeof total === "number" && total >= rank;
@@ -245,12 +250,13 @@ export function matchedOutcomeDisplay(market: FuturesMarket): MatchedOutcomeDisp
   // Named only when it really is ahead: beside an option tied with it, "leads"
   // would be untrue. (So the option's own row can never be the one named.)
   // And only when it really leads the BOARD: the highest listed row does not
-  // lead once the live book prices an unlisted option above it, or knows one
-  // has moved to a price it was not sent. The book holds no name for that
-  // option, so nobody is named.
+  // lead once the live book prices an unlisted option above it, or knows an
+  // option (unlisted, or a row still showing the price it left with) has moved
+  // to a price it was not sent. Nobody is named then: the book holds no name for
+  // an unlisted option, and a price of an earlier moment leads nothing.
   const ahead =
     leader !== null && (leader.probability as number) > probability &&
-    !market.live_unlisted_unknown && unlistedAhead(market, leader.probability as number) === 0;
+    !market.live_place_unknown && unlistedAhead(market, leader.probability as number) === 0;
 
   return {
     id: matched.id,
