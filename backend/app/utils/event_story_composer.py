@@ -659,11 +659,13 @@ def compute_comparable_1h_moves(
     snapshot_rows: Sequence[Any],
     cutoff: datetime | None = None,
 ) -> dict[int, float]:
-    """Compute ``current_prob - historical_blended_prob`` on ONE normalized scale.
+    """Compute ``now_prob - baseline_prob`` on ONE matching normalized basis.
 
-    Reuses ``app.utils.futures_history_basis`` (``carry_forward_quotes`` +
-    ``devigged_consensus_by_time``) so vig-inclusive sportsbook snapshot rows are
-    NEVER subtracted directly from the current consensus blend (#16814 / #1844):
+    Uses ``app.utils.futures_history_basis.carry_forward_quotes`` together with
+    ``app.utils.odds_math.devig_consensus`` — the exact aggregation
+    ``app.tasks.futures`` stores in ``FuturesOutcome.current_probability`` — so
+    vig-inclusive rows and mismatched partial-field inputs NEVER manufacture a
+    fake 1-hour move (#16814 / #1844):
 
     - Only single-venue current entries are compared to that market's snapshot
       history; cross-source blended current entries are withheld.
@@ -671,22 +673,26 @@ def compute_comparable_1h_moves(
     - Snapshot rows are sorted deterministically by ``(captured_at, id,
       bookmaker, outcome_id)`` so reversing row/source order never alters the
       computed baseline or invents a fake move.
-    - For sportsbook (non-``_ALREADY_PROBABILITY_SOURCES``) books, any book
-      column missing an expected active outcome at an instant is excluded before
-      de-vigging so a partial book quote never gets divided by its partial sum.
-    - Incomplete instants, blanks/unclassified missing bookmakers, or instants
-      with no complete column cause the 1h move to be withheld rather than
-      falling back to a raw snapshot.
+    - When post-cutoff snapshots (``captured_at > cutoff``) are present, BOTH
+      sides are computed from ``devig_consensus`` over the latest usable instant
+      in each window, and the move is withheld unless the exact
+      ``(bookmaker, frozenset(outcome_ids))`` coverage matches at both instants
+      (so a source missing an outcome throughout stays flat, and a source that
+      gains/loses an outcome is withheld instead of producing a fake swing).
+    - When no post-cutoff snapshot is present, the pre-cutoff baseline is
+      compared to ``cand['probability']`` ONLY when every quoting book at that
+      instant covers the full active field; any partial book causes the move to
+      be withheld.
+    - Incomplete instants, blank/missing bookmakers, or unmatchable inputs
+      withhold the move rather than falling back to a raw snapshot.
     """
     from app.routes.playoffs import _ALREADY_PROBABILITY_SOURCES
-    from app.utils.futures_history_basis import (
-        carry_forward_quotes,
-        devigged_consensus_by_time,
-    )
+    from app.utils.futures_history_basis import carry_forward_quotes
+    from app.utils.odds_math import devig_consensus
 
     eligible: list[tuple[int, int, float]] = []
     outcome_to_market: dict[int, int] = {}
-    market_meta: dict[int, tuple[dict[int, str], set[int], set[int], bool, str | None]] = {}
+    market_meta: dict[int, tuple[dict[int, str], set[int], set[int]]] = {}
 
     for cand in candidates:
         oid = cand.get("outcome_id")
@@ -723,12 +729,7 @@ def compute_comparable_1h_moves(
             expected = set(names) - graded
             if not expected:
                 continue
-            mkt = market_by_id.get(mid)
-            mx = getattr(mkt, "mutually_exclusive", True) if mkt is not None else True
-            if mx is None:
-                mx = True
-            q_name = getattr(mkt, "name", None) if mkt is not None else None
-            market_meta[mid] = (names, graded, expected, bool(mx), q_name)
+            market_meta[mid] = (names, graded, expected)
         if oid not in market_meta[mid][0]:
             continue
         eligible.append((mid, oid, cur_f))
@@ -754,8 +755,6 @@ def compute_comparable_1h_moves(
         ts = _parse_iso_utc(captured_at)
         if ts is None:
             continue
-        if cutoff is not None and ts > cutoff:
-            continue
         book_key = str(book).strip().lower() if book is not None else ""
         if not book_key or prob is None or isinstance(prob, bool):
             bad_times_by_market.setdefault(mid, set()).add(ts)
@@ -777,57 +776,110 @@ def compute_comparable_1h_moves(
     for ts, _sid, mid, book_key, o_id, prob_f in parsed_rows:
         raw_by_market.setdefault(mid, {}).setdefault(ts, {}).setdefault(book_key, {})[o_id] = prob_f
 
-    baselines_by_market: dict[int, dict[int, float]] = {}
+    def _coverage_sig(
+        books: Mapping[str, Mapping[int, float]],
+    ) -> frozenset[tuple[str, frozenset[int]]]:
+        return frozenset(
+            (bk, frozenset(col.keys())) for bk, col in books.items() if col
+        )
+
+    def _union_ids(books: Mapping[str, Mapping[int, float]]) -> set[int]:
+        out: set[int] = set()
+        for col in books.values():
+            out.update(col.keys())
+        return out
+
+    def _consensus_for(
+        books: Mapping[str, Mapping[int, float]],
+    ) -> dict[int, float]:
+        usable = {bk: col for bk, col in books.items() if col}
+        if not usable:
+            return {}
+        return devig_consensus(
+            usable,
+            method="mean",
+            already_normalized=_ALREADY_PROBABILITY_SOURCES,
+        )
+
+    baselines_by_market: dict[int, tuple[dict[int, float], dict[int, float] | None]] = {}
     for mid in {m for m, _o, _c in eligible}:
         raw_by_time = raw_by_market.get(mid)
         if not raw_by_time:
             continue
-        names, graded, expected, mutually_exclusive, question = market_meta[mid]
+        _names, graded, expected = market_meta[mid]
         completed = carry_forward_quotes(raw_by_time, do_not_carry=graded)
         bad_times = bad_times_by_market.get(mid, set())
 
-        # For vig-inclusive sportsbook columns, keep only books quoting the full
-        # active field at instant `ts` so a partial book row is never divided by
-        # its own partial sum.
-        filtered_by_time: dict[datetime, dict[str, dict[int, float]]] = {}
-        for ts, books in completed.items():
-            if ts in bad_times:
-                continue
-            usable_books: dict[str, dict[int, float]] = {}
-            for book_key, col in books.items():
-                if book_key in _ALREADY_PROBABILITY_SOURCES:
-                    if col:
-                        usable_books[book_key] = col
-                elif expected <= col.keys():
-                    usable_books[book_key] = col
-            if usable_books:
-                filtered_by_time[ts] = usable_books
-        if not filtered_by_time:
+        pre_times = sorted(
+            (
+                ts
+                for ts in completed
+                if ts not in bad_times and (cutoff is None or ts <= cutoff)
+            ),
+            reverse=True,
+        )
+        post_times = sorted(
+            (
+                ts
+                for ts in completed
+                if ts not in bad_times and cutoff is not None and ts > cutoff
+            ),
+            reverse=True,
+        )
+
+        # Pick the latest pre-cutoff instant covering the expected active field.
+        base_books: dict[str, dict[int, float]] | None = None
+        for ts in pre_times:
+            books = completed[ts]
+            if expected <= _union_ids(books):
+                base_books = books
+                break
+        if base_books is None:
             continue
 
-        incomplete_times: set[datetime] = set()
-        devigged = devigged_consensus_by_time(
-            filtered_by_time,
-            mutually_exclusive=mutually_exclusive,
-            field_complete=True,
-            incomplete_times=incomplete_times,
-            graded_outcome_ids=graded,
-            outcome_names=names,
-            question=question,
-        )
-        for ts in sorted(devigged, reverse=True):
-            if ts in incomplete_times:
-                continue
-            point = devigged[ts]
-            if point and expected <= point.keys():
-                baselines_by_market[mid] = point
+        # Pick the latest post-cutoff instant covering the expected active field.
+        now_books: dict[str, dict[int, float]] | None = None
+        for ts in post_times:
+            books = completed[ts]
+            if expected <= _union_ids(books):
+                now_books = books
                 break
+
+        if now_books is not None:
+            # Require identical (bookmaker, outcome_set) coverage on both sides so
+            # neither a persistent partial source nor source churn manufactures a move.
+            if _coverage_sig(base_books) != _coverage_sig(now_books):
+                continue
+            base_point = _consensus_for(base_books)
+            now_point = _consensus_for(now_books)
+            if base_point and now_point and expected <= base_point.keys() and expected <= now_point.keys():
+                baselines_by_market[mid] = (base_point, now_point)
+            continue
+
+        # Without a post-cutoff snapshot we cannot verify whether current_probability
+        # included a partial book, so require every quoting book at the baseline to
+        # cover the full active field.
+        all_books_complete = all(
+            (bk in _ALREADY_PROBABILITY_SOURCES and bool(col)) or (expected <= col.keys())
+            for bk, col in base_books.items()
+            if col
+        )
+        if not all_books_complete:
+            continue
+        base_point = _consensus_for(base_books)
+        if base_point and expected <= base_point.keys():
+            baselines_by_market[mid] = (base_point, None)
 
     moves: dict[int, float] = {}
     for mid, oid, cur_f in eligible:
-        point = baselines_by_market.get(mid)
-        if point is not None and oid in point:
-            base_f = float(point[oid])
-            if math.isfinite(base_f):
-                moves[oid] = cur_f - base_f
+        entry = baselines_by_market.get(mid)
+        if entry is None:
+            continue
+        base_point, now_point = entry
+        if oid not in base_point:
+            continue
+        base_f = float(base_point[oid])
+        target_f = float(now_point[oid]) if (now_point is not None and oid in now_point) else cur_f
+        if math.isfinite(base_f) and math.isfinite(target_f):
+            moves[oid] = target_f - base_f
     return moves

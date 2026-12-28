@@ -515,21 +515,21 @@ def test_comparable_1h_moves_withholds_incomplete_partial_and_blended_basis():
         cutoff=FIXED_NOW - timedelta(hours=1),
     ) == {}
 
-    # 3. Partial second book must be excluded instead of normalized to 1.0.
+    # 3. Partial second book with no post-cutoff snapshot to confirm matching
+    # coverage must be withheld rather than normalizing a partial quote or
+    # comparing a different book subset to current_probability.
     mixed_rows = [
         SimpleNamespace(id=1, outcome_id=1, bookmaker="draftkings", probability=0.60, captured_at=t_base),
         SimpleNamespace(id=2, outcome_id=2, bookmaker="draftkings", probability=0.50, captured_at=t_base),
         SimpleNamespace(id=3, outcome_id=1, bookmaker="fanduel", probability=0.45, captured_at=t_base),
     ]
-    moves_mixed = compute_comparable_1h_moves(
+    assert compute_comparable_1h_moves(
         cand,
         market_by_id={502: mkt},
         outcomes_by_market={502: outcomes},
         snapshot_rows=mixed_rows,
         cutoff=FIXED_NOW - timedelta(hours=1),
-    )
-    # Expected baseline = DK de-vigged (0.60 / 1.10 = 0.545454...), NOT average with 1.0!
-    assert moves_mixed[1] == pytest.approx(0.58 - (0.60 / 1.10), abs=1e-6)
+    ) == {}
 
     # 4. Cross-source blended current probability cannot be compared to one market's history.
     blended_cand = [
@@ -785,3 +785,158 @@ async def test_build_related_futures_route_ripple_baseline_flat_reversed_and_rea
     bills_ripples = [r for r in real_move["ripples"] if r["outcome_id"] == 8001]
     assert len(bills_ripples) == 1
     assert bills_ripples[0]["delta_1h_points"] == pytest.approx(8.0, abs=0.1)
+
+
+def test_comparable_1h_moves_partial_source_stays_flat_across_all_12_cases():
+    """Checker #8147413205 regression: 4 outcomes (0.40, 0.30, 0.20, 0.10) at
+    -120m, -65m, and now with multipliers (1,1), (1.1,1.2), (1.2,1.1), one
+    source missing outcome 4 throughout, either source incomplete, both insert
+    orders -> all 12 unchanged cases stay flat (0.0, no false +2.2/+1.7 pts).
+    """
+    from types import SimpleNamespace
+
+    from app.utils.event_story_composer import compute_comparable_1h_moves
+    from app.utils.odds_math import devig_consensus
+
+    mkt = SimpleNamespace(id=601, name="AFC East Division Winner", mutually_exclusive=True)
+    outcomes = [
+        SimpleNamespace(id=1, market_id=601, name="Buffalo Bills", is_winner=False, resolution_source=None),
+        SimpleNamespace(id=2, market_id=601, name="Miami Dolphins", is_winner=False, resolution_source=None),
+        SimpleNamespace(id=3, market_id=601, name="New York Jets", is_winner=False, resolution_source=None),
+        SimpleNamespace(id=4, market_id=601, name="New England Patriots", is_winner=False, resolution_source=None),
+    ]
+    base_probs = {1: 0.40, 2: 0.30, 3: 0.20, 4: 0.10}
+    stamps = [
+        FIXED_NOW - timedelta(minutes=120),
+        FIXED_NOW - timedelta(minutes=65),
+        FIXED_NOW,
+    ]
+    cutoff = FIXED_NOW - timedelta(hours=1)
+    books = ("draftkings", "fanduel")
+
+    def _build_rows(mults: tuple[float, float], incomplete_book: str, reverse: bool, restore_at_now: bool = False):
+        rows = []
+        rid = 1
+        for ts in stamps:
+            book_entries = list(zip(books, mults))
+            if reverse:
+                book_entries = list(reversed(book_entries))
+            for bk, mult in book_entries:
+                for oid, p in base_probs.items():
+                    if bk == incomplete_book and oid == 4 and not (restore_at_now and ts == FIXED_NOW):
+                        continue
+                    rows.append(
+                        SimpleNamespace(
+                            id=rid,
+                            outcome_id=oid,
+                            bookmaker=bk,
+                            probability=p * mult,
+                            captured_at=ts,
+                        )
+                    )
+                    rid += 1
+        return rows
+
+    case_count = 0
+    for mults in ((1.0, 1.0), (1.1, 1.2), (1.2, 1.1)):
+        for incomplete_book in books:
+            live_cols = {
+                bk: {
+                    oid: p * mult
+                    for oid, p in base_probs.items()
+                    if not (bk == incomplete_book and oid == 4)
+                }
+                for bk, mult in zip(books, mults)
+            }
+            live_consensus = devig_consensus(live_cols, method="mean")
+            # Matches Checker's measured values (42.22% and 31.67%).
+            assert live_consensus[1] == pytest.approx(0.422222, abs=1e-4)
+            assert live_consensus[2] == pytest.approx(0.316667, abs=1e-4)
+            cands = [
+                {
+                    "market_id": 601,
+                    "outcome_id": oid,
+                    "probability": live_consensus[oid],
+                    "source_mark": {"state": "single", "sources": [{"key": "odds_api", "name": "Odds API"}]},
+                }
+                for oid in (1, 2)
+            ]
+            for reverse in (False, True):
+                rows = _build_rows(mults, incomplete_book, reverse)
+                moves = compute_comparable_1h_moves(
+                    cands,
+                    market_by_id={601: mkt},
+                    outcomes_by_market={601: outcomes},
+                    snapshot_rows=rows,
+                    cutoff=cutoff,
+                )
+                assert moves[1] == pytest.approx(0.0, abs=1e-6)
+                assert moves[2] == pytest.approx(0.0, abs=1e-6)
+                case_count += 1
+    assert case_count == 12
+
+    # When outcome 4 is restored at `now` (coverage changed vs -65m), withhold.
+    restored_rows = _build_rows((1.1, 1.2), "fanduel", reverse=False, restore_at_now=True)
+    cands_restored = [
+        {
+            "market_id": 601,
+            "outcome_id": 1,
+            "probability": 0.40,
+            "source_mark": {"state": "single", "sources": [{"key": "odds_api", "name": "Odds API"}]},
+        }
+    ]
+    assert compute_comparable_1h_moves(
+        cands_restored,
+        market_by_id={601: mkt},
+        outcomes_by_market={601: outcomes},
+        snapshot_rows=restored_rows,
+        cutoff=cutoff,
+    ) == {}
+
+    # When snapshots only contain pre-cutoff rows and one book is partial, withhold.
+    pre_only = [r for r in _build_rows((1.1, 1.2), "fanduel", reverse=False) if r.captured_at <= cutoff]
+    assert compute_comparable_1h_moves(
+        cands_restored,
+        market_by_id={601: mkt},
+        outcomes_by_market={601: outcomes},
+        snapshot_rows=pre_only,
+        cutoff=cutoff,
+    ) == {}
+
+    # Real move with matching partial-source coverage across both timestamps stays accurate.
+    moved_rows = []
+    rid = 1
+    for ts, probs in [
+        (FIXED_NOW - timedelta(minutes=65), {1: 0.40, 2: 0.30, 3: 0.20, 4: 0.10}),
+        (FIXED_NOW, {1: 0.48, 2: 0.22, 3: 0.20, 4: 0.10}),
+    ]:
+        for bk, mult in (("draftkings", 1.1), ("fanduel", 1.2)):
+            for oid, p in probs.items():
+                if bk == "fanduel" and oid == 4:
+                    continue
+                moved_rows.append(
+                    SimpleNamespace(
+                        id=rid,
+                        outcome_id=oid,
+                        bookmaker=bk,
+                        probability=p * mult,
+                        captured_at=ts,
+                    )
+                )
+                rid += 1
+    moves_real = compute_comparable_1h_moves(
+        [
+            {
+                "market_id": 601,
+                "outcome_id": 1,
+                "probability": 0.5067,
+                "source_mark": {"state": "single", "sources": [{"key": "odds_api", "name": "Odds API"}]},
+            }
+        ],
+        market_by_id={601: mkt},
+        outcomes_by_market={601: outcomes},
+        snapshot_rows=moved_rows,
+        cutoff=cutoff,
+    )
+    # 0.5 * (0.48 + 0.48/0.90) - 0.5 * (0.40 + 0.40/0.90) = 0.08 * (1 + 1/0.9) / 2 = +0.084444
+    assert moves_real[1] == pytest.approx(0.08 * (1.0 + 1.0 / 0.9) / 2.0, abs=1e-6)

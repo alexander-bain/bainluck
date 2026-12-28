@@ -27158,7 +27158,7 @@ async def _build_related_futures(
                             .where(
                                 FuturesOddsSnapshot.outcome_id.in_(sorted(set(_field_oids))),
                                 FuturesOddsSnapshot.captured_at >= _h1_floor,
-                                FuturesOddsSnapshot.captured_at <= _h1_cutoff,
+                                FuturesOddsSnapshot.captured_at <= _story_now,
                             )
                             .order_by(
                                 FuturesOddsSnapshot.captured_at.asc(),
