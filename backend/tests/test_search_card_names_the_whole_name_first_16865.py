@@ -20,8 +20,10 @@ import pytest
 from app.routes.events import (
     _SEARCH_LADDER_LIMIT,
     _build_search_top_outcomes,
+    _clean_search_terms,
     _option_name_is_the_terms,
     _search_query_matched_leg,
+    _strip_search_scaffolding,
 )
 
 
@@ -271,3 +273,160 @@ def test_a_term_is_answered_by_the_word_search_treats_as_the_same():
         )
         == 0
     )
+
+
+# --- a name with a hyphen, an apostrophe, a period or an accent inside it ------------------------
+#
+# Checker's replay. The search's own terms keep what stands inside a word: "marlow-reed"
+# typed in full is ONE term. Read at every letter run, the name "Marlow-Reed" was two
+# words, so it was no whole name, and neither was "Marlow-Reed State": the board's order
+# decided again, and the longer option won whenever it was priced higher.
+
+INSIDE = {
+    "a hyphen": "Marlow-Reed",
+    "a straight apostrophe": "O'Marlow",
+    "a curved apostrophe": "O\u2019Marlow",
+    "a period": "J.Marlow",
+    "an accent, one character": "M\u00e1rlow",
+    "an accent, letter and mark": "Ma\u0301rlow",
+}
+
+
+def _route_terms(text):
+    """The typed words as the route makes its terms of them."""
+    return [
+        (term, None)
+        for term in _strip_search_scaffolding(_clean_search_terms(text.split()))
+    ]
+
+
+def _punctuated(exact, *, longer_after, longer_leads, reverse, exact_price=0.05):
+    longer = f"{exact} State" if longer_after else f"North {exact}"
+    high, low = (0.5, 0.3) if longer_leads else (0.3, 0.5)
+    rows = [(exact, exact_price), (longer, high), ("Lakeside", low)]
+    if reverse:
+        rows.reverse()
+    market = _Market(
+        TITLE, [_Outcome(at + 1, name, price) for at, (name, price) in enumerate(rows)]
+    )
+    return market, longer
+
+
+_REPLAY = [
+    (longer_after, longer_leads, reverse, topic_first)
+    for longer_after in (True, False)
+    for longer_leads in (True, False)
+    for reverse in (True, False)
+    for topic_first in (True, False)
+]
+
+
+@pytest.mark.parametrize("exact", INSIDE.values(), ids=INSIDE.keys())
+@pytest.mark.parametrize("lean", [False, True], ids=["card", "dropdown"])
+def test_a_name_typed_in_full_with_a_mark_inside_it_is_the_option_pinned(exact, lean):
+    """16 boards a form, on both surfaces: the exact name is priced lowest every time."""
+    typed = exact.lower()
+    for longer_after, longer_leads, reverse, topic_first in _REPLAY:
+        market, longer = _punctuated(
+            exact, longer_after=longer_after, longer_leads=longer_leads, reverse=reverse
+        )
+        text = f"march madness {typed}" if topic_first else f"{typed} march madness"
+        rows = _build_search_top_outcomes(
+            market, limit=3, lean=lean, withheld=None, query_terms=_route_terms(text)
+        )
+        case = (longer, longer_leads, reverse, text)
+        assert rows[0]["name"] == exact, case
+        if (
+            not lean
+        ):  # the card marks the option and its real place; the dropdown leads with it
+            assert rows[0]["query_match"] is True and rows[0]["matched_rank"] == 3, case
+        assert [row["name"] for row in rows].count(longer) == 1, case
+        assert not any(row.get("query_match") for row in rows[1:]), case
+
+
+@pytest.mark.parametrize("exact", INSIDE.values(), ids=INSIDE.keys())
+@pytest.mark.parametrize("lean", [False, True], ids=["card", "dropdown"])
+@pytest.mark.parametrize("how", ["unpriced", "withheld"])
+def test_such_a_name_with_no_number_marks_no_other_option_as_the_match(
+    exact, lean, how
+):
+    """The second half of the replay: the exact option prints no price, and the longer
+    one was marked as the match wherever it did not already lead."""
+    typed = exact.lower()
+    for longer_after, longer_leads, reverse, topic_first in _REPLAY:
+        market, longer = _punctuated(
+            exact,
+            longer_after=longer_after,
+            longer_leads=longer_leads,
+            reverse=reverse,
+            exact_price=None if how == "unpriced" else 0.05,
+        )
+        withheld = (
+            {o.id for o in market.outcomes if o.name == exact}
+            if how == "withheld"
+            else None
+        )
+        text = f"march madness {typed}" if topic_first else f"{typed} march madness"
+        rows = _build_search_top_outcomes(
+            market,
+            limit=3,
+            lean=lean,
+            withheld=withheld,
+            query_terms=_route_terms(text),
+        )
+        case = (longer, longer_leads, reverse, text)
+        assert not any(row.get("query_match") for row in rows), case
+        # Nothing is moved to the head either: the rows stand in the board's own order.
+        assert rows[0]["name"] == (longer if longer_leads else "Lakeside"), case
+
+
+@pytest.mark.parametrize(
+    "name, typed, whole",
+    [
+        ("Marlow-Reed", "marlow-reed", 2),
+        (
+            "Marlow-Reed",
+            "marlow reed",
+            2,
+        ),  # typed without the hyphen: letter run by letter run
+        ("Marlow-Reed", "reed marlow", 2),
+        ("Marlow-Reed", "marlow", 0),  # part of its one word is not the whole name
+        ("Marlow-Reed", "marl-reed", 0),
+        (
+            "Marlow-Reed.",
+            "marlow-reed",
+            2,
+        ),  # punctuation at the name's edge is not the name
+        ("(Marlow-Reed)", "marlow-reed", 2),
+        ("Marlow-Reed State", "marlow-reed", 0),
+        ("North Marlow-Reed", "marlow-reed", 0),
+        ("O'Marlow", "o'marlow", 2),
+        ("O'Marlow State", "o'marlow", 0),
+        ("J.Marlow", "j.marlow", 2),
+        ("J. Marlow", "j. marlow", 2),  # an edge period is dropped on both sides
+        ("J. Marlow Jr.", "j. marlow", 0),
+        ("M\u00e1rlow", "m\u00e1rlow", 2),
+        ("Ma\u0301rlow", "ma\u0301rlow", 2),
+        ("M\u00e1rlow", "ma\u0301rlow", 2),  # one spelling, composed either way
+        ("M\u00e1rlow State", "m\u00e1rlow", 0),
+        (
+            "M\u00e1rlow",
+            "marlow",
+            0,
+        ),  # the unaccented word does not spell it; as before
+        ("Marlow (W)", "marlow", 0),
+        ('"Marlow"', "marlow", 2),
+    ],
+)
+def test_a_name_is_read_as_the_terms_are_made(name, typed, whole):
+    assert _option_name_is_the_terms(name, _route_terms(typed)) == whole
+
+
+def test_a_term_handed_over_with_its_edge_punctuation_is_read_without_it():
+    assert _option_name_is_the_terms("Marlow", [("marlow?", None)]) == 2
+    assert _option_name_is_the_terms("Marlow State", [("marlow?", None)]) == 0
+
+
+def test_the_plain_words_reach_a_hyphenated_name_before_a_longer_one():
+    board = _board("Lakeside", "Marlow-Reed State", *OTHERS[1:], "Marlow-Reed")
+    assert _card(board, "marlow reed")[0]["name"] == "Marlow-Reed"

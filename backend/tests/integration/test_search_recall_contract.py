@@ -4493,6 +4493,23 @@ async def test_the_school_typed_is_the_one_named_beside_a_longer_name(
     assert [row["name"] for row in card["top_outcomes"]].count(other) == 1, "still listed, once"
 
 
+@pytest.mark.parametrize("exact", ["Marlow-Reed", "O'Marlow", "J.Marlow", "M\u00e1rlow"])
+@pytest.mark.parametrize("longer_after", [True, False])
+async def test_a_name_typed_with_the_mark_inside_it_is_the_one_named(tied_page, exact, longer_after):
+    """#16865, Checker's replay through the route: the search's terms keep a hyphen, an
+    apostrophe, a period or an accent inside a word, so the name typed in full is one
+    term. The longer option is priced above it."""
+    longer = f"{exact} State" if longer_after else f"North {exact}"
+    options = ("Lakeside", longer, "Hillside", exact)
+    _before, after = await tied_page(
+        f"{exact.lower()} march madness", _priced("hoops", _HOOPS, options=options)
+    )
+    card = _card_named(after, _HOOPS)
+    matched, first = card["matched_outcome"], card["top_outcomes"][0]
+    assert (matched["name"], matched["rank"]) == (exact, 4)
+    assert (first["id"], first["name"], first["query_match"]) == (matched["id"], exact, True)
+
+
 async def test_the_longer_name_typed_in_full_is_the_longer_name(tied_page):
     options = ("Lakeside", "Marlow", "Hillside", "Marlow State")
     _before, after = await tied_page(

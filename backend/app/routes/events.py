@@ -37960,21 +37960,47 @@ def _option_name_is_the_terms(name: str | None, remainder: list) -> int:
     still names "Marlow" (1), and so does `marlow` name "Marlowe" (1), behind an
     option it spells out. "Kansas City Chiefs" is not `chiefs`, and no option there
     is: the caller then takes the board's order, as it always has.
+
+    The name is read into words twice, and word for word under either reading is 2:
+
+    * as the search's own terms are made (`_clean_search_terms`): split at spaces, edge
+      punctuation dropped, what stands INSIDE a word kept. A name typed in full with
+      its hyphen, apostrophe, period or accent ("marlow-reed", "o'marlow", "j.marlow")
+      is one term, and has to meet the name as one word.
+    * at every letter-or-digit run, so `marlow reed` names "Marlow-Reed" too. Only
+      this reading counts a term that is part of a word: under the first, "Marlow-Reed"
+      would hold `marlow` as part of its one word and pass for a whole name.
     """
-    words = re.findall(r"[a-z0-9]+", (name or "").lower())
-    if not words or len(words) != len(remainder):
-        return 0
-    exact = True
-    for term, expansion in remainder:
-        forms = [form.lower() for form in (term, expansion) if form]
-        at = next((i for i, word in enumerate(words) if word in forms), None)
-        if at is None:
-            exact = False
-            at = next((i for i, word in enumerate(words) if any(f in word for f in forms)), None)
-        if at is None:
-            return 0
-        del words[at]
-    return 2 if exact else 1
+    text = unicodedata.normalize("NFC", name or "").lower()
+    terms = [
+        [
+            unicodedata.normalize("NFC", form).lower().strip(_SEARCH_EDGE_PUNCTUATION)
+            for form in (term, expansion)
+            if form
+        ]
+        for term, expansion in remainder
+    ]
+    as_typed = [word.strip(_SEARCH_EDGE_PUNCTUATION) for word in text.split()]
+    by_run = re.findall(r"[^\W_]+", text)
+    best = 0
+    for words, parts_count in (([w for w in as_typed if w], False), (by_run, True)):
+        left = list(words)
+        if not left or len(left) != len(terms):
+            continue
+        rank = 2
+        for forms in terms:
+            at = next((i for i, word in enumerate(left) if word in forms), None)
+            if at is None and parts_count:
+                rank = 1
+                at = next(
+                    (i for i, word in enumerate(left) if any(f and f in word for f in forms)), None
+                )
+            if at is None:
+                rank = 0
+                break
+            del left[at]
+        best = max(best, rank)
+    return best
 
 
 def _search_query_matched_leg(
