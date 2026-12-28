@@ -429,6 +429,7 @@ _CONTEXT_PROBABILITY_NUMBER_RE = re.compile(
     r"(?:trading|trades)\s+(?:at|near|around|above|below|over|under)|"
     r"(?:markets?|traders?|bettors?|forecasters?)\s+(?:(?:now|still|currently)\s+)?"
     r"(?:puts?|rates?|gives?|says?|sees?|has|have|makes?|shows?|sits?|stands?|"
+    r"peg(?:s|ged|ging)?|plac(?:e[sd]?|ing)|predict(?:s|ed|ing)?|"
     r"imply|implies|at|is|are|estimates?|consensus))"
     r"\b[^.]{0,35}?\b\d+(?:\.\d+)?\s*(?:%|percent\b)|"
     r"\b(?:chance|odds|probabilit(?:y|ies))\s+(?:are|is|sit(?:s)?|stand(?:s)?|run(?:s)?)\s+(?:around\s+|near\s+|about\s+|over\s+|under\s+|above\s+|below\s+|at\s+)?\d+(?:\.\d+)?\b|"
