@@ -18,6 +18,10 @@ Privacy & safety invariants:
   ``admin_account_identity`` + ``_check_admin_secret(..., allow_readonly=True)``.
 - Conversion ratios compare aggregate step event counts rather than unique
   visitors (a returning tab records a fresh ``landing`` event).
+- Each stored count also writes one ``daily_funnel_count`` line to the private
+  server log with that campaign row's running totals for the Pacific day. It
+  holds the same aggregate values as the snapshot and nothing else, so a
+  scheduled report can read them without an admin sign-in.
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ from app.services.durable_snapshots import (
     read_snapshot,
 )
 from app.utils.durable_state import DurableEnvelope, generation_for
+from app.utils.log_safe import log_safe
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +206,34 @@ def _apply_increment_to_payload(
     )
 
 
+def _log_running_totals(
+    *, day_pt: date, dim_key: str, step: str, counts: Dict[str, int]
+) -> None:
+    """Log one campaign row's running totals for the day, after they are stored.
+
+    Totals only rise within a stored day, so a reader takes the highest value per
+    row and day, and a lost or out-of-order line corrects itself on the row's next
+    count. If a day's snapshot is ever rebuilt from empty, its totals restart.
+    """
+    parsed = _parse_dim_key(dim_key)
+    if parsed is None:
+        return
+    src, med, camp, content, dev = parsed
+    totals = " ".join(f"{s}={counts.get(s, 0)}" for s in DAILY_FUNNEL_STEPS)
+    logger.info(
+        "daily_funnel_count day_pt=%s utm_source=%s utm_medium=%s utm_campaign=%s "
+        "utm_content=%s device=%s step=%s %s",
+        day_pt.isoformat(),
+        log_safe(src),
+        log_safe(med),
+        log_safe(camp),
+        log_safe(content),
+        log_safe(dev),
+        log_safe(step),
+        totals,
+    )
+
+
 class DailyFunnelEventIn(BaseModel):
     """Strict, privacy-safe aggregate increment payload (extra fields forbidden)."""
 
@@ -269,7 +302,7 @@ async def record_daily_funnel_event(
             if read.envelope is not None:
                 expected_gen = read.envelope.generation
 
-        new_payload, capped, _ = _apply_increment_to_payload(
+        new_payload, capped, dim_key = _apply_increment_to_payload(
             existing_payload,
             day_pt=target_day,
             utm_source=utm_source,
@@ -298,6 +331,12 @@ async def record_daily_funnel_event(
         )
         last_status = str(result.get("status") or "error")
         if last_status == "ok":
+            _log_running_totals(
+                day_pt=target_day,
+                dim_key=dim_key,
+                step=body.step,
+                counts=new_payload["rows"][dim_key],
+            )
             return {
                 "accepted": True,
                 "day_pt": target_day.isoformat(),

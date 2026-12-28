@@ -231,6 +231,96 @@ def test_cas_retry_succeeds_after_transient_miss():
     assert store[guess_funnel.snapshot_identity_for_day(FIXED_PT_DAY)].payload["rows"]["reddit|none|none|none|unknown"]["card_1"] == 1
 
 
+def _count_lines(caplog) -> list[str]:
+    return [
+        rec.getMessage()
+        for rec in caplog.records
+        if rec.getMessage().startswith("daily_funnel_count ")
+    ]
+
+
+def test_each_stored_count_logs_running_totals_per_ad_without_pii(caplog):
+    _, fake_read, fake_publish_cas, _ = _make_fake_store()
+    app = _build_app()
+    with caplog.at_level("INFO", logger=guess_funnel.logger.name), \
+         patch.object(guess_funnel, "_now_utc", return_value=FIXED_UTC), \
+         patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
+         patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas):
+        client = TestClient(app)
+        for step, ad in (("landing", "ad_a"), ("landing", "ad_b"), ("landing", "ad_a"), ("card_1", "ad_a")):
+            res = client.post(
+                "/api/guess/funnel/event",
+                json={
+                    "step": step,
+                    "utm_source": "Meta",
+                    "utm_medium": "paid_social",
+                    "utm_campaign": "made_up",
+                    "utm_content": ad,
+                    "device_class": "mobile",
+                },
+                headers={"User-Agent": "SecretBrowser/99.0", "X-Forwarded-For": "203.0.113.42"},
+            )
+            assert res.status_code == 202, res.text
+
+    lines = _count_lines(caplog)
+    assert len(lines) == 4
+    # Each ad keeps its own totals, and the newest line carries every step so far.
+    assert lines[1] == (
+        "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
+        "utm_campaign=made_up utm_content=ad_b device=mobile step=landing "
+        "landing=1 card_1=0 card_5=0 card_10=0 card_15_finish=0 board_posted=0"
+    )
+    assert lines[3] == (
+        "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
+        "utm_campaign=made_up utm_content=ad_a device=mobile step=card_1 "
+        "landing=2 card_1=1 card_5=0 card_10=0 card_15_finish=0 board_posted=0"
+    )
+    assert "SecretBrowser" not in " ".join(lines)
+    assert "203.0.113.42" not in " ".join(lines)
+
+
+def test_unsafe_tags_never_reach_the_count_log(caplog):
+    _, fake_read, fake_publish_cas, _ = _make_fake_store()
+    app = _build_app()
+    with caplog.at_level("INFO", logger=guess_funnel.logger.name), \
+         patch.object(guess_funnel, "_now_utc", return_value=FIXED_UTC), \
+         patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
+         patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas):
+        res = TestClient(app).post(
+            "/api/guess/funnel/event",
+            json={
+                "step": "landing",
+                "utm_source": "meta\nfake line",
+                "utm_campaign": "person@example.test",
+                "utm_content": "a landing=999",
+            },
+        )
+    assert res.status_code == 202
+    (line,) = _count_lines(caplog)
+    assert "\n" not in line
+    assert "person@example.test" not in line
+    assert "999" not in line
+    assert "utm_source=direct utm_medium=none utm_campaign=none utm_content=none device=unknown" in line
+
+
+def test_only_the_stored_attempt_logs_a_count(caplog):
+    _, fake_read, fake_publish_cas, misses = _make_fake_store()
+    app = _build_app()
+    with caplog.at_level("INFO", logger=guess_funnel.logger.name), \
+         patch.object(guess_funnel, "_now_utc", return_value=FIXED_UTC), \
+         patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
+         patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas):
+        client = TestClient(app)
+        misses["count"] = 2
+        stored = client.post("/api/guess/funnel/event", json={"step": "landing", "utm_source": "meta"})
+        misses["count"] = guess_funnel.MAX_CAS_RETRIES
+        refused = client.post("/api/guess/funnel/event", json={"step": "landing", "utm_source": "meta"})
+
+    assert (stored.status_code, refused.status_code) == (202, 503)
+    (line,) = _count_lines(caplog)
+    assert "landing=1 card_1=0" in line
+
+
 def test_admin_read_requires_auth_refuses_query_secret_and_filters_correctly():
     store, fake_read, fake_publish_cas, _ = _make_fake_store()
     unauth_app = _build_app(admin_ok=False)
