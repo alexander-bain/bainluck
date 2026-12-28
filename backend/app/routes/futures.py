@@ -1257,8 +1257,11 @@ _MOVERS_LONG_RUNNING_DECIDED_MIN_AGE = timedelta(days=7)
 _MOVERS_GAME_RESOLUTION_WINDOW = timedelta(days=1)
 
 
+_REAL_DATETIME = datetime
+
+
 def _to_utc_datetime(dt: datetime | None) -> datetime | None:
-    if not isinstance(dt, datetime):
+    if not isinstance(dt, _REAL_DATETIME):
         return None
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
@@ -9625,6 +9628,7 @@ async def get_probability_timeline(
     }
     charted_outcomes = [o for o in charted_outcomes if o.id in canonical_board]
 
+    requested_full_range = wants_full_range(history_range)
     requested_hours = hours
     actual_hours = hours
     now = datetime.now(timezone.utc)
@@ -9636,14 +9640,18 @@ async def get_probability_timeline(
     # dead zone (The Open: ~3 of 7 days), which visually crushes real intra-round
     # movement into a sliver. Clamping to commence_time makes the tournament fill
     # the frame at full resolution.
-    in_play = bool(market.commence_time and now >= market.commence_time)
+    # #16831: explicit `range=full` ("All") MUST bypass this clamp; otherwise any
+    # market whose commence_time falls inside the 180-day lookback truncates to
+    # the days since start and omits `history_range` (and poisons resp:tl:full:*).
+    commence_utc = _to_utc_datetime(getattr(market, "commence_time", None))
+    in_play = bool(commence_utc and now >= commence_utc)
     # Only clamp (and skip the extend below) when the start is INSIDE the
     # requested window — i.e. a recently-started short event like a 4-day golf
     # tournament. A season-long futures that commenced months ago
     # (commence_time < cutoff) is left on its normal window + extend behavior.
-    clamped_to_start = in_play and market.commence_time > cutoff
+    clamped_to_start = in_play and not requested_full_range and commence_utc > cutoff
     if clamped_to_start:
-        cutoff = market.commence_time
+        cutoff = commence_utc
         actual_hours = max(1, int((now - cutoff).total_seconds() // 3600))
 
     # Get ALL outcome IDs (we need them all to compute Field)
@@ -9684,7 +9692,7 @@ async def get_probability_timeline(
     top_outcome_ids = set(top_outcome_id_list)
 
     # Fetch all snapshots
-    full_range = wants_full_range(history_range) and not clamped_to_start
+    full_range = requested_full_range and not clamped_to_start
     older_live = None
     _live_basis = None
     _timeline_rows: list = []
@@ -9734,9 +9742,10 @@ async def get_probability_timeline(
                 ),
             )
         # #683 — `range=full` reaches OUR captures' lifetime as well as the archive's
-        # (`full_range_live`), never on an in-play market, whose window is pinned to
-        # the start for its own reason (#1138). Prepended before the support filter
-        # so every rule below runs on the older rows unchanged.
+        # (`full_range_live`), even when the market is already in play (#16831).
+        # Default/short in-play windows remain pinned to the event start (#1138).
+        # Prepended before the support filter so every rule below runs on the older
+        # rows unchanged.
         if full_range:
             older_live = await read_older_live(db, all_outcome_ids, before=cutoff)
             if older_live.rows:
@@ -9744,7 +9753,7 @@ async def get_probability_timeline(
                 cutoff = older_live.first
                 actual_hours = full_range_hours_since(cutoff, now)
                 _live_basis = FULL_RANGE_BASIS_LIVE
-    _timeline_bucket_seconds = 900 if in_play else 3600
+    _timeline_bucket_seconds = 900 if (in_play and not full_range) else 3600
     if _session_is_postgres(db) and not _tl_from_cache:
         _timeline_straddling = await _chart_db_stage(
             db,
@@ -9949,9 +9958,9 @@ async def get_probability_timeline(
         unresolved=_timeline_unknown,
     )
     # Determine bucket size based on market state.
-    # If commence_time is set and we're past it, use 15-min buckets.
-    # Otherwise use 1-hour buckets. (`now`/`in_play` computed above.)
-    if in_play:
+    # If commence_time is set and we're past it (and not viewing `range=full`),
+    # use 15-min buckets. Multi-month `range=full` stays on 1-hour buckets (#16831).
+    if in_play and not full_range:
         bucket_seconds = 900  # 15 minutes
     else:
         bucket_seconds = 3600  # 1 hour
