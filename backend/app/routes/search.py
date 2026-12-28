@@ -744,6 +744,13 @@ def _typo_page_health(
     * a second answer whose health is not known (it failed, it was read from the cache,
       or the names could not be looked up) is kept as an answer whose outcome arm was
       shed: the short life, and the last complete copy is left alone.
+
+    One thing a second answer can say besides (``last_complete``): the page it handed
+    back is the corrected search's own last complete copy, read whole from its cache or
+    served in its own restart window. That changes none of the above. It is read by the
+    publication block, which then does not put these words' own, never newer, copy in
+    its place, and keeps the page as these words' copy for as long as the corrected
+    search keeps its own.
     """
     merged = [*degraded, *(stage for stage in health.get("degraded") or () if stage not in degraded)]
     out = dict(arms)
@@ -897,6 +904,10 @@ async def _answer_corrected_search(
             health["unverified"] = True
     shown = ("teams", "results", "futures", "futures_families", "event_concepts")
     if not isinstance(answer, dict) or not any(answer.get(key) for key in shown):
+        if health is not None:
+            # The page is not taken, so nothing of it stands in for a copy of these words.
+            health.pop("last_complete", None)
+            health.pop("last_complete_seconds_left", None)
         return typed
     # Collections are attached at this route's one exit, for the page as it is served.
     merged = {key: value for key, value in answer.items() if key != "collections"}
@@ -986,6 +997,14 @@ async def search_events(
             # accelerator, never a dependency.
             _hit = None
         if _hit is not None:
+            # #14073: asked as a typo's second answer, a page read from the cache says
+            # one thing of itself: whether it is these words' last complete copy.
+            _told_from_cache = _search_typo_retry_health.get()
+            if _told_from_cache is not None and isinstance(_hit, dict):
+                _seconds_left = _last_complete_copy_seconds_left(_search_cache_key, _hit)
+                if _seconds_left is not None:
+                    _told_from_cache["last_complete"] = True
+                    _told_from_cache["last_complete_seconds_left"] = _seconds_left
             if _number_intent is not None:
                 _hit = _recheck_cached_number_search_cards(
                     _hit, now=datetime.now(timezone.utc)
@@ -5204,8 +5223,9 @@ async def search_events(
         _futures_sunk_slot_arm = _typo_arms["futures_sunk_slot_arm"]
         _futures_split_report = {**_futures_split_report, "state": _typo_arms["futures_split_arm"]}
         _sb_report_dict = {**_sb_report_dict, "state": _typo_arms["super_bowl_arm"]}
-        if degraded and not _payload.get("degraded"):
+        if degraded and not _payload.get("degraded") and not _typo_health.get("last_complete"):
             # An empty page the second answer could not fill is not known to be empty.
+            # (Its last complete copy, served whole, is not a page that stopped early.)
             _payload = {**_payload, "degraded": degraded}
     _is_complete_answer = is_complete_search_answer(
         degraded=degraded,
@@ -5216,7 +5236,8 @@ async def search_events(
     )
     # #14073: when this IS the second answer, say how it came out to the search that
     # asked it. Only here, where the answer was built: an answer read from the cache
-    # returned long before this line and reports nothing.
+    # returned long before this line, and says of itself only whether it is the last
+    # complete copy.
     _retry_health = _search_typo_retry_health.get()
     if _retry_health is not None:
         _retry_health.update(
@@ -5226,10 +5247,15 @@ async def search_events(
             futures_sunk_slot_arm=_futures_sunk_slot_arm,
             super_bowl_arm=_sb_report_dict["state"],
         )
+    # #14073: the corrected search handed back its own last complete copy (read from
+    # its cache, or served in its own restart window). These words' copy is never newer
+    # than that one, so it is not put in its place.
+    _typo_last_complete = bool(_typo_health.get("last_complete"))
     _served_payload = _payload
     _served_last_good = False
     if (
         not _is_complete_answer
+        and not _typo_last_complete
         and not debug_timing
         and not _force_search_cache_rebuild.get()
         and _search_worker_age_seconds() <= _SEARCH_RESTART_WINDOW_SECONDS
@@ -5242,6 +5268,12 @@ async def search_events(
             )
             response.headers[SEARCH_CACHE_HEADER] = "stale-fallback"
             response.headers[LIVE_SEARCH_REFRESH_HEADER] = _live_refresh_status
+    if _retry_health is not None and _served_last_good:
+        # This IS the second answer, and what it serves is its last complete copy.
+        _seconds_left = _last_complete_copy_seconds_left(_search_cache_key)
+        if _seconds_left is not None:
+            _retry_health["last_complete"] = True
+            _retry_health["last_complete_seconds_left"] = _seconds_left
 
     if _partial_parts:
         _log_search_partial_response(
@@ -5283,7 +5315,7 @@ async def search_events(
                 _payload,
                 warmer_rebuild=_force_search_cache_rebuild.get(),
             )
-    elif _served_last_good and not debug_timing:
+    elif (_served_last_good or _typo_last_complete) and not debug_timing:
         _publish_last_good_fallback_answer(_search_cache_key, _served_payload)
     elif (
         _shed_ttl := shed_answer_ttl_seconds(degraded, _payload, debug_timing=debug_timing)
@@ -5292,6 +5324,15 @@ async def search_events(
         # headline lane that sheds on EVERY build (`chi`) made its term
         # uncacheable. See `SEARCH_CACHEABLE_SHED_STAGES` for why only those stages.
         _publish_shed_search_answer(_search_cache_key, _payload, _shed_ttl)
+    if _typo_last_complete and not _is_complete_answer and not debug_timing:
+        # The page just served is the corrected search's last complete copy. It stands
+        # as these words' copy too, for exactly as long as the corrected search keeps
+        # its own: a later fallback for these words is then never an older page.
+        _write_search_last_good_answer(
+            _search_cache_key,
+            _payload,
+            seconds_left=_typo_health.get("last_complete_seconds_left"),
+        )
     if _served_last_good:
         _payload = _served_payload
 
@@ -5323,10 +5364,64 @@ def _read_search_last_good_answer(cache_key: str) -> dict | None:
         return None
 
 
+def _same_answer_but_for_live_games(one: dict, other: dict) -> bool:
+    """The same answer, apart from what a serve refreshes on its game cards (#13514)."""
+
+    def rest(page: dict) -> dict:
+        return {key: value for key, value in page.items() if key != "results"}
+
+    def games(page: dict) -> list:
+        rows = page.get("results")
+        return [row.get("id") if isinstance(row, dict) else row for row in rows or []]
+
+    return rest(one) == rest(other) and games(one) == games(other)
+
+
+def _last_complete_copy_seconds_left(cache_key: str, page: dict | None = None) -> int | None:
+    """How long the last complete answer for ``cache_key`` is still kept, or None (#14073).
+
+    With ``page``: only when ``page`` is that copy. A page read from the answer cache is
+    the last complete copy when it is a complete answer kept whole (both keys are
+    written from one page) or the copy itself put back during a restart. A thin or shed
+    page is neither, and gets None. None too when the copy is gone, has no end, or Redis
+    cannot say: the caller then knows nothing, which is the careful answer.
+    """
+    try:
+        from app.tasks.redis_state import get_redis_client as _get_rc
+
+        if not search_response_cache_enabled():
+            return None
+        rc = _get_rc()
+        copy_key = search_last_good_cache_key(cache_key)
+        raw = rc.get(copy_key)
+        copy = json.loads(raw) if raw else None
+        if not isinstance(copy, dict):
+            return None
+        if page is not None and not _same_answer_but_for_live_games(page, copy):
+            return None
+        left = rc.ttl(copy_key)
+        return int(left) if isinstance(left, int) and not isinstance(left, bool) and left > 0 else None
+    except Exception:  # noqa: BLE001 - fail open: nothing is known
+        return None
+
+
+#: `_write_search_last_good_answer`'s default: the copy gets its usual life.
+_USUAL_LIFE: Any = object()
+
+
 def _write_search_last_good_answer(
-    cache_key: str, payload: dict, *, warmer_rebuild: bool = False
+    cache_key: str,
+    payload: dict,
+    *,
+    warmer_rebuild: bool = False,
+    seconds_left: Any = _USUAL_LIFE,
 ) -> None:
-    """Persist the latest complete non-empty ``/search`` answer to a sibling key (#14162)."""
+    """Persist the latest complete non-empty ``/search`` answer to a sibling key (#14162).
+
+    ``seconds_left`` (#14073) is for a page that is ANOTHER search's last complete copy,
+    served under these words: it is kept only as long as that copy has left, and not at
+    all when that is not known. Left out, the copy gets its usual life.
+    """
     try:
         from app.tasks.redis_state import get_redis_client as _get_rc
 
@@ -5339,6 +5434,10 @@ def _write_search_last_good_answer(
             if warmer_rebuild
             else SEARCH_LAST_GOOD_TTL_SECONDS
         )
+        if seconds_left is not _USUAL_LIFE:
+            if not isinstance(seconds_left, int) or isinstance(seconds_left, bool) or seconds_left <= 0:
+                return
+            ttl = min(ttl, seconds_left)
         _get_rc().setex(
             search_last_good_cache_key(cache_key),
             ttl,

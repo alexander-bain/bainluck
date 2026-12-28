@@ -4882,19 +4882,31 @@ async def test_only_what_was_typed_is_logged_as_a_search(tied_page, search, monk
 
 
 class _KeptAnswers:
-    """Redis as the route's answer cache uses it: a value and how long it is kept."""
+    """Redis as the route's answer cache uses it: a value, how long it is kept, and a
+    clock a test can move (``now``, in seconds)."""
 
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
         self.ttls: dict[str, int] = {}
+        self.ends: dict[str, float] = {}
+        self.now = 0.0
 
     def get(self, key: str):
+        if key in self.ends and self.ends[key] <= self.now:
+            for held in (self.store, self.ttls, self.ends):
+                held.pop(key, None)
         return self.store.get(key)
 
     def setex(self, key: str, ttl: int, value: str) -> bool:
         self.store[key] = value
         self.ttls[key] = ttl
+        self.ends[key] = self.now + ttl
         return True
+
+    def ttl(self, key: str) -> int:
+        if self.get(key) is None:
+            return -2
+        return int(self.ends[key] - self.now) if key in self.ends else -1
 
 
 class _StatementCutOff(Exception):
@@ -4909,7 +4921,9 @@ async def kept_typo(tied_page, search, monkeypatch):
 
     ``kept.fail(how)`` makes the SECOND answer's futures read fail ("cut_off": the
     statement is cancelled, the stage is lost; "out_of_time": the outcome arm does not
-    merge) and ``kept.mend()`` puts it back. ``kept.age`` is the worker's age in seconds.
+    merge; "retry": the second answer fails outright) or the names read before it
+    ("names"), and ``kept.mend()`` puts it back. ``kept.age`` is the worker's age in
+    seconds, and ``kept.redis.now`` the cache's clock.
     """
     import json
     from types import SimpleNamespace
@@ -4932,12 +4946,21 @@ async def kept_typo(tied_page, search, monkeypatch):
         if kept.how and route._search_typo_retry.get():
             if kept.how == "cut_off":
                 raise _StatementCutOff("canceling statement due to statement timeout")
-            if kwargs.get("split_report") is not None:
-                kwargs["split_report"]["state"] = "absent"
-            return [], "budget_exceeded"
+            if kept.how == "retry":
+                raise RuntimeError("the second answer failed")
+            if kept.how == "out_of_time":
+                if kwargs.get("split_report") is not None:
+                    kwargs["split_report"]["state"] = "absent"
+                return [], "budget_exceeded"
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(events_route, "_fetch_futures_window", window)
+    real_names = route._search_typo_names
+
+    async def names(*args, **kwargs):
+        return None if kept.how == "names" else await real_names(*args, **kwargs)
+
+    monkeypatch.setattr(route, "_search_typo_names", names)
 
     def key(q: str) -> str:
         return sc.search_response_cache_key(
@@ -5023,6 +5046,109 @@ async def test_a_second_answer_whose_arm_ran_out_of_time_is_kept_for_the_short_l
     kept.run_out()
     recovered = await kept.search("avry stone")
     assert _titles(recovered) == _titles(kept.right) and kept.redis.ttls[kept.key("avry stone")] == 180
+
+
+_NEW_MARKET = "Harbor Cup 2031 winner"
+
+
+def _older_typo_copy(right: dict) -> dict:
+    """The typo's page as it was before the new market appeared: last year's in its place."""
+    cards = [
+        {**card, "id": 1, "name": "Harbor Cup 2030 winner"} if card["name"] == _NEW_MARKET else card
+        for card in right["futures"]
+    ]
+    assert _NEW_MARKET in _titles(right) and _NEW_MARKET not in [card["name"] for card in cards]
+    return {**right, "query": "avry stone", "did_you_mean": "avery stone", "futures": cards}
+
+
+@pytest.mark.parametrize("first", ["avery stone", "avry stone"], ids=["correct first", "typo first"])
+@pytest.mark.parametrize("fault", ["cut_off", "out_of_time", "names", "retry"])
+async def test_after_a_restart_the_older_copy_never_replaces_a_newer_complete_answer(
+    kept_typo, fault, first
+):
+    """Checker's second replay on real rows, in both orders and past every expiry.
+
+    The worker is five seconds old. The typo holds a complete copy from 15 seconds ago,
+    before a market appeared; the corrected spelling holds none. The second lookup fails
+    once, and the old copy stands in: that is the restart protection, and it is expected.
+    Then the fault is gone. Correct spelling first, its fresh complete answer is kept;
+    the typo's second answer is read from that cache and reports no health, and the
+    older copy was put back in its place, every 30 seconds, until 186 seconds."""
+    import json
+
+    from app.utils import search_cache as sc
+
+    kept = kept_typo
+    redis = kept.redis
+    whole = _titles(kept.right)
+    older = _older_typo_copy(kept.right)
+    redis.setex(sc.search_last_good_cache_key(kept.key("avry stone")), 165, json.dumps(older, default=str))
+    second = "avry stone" if first == "avery stone" else "avery stone"
+
+    kept.age = 5.0
+    kept.fail(fault)
+    stood_in = await kept.search("avry stone")
+    assert _titles(stood_in) == _titles(older), "the restart protection: the copy from before"
+
+    kept.mend()
+    for at in (31, 62, 93, 124, 155, 166, 186, 217):
+        redis.now, kept.age = float(at), 5.0 + at
+        for q in (first, second):
+            answer = await kept.search(q)
+            assert _titles(answer) == whole, f"{q!r} at {at}s is missing a market it had"
+        # The typo's own copy is never older than the page it was just given.
+        assert kept.last_complete("avry stone") == whole, at
+
+
+@pytest.mark.parametrize("first", ["avery stone", "avry stone"], ids=["correct first", "typo first"])
+@pytest.mark.parametrize("old_copy, age", [(False, 5.0), (True, 3600.0)], ids=["no older copy", "long up"])
+async def test_recovery_is_the_same_with_no_older_copy_and_outside_the_restart_window(
+    kept_typo, first, old_copy, age
+):
+    import json
+
+    from app.utils import search_cache as sc
+
+    kept = kept_typo
+    redis = kept.redis
+    whole = _titles(kept.right)
+    if old_copy:
+        older = _older_typo_copy(kept.right)
+        redis.setex(sc.search_last_good_cache_key(kept.key("avry stone")), 165, json.dumps(older, default=str))
+    second = "avry stone" if first == "avery stone" else "avery stone"
+    kept.age = age
+    kept.fail("cut_off")
+    await kept.search("avry stone")
+    kept.mend()
+    for at in (31, 62, 166, 186):
+        redis.now, kept.age = float(at), age + at
+        for q in (first, second):
+            assert _titles(await kept.search(q)) == whole, f"{q!r} at {at}s"
+
+
+async def test_the_corrected_spellings_own_stand_in_is_what_the_typo_is_given(kept_typo):
+    """Both spellings hold a copy, the typo's the older. Inside the restart window the
+    second answer loses its stage and serves its own last complete copy: that page, not
+    the typo's older one, is the typo's page, and it is not marked as stopped early."""
+    import json
+
+    from app.utils import search_cache as sc
+
+    kept = kept_typo
+    redis = kept.redis
+    whole = _titles(kept.right)
+    older = _older_typo_copy(kept.right)
+    redis.setex(sc.search_last_good_cache_key(kept.key("avry stone")), 100, json.dumps(older, default=str))
+    redis.setex(sc.search_last_good_cache_key(kept.key("avery stone")), 150, json.dumps(kept.right, default=str))
+
+    kept.age = 5.0
+    kept.fail("cut_off")
+    answer = await kept.search("avry stone")
+    assert _titles(answer) == whole and "degraded" not in answer
+    assert answer["did_you_mean"] == "avery stone" and answer["query"] == "avry stone"
+    assert redis.ttls[kept.key("avry stone")] == 30
+    assert kept.last_complete("avry stone") == whole
+    assert redis.ttl(sc.search_last_good_cache_key(kept.key("avry stone"))) == 150, "the corrected copy's own life"
 
 
 async def test_the_look_up_leaves_the_session_as_it_found_it(entity_board):

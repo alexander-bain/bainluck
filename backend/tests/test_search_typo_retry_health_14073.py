@@ -37,17 +37,30 @@ MARKET = {"id": 199001, "name": "Harbor Cup 2031 winner", "outcomes": []}
 
 
 class _FakeRedis:
+    """A value, the life it was given, and a clock a test can move (``now``)."""
+
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
         self.ttls: dict[str, int] = {}
+        self.ends: dict[str, float] = {}
+        self.now = 0.0
 
     def get(self, key: str):
+        if key in self.ends and self.ends[key] <= self.now:
+            for held in (self.store, self.ttls, self.ends):
+                held.pop(key, None)
         return self.store.get(key)
 
     def setex(self, key: str, ttl: int, value: str) -> bool:
         self.store[key] = value
         self.ttls[key] = ttl
+        self.ends[key] = self.now + ttl
         return True
+
+    def ttl(self, key: str) -> int:
+        if self.get(key) is None:
+            return -2
+        return int(self.ends[key] - self.now) if key in self.ends else -1
 
 
 class _Result:
@@ -381,6 +394,121 @@ async def test_a_second_answer_read_from_the_cache_says_nothing_of_its_health_an
     assert _last_good(redis)["futures"] == [MARKET]
 
 
+NEW_MARKET = {"id": 199002, "name": "Harbor Cup 2031 top scorer", "outcomes": []}
+
+
+def _newer_page() -> dict:
+    """The corrected search's page once a new market has appeared."""
+    page = _page()
+    return {**page, "futures": [*page["futures"], NEW_MARKET]}
+
+
+def _last_good_life(redis: _FakeRedis) -> int | None:
+    return redis.ttls.get(sc_mod.search_last_good_cache_key(_key(TYPED)))
+
+
+@pytest.mark.parametrize("age", [5.0, 3600.0], ids=["restart window", "long up"])
+async def test_the_corrected_searchs_last_complete_copy_read_from_its_cache_is_not_replaced(
+    searched, age
+):
+    """Checker's second replay, the typed search's side. The corrected spelling was kept
+    whole a moment ago; the typed words hold an older copy, from before the new market.
+    """
+    redis = searched.redis
+    _seed_last_good(redis)
+    searched.state["age"] = age
+    searched.second.page = _newer_page()
+    searched.second.health = {"last_complete": True, "last_complete_seconds_left": 150}
+
+    answer, response = await searched()
+    assert answer["futures"] == [
+        MARKET,
+        NEW_MARKET,
+    ], "the newer page, not the older copy"
+    assert answer["did_you_mean"] == MEANT and "degraded" not in answer
+    assert response.headers[sc_mod.SEARCH_CACHE_HEADER] == "miss"
+    # Kept for the short life: a page read from a cache is not given a fresh three minutes.
+    assert redis.ttls[_key(TYPED)] == 30
+    assert json.loads(redis.store[_key(TYPED)])["futures"] == [MARKET, NEW_MARKET]
+    # And it is now these words' copy too, for as long as the corrected search keeps its own.
+    assert _last_good(redis)["futures"] == [MARKET, NEW_MARKET]
+    assert _last_good_life(redis) == 150
+
+
+async def test_the_last_complete_copy_the_second_answer_served_in_its_restart_window_is_not_replaced(
+    searched,
+):
+    """The second answer was built, lost its futures stage, and served its own last
+    complete copy. That copy is the page; the typed words' older one does not replace it,
+    and a whole copy is not marked as a page that stopped early."""
+    redis = searched.redis
+    _seed_last_good(redis)
+    searched.state["age"] = 5.0
+    searched.second.page = _newer_page()
+    searched.second.health = {
+        **COMPLETE,
+        "degraded": ["futures"],
+        "last_complete": True,
+        "last_complete_seconds_left": 90,
+    }
+
+    answer, _response = await searched()
+    assert answer["futures"] == [MARKET, NEW_MARKET] and "degraded" not in answer
+    assert (
+        redis.ttls[_key(TYPED)] == 30
+    ), "put back for the short life, as a fallback is"
+    assert _last_good(redis)["futures"] == [MARKET, NEW_MARKET]
+    assert _last_good_life(redis) == 90
+
+
+async def test_a_last_complete_copy_whose_life_is_not_known_is_served_and_not_kept_as_a_copy(
+    searched,
+):
+    redis = searched.redis
+    _seed_last_good(redis)
+    searched.state["age"] = 5.0
+    searched.second.page = _newer_page()
+    searched.second.health = {"last_complete": True}
+
+    answer, _response = await searched()
+    assert answer["futures"] == [MARKET, NEW_MARKET]
+    assert redis.ttls[_key(TYPED)] == 30
+    assert _last_good(redis)["futures"] == [MARKET], "the copy from before stands"
+    assert _last_good_life(redis) == 180
+
+
+async def test_a_cached_page_that_is_not_a_last_complete_copy_still_gives_way_in_the_restart_window(
+    searched,
+):
+    """The restart protection, kept. The corrected words' cache holds a thin page; it
+    says nothing of itself, and the typed words' complete copy is served."""
+    redis = searched.redis
+    _seed_last_good(redis)
+    searched.state["age"] = 5.0
+    searched.second.page = _page(market=False)
+    searched.second.health = None
+
+    answer, response = await searched()
+    assert answer["futures"] == [MARKET]
+    assert response.headers[sc_mod.SEARCH_CACHE_HEADER] == "stale-fallback"
+    assert _last_good_life(redis) == 180
+
+
+async def test_a_last_complete_copy_that_shows_nothing_is_not_taken_and_claims_nothing(
+    searched,
+):
+    redis = searched.redis
+    _seed_last_good(redis)
+    searched.state["age"] = 5.0
+    searched.second.page = _page(team=False, market=False)
+    searched.second.health = {"last_complete": True, "last_complete_seconds_left": 150}
+
+    answer, response = await searched()
+    assert answer["futures"] == [MARKET], "the typed words' own copy, as before"
+    assert response.headers[sc_mod.SEARCH_CACHE_HEADER] == "stale-fallback"
+    assert _last_good_life(redis) == 180
+
+
 async def test_a_second_answer_that_came_back_empty_because_it_lost_a_stage_is_not_an_empty_page(
     searched,
 ):
@@ -698,6 +826,129 @@ async def test_the_route_reports_a_stage_it_lost(second_answer, monkeypatch):
 async def test_an_answer_read_from_the_cache_reports_nothing(second_answer):
     second_answer.redis.store[_key(MEANT)] = json.dumps(_page())
     assert await second_answer() == {}
+
+
+# --- a page read from the cache that IS the last complete copy -----------------------------------
+#
+# Checker's second replay. The corrected spelling is searched first and kept whole. The
+# typo is searched next: its second answer is read from that cache and reports no health,
+# so inside the restart window the typed words' own, older, copy was put in its place.
+# A cached page says one thing of itself: whether it is these words' last complete copy.
+
+
+def _keep_whole(redis: _FakeRedis, page: dict, *, life: int = 180) -> None:
+    """What a complete answer leaves behind: the kept answer and the last complete copy."""
+    redis.setex(_key(MEANT), life, json.dumps(page))
+    redis.setex(sc_mod.search_last_good_cache_key(_key(MEANT)), life, json.dumps(page))
+
+
+async def test_a_complete_answer_read_whole_from_the_cache_says_it_is_the_last_complete_copy(
+    second_answer,
+):
+    redis = second_answer.redis
+    _keep_whole(redis, _page())
+    redis.now = 40.0
+    assert await second_answer() == {
+        "last_complete": True,
+        "last_complete_seconds_left": 140,
+    }
+
+
+async def test_a_cached_page_that_is_not_the_last_complete_copy_says_nothing(
+    second_answer,
+):
+    redis = second_answer.redis
+    # A thin page under the kept key, the complete copy beside it.
+    _keep_whole(redis, _page())
+    redis.setex(_key(MEANT), 30, json.dumps(_page(market=False)))
+    assert await second_answer() == {}
+    # No copy at all.
+    redis.store.pop(sc_mod.search_last_good_cache_key(_key(MEANT)))
+    redis.setex(_key(MEANT), 180, json.dumps(_page()))
+    assert await second_answer() == {}
+
+
+async def test_a_copy_with_no_end_or_no_clock_says_nothing(second_answer, monkeypatch):
+    redis = second_answer.redis
+    _keep_whole(redis, _page())
+    redis.ends.pop(sc_mod.search_last_good_cache_key(_key(MEANT)))  # kept for ever
+    assert await second_answer() == {}
+    _keep_whole(redis, _page())
+    monkeypatch.setattr(
+        _FakeRedis, "ttl", lambda self, key: (_ for _ in ()).throw(OSError())
+    )
+    assert await second_answer() == {}
+
+
+def test_a_page_is_the_same_but_for_what_a_serve_refreshes_on_its_games():
+    game = {"id": 7, "home_score": 1}
+    one = {**_page(), "results": [game]}
+    assert route._same_answer_but_for_live_games(
+        one, {**_page(), "results": [{"id": 7, "home_score": 2}]}
+    )
+    assert not route._same_answer_but_for_live_games(
+        one, {**_page(), "results": [{"id": 8}]}
+    )
+    assert not route._same_answer_but_for_live_games(
+        one, {**_page(market=False), "results": [game]}
+    )
+    assert not route._same_answer_but_for_live_games(one, {**_page(), "results": []})
+
+
+async def test_the_route_serving_its_last_complete_copy_says_so(
+    second_answer, monkeypatch
+):
+    """The other way a second answer hands back its last complete copy: built inside the
+    restart window, a stage lost, the copy served in the page's place."""
+    redis = second_answer.redis
+    redis.setex(
+        sc_mod.search_last_good_cache_key(_key(MEANT)), 180, json.dumps(_page())
+    )
+    redis.now = 25.0
+
+    async def window(*_args, **_kwargs):
+        raise _QueryCanceled("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(events_route, "_fetch_futures_window", window)
+    for module in (events_route, route):
+        if hasattr(module, "_search_worker_age_seconds"):
+            monkeypatch.setattr(module, "_search_worker_age_seconds", lambda: 5.0)
+    reported = await second_answer()
+    assert "futures" in reported["degraded"]
+    assert (reported["last_complete"], reported["last_complete_seconds_left"]) == (
+        True,
+        155,
+    )
+    # The copy it put back under its own words is read from the cache as what it is.
+    assert (await second_answer())["last_complete"] is True
+    # Outside the window, once that has run out, nothing is served in the page's place
+    # and nothing is claimed.
+    redis.now = 60.0
+    for module in (events_route, route):
+        if hasattr(module, "_search_worker_age_seconds"):
+            monkeypatch.setattr(module, "_search_worker_age_seconds", lambda: 3600.0)
+    assert "last_complete" not in await second_answer()
+
+
+def test_a_copy_of_another_searchs_copy_lives_only_as_long_as_that_one(monkeypatch):
+    redis = _FakeRedis()
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda **_kw: redis)
+    monkeypatch.setattr(sc_mod, "search_response_cache_enabled", lambda: True)
+    copy_key = sc_mod.search_last_good_cache_key(_key(TYPED))
+    events_route._write_search_last_good_answer(_key(TYPED), _page(), seconds_left=40)
+    assert redis.ttls[copy_key] == 40
+    events_route._write_search_last_good_answer(_key(TYPED), _page(), seconds_left=500)
+    assert redis.ttls[copy_key] == 180, "never longer than a copy's own life"
+    # Not known, or nothing left: no copy is written, and the one there stands.
+    for unknown in (None, 0, -2, True, "40"):
+        redis.ttls[copy_key] = -99
+        events_route._write_search_last_good_answer(
+            _key(TYPED), _page(), seconds_left=unknown
+        )
+        assert redis.ttls[copy_key] == -99, unknown
+    # Left out, the usual life.
+    events_route._write_search_last_good_answer(_key(TYPED), _page())
+    assert redis.ttls[copy_key] == 180
 
 
 async def test_a_search_nobody_is_waiting_on_reports_to_nobody(second_answer):
