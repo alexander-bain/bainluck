@@ -231,7 +231,8 @@ def _agrees(t: Target, row: Record, profile: Record) -> bool:
             return False
         if frame.get("window_date") not in (
             None,
-            t.period[:4] if t.measure != "nomination" else None,
+            # The season as the title writes it: "2026-27", or "2026" for one year.
+            t.period.split()[0] if t.measure != "nomination" else None,
         ):
             return False
     clean, reason = sanitize_cu_frame(raw, title=row["name"])
