@@ -72,14 +72,17 @@ export function fiveCardResult(daily: Daily) {
           </p>
         </section>
 
-        <p className="text-center text-base font-semibold leading-snug text-text-primary" data-testid="five-card-played">
-          You&apos;ve played {dayPossessive} game, so you can stop here.
+        <div className="text-center text-sm text-text-primary">
+          <p className="text-base font-semibold leading-snug" data-testid="five-card-played">
+            You&apos;ve played {dayPossessive} game.
+          </p>
           {fiveCardStreak > 0 && (
-            <span className="block text-sm" data-testid="five-card-streak">
+            <p className="font-semibold" data-testid="five-card-streak">
               {fiveCardStreak}-day streak on your account.
-            </span>
+            </p>
           )}
-        </p>
+          <p data-testid="five-card-stop-note">You can stop here.</p>
+        </div>
 
         <div>
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">

@@ -175,7 +175,8 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(find("five-card-pure-luck")?.textContent).toBe(pureLuckLine(RIGHT, PURE_LUCK));
     expect(host.querySelectorAll('[data-testid^="five-card-mark-"]')).toHaveLength(5);
     expect(host.querySelectorAll('[aria-label$=": right"]')).toHaveLength(RIGHT);
-    expect(find("five-card-played")?.textContent).toBe("You've played today's game, so you can stop here.");
+    expect(find("five-card-played")?.textContent).toBe("You've played today's game.");
+    expect(find("five-card-stop-note")?.textContent).toBe("You can stop here.");
     expect(find("five-card-rank-note")?.textContent).toBe("Finish all 15 to get on today's leaderboard.");
     // The other ten are the main button. The friend link is small, under it.
     expect(find("round-button")?.className).toBe(PRIMARY);
