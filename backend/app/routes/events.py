@@ -31291,9 +31291,9 @@ async def get_event_odds_history(
     from app.utils.kalshi_occurrence_start import loaded_sport_key as _loaded_sport_key
 
     # #16831: All is what the window draws plus every reading before it, so the rows
-    # part here. The window's (set inside it, or still standing in it) go through the
-    # pick below as they do when it is asked for alone, and stay the only ones that
-    # speak about now. The earlier ones only make the lines longer.
+    # part here. The window's (set inside it, or still standing in it) are picked and
+    # drawn below as they are when it is asked for alone, and they are the only ones
+    # that speak about now. The earlier ones only make the lines longer.
     _earlier: list = []
     if _all_of_open_game:
         _earlier = [s for s in snapshots if s.captured_at < _else_window_cutoff]
@@ -31321,7 +31321,11 @@ async def get_event_odds_history(
             _earlier = one_record_a_day(_earlier, event_id, source="bookmaker")
 
     _rows_of_the_window = snapshots
+    # Each row beside the start of the window it is drawn in, if it is drawn in one.
+    _drawn = [(s, cutoff) for s in snapshots]
     if _all_of_open_game:
+        _drawn = [(s, None) for s in _earlier]
+        _drawn += [(s, _else_window_cutoff) for s in snapshots]
         snapshots = _earlier + [
             s for s in snapshots if s.captured_at >= _else_window_cutoff
         ]
@@ -31331,15 +31335,15 @@ async def get_event_odds_history(
     # create a synthetic data point at the cutoff time
     from collections import defaultdict
     snapshots_by_time = defaultdict(list)
-    for snap in snapshots:
-        if cutoff is None or snap.captured_at >= cutoff:
+    for snap, opens in _drawn:
+        if opens is None or snap.captured_at >= opens:
             # Normal case: use actual capture time
             time_key = snap.captured_at.replace(second=0, microsecond=0)
             snapshots_by_time[time_key].append(snap)
         else:
             # Snapshot predates cutoff but was valid during window
             # Create synthetic point at cutoff to show starting value
-            time_key = cutoff.replace(second=0, microsecond=0)
+            time_key = opens.replace(second=0, microsecond=0)
             snapshots_by_time[time_key].append(snap)
 
             # Also add a point at valid_until or now to show the line extends
@@ -31348,17 +31352,6 @@ async def get_event_odds_history(
             else:
                 end_key = now.replace(second=0, microsecond=0)
             if end_key != time_key:
-                snapshots_by_time[end_key].append(snap)
-
-    if _all_of_open_game:
-        # #16831: a price set before the window that still stood inside it keeps the
-        # end point the window gives it, or a quiet game's line would stop short.
-        for snap in _rows_of_the_window:
-            if snap.captured_at < _else_window_cutoff:
-                _over = snap.valid_until and snap.valid_until <= now
-                end_key = (snap.valid_until if _over else now).replace(
-                    second=0, microsecond=0
-                )
                 snapshots_by_time[end_key].append(snap)
 
     # Aggregate each time bucket (excluding reversed bookmakers)
@@ -31399,16 +31392,16 @@ async def get_event_odds_history(
     # Build per-bookmaker history for individual sportsbook lines
     # Group snapshots by bookmaker
     snapshots_by_bookmaker = defaultdict(list)
-    for snap in snapshots:
-        snapshots_by_bookmaker[snap.bookmaker].append(snap)
+    for snap, opens in _drawn:
+        snapshots_by_bookmaker[snap.bookmaker].append((snap, opens))
 
     bookmaker_history = {}
     for bookmaker, bm_snaps in snapshots_by_bookmaker.items():
         # Sort by time
-        bm_snaps_sorted = sorted(bm_snaps, key=lambda s: s.captured_at)
+        bm_snaps_sorted = sorted(bm_snaps, key=lambda drawn: drawn[0].captured_at)
         bm_points = []
 
-        for snap in bm_snaps_sorted:
+        for snap, opens in bm_snaps_sorted:
             point_data = {
                 "home_probability": float(snap.home_win_probability) if snap.home_win_probability is not None else None,
                 "away_probability": float(snap.away_win_probability) if snap.away_win_probability is not None else None,
@@ -31422,9 +31415,9 @@ async def get_event_odds_history(
             # (the snapshot's original capture, never a venue trade clock), so a
             # client can tell a cutoff re-stamp from a new reading. Appended
             # AFTER every existing key; refused (empty) on an unusable instant.
-            provenance = bookmaker_history_provenance(captured_at=snap.captured_at, cutoff=cutoff) or {}
+            provenance = bookmaker_history_provenance(captured_at=snap.captured_at, cutoff=opens) or {}
 
-            if cutoff is None or snap.captured_at >= cutoff:
+            if opens is None or snap.captured_at >= opens:
                 # Normal case: use actual capture time
                 bm_points.append({
                     "timestamp": snap.captured_at.replace(second=0, microsecond=0).isoformat(),
@@ -31434,10 +31427,10 @@ async def get_event_odds_history(
             else:
                 # Snapshot predates cutoff - check if it was valid during window
                 # Include if: valid_until >= cutoff OR valid_until is NULL (still current)
-                if snap.valid_until is None or snap.valid_until >= cutoff:
+                if snap.valid_until is None or snap.valid_until >= opens:
                     # Create synthetic point at cutoff
                     bm_points.append({
-                        "timestamp": cutoff.replace(second=0, microsecond=0).isoformat(),
+                        "timestamp": opens.replace(second=0, microsecond=0).isoformat(),
                         **point_data,
                         **provenance,
                     })
@@ -31445,10 +31438,12 @@ async def get_event_odds_history(
         # Sort by timestamp
         bm_points_sorted = sorted(bm_points, key=lambda p: p["timestamp"])
         if _all_of_open_game and len(oriented_series_ids) > 1:
-            # #16831: the records of a game take turns here, so a price is over when
-            # the next one drawn begins, not when its own record last saw it.
+            # #16831: the records of a game take turns before the window, so there a
+            # price is over when the next one drawn begins, not when its own record
+            # last saw it.
+            _opens = _else_window_cutoff.replace(second=0, microsecond=0).isoformat()
             for point, following in pairwise(bm_points_sorted):
-                if point["valid_until"]:
+                if point["valid_until"] and point["timestamp"] < _opens:
                     point["valid_until"] = min(
                         point["valid_until"], following["timestamp"]
                     )

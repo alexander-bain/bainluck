@@ -18,6 +18,8 @@ the clock is pinned.
 from __future__ import annotations
 
 import json
+import random
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
@@ -202,6 +204,17 @@ def _since(payload, start):
     }
 
 
+def _ends_as_the_window(whole, window, hours=WEEK):
+    """The rule itself: each line of the window is the end of All's, point for
+    point, and what stands before it is older than the window."""
+    start = NOW - timedelta(hours=hours)
+    for name, points in _series(window).items():
+        line = _series(whole)[name]
+        older = line[: len(line) - len(points)]
+        assert line[len(older) :] == points, name
+        assert all(_at(p) < start for p in older), name
+
+
 # ── The reader's All ─────────────────────────────────────────────────────────
 
 
@@ -216,9 +229,11 @@ async def test_all_by_name_is_every_reading_the_game_has(status, word):
     assert payload["snapshot_count"] == len(books)
     for book in BOOKS:
         line = payload["bookmaker_history"][book]
-        assert _at(line[0]) == FIRST
-        assert len(line) == len(books) // len(BOOKS)
-        assert {p["kind"] for p in line} == {"recorded"}
+        read = [_at(p) for p in line if p["kind"] == "recorded"]
+        assert read[0] == FIRST
+        assert len(read) == len(set(read)) == len(books) // len(BOOKS)
+        start = [_at(p) for p in line if p["kind"] == "synthetic"]
+        assert start == [NOW - timedelta(hours=WEEK)], "where the window opens"
     line = [
         p for p in payload["win_prob_history"]["polymarket"] if not p.get("live_edge")
     ]
@@ -265,10 +280,8 @@ async def test_all_is_the_window_plus_what_came_before_it(status, hours):
     )
     await engine.dispose()
 
-    recent, both = _since(window, start), _since(whole, start)
-    assert recent["books"], "the window must hold something to compare"
-    for name, points in recent.items():
-        assert both[name] == points, name
+    assert _since(window, start)["books"], "the window must hold something to compare"
+    _ends_as_the_window(whole, window, hours)
     assert _at(whole["history"][0]) == FIRST
     assert NOW - timedelta(days=18) not in [_at(p) for p in whole["history"]]
     assert len(whole["bookmaker_history"]["dropped"]) == 1
@@ -504,11 +517,18 @@ def _every(hours, first, last=timedelta(0)):
 
 
 def _drawn(payload, name):
+    """Every point of a line but the live edge, which is the page's own."""
     return [
         (_at(p), p["home_probability"])
         for p in _series(payload)[name]
         if not p.get("live_edge")
     ]
+
+
+def _readings(payload, name):
+    """The same without the point a window opens with, which repeats a reading."""
+    points = [p for p in _series(payload)[name] if p.get("kind") != "synthetic"]
+    return [(_at(p), p["home_probability"]) for p in points if not p.get("live_edge")]
 
 
 @pytest.mark.parametrize("status", ["live", "scheduled"])
@@ -549,7 +569,7 @@ async def test_no_two_records_of_a_game_speak_for_one_moment(status):
     alone = [at for at in beside if at < ours[0]]
     assert len(beside) > len(ours), "over the whole past the duplicate holds more"
     for name in LINES:
-        assert _drawn(whole, name) == [
+        assert _readings(whole, name) == [
             *((at, 0.40) for at in alone),
             *((at, 0.60) for at in ours),
         ], name
@@ -575,7 +595,7 @@ async def test_no_day_is_lost_to_a_record_that_has_nothing_for_it():
 
     recorded = {at.date() for at in [*ours, *recent, *longest]}
     for name in LINES:
-        line = _drawn(whole, name)
+        line = _readings(whole, name)
         assert {at.date() for at, _ in line} == recorded, name
         assert all(a < b for (a, _), (b, _) in pairwise(line)), name
 
@@ -591,8 +611,8 @@ async def test_each_source_is_read_from_a_record_of_its_own():
     whole = await _read(maker, "all")
     await engine.dispose()
 
-    assert _drawn(whole, "book:draftkings") == [(at, 0.60) for at in ours]
-    assert _drawn(whole, "book:fanduel") == [(at, 0.40) for at in theirs]
+    assert _readings(whole, "book:draftkings") == [(at, 0.60) for at in ours]
+    assert _readings(whole, "book:fanduel") == [(at, 0.40) for at in theirs]
 
 
 @pytest.mark.parametrize("status", ["live", "scheduled"])
@@ -607,26 +627,142 @@ async def test_the_window_is_drawn_the_same_beside_a_duplicate(status):
     window, whole = await _read(maker), await _read(maker, "all")
     await engine.dispose()
 
-    assert _since(whole, start) == _since(window, start)
+    _ends_as_the_window(whole, window)
     for name in LINES:
         assert [p for p in _drawn(whole, name) if p[0] < start] == [
             (at, 0.40) for at in theirs if at < start
         ], name
 
 
+@pytest.mark.parametrize("status", ["live", "scheduled"])
+@pytest.mark.parametrize("over", ["seen a minute ago", "never closed", "replaced"])
+@pytest.mark.parametrize("hours", [24, WEEK])
+async def test_a_price_standing_when_the_window_opens_is_drawn_from_there(
+    status, over, hours
+):
+    """Checker's second case. Our price was set half an hour before the window and
+    still stands. The duplicate holds more of that day, so the day is read from it,
+    and our price is only drawn where the window draws it: from its start."""
+    opens = NOW - timedelta(hours=hours)
+    end = {
+        "seen a minute ago": NOW - timedelta(minutes=1),
+        "never closed": None,
+        "replaced": opens + timedelta(hours=3),
+    }[over]
+    ours = [_book("draftkings", opens - timedelta(minutes=30), 0.60, end)]
+    if over == "replaced":
+        ours.append(_book("draftkings", end, 0.62))
+    then = [opens - timedelta(hours=3), opens - timedelta(hours=2)]
+    gone = [
+        _book("draftkings", at, prob, at + timedelta(hours=1))
+        for at, prob in zip(then, (0.43, 0.40))
+    ]
+    engine, maker = await _rig(status, [*ours, *_of(TWIN, gone)], [TWIN])
+    window = await _read(maker, hours=hours)
+    whole, full = [await _read(maker, word, hours=hours) for word in ("all", "full")]
+    await engine.dispose()
+
+    assert _drawn(window, "book:draftkings")[0] == (opens, 0.60)
+    _ends_as_the_window(whole, window, hours)
+    assert _drawn(whole, "book:draftkings")[:3] == [
+        (then[0], 0.43),
+        (then[1], 0.40),
+        (opens, 0.60),
+    ]
+    assert full == whole
+
+
+async def test_a_quiet_price_does_not_hide_what_the_duplicate_saw():
+    """Ours was set weeks ago and stands. The duplicate repriced for days
+    after that. Its days are drawn, then the window, which draws ours."""
+    moved = _every(6, timedelta(days=20), timedelta(days=8))
+    ends = [*moved[1:], NOW - timedelta(days=8)]
+    ours = [_book("draftkings", moved[2], 0.60, NOW - timedelta(minutes=1))]
+    theirs = [_book("draftkings", at, 0.40, end) for at, end in zip(moved, ends)]
+    engine, maker = await _rig("scheduled", [*ours, *_of(TWIN, theirs)], [TWIN])
+    window, whole = await _read(maker), await _read(maker, "all")
+    await engine.dispose()
+
+    opens = NOW - timedelta(hours=WEEK)
+    assert _drawn(window, "book:draftkings") == [(opens, 0.60)]
+    assert _drawn(whole, "book:draftkings") == [
+        *((at, 0.40) for at in moved),
+        (opens, 0.60),
+    ]
+    _ends_as_the_window(whole, window)
+
+
 async def test_a_price_is_over_when_the_next_one_drawn_begins():
-    """The duplicate saw its price stand for days after our record took over."""
+    """The duplicate saw its price stand for days after our record took over. The
+    window's own prices keep the ends they have, even one that runs over the next."""
     ours = _every(6, timedelta(days=9, hours=18))
     then = [NOW - timedelta(days=12), NOW - timedelta(days=11)]
     stood = [_book("draftkings", at, 0.40, NOW - timedelta(days=1)) for at in then]
-    rows = [*_both(ours, 0.60), *_of(TWIN, stood)]
-    engine, maker = await _rig("scheduled", rows, [TWIN])
-    whole = await _read(maker, "all")
+    rows = _both(ours, 0.60)
+    late = next(row for row in rows if row.captured_at > NOW - timedelta(days=5))
+    late.valid_until += timedelta(hours=9)
+    engine, maker = await _rig("scheduled", [*rows, *_of(TWIN, stood)], [TWIN])
+    window, whole = await _read(maker), await _read(maker, "all")
     await engine.dispose()
 
     line = whole["bookmaker_history"]["draftkings"]
-    assert [_at(p) for p in line] == [*then, *ours]
-    assert [_until(p) for p in line] == [then[1], ours[0], *ours[1:], None]
+    assert _readings(whole, "book:draftkings") == [
+        *((at, 0.40) for at in then),
+        *((at, 0.60) for at in ours),
+    ]
+    assert [_until(p) for p in line[:2]] == [then[1], ours[0]]
+    opens = NOW - timedelta(hours=WEEK)
+    older = [(p, after) for p, after in pairwise(line) if _at(p) < opens]
+    assert all(_until(p) <= _at(after) for p, after in older)
+    _ends_as_the_window(whole, window)
+
+
+def _random_game(seed):
+    """Up to three records of one game, overlapping as they like. Each has a price
+    level of its own, so a point tells which record it was read from."""
+    draw = random.Random(seed)
+    rows, read = [], defaultdict(set)
+    records = [EVENT_ID, TWIN, THIRD][: draw.choice([1, 2, 2, 3])]
+    for level, record in enumerate(records):
+        for source in ("draftkings", "fanduel", "polymarket"):
+            first = draw.uniform(10, 900)
+            last = timedelta(hours=draw.choice([0, draw.uniform(0, first)]))
+            times = _every(draw.choice([3, 11, 26, 70]), timedelta(hours=first), last)
+            read[source] |= {(record, at) for at in times}
+            for at, until in zip(times, [*times[1:], None]):
+                price = 0.2 + 0.2 * level
+                if source == "polymarket":
+                    rows += _of(record, [_venue(at, price)])
+                else:
+                    end = draw.choice([until, until, at + timedelta(minutes=20)])
+                    rows += _of(record, [_book(source, at, price, end)])
+    return records[1:], rows, read
+
+
+@pytest.mark.parametrize("seed", range(24))
+async def test_the_rule_holds_for_games_nobody_thought_of(seed):
+    status, hours = ("live", "scheduled")[seed % 2], (24, 48, WEEK)[seed % 3]
+    duplicates, rows, read = _random_game(seed)
+    engine, maker = await _rig(status, rows, duplicates)
+    window = await _read(maker, hours=hours)
+    whole = await _read(maker, "all", hours=hours)
+    await engine.dispose()
+
+    opens = NOW - timedelta(hours=hours)
+    if not window["win_prob_history"].get("polymarket"):
+        # One reading cannot draw a line, so the window leaves it out. All has more.
+        window["win_prob_history"].pop("polymarket", None)
+    _ends_as_the_window(whole, window, hours)
+    for source, pairs in read.items():
+        name = "venue:polymarket" if source == "polymarket" else f"book:{source}"
+        if len(pairs) < 4:
+            continue
+        levels = defaultdict(set)
+        for at, price in _readings(whole, name):
+            if at < opens:
+                levels[at.date()].add(price)
+        assert set(levels) == {at.date() for _, at in pairs if at < opens}, name
+        assert all(len(level) == 1 for level in levels.values()), name
 
 
 # ── What the page says about now ─────────────────────────────────────────────
