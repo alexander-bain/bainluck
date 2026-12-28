@@ -17,6 +17,8 @@ export const DAILY_FUNNEL_STEPS = [
   "card_1_tap",
   "card_1",
   "card_2",
+  "card_3",
+  "card_4",
   "card_5",
   "card_10",
   "card_15_finish",

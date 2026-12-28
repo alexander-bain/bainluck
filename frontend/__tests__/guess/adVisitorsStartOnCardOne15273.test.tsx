@@ -326,6 +326,18 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     expect(countedSteps()).toEqual(["landing", "card_1_tap", "card_1"]);
   });
 
+  it("counts each of the first five answers once", async () => {
+    await open(`/guess${META_AD}`);
+    for (let i = 0; i < 5; i++) {
+      if (i > 0) await click(find("next-button"));
+      jest.setSystemTime(Date.now() + 1000);
+      await click(firstTap());
+      if (find("lock-button")) await click(find("lock-button"));
+      jest.setSystemTime(Date.now() + 1000);
+    }
+    expect(countedSteps()).toEqual(["landing", "card_1_tap", "card_1", "card_2", "card_3", "card_4", "card_5"]);
+  });
+
   // Whether a game is an ad visitor's belongs to the game, not to the link it is reopened from.
   test.each([
     ["the first answer", "the ad", `/guess${META_AD}`],
