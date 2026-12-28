@@ -412,6 +412,9 @@ async def _backfill_historical_for_sport(sport: str, days_back: int = 30, max_ev
 
 
 
+_LOOKUP_MAX_UNCORROBORATED_DELTA_SECONDS = 3600
+
+
 async def _lookup_and_backfill_missing_extids(sport: str, days_back: int = 30, max_events: int = 50):
     """Find events without external_id, look them up in historical API, link and backfill.
 
@@ -421,6 +424,7 @@ async def _lookup_and_backfill_missing_extids(sport: str, days_back: int = 30, m
     """
     from datetime import datetime, timezone, timedelta
     from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
     from app.services.odds_api import OddsAPIService
     from app.models.models import OddsSnapshot
     from app.utils.name_normalization import names_match
@@ -457,6 +461,7 @@ async def _lookup_and_backfill_missing_extids(sport: str, days_back: int = 30, m
         service = OddsAPIService()
         linked = 0
         backfilled_snaps = 0
+        claimed_ext_ids: set[str] = set()
         results = []
         try:
             for event in events:
@@ -492,8 +497,9 @@ async def _lookup_and_backfill_missing_extids(sport: str, days_back: int = 30, m
                             )
 
                             delta_s = abs((api_time - commence).total_seconds())
-                            # Time must be within 6 hours
-                            if delta_s > 21600:
+                            # Withhold lone distant matches without corroboration
+                            # (e.g. a later doubleheader game listed without the opener).
+                            if delta_s > _LOOKUP_MAX_UNCORROBORATED_DELTA_SECONDS:
                                 continue
 
                             api_home_key = api_home.strip().casefold()
@@ -553,13 +559,50 @@ async def _lookup_and_backfill_missing_extids(sport: str, days_back: int = 30, m
                     logger.warning("Historical lookup failed for event %d: %s", event.id, e)
 
                 if found_ext_id:
-                    # Link the external_id
-                    await session.execute(text("""
-                        UPDATE events SET external_id = :ext_id WHERE id = :event_id
-                    """), {"ext_id": found_ext_id, "event_id": event.id})
-                    await session.commit()
-                    linked += 1
+                    if found_ext_id in claimed_ext_ids:
+                        logger.warning(
+                            "lookup_extids: skipping event %d — external_id=%s already claimed in this batch",
+                            event.id,
+                            found_ext_id,
+                        )
+                        found_ext_id = None
+                    else:
+                        owner_q = await session.execute(
+                            text(
+                                "SELECT id FROM events WHERE external_id = :ext_id AND id != :event_id LIMIT 1"
+                            ),
+                            {"ext_id": found_ext_id, "event_id": event.id},
+                        )
+                        owner_rows = owner_q.all()
+                        if owner_rows:
+                            logger.warning(
+                                "lookup_extids: skipping event %d — external_id=%s already owned by event %s",
+                                event.id,
+                                found_ext_id,
+                                getattr(owner_rows[0], "id", owner_rows[0]),
+                            )
+                            found_ext_id = None
 
+                if found_ext_id:
+                    # Link the external_id without letting a concurrent uniqueness error abort the batch.
+                    try:
+                        await session.execute(text("""
+                            UPDATE events SET external_id = :ext_id WHERE id = :event_id
+                        """), {"ext_id": found_ext_id, "event_id": event.id})
+                        await session.commit()
+                        claimed_ext_ids.add(found_ext_id)
+                        linked += 1
+                    except IntegrityError as exc:
+                        logger.warning(
+                            "lookup_extids: uniqueness conflict linking event %d to external_id=%s: %s",
+                            event.id,
+                            found_ext_id,
+                            exc,
+                        )
+                        await session.rollback()
+                        found_ext_id = None
+
+                if found_ext_id:
                     # Now backfill snapshots using the found external_id
                     start = commence - timedelta(hours=1)
                     end = commence + timedelta(hours=4)

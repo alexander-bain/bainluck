@@ -25,6 +25,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import IntegrityError
 
 import app.services.espn_api as espn_api
 import app.services.finished_event_history as finished_history
@@ -67,28 +68,52 @@ class _FakeResult:
 
 
 class _FakeSession:
-    def __init__(self, rows_by_call: list[list]):
+    def __init__(
+        self,
+        rows_by_call: list[list],
+        *,
+        existing_ext_ids: dict[str, int] | None = None,
+        fail_update_ext_ids: set[str] | None = None,
+    ):
         self._rows_by_call = list(rows_by_call)
+        self._existing_ext_ids = dict(existing_ext_ids or {})
+        self._fail_update_ext_ids = set(fail_update_ext_ids or ())
         self.sql_log: list[str] = []
         self.inserted: list[dict] = []
         self.updated_params: list[dict] = []
         self.commits = 0
+        self.rollbacks = 0
 
     async def execute(self, stmt, params=None):
         sql = str(stmt)
         self.sql_log.append(sql)
+        if "SELECT id FROM events WHERE external_id = :ext_id" in sql:
+            ext_id = (params or {}).get("ext_id")
+            event_id = (params or {}).get("event_id")
+            owner_id = self._existing_ext_ids.get(ext_id)
+            if owner_id is not None and owner_id != event_id:
+                return _FakeResult([SimpleNamespace(id=owner_id)])
+            return _FakeResult([])
         if "INSERT INTO odds_snapshots" in sql:
             compiled = stmt.compile(dialect=postgresql.dialect())
             self.inserted.append(compiled.params)
             return _FakeResult([])
         if "UPDATE events SET external_id" in sql:
-            self.updated_params.append(dict(params or {}))
+            p = dict(params or {})
+            if p.get("ext_id") in self._fail_update_ext_ids:
+                raise IntegrityError("UPDATE events", p, Exception("duplicate key value"))
+            self.updated_params.append(p)
+            if p.get("ext_id") is not None and p.get("event_id") is not None:
+                self._existing_ext_ids[p["ext_id"]] = p["event_id"]
             return _FakeResult([])
         rows = self._rows_by_call.pop(0) if self._rows_by_call else []
         return _FakeResult(rows)
 
     async def commit(self):
         self.commits += 1
+
+    async def rollback(self):
+        self.rollbacks += 1
 
 
 class _FakeOddsService:
@@ -1097,3 +1122,263 @@ def test_wncaab_vs_ncaab_stored_plays_and_espn_periods(
     )
     assert written_espn == len(expected_labels)
     assert [snap.game_state["period"] for snap in espn_session.added] == expected_labels
+
+
+def _dh_partial_and_followup_fixtures():
+    """Opener (17:00Z, unlinked) + unrelated clean followup (19:00Z, unlinked)."""
+    opener_time = datetime(2026, 12, 25, 17, 0, tzinfo=timezone.utc)
+    followup_time = datetime(2026, 12, 25, 19, 0, tzinfo=timezone.utc)
+    opener_row = SimpleNamespace(
+        id=920,
+        home_team_name="Harbor Pilots",
+        away_team_name="Canyon Wolves",
+        commence_time=opener_time,
+        external_id=None,
+        status="completed",
+        snap_count=0,
+    )
+    followup_row = SimpleNamespace(
+        id=921,
+        home_team_name="Meadow Foxes",
+        away_team_name="Summit Bears",
+        commence_time=followup_time,
+        external_id=None,
+        status="completed",
+        snap_count=0,
+    )
+    later_only_payload = {
+        "timestamp": "2026-12-25T16:00:00Z",
+        "next_timestamp": "2026-12-26T05:00:00Z",
+        "data": [
+            {
+                "id": "odds-dh-g2",
+                "home_team": "Harbor Pilots",
+                "away_team": "Canyon Wolves",
+                "commence_time": "2026-12-25T20:45:00Z",  # 225 min after opener
+                "bookmakers": [
+                    {
+                        "key": "example_book",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Harbor Pilots", "price": 120},
+                                    {"name": "Canyon Wolves", "price": -145},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    followup_payload = {
+        "timestamp": "2026-12-25T18:00:00Z",
+        "next_timestamp": "2026-12-26T05:00:00Z",
+        "data": [
+            {
+                "id": "odds-followup-921",
+                "home_team": "Meadow Foxes",
+                "away_team": "Summit Bears",
+                "commence_time": "2026-12-25T19:00:00Z",
+                "bookmakers": [
+                    {
+                        "key": "example_book",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Meadow Foxes", "price": -150},
+                                    {"name": "Summit Bears", "price": 130},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    return opener_row, followup_row, later_only_payload, followup_payload
+
+
+@pytest.mark.parametrize(
+    "later_already_owned",
+    [False, True],
+    ids=["partial_unowned_distant", "partial_owned_distant"],
+)
+def test_lookup_withholds_lone_distant_match_and_continues_batch(
+    monkeypatch, later_already_owned
+):
+    """#16503 Coordinator: 225-min-apart lone reply never links opener; followup succeeds."""
+    opener_row, followup_row, later_only_payload, followup_payload = (
+        _dh_partial_and_followup_fixtures()
+    )
+    existing = {"odds-dh-g2": 999} if later_already_owned else {}
+    session = _FakeSession([[opener_row, followup_row]], existing_ext_ids=existing)
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(session))
+    monkeypatch.setattr(finished_history, "invalidate_finished_event_history", AsyncMock())
+    monkeypatch.setattr(
+        odds_api,
+        "OddsAPIService",
+        lambda: _FakeOddsService(
+            [
+                _FakeResponse(200, later_only_payload),
+                _FakeResponse(200, followup_payload),
+                _FakeResponse(200, followup_payload),
+            ]
+        ),
+    )
+
+    result = asyncio.run(
+        snapshot_sparsity._lookup_and_backfill_missing_extids("baseball_mlb", days_back=7)
+    )
+
+    assert result["events_checked"] == 2
+    assert result["linked"] == 1
+    assert result["backfilled_snaps"] == 1
+    assert result["results"][0]["event_id"] == 920
+    assert result["results"][0]["found_ext_id"] is None
+    assert result["results"][0]["new_snaps"] == 0
+    assert result["results"][1]["event_id"] == 921
+    assert result["results"][1]["found_ext_id"] == "odds-followup-921"
+    assert session.updated_params == [{"ext_id": "odds-followup-921", "event_id": 921}]
+    assert [row["event_id"] for row in session.inserted] == [921]
+    assert session.inserted[0]["home_moneyline"] == -150
+    assert session.inserted[0]["away_moneyline"] == 130
+
+
+@pytest.mark.parametrize("mode", ["precheck_owner", "integrity_error_race"])
+def test_lookup_guards_existing_external_id_collision_and_continues_batch(
+    monkeypatch, mode
+):
+    """#16503 Coordinator: owned ext_id or IntegrityError race never aborts batch."""
+    opener_row, followup_row, _later_only, followup_payload = (
+        _dh_partial_and_followup_fixtures()
+    )
+    near_collision_payload = {
+        "timestamp": "2026-12-25T16:00:00Z",
+        "next_timestamp": "2026-12-26T05:00:00Z",
+        "data": [
+            {
+                "id": "odds-dh-owned",
+                "home_team": "Harbor Pilots",
+                "away_team": "Canyon Wolves",
+                "commence_time": "2026-12-25T17:15:00Z",
+            }
+        ],
+    }
+    session = _FakeSession(
+        [[opener_row, followup_row]],
+        existing_ext_ids={"odds-dh-owned": 999} if mode == "precheck_owner" else {},
+        fail_update_ext_ids={"odds-dh-owned"} if mode == "integrity_error_race" else set(),
+    )
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(session))
+    monkeypatch.setattr(finished_history, "invalidate_finished_event_history", AsyncMock())
+    monkeypatch.setattr(
+        odds_api,
+        "OddsAPIService",
+        lambda: _FakeOddsService(
+            [
+                _FakeResponse(200, near_collision_payload),
+                _FakeResponse(200, followup_payload),
+                _FakeResponse(200, followup_payload),
+            ]
+        ),
+    )
+
+    result = asyncio.run(
+        snapshot_sparsity._lookup_and_backfill_missing_extids("baseball_mlb", days_back=7)
+    )
+
+    assert result["linked"] == 1
+    assert result["backfilled_snaps"] == 1
+    assert result["results"][0]["found_ext_id"] is None
+    assert result["results"][0]["new_snaps"] == 0
+    assert result["results"][1]["found_ext_id"] == "odds-followup-921"
+    assert session.updated_params == [{"ext_id": "odds-followup-921", "event_id": 921}]
+    assert [row["event_id"] for row in session.inserted] == [921]
+    if mode == "integrity_error_race":
+        assert session.rollbacks == 1
+
+
+@pytest.mark.parametrize("game_order", ["later_first", "opener_first"])
+def test_doubleheader_complete_controls_link_opener_when_later_owned(
+    monkeypatch, game_order
+):
+    """#16503 Coordinator: both complete replies pick opener even with later ext_id owned."""
+    opener_time = datetime(2026, 12, 25, 17, 0, tzinfo=timezone.utc)
+    opener_ev = {
+        "id": "odds-dh-g1",
+        "home_team": "Harbor Pilots",
+        "away_team": "Canyon Wolves",
+        "commence_time": "2026-12-25T17:00:00Z",
+        "bookmakers": [
+            {
+                "key": "example_book",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {"name": "Harbor Pilots", "price": -210},
+                            {"name": "Canyon Wolves", "price": 180},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    later_ev = {
+        "id": "odds-dh-g2",
+        "home_team": "Harbor Pilots",
+        "away_team": "Canyon Wolves",
+        "commence_time": "2026-12-25T20:45:00Z",
+        "bookmakers": [
+            {
+                "key": "example_book",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {"name": "Harbor Pilots", "price": 120},
+                            {"name": "Canyon Wolves", "price": -145},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    ordered = [later_ev, opener_ev] if game_order == "later_first" else [opener_ev, later_ev]
+    payload = {
+        "timestamp": "2026-12-25T16:00:00Z",
+        "next_timestamp": "2026-12-26T05:00:00Z",
+        "data": ordered,
+    }
+    opener_row = SimpleNamespace(
+        id=930,
+        home_team_name="Harbor Pilots",
+        away_team_name="Canyon Wolves",
+        commence_time=opener_time,
+        external_id=None,
+        status="completed",
+        snap_count=0,
+    )
+    session = _FakeSession([[opener_row]], existing_ext_ids={"odds-dh-g2": 999})
+    monkeypatch.setattr(snapshot_sparsity, "get_task_session", lambda: _ctx(session))
+    monkeypatch.setattr(finished_history, "invalidate_finished_event_history", AsyncMock())
+    monkeypatch.setattr(
+        odds_api,
+        "OddsAPIService",
+        lambda: _FakeOddsService([_FakeResponse(200, payload), _FakeResponse(200, payload)]),
+    )
+
+    result = asyncio.run(
+        snapshot_sparsity._lookup_and_backfill_missing_extids("baseball_mlb", days_back=7)
+    )
+
+    assert result["linked"] == 1
+    assert result["backfilled_snaps"] == 1
+    assert session.updated_params == [{"ext_id": "odds-dh-g1", "event_id": 930}]
+    assert len(session.inserted) == 1
+    assert session.inserted[0]["event_id"] == 930
+    assert session.inserted[0]["home_moneyline"] == -210
+    assert session.inserted[0]["away_moneyline"] == 180
