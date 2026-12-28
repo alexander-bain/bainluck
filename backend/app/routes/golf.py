@@ -6431,6 +6431,11 @@ async def _load_golf_expectation_context(
     and #13436). Returns ``({}, None)`` gracefully when snapshot history is
     absent so callers fall back cleanly to ``opening_probability`` or explicit
     ``None`` (never fabricating ``0.0``).
+
+    Baselines are keyed by normalized name, except for a name that two DataGolf
+    ids share: those players are keyed ``dg:<id>`` and the shared name is no key.
+    The settled champion is known by name only, so a champion whose name two ids
+    share has no in-play low either.
     """
     if not winner_market_ids:
         return {}, None
@@ -6463,20 +6468,40 @@ async def _load_golf_expectation_context(
                     FuturesOutcome.id,
                     FuturesOutcome.name,
                     FuturesOutcome.opening_probability,
+                    FuturesOutcome.external_id,
                 ).where(FuturesOutcome.market_id.in_(winner_market_ids))
             )
         ).all()
         if not outcome_rows:
             return {}, None
 
+        # Checker 8137574349: two DataGolf ids can carry one spelling (DataGolf's
+        # names are accent-folded on the way in, and two players can simply share
+        # a name). Filing both under the name averaged a 10% and a 50% opening
+        # into 30% for each of them. A name that two ids share is therefore not a
+        # key at all: each DataGolf row is filed under its own id (`dg:<id>`),
+        # and a row with no id under that name (a venue's) could be either man,
+        # so it is filed nowhere and that baseline stays missing.
+        dg_ids_by_norm: dict[str, set[int]] = {}
+        for _oid, oname, _open_p, ext_id in outcome_rows:
+            row_dg = parse_datagolf_player_id(ext_id)
+            if oname and row_dg is not None:
+                dg_ids_by_norm.setdefault(_norm_lb_name(str(oname)), set()).add(row_dg)
+        shared_norms = {norm for norm, ids in dg_ids_by_norm.items() if len(ids) > 1}
+
         oid_to_norm: dict[int, str] = {}
         opening_by_norm: dict[str, list[float]] = {}
-        for oid, oname, open_p in outcome_rows:
+        for oid, oname, open_p, ext_id in outcome_rows:
             if oid is None or not oname:
                 continue
             norm = _norm_lb_name(str(oname))
             if not norm:
                 continue
+            if norm in shared_norms:
+                row_dg = parse_datagolf_player_id(ext_id)
+                if row_dg is None:
+                    continue
+                norm = f"dg:{row_dg}"
             oid_to_norm[int(oid)] = norm
             if open_p is not None:
                 try:

@@ -1129,7 +1129,13 @@ def enrich_tournament_live_payload(
         g["win_prob"] = _prob_to_pct(win_prob_01) if win_prob_01 is not None else None
 
         # 2b. Pre-tournament expectation baseline & vs-expectation delta (#16771)
-        pre_prob_01 = _safe_finite_prob(baseline_map.get(norm))
+        # A name two DataGolf ids share is keyed by id (`dg:<id>`), never by the
+        # name, so a namesake reads his own baseline or his own row's opening.
+        pre_prob_01 = _safe_finite_prob(
+            baseline_map.get(f"dg:{g_dg_id}")
+            if g_dg_id is not None and f"dg:{g_dg_id}" in baseline_map
+            else baseline_map.get(norm)
+        )
         if pre_prob_01 is None:
             pre_prob_01 = _safe_finite_prob(g.get("opening_probability"))
         g["pre_tournament_win_prob"] = _prob_to_pct(pre_prob_01) if pre_prob_01 is not None else None

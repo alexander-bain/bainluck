@@ -489,3 +489,156 @@ async def test_settled_champion_recap_with_history_and_missing_history(monkeypat
     finally:
         sync_db2.close()
         engine2.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Checker 8137574349: two DataGolf ids with one spelling keep their own opening.
+# ---------------------------------------------------------------------------
+
+from tests.test_golf_live_leaderboard_16769 import (  # noqa: E402
+    _FieldPollHarness,
+    _invented_field,
+)
+
+_TWIN_A, _TWIN_B = 7001, 7002
+
+
+class _OpeningHarness(_FieldPollHarness):
+    """The field poll, with an opening probability stored on chosen winner rows."""
+
+    def __init__(self, monkeypatch, players, openings: dict[int, float]):
+        super().__init__(monkeypatch, players)
+        self._openings = openings
+        for dg, opening in openings.items():
+            self.rows[(901, f"dg_{dg}")].opening_probability = opening
+
+    def _store(self, stored_order):
+        super()._store(stored_order)
+        for dg, opening in self._openings.items():
+            self.sync_db.execute(
+                text(
+                    "UPDATE futures_outcomes SET opening_probability = :p "
+                    "WHERE market_id = 901 AND external_id = :ext"
+                ),
+                {"p": opening, "ext": f"dg_{dg}"},
+            )
+        self.sync_db.commit()
+        self.sync_db.expire_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name_a,name_b",
+    [("Hárbor, Cam", "Harbor, Cam"), ("Harbor, Cam", "Harbor, Cam"), ("Harbor Jr., Cam", "Harbor, Cam")],
+    ids=["accent", "one-spelling", "suffix-control"],
+)
+@pytest.mark.parametrize("stored_reversed", [False, True], ids=["stored", "stored-reversed"])
+@pytest.mark.parametrize("provider_reversed", [False, True], ids=["provider", "provider-reversed"])
+async def test_two_ids_with_one_spelling_keep_their_own_opening_and_change(
+    monkeypatch, name_a, name_b, stored_reversed, provider_reversed
+):
+    """Twelve players; two ids whose names differ by an accent, or not at all.
+
+    Openings are 10% and 50%; the other ten have none. Polled at 35% / 25%, a
+    delay at 60% / missing, then 20% / 40%. Each keeps his own opening, rank and
+    change (+10 and -10 at the end), in every stored and provider order.
+    """
+    field = _invented_field(10)
+    players = {_TWIN_A: name_a, _TWIN_B: name_b, **field}
+    harness = _OpeningHarness(monkeypatch, players, {_TWIN_A: 0.10, _TWIN_B: 0.50})
+    ids = list(players)
+    provider_order = list(reversed(ids)) if provider_reversed else ids
+    stored_order = list(reversed(ids)) if stored_reversed else ids
+    others = {dg: {"win": 0.04} for dg in field}
+
+    async def poll(a, b, delayed=False):
+        readings = {**others, _TWIN_A: {"win": a} if a is not None else {}, _TWIN_B: {"win": b} if b is not None else {}}
+        detail, _board = await harness.poll(
+            readings, provider_order=provider_order, stored_order=stored_order, delayed=delayed
+        )
+        rows = {g["dg_id"]: g for g in detail["golfers"]}
+        assert len(rows) == len(detail["golfers"]) == 12
+        return rows
+
+    def check(rows, a, b):
+        for dg, win, opening, rank in ((_TWIN_A, a, 10.0, 2), (_TWIN_B, b, 50.0, 1)):
+            row = rows[dg]
+            assert row["pre_tournament_win_prob"] == pytest.approx(opening), (dg, row["pre_tournament_win_prob"])
+            assert row["pre_tournament_rank"] == rank, (dg, row["pre_tournament_rank"])
+            if win is None:
+                assert row["probability"] is None and row["vs_expectation_pts"] is None
+            else:
+                assert row["probability"] == pytest.approx(win)
+                assert row["vs_expectation_pts"] == pytest.approx(win * 100 - opening), (dg, row["vs_expectation_pts"])
+        for dg in field:
+            assert rows[dg]["pre_tournament_win_prob"] is None
+            assert rows[dg]["pre_tournament_rank"] is None
+            assert rows[dg]["vs_expectation_pts"] is None
+
+    try:
+        check(await poll(0.35, 0.25), 0.35, 0.25)
+        check(await poll(0.60, None, delayed=True), 0.60, None)
+        rows = await poll(0.20, 0.40)
+        check(rows, 0.20, 0.40)
+        assert rows[_TWIN_A]["vs_expectation_pts"] == pytest.approx(10.0)
+        assert rows[_TWIN_B]["vs_expectation_pts"] == pytest.approx(-10.0)
+    finally:
+        harness.close()
+
+
+@pytest.mark.asyncio
+async def test_a_spelling_two_ids_share_is_no_baseline_key(monkeypatch):
+    """The loader files twins under their ids, a venue's row for that name nowhere.
+
+    A name only one player carries keeps its name key and its average across
+    sources, exactly as before. A settled champion whose name two ids share has
+    no in-play low: the champion is known by name and the name says neither.
+    """
+    _freeze_clock(monkeypatch)
+    engine, sync_db = _create_sqlite_session()
+    try:
+        _seed_market(sync_db, mid=901, ext_id="datagolf:pga:14:win", name="Masters Tournament - Winner")
+        _seed_market(sync_db, mid=906, ext_id="pm-masters", name="Masters Tournament - Winner")
+        sync_db.add_all(
+            [
+                FuturesOutcome(id=1, market_id=901, external_id="dg_1", name="Cam Harbor", opening_probability=0.10),
+                FuturesOutcome(id=2, market_id=901, external_id="dg_2", name="Cam Harbor", opening_probability=None),
+                FuturesOutcome(id=3, market_id=901, external_id="dg_3", name="Dale Whitlock", opening_probability=0.20),
+                # A venue lists one "Cam Harbor": it could be either of the two.
+                FuturesOutcome(id=4, market_id=906, external_id="pm-a", name="Cam Harbor", opening_probability=0.90),
+                FuturesOutcome(id=5, market_id=906, external_id="pm-b", name="Dale Whitlock", opening_probability=0.30),
+            ]
+        )
+        in_play = FIXED_NOW - timedelta(hours=6)
+        sync_db.add_all(
+            [
+                FuturesOddsSnapshot(outcome_id=1, bookmaker="datagolf_model", probability=0.02, captured_at=in_play),
+                FuturesOddsSnapshot(outcome_id=3, bookmaker="datagolf_model", probability=0.07, captured_at=in_play),
+            ]
+        )
+        sync_db.commit()
+
+        async def load(champion):
+            tournament = {
+                "champion": champion,
+                "commence_time": (FIXED_NOW - timedelta(days=3)).isoformat(),
+                "resolution_date": (FIXED_NOW - timedelta(hours=1)).isoformat(),
+            }
+            return await golf_route._load_golf_expectation_context(
+                tournament=tournament,
+                live_state="settled",
+                live_meta={},
+                winner_market_ids=[901, 906],
+                db=_AsyncSessionShim(sync_db),
+            )
+
+        baselines, low = await load("Dale Whitlock")
+        assert baselines == {"dg:1": pytest.approx(0.10), "dale whitlock": pytest.approx(0.25)}
+        assert low == pytest.approx(0.07)
+
+        baselines, low = await load("Cam Harbor")
+        assert "cam harbor" not in baselines and "dg:2" not in baselines
+        assert low is None
+    finally:
+        sync_db.close()
+        engine.dispose()
