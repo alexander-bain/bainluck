@@ -3345,3 +3345,283 @@ def test_post_upgrade_rate_cut_preserves_unpaid_control_without_repricing_settle
         assert acc["owed_cents"] == 25, acc
         assert acc["lifetime_paid_cents"] == 50, acc
 
+
+@pytest.mark.parametrize(
+    "failure_mode",
+    [
+        "wrong_version",
+        "incomplete_decoded",
+        "incomplete_status",
+        "unavailable",
+        "read_exception",
+    ],
+)
+def test_unreadable_prior_settlement_record_fails_closed_on_display_and_writes_and_recovers(
+    failure_mode,
+):
+    """Unreadable label-inbox:<uid> must fail closed (503, zero writes) and recover cleanly.
+
+    Covers wrong_version (via decode_envelope), incomplete (via decode_envelope with
+    complete=False and direct status='incomplete'), unavailable, and storage exceptions,
+    followed by healthy recovery confirming the already-settled item remains closed.
+    """
+    from app.utils.durable_state import decode_envelope
+
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="jordan@example.test",
+        display_name="Jordan Example",
+        access_level="labeler",
+        deletion_retry_at=None,
+    )
+    grade_rows = [
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "s1",
+            f"card-settled-{failure_mode}",
+            "great",
+            {},
+            CLOSED_DAY_UTC,
+            1,
+        )
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+
+    fp = cu_label_inbox.inbox.fingerprint(
+        ["label_triage", "s1", f"card-settled-{failure_mode}"]
+    )
+    label_identity = f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}"
+    healthy_book = {
+        **cu_label_inbox.inbox.new_book(),
+        "work": [
+            {
+                "id": fp,
+                "kind": "triage",
+                "day": "2025-06-14",
+                "plan": "sched-1",
+                "check": None,
+                "over": False,
+                "elapsed_ms": None,
+                "catch": None,
+            }
+        ],
+        "payments": [
+            {
+                "at": "2025-06-14T20:00:00+00:00",
+                "receipt": f"settled-{failure_mode}",
+                "amount": {"cents": 25, "text": "$0.25"},
+                "recorded_by": "owner",
+                "closed_day": "2025-06-14",
+                "recorded_cents": 25,
+                "through_cents": 0,
+                "settled_grade_fps": [fp],
+            }
+        ],
+    }
+    healthy_env = DurableEnvelope.build(
+        identity=label_identity,
+        schema_version=cu_label_inbox.SCHEMA,
+        payload=healthy_book,
+        generated_at=FROZEN_UTC,
+        generation=10,
+        source="labeling",
+    )
+    store[label_identity] = healthy_env
+
+    corrupt_active = {"on": False}
+
+    async def _faulty_read(db_arg, identity, *, expected_version=None, max_age_s=0, now=None):
+        if corrupt_active["on"] and identity == label_identity:
+            if failure_mode == "wrong_version":
+                raw = DurableEnvelope.build(
+                    identity=label_identity,
+                    schema_version="cu-inbox/v999",
+                    payload=healthy_book,
+                    generated_at=FROZEN_UTC,
+                    generation=11,
+                    source="labeling",
+                ).to_dict()
+                res = decode_envelope(
+                    raw,
+                    tier="durable",
+                    expected_version=expected_version,
+                    max_age_s=max_age_s,
+                    now=FROZEN_UTC,
+                )
+                assert res.status == "wrong_version"
+                return res
+            if failure_mode == "incomplete_decoded":
+                raw = healthy_env.to_dict()
+                raw["complete"] = False
+                res = decode_envelope(
+                    raw,
+                    tier="durable",
+                    expected_version=expected_version,
+                    max_age_s=max_age_s,
+                    now=FROZEN_UTC,
+                )
+                assert res.status == "malformed"
+                assert res.error_class == "IncompleteArtifact"
+                return res
+            if failure_mode == "incomplete_status":
+                return EnvelopeRead(status="incomplete", tier="durable")
+            if failure_mode == "unavailable":
+                return EnvelopeRead(status="unavailable", tier="durable")
+            if failure_mode == "read_exception":
+                raise RuntimeError("synthetic storage read failure")
+        return await fake_read(
+            db_arg,
+            identity,
+            expected_version=expected_version,
+            max_age_s=max_age_s,
+            now=now,
+        )
+
+    owner_app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+    helper_app = _build_app(db, level="labeler", user_id=SYNTH_HELPER_ID)
+
+    with _patch_stores(_faulty_read, fake_publish, fake_cas):
+        owner_client = TestClient(owner_app)
+        helper_client = TestClient(helper_app)
+
+        # Baseline healthy: item is closed (0 owed, 25c paid), fresh confirmation refused (422).
+        acc_ok = owner_client.get("/api/admin/helper-payouts")
+        assert acc_ok.status_code == 200, acc_ok.text
+        assert acc_ok.json()["helpers"][0]["owed_cents"] == 0
+        assert acc_ok.json()["helpers"][0]["lifetime_paid_cents"] == 25
+        refused_ok = owner_client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={
+                "user_id": SYNTH_HELPER_ID,
+                "amount_cents": 25,
+                "note": "Already settled",
+                "idempotency_key": f"idem-baseline-{failure_mode}",
+            },
+        )
+        assert refused_ok.status_code == 422, refused_ok.text
+
+        arena_key = arena.profile_identity(SYNTH_HELPER_ID)
+        profile_before = store.get(arena_key)
+        config_before = store.get(arena.CONFIG_IDENTITY)
+
+        # Break ONLY label-inbox:<uid> read: display and confirmation writes must fail closed (503) with zero writes.
+        corrupt_active["on"] = True
+
+        assert owner_client.get("/api/admin/helper-payouts").status_code == 503
+        assert owner_client.get("/api/admin/taste-arena/owner/overview").status_code == 503
+        assert helper_client.get("/api/admin/taste-arena/state").status_code == 503
+
+        for endpoint in (
+            "/api/admin/helper-payouts/mark-paid",
+            "/api/admin/taste-arena/owner/mark-paid",
+        ):
+            pay_resp = owner_client.post(
+                endpoint,
+                json={
+                    "user_id": SYNTH_HELPER_ID,
+                    "amount_cents": 25,
+                    "note": "Must not double-pay while unreadable",
+                    "idempotency_key": f"idem-unreadable-{failure_mode}-{endpoint}",
+                },
+            )
+            assert pay_resp.status_code == 503, f"{endpoint}: {pay_resp.text}"
+
+        rate_resp = owner_client.post(
+            "/api/admin/helper-payouts/rate",
+            json={"user_id": SYNTH_HELPER_ID, "rate_cents": 30},
+        )
+        assert rate_resp.status_code == 503, rate_resp.text
+
+        # Zero state mutation happened during unreadable window.
+        assert store.get(arena_key) is profile_before
+        assert store.get(arena.CONFIG_IDENTITY) is config_before
+
+        # Healthy recovery: display shows 0 owed / 25c paid and confirmation stays refused (422).
+        corrupt_active["on"] = False
+
+        acc_recovered = owner_client.get("/api/admin/helper-payouts")
+        assert acc_recovered.status_code == 200, acc_recovered.text
+        row = acc_recovered.json()["helpers"][0]
+        assert row["owed_cents"] == 0
+        assert row["lifetime_paid_cents"] == 25
+
+        ov_recovered = owner_client.get("/api/admin/taste-arena/owner/overview")
+        assert ov_recovered.status_code == 200, ov_recovered.text
+        assert ov_recovered.json()["helpers"][0]["unpaid_balance_cents"] == 0
+        assert ov_recovered.json()["helpers"][0]["lifetime_paid_cents"] == 25
+
+        refused_recovered = owner_client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={
+                "user_id": SYNTH_HELPER_ID,
+                "amount_cents": 25,
+                "note": "Still settled after recovery",
+                "idempotency_key": f"idem-recovered-{failure_mode}",
+            },
+        )
+        assert refused_recovered.status_code == 422, refused_recovered.text
+
+
+def test_genuinely_absent_first_label_record_works_for_display_and_first_confirmation():
+    """status='missing' on label-inbox:<uid> is a valid first record, not an outage."""
+    helper = SimpleNamespace(
+        id=SYNTH_HELPER_ID,
+        email="jordan@example.test",
+        display_name="Jordan Example",
+        access_level="labeler",
+        deletion_retry_at=None,
+    )
+    grade_rows = [
+        (
+            f"user:{SYNTH_HELPER_ID}",
+            "label_triage",
+            "s1",
+            "first-card-no-label-doc",
+            "great",
+            {},
+            CLOSED_DAY_UTC,
+            1,
+        )
+    ]
+    db = _make_db([helper], grade_rows)
+    store, fake_read, fake_publish, fake_cas = _fake_store()
+
+    # Confirm label-inbox:<uid> is genuinely absent (read_snapshot -> status='missing').
+    assert f"{cu_label_inbox.ROOT}{SYNTH_HELPER_ID}" not in store
+
+    owner_app = _build_app(db, level="owner", user_id=SYNTH_OWNER_ID)
+    helper_app = _build_app(db, level="labeler", user_id=SYNTH_HELPER_ID)
+
+    with _patch_stores(fake_read, fake_publish, fake_cas):
+        owner_client = TestClient(owner_app)
+        helper_client = TestClient(helper_app)
+
+        acc = owner_client.get("/api/admin/helper-payouts")
+        assert acc.status_code == 200, acc.text
+        assert acc.json()["helpers"][0]["owed_cents"] == 25
+        assert acc.json()["helpers"][0]["lifetime_paid_cents"] == 0
+
+        ov = owner_client.get("/api/admin/taste-arena/owner/overview")
+        assert ov.status_code == 200, ov.text
+        assert ov.json()["helpers"][0]["unpaid_balance_cents"] == 25
+
+        st = helper_client.get("/api/admin/taste-arena/state")
+        assert st.status_code == 200, st.text
+        assert st.json()["wallet"]["unpaid_balance_cents"] == 25
+
+        pay = owner_client.post(
+            "/api/admin/helper-payouts/mark-paid",
+            json={
+                "user_id": SYNTH_HELPER_ID,
+                "amount_cents": 25,
+                "note": "First confirmation with absent label doc",
+                "idempotency_key": "idem-first-missing-doc",
+            },
+        )
+        assert pay.status_code == 200, pay.text
+        assert pay.json()["helper"]["owed_cents"] == 0
+        assert pay.json()["helper"]["lifetime_paid_cents"] == 25
+
+

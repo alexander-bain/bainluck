@@ -213,7 +213,7 @@ async def get_helper_payouts(
     response.headers["Cache-Control"] = "no-store"
     try:
         return await list_unified_helpers(db)
-    except arena.DurableWriteError as exc:
+    except (arena.DurableWriteError, helper_payouts.SettlementStateUnavailableError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
@@ -237,11 +237,12 @@ async def set_helper_payout_rate(
             rate_cents=body.rate_cents,
             allow_zero=True,
         )
-    except arena.DurableWriteError as exc:
+        helper_row = await _load_helper_row_or_404(db, body.user_id)
+    except (arena.DurableWriteError, helper_payouts.SettlementStateUnavailableError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {
         "status": "ok",
-        "helper": await _load_helper_row_or_404(db, body.user_id),
+        "helper": helper_row,
     }
 
 
@@ -264,11 +265,12 @@ async def mark_helper_payout_paid(
             owner_user_id=owner_uid,
             idempotency_key=body.idempotency_key,
         )
+        helper_row = await _load_helper_row_or_404(db, body.user_id)
     except ValueError as validation_err:
         raise HTTPException(status_code=422, detail=str(validation_err)) from validation_err
-    except arena.DurableWriteError as exc:
+    except (arena.DurableWriteError, helper_payouts.SettlementStateUnavailableError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {
         **result,
-        "helper": await _load_helper_row_or_404(db, body.user_id),
+        "helper": helper_row,
     }

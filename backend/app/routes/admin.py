@@ -268,7 +268,11 @@ async def update_account_access_level(
             paid_grade_keys_by_uid={int(user.id): merged_paid} if merged_paid else None,
             today_pt_iso=day,
         )
-        label_state = await helper_payouts.load_label_inbox_settlement_state(db, int(user.id))
+        try:
+            label_state = await helper_payouts.load_label_inbox_settlement_state(db, int(user.id))
+        except helper_payouts.SettlementStateUnavailableError as exc:
+            await db.rollback()
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         bal = helper_payouts.compute_unified_balance(
             profile=prof,
             work=work_by_uid.get(int(user.id)) or {},

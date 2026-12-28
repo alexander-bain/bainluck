@@ -40,6 +40,10 @@ from app.utils.unified_labeling import decode_label_grade
 
 logger = logging.getLogger(__name__)
 
+
+class SettlementStateUnavailableError(RuntimeError):
+    """Raised when a prior settlement snapshot exists or fails to load and cannot be trusted."""
+
 PT = ZoneInfo("America/Los_Angeles")
 PAID_ROLES: frozenset[str] = frozenset({"labeler", "admin"})
 SKIP_GRADES: frozenset[str] = frozenset({"skip", "label_cu_abstain"})
@@ -702,50 +706,78 @@ def extract_label_settlement_state(payload: Any) -> dict[str, Any]:
 async def load_label_inbox_settlement_state(
     db: AsyncSession, user_id: int
 ) -> dict[str, Any]:
-    """Read ``label-inbox:<uid>`` settlement metadata without mutating it."""
+    """Read ``label-inbox:<uid>`` settlement metadata without mutating it.
+
+    A genuinely absent first record (``read.missing``) returns an empty settlement
+    state. Any unreadable or untrustworthy read (``wrong_version``, ``malformed`` /
+    incomplete, ``incomplete``, ``wrong_type``, ``stale``, ``unavailable``, identity
+    mismatch, or storage exception) fails closed by raising
+    ``SettlementStateUnavailableError`` so neither display nor confirmation writes
+    can treat an untrusted prior record as empty history.
+    """
+    identity = f"{inbox.ROOT}{int(user_id)}"
     try:
         read = await read_snapshot(
             db,
-            f"{inbox.ROOT}{int(user_id)}",
+            identity,
             expected_version=inbox.SCHEMA,
             max_age_s=float("inf"),
         )
-        if read.ok and read.envelope is not None:
-            state = extract_label_settlement_state(read.envelope.payload)
-            windows = state.get("legacy_hydrated_windows") or []
-            if any(
-                not w.get("start_day")
-                or (not w.get("explicit_schedule") and not w.get("legacy_plan_kind_rates"))
-                for w in windows
-            ):
-                try:
-                    plan_read = await read_snapshot(
-                        db,
-                        inbox.PLAN_KEY,
-                        expected_version=inbox.PLAN_VERSION,
-                        max_age_s=float("inf"),
-                    )
-                    plan = (
-                        plan_read.envelope.payload
-                        if (
-                            plan_read.ok
-                            and plan_read.envelope is not None
-                            and plan_read.envelope.identity == inbox.PLAN_KEY
-                            and label_terms.valid_plan(plan_read.envelope.payload)
-                        )
-                        else None
-                    )
-                    if any(not w.get("start_day") for w in windows):
-                        state["legacy_plan_start_day"] = str((plan or {}).get("start_day") or "")
-                    state["legacy_plan_kind_rates"] = _schedule_kind_rates_cents(plan)
-                except Exception:  # noqa: BLE001 — optional plan lookup
-                    if any(not w.get("start_day") for w in windows):
-                        state["legacy_plan_start_day"] = ""
-                    state["legacy_plan_kind_rates"] = {}
-            return state
-    except Exception:  # noqa: BLE001 — optional legacy read
+    except Exception as exc:  # noqa: BLE001 — fail closed on storage read error
+        raise SettlementStateUnavailableError(
+            "Could not verify prior labeling settlement status. Try again."
+        ) from exc
+
+    if read.missing:
         return _empty_label_settlement_state()
-    return _empty_label_settlement_state()
+
+    if (
+        not read.ok
+        or read.envelope is None
+        or read.envelope.identity != identity
+        or not isinstance(read.envelope.payload, Mapping)
+    ):
+        raise SettlementStateUnavailableError(
+            f"Prior labeling settlement record is unreadable ({read.status}). Try again."
+        )
+
+    state = extract_label_settlement_state(read.envelope.payload)
+    windows = state.get("legacy_hydrated_windows") or []
+    if any(
+        not w.get("start_day")
+        or (not w.get("explicit_schedule") and not w.get("legacy_plan_kind_rates"))
+        for w in windows
+    ):
+        try:
+            plan_read = await read_snapshot(
+                db,
+                inbox.PLAN_KEY,
+                expected_version=inbox.PLAN_VERSION,
+                max_age_s=float("inf"),
+            )
+        except Exception as exc:  # noqa: BLE001 — fail closed when legacy receipt needs plan
+            raise SettlementStateUnavailableError(
+                "Could not verify shared labeling plan for prior settlement. Try again."
+            ) from exc
+
+        if plan_read.missing:
+            plan = None
+        elif (
+            plan_read.ok
+            and plan_read.envelope is not None
+            and plan_read.envelope.identity == inbox.PLAN_KEY
+            and label_terms.valid_plan(plan_read.envelope.payload)
+        ):
+            plan = plan_read.envelope.payload
+        else:
+            raise SettlementStateUnavailableError(
+                f"Shared labeling plan for prior settlement is unreadable ({plan_read.status}). Try again."
+            )
+
+        if any(not w.get("start_day") for w in windows):
+            state["legacy_plan_start_day"] = str((plan or {}).get("start_day") or "")
+        state["legacy_plan_kind_rates"] = _schedule_kind_rates_cents(plan)
+    return state
 
 
 async def load_legacy_label_paid_cents(db: AsyncSession, user_id: int) -> int:
