@@ -69,8 +69,11 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (
         "M4",
         "clear the cache when a rebuild fails — a DB blip empties it",
-        '            logger.warning("cache refresh-behind failed for %s: %s", name, exc)',
-        '            logger.warning("cache refresh-behind failed for %s: %s", name, exc)\n'
+        # The log line cleans what it prints since #14073's review (`_log_safe`).
+        '                "cache refresh-behind failed for %s: %s", _log_safe(name), _log_safe(exc)\n'
+        "            )",
+        '                "cache refresh-behind failed for %s: %s", _log_safe(name), _log_safe(exc)\n'
+        "            )\n"
         '            globals()["_ei_cache"] = {}',
     ),
     # 🔴 M5 and M8 are written as literal multi-line strings, not `\n`-escaped

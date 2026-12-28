@@ -39,6 +39,7 @@ enough in the past that the `minutes < 60` branch is taken on every clock
 forever, and no assertion reads `label` at all. See `_FIXED_COMMENCE`.
 """
 
+from tests.events_search_patches import events_and_search_source
 import ast
 import json
 import pathlib
@@ -682,7 +683,7 @@ def _search_suggestions_source():
     `_MAX_SUGGESTIONS` in it) and that is the silent-narrowing failure these
     tests exist to refuse. Hence the explicit not-found error.
     """
-    src = pathlib.Path(events_routes.__file__).read_text()
+    src = events_and_search_source()
     tree = ast.parse(src)
     for node in tree.body:
         if (
@@ -798,7 +799,7 @@ class TestNoCacheWriteReferencesAnUnboundName:
     WATCHED = ("_cache_key", "_json", "_rc")
 
     def test_every_reader_of_a_cache_name_also_binds_it(self):
-        src = pathlib.Path(events_routes.__file__).read_text()
+        src = events_and_search_source()
         tree = ast.parse(src)
 
         module_bound = set()

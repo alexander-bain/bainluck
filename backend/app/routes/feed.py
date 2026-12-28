@@ -276,6 +276,7 @@ from app.utils.discover_image_policy import (
     apply_discover_image_policy_in_place,
     dedup_discover_tournament_items,
     filter_refused_image_url,
+    guard_feed_stock_images,
     sanitize_feed_response_images,
 )
 from app.utils.futures_league_key import resolved_futures_sport_key
@@ -4857,6 +4858,7 @@ async def get_feed(
                 db,
                 now=_request_now,
             )
+            items = await guard_feed_stock_images(db, items)
             if items is not payload["items"]:
                 payload = {**payload, "items": items}
         return payload

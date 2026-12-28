@@ -42,10 +42,30 @@ nonisolated enum DailyGameChallengeLink639A {
         return capped
     }
 
-    static func isAllowedNicknameChars(_ raw: String?) -> Bool {
-        guard let normalized = cleanNickname(raw) else { return false }
+    static func isAllowedUnclippedNicknameChars(_ raw: String?) -> Bool {
+        guard let raw else { return false }
+        var replacedControls = ""
+        replacedControls.reserveCapacity(raw.count)
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if v <= 0x1F || v == 0x7F {
+                replacedControls.append(" ")
+            } else {
+                replacedControls.unicodeScalars.append(scalar)
+            }
+        }
+        let folded = replacedControls
+            .precomposedStringWithCanonicalMapping
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .replacingOccurrences(of: "\u{02BC}", with: "'")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !folded.isEmpty else { return false }
         var hasLetterOrDigit = false
-        for scalar in normalized.unicodeScalars {
+        for scalar in folded.unicodeScalars {
             if scalar == " " || scalar == "." || scalar == "'" || scalar == "-" {
                 continue
             }
@@ -58,15 +78,26 @@ nonisolated enum DailyGameChallengeLink639A {
         return hasLetterOrDigit
     }
 
+    static func isAllowedNicknameChars(_ raw: String?) -> Bool {
+        guard let normalized = cleanNickname(raw) else { return false }
+        return isAllowedUnclippedNicknameChars(normalized)
+    }
+
     /// Extracts only the first word (given name) from an account display name and
-    /// passes it through `cleanNickname(_:)` so two-word names are never cut mid-word.
+    /// validates the full display name and unclipped first word BEFORE clipping to 12 characters.
     static func givenName(from displayName: String?) -> String? {
-        guard let displayName else { return nil }
-        let firstWord = displayName
-            .split(whereSeparator: { $0.isWhitespace })
-            .first
-            .map(String.init)
-        return cleanNickname(firstWord)
+        let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let reserved: Set<String> = ["you", "pure luck", "together", "coin"]
+        guard !trimmed.isEmpty,
+              !trimmed.contains("@"),
+              !reserved.contains(trimmed.lowercased()),
+              let firstWord = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init),
+              isAllowedUnclippedNicknameChars(firstWord),
+              let cleaned = cleanNickname(firstWord),
+              !reserved.contains(cleaned.lowercased()) else {
+            return nil
+        }
+        return cleaned
     }
 
     /// Builds `https://bainluck.com/guess` with optional `group`, `day`, `n`, and valid `s` query fields

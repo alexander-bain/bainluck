@@ -1,3 +1,4 @@
+import BackNext from "@/components/admin/BackNext";
 import {
   hasLabelText,
   type ComparePairSide,
@@ -10,7 +11,7 @@ export const FUN_CHOICE = "label-fun-choice-v1";
 export const FUN_SURFACE = "label_fun_choice";
 const PROMPT = "Which would you be more excited to guess?";
 const responses = [
-  ["left", "Left"], ["right", "Right"], ["both", "Both are great"], ["neither", "Neither"],
+  ["left", "Left"], ["right", "Right"], ["both", "Both are good"], ["neither", "Neither"],
 ] as const;
 
 interface Side extends ComparePairSide {
@@ -78,10 +79,18 @@ interface Props {
   omitted: number | null;
   chooseOmission: (position: number | null) => void;
   submit: (value: string) => void;
+  /** To the pair before this one. Missing when there is none. */
+  back?: () => void;
+  /** On again, from a pair that already has its answer. */
+  next?: () => void;
+  /** The answer this pair has. */
+  chosen: string | null;
+  /** A change to this pair got no reply, so either answer may be the one that is stored. */
+  unsure: boolean;
   close: () => void;
 }
 
-export function FunChoice({ item, completed, total, saving, error, notice, omitted, chooseOmission, submit, close }: Props) {
+export function FunChoice({ item, completed, total, saving, error, notice, omitted, chooseOmission, submit, back, next, chosen, unsure, close }: Props) {
   if (!("card_a" in item.card)) return null;
   const sides = [item.card.card_a, item.card.card_b];
   // Position is within the displayed group, including its shared market.
@@ -101,6 +110,14 @@ export function FunChoice({ item, completed, total, saving, error, notice, omitt
         className="h-1 overflow-hidden rounded-full bg-surface-border">
         <div className="h-full rounded-full bg-kit-accent" style={{ width: `${100 * completed / total}%` }} />
       </div>
+      <div className="mt-3"><BackNext busy={saving} back={back} next={next} shortcut="Z" /></div>
+      {(chosen || unsure) && (
+        <p role="status" data-testid="comparison-answer" className="mt-3 text-sm text-text-secondary-strong">
+          {unsure ? "Could not confirm your change to this pair. Choose again." : <>
+            You chose <strong className="text-text-primary">{responses.find(([value]) => value === chosen)?.[1]}</strong>. Tap another to change it.
+          </>}
+        </p>
+      )}
       <h1 id="compare-heading" className="my-5 text-balance text-2xl font-bold leading-tight tracking-tight text-text-primary">
         {item.prompt}
       </h1>
@@ -145,8 +162,9 @@ export function FunChoice({ item, completed, total, saving, error, notice, omitt
         <div className="grid grid-cols-2 gap-2 sm:gap-3" data-testid="label-choices-container">
           {responses.map(([value, label], i) => (
             <button key={value} type="button" disabled={saving} onClick={() => submit(value)}
+              aria-pressed={chosen ? chosen === value : undefined}
               aria-keyshortcuts={String(i + 1)} aria-describedby={i < 2 ? `compare-side-${i}` : undefined}
-              className="flex min-h-[52px] min-w-0 items-center justify-center gap-2 rounded-xl border border-surface-border bg-surface-card px-2 py-3 text-sm font-semibold text-text-primary hover:border-kit-accent focus-visible:outline-kit-accent active:bg-surface-elevated disabled:opacity-60 sm:text-base">
+              className="flex min-h-[52px] min-w-0 items-center justify-center gap-2 rounded-xl border border-surface-border bg-surface-card px-2 py-3 text-sm font-semibold text-text-primary [@media(hover:hover)]:hover:border-kit-accent focus-visible:outline-kit-accent active:bg-surface-elevated disabled:opacity-60 aria-pressed:border-kit-accent aria-pressed:bg-kit-accent/10 sm:text-base">
               {label}
               <kbd aria-hidden="true" className="hidden rounded border border-surface-border px-1.5 text-xs text-text-secondary-strong sm:inline-block">{i + 1}</kbd>
             </button>

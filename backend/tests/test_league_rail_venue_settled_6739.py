@@ -62,6 +62,8 @@ Three things are load-bearing and each has its own class below:
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import asyncio
 import os
 import sys
@@ -570,7 +572,7 @@ class TestTheOrderLivesInOnePlace:
 
         from app.routes import events as events_route
 
-        assert "venue_grade_filters()" in inspect.getsource(events_route)
+        assert "venue_grade_filters()" in events_and_search_source()
 
 
 class TestTheMeasurementIsOnTheRecord:

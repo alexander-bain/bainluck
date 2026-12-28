@@ -1,0 +1,16 @@
+{
+  "as_of": "2026-12-27",
+  "total_cases": 25,
+  "group_count": 7,
+  "model_calls": 0,
+  "source_id": "cu-fault-library",
+  "groups": [
+    { "id": "district_races", "label": "State legislative district races", "cases": 6 },
+    { "id": "europa_league_geography", "label": "Cross-border club competition regions", "cases": 2 },
+    { "id": "ladders_and_buckets", "label": "Stepped rungs and date buckets", "cases": 4 },
+    { "id": "settlement_day_echo", "label": "Settlement day separated from event day", "cases": 4 },
+    { "id": "linked_schedule_boundaries", "label": "Linked schedule day boundaries", "cases": 3 },
+    { "id": "frame_sanitizers", "label": "Number and comparison grounding", "cases": 4 },
+    { "id": "subject_and_liveness", "label": "Subject grounding and trading activity", "cases": 2 }
+  ]
+}

@@ -45,6 +45,7 @@ whose own trigram scan exceeds the bound still sheds. `\\mwinner\\M` alone match
 candidate markets at 1,971 ms. The bound exists for those.
 """
 
+from tests.events_search_patches import events_and_search_source
 from datetime import datetime, timezone
 
 import pytest
@@ -249,7 +250,7 @@ class TestBothLanesTakeOneBuilder:
 
         from app.routes import events as events_module
 
-        tree = ast.parse(inspect.getsource(events_module))
+        tree = ast.parse(events_and_search_source())
         callers = set()
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -272,7 +273,7 @@ class TestBothLanesTakeOneBuilder:
 
         from app.routes import events as events_module
 
-        tree = ast.parse(inspect.getsource(events_module))
+        tree = ast.parse(events_and_search_source())
         callers = []
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

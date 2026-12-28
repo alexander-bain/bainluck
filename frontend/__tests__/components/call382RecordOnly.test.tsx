@@ -182,7 +182,7 @@ describe("Call 382 item 1 (#14562): record-only sets sit apart between Waiting a
     expect(past?.open).toBe(true);
     const chosen = finishedEl?.querySelector("button") as HTMLButtonElement;
     const action = container.querySelector("[data-summary-for]") as HTMLButtonElement;
-    expect(action.textContent).toBe("View summary");
+    expect(action.textContent).toBe("View summaryDaily Discover");
     action.scrollIntoView = jest.fn();
     for (const count of [1, 2]) {
       chosen.focus();

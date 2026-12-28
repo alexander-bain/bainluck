@@ -956,7 +956,7 @@ def scale_consensus_point(
                 break
             fvals.append(fv)
             if not book_backed:
-                if is_venue_floor_price(val):
+                if abs(fv - _VENUE_FLOOR_PRICE) < 1e-9:
                     any_floor = True
                 else:
                     floor_sum += fv
@@ -991,20 +991,24 @@ def scale_consensus_point(
     out: dict[int, float] = {}
     if divisor is not None:
         floor_cap = nextafter(_VENUE_FLOOR_PRICE, 0.0)
-        for key, val in priced_items:
-            if val is None:
-                continue
-            fv = float(val)
-            if not math.isfinite(fv) or not 0 <= fv <= 1:
-                continue
-            scaled_val = round(fv / divisor, 8)
-            if not book_backed and is_venue_floor_price(val):
-                scaled_val = min(scaled_val, floor_cap)
-            out[key] = (
-                round(scaled_val / incomplete_board_divisor, 8)
-                if scale_incomplete
-                else scaled_val
-            )
+        if book_backed:
+            for (key, _), fv in zip(priced_items, fvals):
+                scaled_val = round(fv / divisor, 8)
+                out[key] = (
+                    round(scaled_val / incomplete_board_divisor, 8)
+                    if scale_incomplete
+                    else scaled_val
+                )
+        else:
+            for (key, _), fv in zip(priced_items, fvals):
+                scaled_val = round(fv / divisor, 8)
+                if abs(fv - _VENUE_FLOOR_PRICE) < 1e-9:
+                    scaled_val = min(scaled_val, floor_cap)
+                out[key] = (
+                    round(scaled_val / incomplete_board_divisor, 8)
+                    if scale_incomplete
+                    else scaled_val
+                )
     else:
         for key, val in priced_items:
             if val is None:

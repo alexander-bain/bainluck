@@ -3688,6 +3688,9 @@ _ENTITIES = [
         ],
     ),
     (7, "place", "Quiet Hill", "wikidata:Q7", {}, []),
+    # Typed like this, Search corrects it to a club that has a game.
+    (8, "team", "Boston Celtcs", "wikidata:Q8", {}, [("boston celtcs", "canonical", "seed")]),
+    (9, "team", "Marlow", "wikidata:Q9", {}, [("marlow", "canonical", "seed")]),
 ]
 _TIED_MARKETS = {
     # key: (title, title ties, option ties, status, days until it resolves)
@@ -3701,6 +3704,14 @@ _TIED_MARKETS = {
     "song": ("Song contest winner", [], [4], "open", 9),
     "coach": ("Next Rovers coach", [6], [], "open", 9),
     "mayor": ("Quiet Hill mayor", [7], [], "open", 9),
+    # A competition people call by another name than the venues do.
+    "hoops": ("Men's 2030 College Basketball Champion", [], [9], "open", 9),
+    "seeds": ("NCAA Tournament 2030: top seeds", [], [9], "open", 9),
+    "round": ("Men's Round of 16 Qualifiers", [], [9], "open", 9),
+    "bowl": ("Pro Football: 2030 Champion", [], [9], "open", 9),
+    "films": ("Best Picture at the 102nd Academy Awards", [], [9], "open", 9),
+    # Half of a wording is not the wording.
+    "gridiron": ("College Football Playoff 2030 winner", [], [9], "open", 9),
 }
 
 
@@ -3783,6 +3794,19 @@ async def test_a_name_reaches_titles_other_wordings_and_option_lists_in_that_ord
         ("norland", "found", ["song"]),
         ("quiet hill", "unknown_name", []),
         ("nobody at all", "unknown_name", []),
+        # A nickname for a competition is answered by the venue's wording for it.
+        ("marlow march madness", "found", ["hoops", "seeds"]),
+        ("march madness marlow", "found", ["hoops", "seeds"]),
+        # Asked for the Final Four, the tournament's own board leads its champion's.
+        ("marlow final four", "found", ["seeds", "hoops"]),
+        ("marlow big dance", "found", ["hoops", "seeds"]),
+        ("marlow ncaa tournament", "found", ["hoops", "seeds"]),
+        ("marlow march madness champion", "found", ["hoops"]),
+        ("marlow super bowl", "found", ["bowl"]),
+        ("marlow oscars", "found", ["films"]),
+        # One word of a nickname is only a word, and the title has to hold it.
+        ("marlow march", "no_open_market", []),
+        ("marlow madness basketball", "no_open_market", []),
     ],
 )
 async def test_every_typed_word_is_answered_for(entity_board, query, state, keys):
@@ -3867,3 +3891,525 @@ async def test_the_statement_is_able_to_use_its_index(entity_board):
             await plain.execute(text("EXPLAIN " + entity_search.ENTITY_MARKETS_SQL), params)
         ).scalars()
         assert entity_search.ENTITY_LINKS_INDEX_NAME in "\n".join(plan)
+
+
+# ---- the route itself: what the ties add to a page, and what they may not touch ----
+
+
+def _tied(key, title, **more) -> dict:
+    """An open, priced market about Avery Stone (1). Only the tie says so, not its words."""
+    return {
+        "key": key,
+        "title": title,
+        "ties": ([1], []),
+        "options": ("A. Stone", "Someone Else"),
+        **more,
+    }
+
+
+@pytest.fixture
+async def tied_page(entity_board, search, monkeypatch):
+    """``await tied_page(query, *markets)`` -> (the answer without the ties, the answer with)."""
+    from app.models.models import Event, FuturesMarket, FuturesOutcome, Sport
+    from app.routes import search as route
+    from app.utils import cu_entity_search
+
+    _engine, maker, _ids = entity_board
+    # The index is not built here, so give the read time to go without it.
+    real = route.fill_page
+    bound = cu_entity_search.find_entity_markets.__kwdefaults__
+    monkeypatch.setitem(bound, "budget_ms", 5000)
+
+    async def _seed_market(session, spec) -> None:
+        event_id = None
+        if "game" in spec:
+            home, away = spec["game"]
+            event = Event(
+                sport_id=await session.scalar(select(Sport.id).limit(1)),
+                home_team_name=home,
+                away_team_name=away,
+                commence_time=datetime.now(timezone.utc) + timedelta(days=2),
+                status="scheduled",
+            )
+            session.add(event)
+            await session.flush()
+            event_id = event.id
+        title_ties, option_ties = spec["ties"]
+        market = FuturesMarket(
+            source=spec.get("source", "kalshi"),
+            external_id=f"ROUTE-{spec['key']}",
+            name=spec["title"],
+            status="open",
+            event_id=event_id,
+            market_tier=spec.get("tier", 3),
+            volume=spec.get("volume", 100),
+            market_type=spec.get("market_type"),
+            group_id=spec.get("group_id"),
+            mutually_exclusive=spec.get("mutually_exclusive"),
+            resolution_date=datetime.now(timezone.utc) + timedelta(days=30),
+            market_metadata={
+                "cu_entity_links": {"batch": "t", "title": title_ties, "options": option_ties}
+            },
+        )
+        session.add(market)
+        await session.flush()
+        price = {"current_probability": 0.4, "current_yes_bid": 0.39, "current_yes_ask": 0.41}
+        for rank, name in enumerate(spec["options"], 1):
+            session.add(
+                FuturesOutcome(
+                    market_id=market.id,
+                    external_id=dict(enumerate(spec.get("legs", ()), 1)).get(
+                        rank, f"ROUTE-{spec['key']}-{rank}"
+                    ),
+                    name=name,
+                    rank=rank,
+                    last_updated=datetime.now(timezone.utc),
+                    **({} if spec.get("unpriced") else price),
+                )
+            )
+
+    from sqlalchemy import select
+
+    async def _pages(query, *markets):
+        async with maker() as session:
+            for spec in markets:
+                await _seed_market(session, spec)
+            await session.commit()
+
+        async def nothing(_db, _q, existing, **_kw):
+            return list(existing), cu_entity_search.EntitySearch("off")
+
+        monkeypatch.setattr(route, "fill_page", nothing)
+        before = await search(query)
+        monkeypatch.setattr(route, "fill_page", real)
+        return before, await search(query)
+
+    return _pages
+
+
+def _titles(payload: dict) -> list[str]:
+    return [row["name"] for row in payload["futures"]]
+
+
+def _same_apart_from_added_rows(before: dict, after: dict) -> bool:
+    """Every part of the answer, and every card that was on the page, byte for byte."""
+    clock = {"timing", "query_time_ms", "futures"}
+    rest = [{k: v for k, v in page.items() if k not in clock} for page in (before, after)]
+    return rest[0] == rest[1] and after["futures"][: len(before["futures"])] == before["futures"]
+
+
+async def test_free_slots_go_to_markets_about_what_was_typed(tied_page, caplog):
+    """Title ties first. The log says how the read went and never what was typed."""
+    caplog.set_level("INFO", logger="app.routes.events")
+    before, after = await tied_page(
+        "avery stone",
+        _tied("said", "Avery Stone to retire this year?", options=("Yes", "No")),
+        _tied("board", "Harbor Open champion", ties=([], [1])),
+        _tied("about", "Next captain of the Hawks"),
+    )
+    assert _titles(before) == ["Avery Stone to retire this year?"]
+    assert _titles(after) == [*_titles(before), "Next captain of the Hawks", "Harbor Open champion"]
+    assert _same_apart_from_added_rows(before, after)
+    lines = [r.getMessage() for r in caplog.records if "entity rows" in r.getMessage()]
+    assert "state=found" in lines[-1] and lines[-1].endswith("added=2")
+    assert "avery" not in " ".join(lines).lower()
+
+
+async def test_a_contender_the_ties_add_is_not_lifted_over_the_page(tied_page, monkeypatch):
+    """#9587 hoists a tier-1 board that is on the page. The words' own option read was cut off,
+    so this one was not on it."""
+    from app.routes import events
+
+    # The option read is a helper in routes/events.py, so that is where its bound is looked up.
+    monkeypatch.setattr(events, "_search_outcome_arm_bound_ms", lambda *_a, **_kw: None)
+    before, after = await tied_page(
+        "avery stone",
+        _tied("said", "Avery Stone to retire this year?", options=("Yes", "No")),
+        _tied(
+            "major",
+            "Harbor Major champion",
+            ties=([], [1]),
+            options=("Avery Stone", "Someone Else"),
+            tier=1,
+            volume=9_000_000,
+        ),
+    )
+    assert _titles(after) == ["Avery Stone to retire this year?", "Harbor Major champion"]
+    assert _same_apart_from_added_rows(before, after)
+
+
+_LADDER = {"group_id": "polymarket:77", "source": "polymarket"}
+
+
+async def test_a_ladder_never_replaces_the_date_already_shown(tied_page):
+    """The page folds a date away once its ladder is listed (#14658), so the ladder waits."""
+    date = {"market_type": "container_member", "options": ("Yes", "No"), **_LADDER}
+    before, after = await tied_page(
+        "avery stone",
+        _tied("date", "Avery Stone back by June 30?", **date),
+        _tied("ladder", "When is the Hawk back?", market_type="field", **_LADDER),
+        _tied("other", "Next captain of the Hawks"),
+    )
+    assert _titles(before) == ["Avery Stone back by June 30?"]
+    assert _titles(after) == ["Avery Stone back by June 30?", "Next captain of the Hawks"]
+
+
+async def test_a_ladder_and_its_date_are_not_both_added(tied_page):
+    date = {"market_type": "container_member", "options": ("Yes", "No"), **_LADDER}
+    _before, after = await tied_page(
+        "avery stone",
+        _tied("ladder", "When is the Hawk back?", market_type="field", volume=200, **_LADDER),
+        _tied("date", "Hawk back by June 30?", **date),
+    )
+    assert _titles(after) == ["When is the Hawk back?"]
+
+
+_BOARD = ("Bo Reed", "Cy Lake", "Di Marsh", "Ed Moor")
+_REFUSED = {
+    # found by its own words, then withdrawn because it has no price to show
+    "judged": [
+        _tied("w", "Avery Stone wins the Harbor Open?", options=("Yes", "No"), unpriced=True)
+    ],
+    # never found by words, and nothing to show either
+    "unpriced": [_tied("d", "Next captain of the Hawks", unpriced=True)],
+    "no options": [_tied("e", "Next captain of the Hawks", options=())],
+    # a venue's whole-game row: each of its options is a market of its own (#8375)
+    "container": [
+        _tied(
+            "box",
+            "Lake night",
+            source="polymarket",
+            group_id="polymarket:9",
+            mutually_exclusive=False,
+            legs=("ROUTE-l1", "ROUTE-l2"),
+            game=("Lakeside", "Hillside"),
+        ),
+        *[
+            _tied(key, f"Lake {key}", ties=([], []), source="polymarket", group_id="polymarket:9")
+            for key in ("l1", "l2")
+        ],
+    ],
+}
+
+
+@pytest.mark.parametrize("markets", _REFUSED.values(), ids=_REFUSED)
+async def test_what_the_page_refuses_does_not_come_back_by_its_tie(tied_page, markets):
+    before, after = await tied_page("avery stone", *markets)
+    assert _titles(before) == _titles(after) == []
+    assert _same_apart_from_added_rows(before, after)
+
+
+async def test_a_card_whose_every_price_is_refused_is_not_added(tied_page, monkeypatch):
+    from app.routes import search as route
+
+    async def refuse_all(_db, markets, _shed=None):
+        return {m.id: {o.id for o in m.outcomes} for m in markets}
+
+    monkeypatch.setattr(route, "_batch_search_withheld_prices", refuse_all)
+    _before, after = await tied_page("avery stone", _tied("about", "Next captain of the Hawks"))
+    assert _titles(after) == []
+
+
+@pytest.mark.parametrize(
+    "shown,copy",
+    [
+        ("Next team of the Hawk", "Next team of the Hawk"),
+        # two titles only #8851's fold can pair
+        ("Best Boat of the Harbor Prize winner? (The Hawk)", "Best Boat of the Harbor Prize"),
+    ],
+)
+async def test_a_second_venues_copy_of_a_shown_board_is_not_added(tied_page, shown, copy):
+    before, after = await tied_page(
+        "the hawk",
+        _tied("k", shown, options=_BOARD, volume=900),
+        _tied("p", copy, options=_BOARD, source="polymarket"),
+    )
+    assert _titles(before) == _titles(after) == [shown]
+
+
+async def test_the_winner_of_a_game_on_the_page_is_not_added(tied_page):
+    """The game's own card answers it (#8734). Another market of that game may come."""
+    game = ("Riverton Rovers", "Lakeside")
+    before, after = await tied_page(
+        "riverton rovers", _tied("win", "RIV vs. LAK", ties=([6], []), game=game)
+    )
+    assert [r["home_team"] for r in before["results"]] == ["Riverton Rovers"]
+    assert "RIV vs. LAK" not in _titles(after)
+    assert "Next Rovers coach" not in _titles(after), "that one has no options"
+
+
+async def test_a_page_with_a_spelling_correction_keeps_it_and_its_games(tied_page):
+    """#8750 withdraws a correction, games and all, once one market is on the page."""
+    before, after = await tied_page(
+        "boston celtcs", _tied("green", "Next captain in green", ties=([8], []))
+    )
+    assert before["did_you_mean"] == "Boston Celtics" and before["results"]
+    assert _titles(after) == [] and _same_apart_from_added_rows(before, after)
+
+
+async def test_a_full_page_or_a_late_one_is_never_read_for(tied_page, monkeypatch):
+    from app.routes import search as route
+    from app.utils import cu_entity_search
+
+    real = route._fill_search_page_by_entity
+
+    async def late(*args, **kw):
+        return await real(*args, **{**kw, "deadline": 0.0})
+
+    async def must_not_run(*_a, **_kw):
+        raise AssertionError("the read ran")
+
+    monkeypatch.setattr(cu_entity_search, "_aside", must_not_run)
+    with monkeypatch.context() as patch:
+        patch.setattr(route, "_fill_search_page_by_entity", late)
+        assert (
+            _titles((await tied_page("avery stone", _tied("b", "Harbor Open champion")))[1]) == []
+        )
+    names = [f"Avery Stone race {i} winner" for i in range(12)]
+    before, after = await tied_page(
+        "avery stone", *[_tied(f"n{i}", n, options=("Yes", "No")) for i, n in enumerate(names)]
+    )
+    assert len(_titles(before)) == 10 and _same_apart_from_added_rows(before, after)
+
+
+def test_the_ties_are_read_after_every_step_that_could_move_a_row():
+    import inspect
+
+    from app.routes import search as route
+
+    source = inspect.getsource(route.search_events)
+    call = source.index("await _fill_search_page_by_entity(")
+    earlier = ("_select_search_futures_page_with_ladder_fold(", '_mark("headline_contenders")')
+    later = ("await grammy_nominee_fields(", "_formatted_by_id = {", "_compose_futures_families(")
+    assert max(map(source.index, earlier)) < call < min(map(source.index, later))
+
+
+# ---- a competition by its nickname and one of its options (#14073) ----
+
+_HOOPS = "Men's 2030 College Basketball Champion"
+_FIELD = ("Marlow", "Lakeside", "Hillside", "Eastmere")
+
+
+def _board(key, title, options=_FIELD, **more) -> dict:
+    """An open, priced board with no ties at all: only its words can find it."""
+    return {"key": key, "title": title, "ties": ([], []), "options": options, **more}
+
+
+@pytest.mark.parametrize(
+    "query, boards",
+    [
+        ("marlow march madness", [_HOOPS, "Men's NCAA Tournament 2030 top seed"]),
+        ("marlow final four", [_HOOPS, "Men's NCAA Tournament 2030 top seed"]),
+        ("marlow big dance", [_HOOPS, "Men's NCAA Tournament 2030 top seed"]),
+        ("marlow super bowl", ["NFL: 2030 Champion"]),  # as a reader is shown it
+        ("marlow world series", ["2030 MLB Champion"]),
+        ("marlow nba finals", ["2030 NBA Champion"]),
+        ("dara vane masters", ["2030 The Masters Champion"]),
+        ("dara vane oscars", ["Best Actor at the 102nd Academy Awards"]),
+        ("dara vane grammys", ["Grammy Winner: Best New Artist"]),
+    ],
+)
+async def test_a_nickname_and_an_option_reach_the_board_by_words_alone(tied_page, query, boards):
+    """The page was empty: no title holds "march madness", and no option holds all three words.
+    With the entity rows off, so this is the route's own split across title and option."""
+    people = ("Dara Vane", "Bo Reed", "Cy Lake", "Di Marsh")
+    before, _after = await tied_page(
+        query,
+        _board("hoops", _HOOPS),
+        _board("seed", "Men's NCAA Tournament 2030 top seed"),
+        _board("round", "Men's Round of 16 Qualifiers"),
+        _board("nfl", "Pro Football: 2030 Champion"),
+        _board("mlb", "2030 Pro Baseball Champion"),
+        _board("nba", "2030 Pro Basketball Champion"),
+        _board("golf", "2030 The Masters Champion", people),
+        _board("film", "Best Actor at the 102nd Academy Awards", people),
+        _board("song", "Grammy Winner: Best New Artist", people),
+        # The right words in the title, and the name on no option.
+        _board("other", "Women's 2030 College Basketball Champion", ("Lakeside", "Hillside")),
+    )
+    assert sorted(_titles(before)) == sorted(boards)
+
+
+async def test_the_tournaments_boards_fill_the_free_slots_and_move_nothing(tied_page):
+    """What the page found itself stays first. Then the champion's board, though a week of
+    the polls has the better tier and more volume: 40 such weeks would fill every page."""
+    own = "College Basketball (M): Marlow Regular Season Wins"
+    week = "College Basketball (M): Top 5 Ranked Teams on Jan 11 AP Poll"
+    seeds = "Men's College Basketball Tournament: Top 2 Seeds"
+    def boards(run):
+        return (
+            _board(f"week{run}", week, tier=1, volume=900),
+            _board(f"seeds{run}", seeds, tier=2, volume=500),
+            _board(f"hoops{run}", _HOOPS, tier=3, volume=10),
+            _board(f"own{run}", own, ("Over 20.5", "Under 20.5"), tier=5, volume=1),
+        )
+
+    before, _after = await tied_page("marlow march madness", *boards(1))
+    assert _titles(before) == [own, _HOOPS, seeds, week]
+
+
+async def test_asked_for_the_final_four_the_tournaments_board_leads(tied_page):
+    week = "College Basketball (M): Top 5 Ranked Teams on Jan 11 AP Poll"
+    seeds = "Men's College Basketball Tournament: Top 2 Seeds"
+    before, _after = await tied_page(
+        "marlow final four",
+        _board("week", week, tier=1, volume=900),
+        _board("hoops", _HOOPS, tier=2, volume=500),
+        _board("seeds", seeds, tier=3, volume=10),
+    )
+    assert _titles(before) == [seeds, _HOOPS, week]
+
+
+async def test_a_full_page_gets_none_of_them(tied_page):
+    wins = [
+        _board(f"w{i}", f"College Basketball (M): Marlow wins over {i}.5", ("Yes", "No"))
+        for i in range(12)
+    ]
+    before, _after = await tied_page("marlow march madness", _board("hoops", _HOOPS), *wins)
+    assert len(_titles(before)) == 10 and _HOOPS not in _titles(before)
+
+
+@pytest.mark.parametrize(
+    "query, arms",
+    [
+        ("march madness", 0),
+        ("marlow", 0),
+        ("final four", 0),
+        ("marlow rovers", 0),
+        # One arm for each wording: the wording in the title, the rest in one option.
+        ("marlow march madness", 2),
+        ("march madness marlow", 2),
+        ("marlow super bowl", 1),
+        # A word on each side of the phrase: either one may be the option.
+        ("marlow march madness champion", 4),
+    ],
+)
+async def test_an_arm_is_built_only_for_a_nickname_with_other_words(query, arms):
+    from app.routes.events import _topic_split_futures_arms
+
+    assert len(_topic_split_futures_arms(query.split())) == arms
+
+
+async def test_the_dropdown_reaches_the_board_too(tied_page, typeahead):
+    """And in the page's order. Its own order is tier, then volume, and its pool is 20 rows:
+    a school's weekly-poll markets would be all of it and the champion's board cut."""
+    week = "College Basketball (M): Top 5 Ranked Teams on {} AP Poll"
+    weeks = [
+        _board(f"w{i}", week.format(f"Jan {i + 1}"), tier=1, volume=900 - i) for i in range(22)
+    ]
+    await tied_page("marlow march madness", _board("hoops", _HOOPS, tier=5, volume=1), *weeks)
+    texts = _typeahead_texts(await typeahead("marlow march madness"))
+    assert texts[0] == _HOOPS and week.format("Jan 1") in texts
+    assert _typeahead_texts(await typeahead("march madness lakeside"))[0] == _HOOPS
+    # No option holds it, so there is nothing to list.
+    assert _HOOPS not in _typeahead_texts(await typeahead("quillfeather march madness"))
+
+
+async def test_the_entity_rows_reach_a_board_whose_options_spell_it_another_way(tied_page):
+    before, after = await tied_page(
+        "marlow march madness",
+        _board("hoops", _HOOPS, ("The Reds", "Lakeside"), ties=([], [9])),
+    )
+    assert (_titles(before), _titles(after)) == ([], [_HOOPS])
+
+
+# ---- slot ten: a market sent away late gives its slot to the next (review of #16764) ----
+
+_NINE_ABOUT_STONE = (
+    "Avery Stone to retire this year?",
+    "Will Avery Stone captain the Hawks?",
+    "Avery Stone: goals this season over 20?",
+    "Is Avery Stone traded before the deadline?",
+    "Avery Stone named player of the year?",
+    "Does Avery Stone sign a new contract?",
+    "Avery Stone to coach after playing?",
+    "Avery Stone picked for the all-star game?",
+    "Will Avery Stone miss the opener?",
+)
+
+
+def _refuse_every_price_of(monkeypatch, title, source=None):
+    """The late price check, as it is, except that it shows no price of ``title``
+    (of that venue's copy of it, when ``source`` is given)."""
+    from app.routes import search as route
+
+    real = route._batch_search_withheld_prices
+
+    async def refusing(db, markets, shed=None):
+        withheld = await real(db, markets, shed)
+        for m in markets:
+            if m.name == title and source in (None, m.source):
+                withheld[m.id] = {o.id for o in m.outcomes}
+        return withheld
+
+    monkeypatch.setattr(route, "_batch_search_withheld_prices", refusing)
+
+
+async def test_the_next_tied_market_takes_slot_ten_from_one_sent_away_late(tied_page, monkeypatch):
+    """Nine rows of the page's own and two tied markets. The better one loses every price
+    at the late check. Slot ten stayed empty; it is the other's."""
+    _refuse_every_price_of(monkeypatch, "Next captain of the Hawks")
+    own = [
+        _tied(f"own{n}", title, options=("Yes", "No"), ties=([], []), volume=1000 - n)
+        for n, title in enumerate(_NINE_ABOUT_STONE)
+    ]
+    before, after = await tied_page(
+        "avery stone",
+        *own,
+        _tied("first", "Next captain of the Hawks", volume=900),
+        _tied("next", "Harbor Open champion", volume=5),
+    )
+    assert len(_titles(before)) == 9 and sorted(_titles(before)) == sorted(_NINE_ABOUT_STONE)
+    assert _titles(after) == [*_titles(before), "Harbor Open champion"]
+    assert _same_apart_from_added_rows(before, after)
+
+
+async def test_the_next_board_found_by_words_takes_slot_ten_too(tied_page, monkeypatch):
+    """The same by the nickname's words: the better board loses every price at the late
+    check, and the board after it is seated."""
+    _refuse_every_price_of(monkeypatch, _HOOPS)
+    seeds = "Men's College Basketball Tournament: Top 2 Seeds"
+    stats = "Wins Losses Points Rebounds Assists Steals Blocks Fouls Threes".split()
+    own = [
+        _board(
+            f"own{n}",
+            f"College Basketball (M): Marlow {stat} this season?",
+            ("Over 20.5", "Under 20.5"),
+            volume=1000 - n,
+        )
+        for n, stat in enumerate(stats)
+    ]
+    before, _after = await tied_page(
+        "marlow march madness",
+        *own,
+        _board("hoops", _HOOPS, tier=2, volume=500),
+        _board("seeds", seeds, tier=3, volume=10),
+    )
+    assert len(_titles(before)) == 10 and _titles(before)[-1] == seeds
+    assert _HOOPS not in _titles(before)
+
+
+@pytest.mark.parametrize("free", [2, 3])
+async def test_a_row_turned_down_for_one_sent_away_is_asked_again(tied_page, monkeypatch, free):
+    """Two or three slots free. The best tied market loses every price at the late check.
+    The second is another venue's copy of it, turned down as a repeat while the first was
+    still seated; the third is unrelated. The copy was never asked again, so only the
+    third appeared. Now both do, in rank order, and the page's own rows have not moved."""
+    _refuse_every_price_of(monkeypatch, "Next captain of the Hawks", "kalshi")
+    own = [
+        _tied(f"own{n}", title, options=("Yes", "No"), ties=([], []), volume=1000 - n)
+        for n, title in enumerate(_NINE_ABOUT_STONE[: 10 - free])
+    ]
+    before, after = await tied_page(
+        "avery stone",
+        *own,
+        _tied("first", "Next captain of the Hawks", volume=900),
+        _tied("copy", "Next captain of the Hawks", source="polymarket", volume=500),
+        _tied("next", "Harbor Open champion", volume=5),
+    )
+    assert len(_titles(before)) == 10 - free
+    assert _titles(after) == [*_titles(before), "Next captain of the Hawks", "Harbor Open champion"]
+    captains = [c for c in after["futures"] if c["name"] == "Next captain of the Hawks"]
+    assert [c["source"] for c in captains] == ["polymarket"], "the copy, not the one sent away"
+    assert _same_apart_from_added_rows(before, after)
+

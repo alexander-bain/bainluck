@@ -10,6 +10,7 @@ The population is the real one, transcribed from production on 2026-09-01:
 `tennis_wta_us_open` / `_cincinnati_open` / `_canadian_open`.
 """
 
+from tests.events_search_patches import events_and_search_source
 from datetime import datetime, timezone
 
 import pytest
@@ -365,10 +366,7 @@ def _search_route_functions():
     import ast
     import pathlib
 
-    source = pathlib.Path("app/routes/events.py")
-    if not source.exists():  # pytest may run from the repo root
-        source = pathlib.Path("backend/app/routes/events.py")
-    tree = ast.parse(source.read_text())
+    tree = ast.parse(events_and_search_source())
     return {
         node.name: node
         for node in tree.body

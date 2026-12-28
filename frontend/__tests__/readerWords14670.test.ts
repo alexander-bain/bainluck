@@ -80,7 +80,7 @@ const PHONE = "one list with the iPhone's, word for word; both change in #14669'
  * `whole`: these words and no more, so a longer sentence that holds them still fails.
  */
 const ALLOWED: { file: string; words: string; why: string; elsewhere?: true; whole?: true }[] = [
-  { file: "app/guess/ChanceGame.tsx", words: "bet", why: "\"can you bet on anything here?\", which the game answers with no" },
+  { file: "app/guess/DailyCard.tsx", words: "bet", why: "\"can you bet on anything here?\", which the game answers with no" },
   { file: "components/event/SharedEventLanding1D.tsx", words: "One clean number, blended from algorithms, prediction markets and sportsbooks.", why: "the owner's sentence, cut to one line (Call 394)" },
   { file: "lib/story-content.ts", words: "The same knowledge as a betting app.", why: FOUNDER },
   { file: "lib/story-content.ts", words: "what the sharpest prices imply", why: FOUNDER },

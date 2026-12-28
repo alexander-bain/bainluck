@@ -592,8 +592,8 @@ describe("where the radar is shown", () => {
   });
 
   test.each([
-    ["app/guess/ChanceGame.tsx", 'surface="game"'],
-    ["app/guess/showdown/page.tsx", 'surface="game"'],
+    ["app/guess/DailyResults.tsx", 'surface="game"'],
+    ["app/guess/ShowdownGame.tsx", 'surface="game"'],
     ["components/grade/FriendsRound.tsx", 'surface="grade"'],
   ])("%s shows the strip on its finish screen", (file, surface) => {
     const text = source(file);
@@ -607,14 +607,14 @@ describe("when the strip is shown after a game", () => {
   test("the Daily waits until this day's game is in the saved record", () => {
     // Before that, the server has not counted the game, and the bar would tell
     // somebody who has just finished the Daily to go and finish the Daily.
-    const text = source("app/guess/ChanceGame.tsx").replace(/\s+/g, " ");
+    const text = source("app/guess/DailyResults.tsx").replace(/\s+/g, " ");
     expect(text).toContain(
       "myStats?.recent_plays?.some((play) => play.day === pack.id) && ( <RadarProgressStrip surface=\"game\"",
     );
   });
 
   test("Showdown reads again after each round saved to the account", () => {
-    const text = source("app/guess/showdown/page.tsx").replace(/\s+/g, " ");
+    const text = source("app/guess/ShowdownGame.tsx").replace(/\s+/g, " ");
     expect(text).toContain('phase === "final" && auth?.isAuthenticated && ( <RadarProgressStrip surface="game" refreshKey={savedRounds} />');
     expect(text.match(/setSavedRounds\(\(n\) => n \+ 1\)/g)).toHaveLength(3);
   });

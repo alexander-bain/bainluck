@@ -43,6 +43,7 @@ The ordering half is not hypothetical bookkeeping: the cached body is
 next 65 seconds of readers of that prefix do not get.
 """
 
+from tests.events_search_patches import events_and_search_source
 import ast
 import inspect
 import pathlib
@@ -54,7 +55,7 @@ from app.routes.events import _typeahead_shed_stages
 ROUTE = pathlib.Path(
     inspect.getsourcefile(__import__("app.routes.events", fromlist=["x"]))
 )
-TREE = ast.parse(ROUTE.read_text())
+TREE = ast.parse(events_and_search_source())
 
 
 # ---------------------------------------------------------------------------

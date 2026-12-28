@@ -80,7 +80,8 @@ export async function judge(
   secret: string, signal: AbortSignal, card: DiscoverCard, label: Verdict,
 ): Promise<Receipt | "stale"> {
   const response = await adminFetch(endpoint, secret, {
-    method: "POST", cache: "no-store", signal,
+    // It may be sent as the page goes away.
+    method: "POST", cache: "no-store", signal, keepalive: true,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       market_id: card.market_id,

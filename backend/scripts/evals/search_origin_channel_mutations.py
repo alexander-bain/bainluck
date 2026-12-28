@@ -100,6 +100,9 @@ ORACLES = [
 #: that has quietly stopped aiming at anything gets caught. A harness whose
 #: needles have drifted reports 10/10 killed while testing nothing.
 TARGET = BACKEND / "app/routes/events.py"
+# #14073: the Search routes moved to routes/search.py, and this code went with them.
+# `typeahead_search` is one of the routes, so M10's needle is read against that file.
+SEARCH_TARGET = BACKEND / "app/routes/search.py"
 
 #: (id, function, needle, replacement, why a survivor would matter)
 #:
@@ -203,6 +206,13 @@ MUTANTS: list[dict] = [
     },
 ]
 
+#: `MUTANTS` stays the one literal table of every case: the scoreboard counts it as
+#: written. These two say which file each case changes, for
+#: `scan_mutation_residue.SHAPES`: `typeahead_search` is one of the routes that moved.
+IN_SEARCH_ROUTES = frozenset({"typeahead_search"})
+SEARCH_MUTANTS = [m for m in MUTANTS if m["function"] in IN_SEARCH_ROUTES]
+EVENTS_MUTANTS = [m for m in MUTANTS if m["function"] not in IN_SEARCH_ROUTES]
+
 
 def _mutated_function(mutant: dict):
     """Build the mutated function object, in memory, under the REAL filename.
@@ -235,14 +245,21 @@ def _mutated_function(mutant: dict):
     mutated = src.replace(mutant["needle"], mutant["replacement"])
 
     ns: dict = {}
-    exec(compile(mutated, str(TARGET), "exec"), E.__dict__, ns)
+    # Under the file the function is in, and with that module's names.
+    home = sys.modules[getattr(E, name).__module__]
+    exec(compile(mutated, str(home.__file__), "exec"), home.__dict__, ns)
     return ns[name]
 
 
 def _apply(mutant: dict) -> None:
     import app.routes.events as E
 
-    setattr(E, mutant["function"], _mutated_function(mutant))
+    mutated = _mutated_function(mutant)
+    setattr(E, mutant["function"], mutated)
+    # A route also answers to its name in routes/search.py.
+    home = sys.modules[mutated.__module__]
+    if home is not E:
+        setattr(home, mutant["function"], mutated)
 
 
 # --------------------------------------------------------------------------

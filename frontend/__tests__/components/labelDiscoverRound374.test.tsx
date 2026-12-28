@@ -76,7 +76,10 @@ function button(title: string) {
   if (!(target instanceof HTMLButtonElement)) throw new Error("Button missing: " + title);
   return target;
 }
+/** One tap, a second after the last one. The page ignores the second tap of a double tap. */
+let clock = 0;
 async function click(title: string) {
+  clock += 1000;
   await act(async () => button(title).click());
 }
 async function mount() {
@@ -99,6 +102,7 @@ beforeAll(() => {
   HTMLDialogElement.prototype.close = function () { this.open = false; };
 });
 beforeEach(() => {
+  jest.spyOn(Date, "now").mockImplementation(() => clock);
   request.mockReset();
   discoverFinished = false;
   Object.assign(mockSession, { mode: "account", accessLevel: "owner", secret: "fixture" });
@@ -109,6 +113,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  jest.restoreAllMocks();
 });
 
 test("only the owner can open the row, and opening the guide does not draw a round", async () => {
@@ -140,15 +145,17 @@ test("a short draw stays short, echoes the served rank and fingerprint, then sto
   expect(text()).toContain("In today’s top 10");
   expect(text()).toContain("1 of 3");
   expect(text()).toContain("62%");
-  request.mockResolvedValueOnce(response(receipt("great")));
   await click("Great");
+  // It goes out with the next card, so Back can still change it.
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(text()).toContain("You chose Great. Tap Back to change it.");
+  expect(text()).toContain("The ranker is unsure");
+  request.mockResolvedValueOnce(response(receipt("great")));
+  await click("Skip");
   expect(request.mock.calls[1][2]?.method).toBe("POST");
   expect(JSON.parse(String(request.mock.calls[1][2]?.body))).toEqual({
     market_id: 1, card_fingerprint: "stamp-0", rank_seen: 3, label: "great",
   });
-  expect(text()).toContain("Grade saved.");
-  expect(text()).toContain("The ranker is unsure");
-  await click("Skip");
   expect(text()).toContain("Picked at random");
   await click("Finish now");
   expect(text()).toContain("Answered this round1");
@@ -200,22 +207,24 @@ test("skip the opener, finish early and start again without that market for this
 test.each(choices)("the served $label is only a grade", async ({ label, value }) => {
   await start();
   expect(text()).not.toMatch(/Kill|Undo|Hide from everyone/);
-  request.mockResolvedValueOnce(response(receipt(value)));
   await click(label);
+  request.mockResolvedValueOnce(response(receipt(value)));
+  await click("Finish now");
   expect(JSON.parse(String(request.mock.calls[1][2]?.body))).toEqual({
     market_id: 1, card_fingerprint: "stamp-0", rank_seen: 3, label: value,
   });
-  expect(text()).toContain("Grade saved.");
+  expect(text()).toContain("Answered this round1");
   expect(request).toHaveBeenCalledTimes(2);
 });
 
 test.each([receipt("keep"), receipt("drop", 0), { ...receipt("drop"), held_back: 999 }])(
   "a malformed receipt cannot advance the round", async (data) => {
     await start();
-    request.mockResolvedValueOnce(response(data));
     await click("Drop");
+    request.mockResolvedValueOnce(response(data));
+    await click("Keep");
     expect(text()).toContain("Could not confirm");
-    expect(text()).toContain("1 of 3");
+    expect(text()).toContain("2 of 3");
   },
 );
 
@@ -223,15 +232,17 @@ test.each([
   "This card changed. No answer was stored.",
   "You already reviewed this story.",
   "This card is no longer available.",
-])("a 409 allows only Skip: %s", async (detail) => {
-  const message = "No new answer saved. The card changed or is unavailable, or you already reviewed this story.";
+])("a 409 is said, is not counted as an answer, and does not stop the round: %s", async (detail) => {
+  const message = "Your last grade was not saved. The card changed or is unavailable, or you already reviewed this story.";
   await start();
-  request.mockResolvedValueOnce(response({ detail }, 409));
   await click("Keep");
-  expect(text()).toContain(message);
-  expect(text()).not.toContain("Saved for Discover");
+  request.mockResolvedValueOnce(response({ detail }, 409));
   await click("Skip");
-  expect(text()).toContain("2 of 3");
+  expect(text()).toContain(message);
+  expect(text()).toContain("3 of 3");
+  await click("Finish now");
+  expect(text()).toContain("Answered this round0");
+  expect(text()).toContain("Not saved1");
   expect(request).toHaveBeenCalledTimes(2);
 });
 
@@ -257,9 +268,10 @@ test("a renewed session keeps the same round and a role change removes it", asyn
   mockSession.secret = "renewed";
   await mount();
   expect(text()).toContain("1 of 3");
+  await click("Dull");
   let finish!: (res: Response) => void;
   request.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-  await click("Dull");
+  await click("Keep");
   expect(button("Dull").disabled).toBe(true);
   await click("Dull");
   expect(request).toHaveBeenCalledTimes(2);
@@ -268,7 +280,9 @@ test("a renewed session keeps the same round and a role change removes it", asyn
   await mount();
   expect(row()).toBeNull();
   expect(text()).toBeUndefined();
-  expect(request.mock.calls[1][2]?.signal?.aborted).toBe(true);
+  // A grade that is on its way is not cut off.
+  expect(request.mock.calls[1][2]?.signal?.aborted).toBe(false);
+  expect(request).toHaveBeenCalledTimes(2);
   await act(async () => finish(response(receipt("dull"))));
   expect(text()).toBeUndefined();
 });
@@ -280,12 +294,12 @@ test("all five fingerprinted outcomes and their served percentages are shown bef
   await start({ ...deck, items: [{ ...cards[2], top_outcomes, rendered_probability: 0.196 }] });
   expect(text()).toContain("Gold sail");
   expect(host.querySelectorAll('[data-testid="card-outcome-percent"]')).toHaveLength(5);
-  request.mockResolvedValueOnce(response(receipt("keep")));
   await click("Keep");
+  request.mockResolvedValueOnce(response(receipt("keep")));
+  await click("Save and finish");
   expect(JSON.parse(String(request.mock.calls[1][2]?.body))).toMatchObject({
     market_id: 3, rank_seen: 52, label: "keep",
   });
-  expect(text()).toContain("Grade saved.");
   expect(text()).toContain("Answered this round1");
 });
 

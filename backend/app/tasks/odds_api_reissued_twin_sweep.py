@@ -503,7 +503,7 @@ def consumer_is_live() -> bool:
     import inspect
 
     try:
-        from app.routes.events import search_events
+        from app.routes.search import search_events
 
         return "not_a_proven_duplicate" in inspect.getsource(search_events)
     except Exception:  # noqa: BLE001 — unreadable source is not proof it is live

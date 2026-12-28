@@ -91,6 +91,7 @@ function buildEntries() {
   const cuScorecard = readJson("lib/evals/data/cu-scorecard.json");
   const cuRepeat = readJson("lib/evals/data/cu-repeatability.json");
   const cuCoverage = readJson("lib/evals/data/cu-coverage.json");
+  const cuFaultLibrary = readJson("lib/evals/data/cu-fault-library.json");
   const gapTargets = readJson("lib/evals/data/gap-targets.json");
   const matchingAudit = readJson("lib/evals/data/matching-audit-2026-12-23.json");
   const reviewerResults = readJson("lib/evals/data/reviewer-results-2026-11-06.json");
@@ -152,6 +153,16 @@ function buildEntries() {
       cadenceDays: 7,
       sourceIssue: 13898,
       ownerLane: "Builder B",
+    },
+    {
+      id: "cu-fault-library",
+      label: "Content Understanding fault library",
+      file: "frontend/lib/evals/data/cu-fault-library.json",
+      kind: "dated_study",
+      evidenceDate: cuFaultLibrary?.as_of ?? null,
+      cadenceDays: null,
+      sourceIssue: 13901,
+      ownerLane: "Builder E",
     },
     {
       id: "source-coverage",

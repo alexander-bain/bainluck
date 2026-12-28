@@ -20,6 +20,8 @@ import { AdminFunnelSummarySection } from "@/components/admin/AdminEvalsStrip";
 import type { AccountPitchMoment } from "@/lib/accountPitchMoments";
 import { _resetFunnelQueueForTest, FUNNEL_STEPS, recordAccountAnswer } from "@/lib/funnelCount";
 
+import { playSource } from "./helpers/playSource";
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const MOMENTS: AccountPitchMoment[] = ["first_pin", "first_guess_finish", "discover_like", "my_stuff"];
@@ -118,7 +120,7 @@ describe("#15210: answers to an account ask, by the moment that asked", () => {
     expect(read("components/discover/SignInToPersonalizeInvite.tsx")).toContain('moment="discover_like"');
     expect(read("app/my-stuff/page.tsx")).toContain('moment="my_stuff"');
     // The game's result asks in its own words; no account button there goes uncounted.
-    const game = read("app/guess/ChanceGame.tsx");
+    const game = playSource("app/guess/DailyGame.tsx");
     const asks = game.split('acceptReturnAsk("account");').slice(1).map((after) => after.trimStart().split("\n")[0]);
     expect(asks).toHaveLength(4);
     for (const line of asks) expect(line).toContain('signInFromMoment("first_guess_finish"');

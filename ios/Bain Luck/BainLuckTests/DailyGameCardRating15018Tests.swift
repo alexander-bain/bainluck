@@ -483,7 +483,8 @@ final class DailyGameCardRating15018Tests: XCTestCase {
                 fallbackHeight: v.height,
                 style: .light,
                 dynamicType: v.dynamicType,
-                contentSize: v.uiSize
+                contentSize: v.uiSize,
+                waitingFor: "Was this a good card?"
             )
             let ocr = rendered.strings.joined(separator: " | ")
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
@@ -579,7 +580,8 @@ final class DailyGameCardRating15018Tests: XCTestCase {
                 fallbackHeight: v.height,
                 style: .light,
                 dynamicType: v.dynamicType,
-                contentSize: v.uiSize
+                contentSize: v.uiSize,
+                waitingFor: "Thanks."
             )
             let img = rendered.image
             let ocr = rendered.strings.joined(separator: " | ")
@@ -678,7 +680,8 @@ final class DailyGameCardRating15018Tests: XCTestCase {
                 fallbackHeight: s.height,
                 style: .light,
                 dynamicType: s.dynamicType,
-                contentSize: s.uiSize
+                contentSize: s.uiSize,
+                waitingFor: "Was this a good card?"
             )
             let flat = rendered.strings.joined(separator: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Was this a good card?"), "\(s.name): \(flat)")
@@ -703,7 +706,8 @@ final class DailyGameCardRating15018Tests: XCTestCase {
         fallbackHeight: CGFloat,
         style: UIUserInterfaceStyle,
         dynamicType: DynamicTypeSize,
-        contentSize: UIContentSizeCategory
+        contentSize: UIContentSizeCategory,
+        waitingFor expectedSubstring: String? = nil
     ) -> (image: UIImage, strings: [String]) {
         DailyGameAXTreeCall227.ensureAutomationEnabled()
         let host = hostForMeasurement(view, at: dynamicType)
@@ -725,21 +729,44 @@ final class DailyGameCardRating15018Tests: XCTestCase {
         }
         window.frame = bounds
         window.overrideUserInterfaceStyle = style
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        UIView.performWithoutAnimation {
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            CATransaction.flush()
+        }
         defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            UIView.performWithoutAnimation {
+                window.rootViewController = nil
+                window.isHidden = true
+                CATransaction.flush()
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
         }
 
-        let minDeadline = Date().addingTimeInterval(0.25)
-        let maxDeadline = Date().addingTimeInterval(1.0)
+        // Wait deterministically for SwiftUI + UIKit Accessibility to materialize the view tree
+        // instead of returning an empty AX snapshot when a loaded runner exceeds 1.0s (#16647 / #15018).
+        let minDeadline = Date().addingTimeInterval(0.05)
+        let maxDeadline = Date().addingTimeInterval(8.0)
+        var strings: [String] = []
         repeat {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.02))
-        } while Date() < maxDeadline && (Date() < minDeadline || DailyGameAXTreeCall227.strings(in: host).isEmpty)
+            strings = DailyGameAXTreeCall227.strings(in: host)
+            let ready: Bool
+            if strings.isEmpty {
+                ready = false
+            } else if let expectedSubstring {
+                ready = strings.joined(separator: " ").localizedCaseInsensitiveContains(expectedSubstring)
+            } else {
+                ready = true
+            }
+            if ready && Date() >= minDeadline {
+                break
+            }
+        } while Date() < maxDeadline
 
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 3.0
@@ -748,7 +775,9 @@ final class DailyGameCardRating15018Tests: XCTestCase {
             host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
             _ = ctx
         }
-        let strings = DailyGameAXTreeCall227.strings(in: host)
+        if strings.isEmpty {
+            strings = DailyGameAXTreeCall227.strings(in: host)
+        }
         return (image, strings)
     }
     #endif

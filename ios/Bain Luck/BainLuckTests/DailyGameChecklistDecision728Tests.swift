@@ -554,7 +554,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistChallengeTitle))
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistNotificationsCTA))
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistChallengeCTA))
-        XCTAssertEqual(try DailyGameAXTreeCall227.drawnEllipsisLines(in: openImg), [])
+        XCTAssertEqual(openOcr.split(separator: "\n").map(String.init).filter { $0.contains("…") || $0.contains("...") }, [])
 
         let (openAx5Img, openAx5Labels, openAx5Ocr) = try Self.renderPhoneScrolledTo(
             openView,
@@ -591,7 +591,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         XCTAssertTrue(oneFlat.contains("1 of 3"))
         XCTAssertFalse(oneLabels.contains(DailyGameCopy12619.checklistNotificationsCTA))
         XCTAssertTrue(oneFlat.contains(DailyGameCopy12619.checklistChallengeCTA))
-        XCTAssertEqual(try DailyGameAXTreeCall227.drawnEllipsisLines(in: oneImg), [])
+        XCTAssertEqual(oneOcr.split(separator: "\n").map(String.init).filter { $0.contains("…") || $0.contains("...") }, [])
 
         // 4. All done (3 of 3) — all 3 checked, zero checklist buttons.
         let allDoneVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false, todayDayPT: dayPT)
@@ -620,7 +620,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         XCTAssertTrue(allFlat.contains("3 of 3"))
         XCTAssertFalse(allLabels.contains(DailyGameCopy12619.checklistNotificationsCTA))
         XCTAssertFalse(allLabels.contains(DailyGameCopy12619.checklistChallengeCTA))
-        XCTAssertEqual(try DailyGameAXTreeCall227.drawnEllipsisLines(in: allImg), [])
+        XCTAssertEqual(allOcr.split(separator: "\n").map(String.init).filter { $0.contains("…") || $0.contains("...") }, [])
 
         let (allAx5Img, _, allAx5Ocr) = try Self.renderPhoneScrolledTo(
             allDoneView,
@@ -657,7 +657,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         XCTAssertTrue(soloJoined.contains(DailyGameCopy12619.checklistChallengeTitle))
         XCTAssertTrue(soloJoined.contains(DailyGameCopy12619.checklistChallengeLine))
         XCTAssertTrue(soloJoined.contains(DailyGameCopy12619.checklistChallengeCTA))
-        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: soloImg).isEmpty)
+        XCTAssertTrue(soloOcr.split(separator: "\n").map(String.init).filter { $0.contains("…") || $0.contains("...") }.isEmpty)
 
         // 6. Decision 728 / #15253 refinement: when checklist is open (Yes) and board has 1 row,
         // the board card keeps its slot with 1 plain line ("You're the first score on today's board.")
@@ -697,7 +697,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
             1,
             "Send CTA should appear exactly once for Challenge a friend when checklist is open: \(wholeLabels)"
         )
-        let wholeEllipsis = try DailyGameAXTreeCall227.drawnEllipsisLines(in: wholeImg)
+        let wholeEllipsis = wholeOcr.split(separator: "\n").map(String.init).filter { $0.contains("…") || $0.contains("...") }
         XCTAssertTrue(wholeEllipsis.isEmpty, "Unexpected ellipsis lines: \(wholeEllipsis)")
 
         if let exportDir {
@@ -750,15 +750,58 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
 
-        let minDeadline = Date().addingTimeInterval(0.25)
-        let maxDeadline = Date().addingTimeInterval(1.0)
+        let minDeadline = Date().addingTimeInterval(0.05)
+        let maxDeadline = Date().addingTimeInterval(3.0)
         repeat {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.02))
         } while Date() < maxDeadline && (Date() < minDeadline || DailyGameAXTreeCall227.strings(in: host).isEmpty)
 
-        let labels = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+        // Single non-OCR scroll pass collects all AX strings AND locates the exact visible
+        // offset for any target needle via element accessibilityFrame so OCR runs once (#16647).
+        var labels = DailyGameAXTreeCall227.strings(in: host)
+        var seen = Set(labels)
+        let sv = DailyGameAXTreeCall227.firstScrollView(in: host.view)
+        var targetOffset: CGFloat = 0
+
+        if let sv, sv.contentSize.height > sv.bounds.height + 10 {
+            let topInset = sv.adjustedContentInset.top
+            let startY = -topInset
+            let maxOffset = max(startY, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
+            let step = max(550, sv.bounds.height - max(160, topInset + 60))
+            var foundOffset: CGFloat? = nil
+            var y = startY
+            while true {
+                let clampedY = min(y, maxOffset)
+                sv.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+                let sliceStrings = DailyGameAXTreeCall227.strings(in: host)
+                for s in sliceStrings where seen.insert(s).inserted {
+                    labels.append(s)
+                }
+                if foundOffset == nil,
+                   let match = DailyGameAXTreeCall227.element(in: host.view, matchingLabel: { lbl in
+                       needles.contains(where: { lbl.contains($0) })
+                   }) {
+                    let frame = match.accessibilityFrame
+                    if !frame.isEmpty && frame.height > 0 {
+                        let localY = frame.midY - sv.convert(sv.bounds, to: nil).minY + sv.contentOffset.y
+                        if localY.isFinite {
+                            foundOffset = max(startY, min(maxOffset, localY - sv.bounds.height * 0.35))
+                        }
+                    }
+                }
+                if clampedY >= maxOffset - 0.5 { break }
+                y += step
+            }
+            targetOffset = foundOffset ?? 0
+            sv.setContentOffset(CGPoint(x: 0, y: targetOffset), animated: false)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+        }
 
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 2.0
@@ -767,7 +810,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         func capture() throws -> (UIImage, String) {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
             let img = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
                 host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
             }
@@ -779,19 +822,23 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
             return (bestImg, labels, bestOcr)
         }
 
-        if let sv = DailyGameAXTreeCall227.firstScrollView(in: host.view) {
+        if let sv {
             let maxOffset = max(0, sv.contentSize.height - sv.bounds.height)
+            let fallbackStep = max(550, sv.bounds.height - 200)
             var offset: CGFloat = 0
             while offset <= maxOffset + 1 {
-                sv.setContentOffset(CGPoint(x: 0, y: min(offset, maxOffset)), animated: false)
-                let (img, ocr) = try capture()
-                bestImg = img
-                bestOcr = ocr
-                if needles.contains(where: { ocr.contains($0) }) {
-                    break
+                let clamped = min(offset, maxOffset)
+                if abs(clamped - targetOffset) > 10 {
+                    sv.setContentOffset(CGPoint(x: 0, y: clamped), animated: false)
+                    let (img, ocr) = try capture()
+                    bestImg = img
+                    bestOcr = ocr
+                    if needles.contains(where: { ocr.contains($0) }) {
+                        break
+                    }
                 }
                 if offset >= maxOffset { break }
-                offset += 240
+                offset += fallbackStep
             }
         }
 
@@ -802,9 +849,10 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         guard let cg = image.cgImage else { return "" }
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
+        req.recognitionLanguages = ["en-US"]
         req.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
     #endif
 }

@@ -22,6 +22,8 @@ fix and not the rig.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -229,7 +231,7 @@ async def test_a_failed_container_read_ships_the_dropdown_unfiltered():
 def test_the_dropdown_asks_before_the_dedup_key():
     """Withheld before `_admit_search_future`, so the container can never claim
     a dedup key a real row would otherwise take (#8852's ordering)."""
-    src = Path(ev.__file__).read_text()
+    src = events_and_search_source()
     body = src[src.index("async def typeahead_search("):]
     body = body[: body.index("\n@router.")]
     loop = body[body.index("for market in ta_futures_ranked:"):]

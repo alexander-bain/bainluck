@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useState } from "react";
 import { trackEvent } from "@/lib/analytics";
+import { resolveBundleBanner } from "@/lib/discover/discoverEntityVisual";
 import { getDiscoverItemAnalytics, recordDiscoverInteraction, sendDiscoverInteraction } from "@/lib/discoverInteractions";
 import type {
   FeedDeadlineFamilyContract,
@@ -161,9 +162,7 @@ export function ThemeBundleCard({
   const primary = items[0];
   const primaryFutures = primary?.type === "futures" ? (primary.data as FeedFuturesData) : null;
   const cat = primaryFutures?.llm_sport_category ?? null;
-  const resolvedImageUrl = imageUrl ?? primaryFutures?.image_url ?? null;
-  const resolvedImagePresentation =
-    imagePresentation ?? primaryFutures?.image_presentation ?? null;
+  const banner = resolveBundleBanner(title, sharedQuestion, imageUrl, imagePresentation, primaryFutures);
   const analytics = primary ? getDiscoverItemAnalytics(primary) : { category: "geopolitics" };
   const peek = items.slice(0, bundleSeatCount(items.length));
 
@@ -197,8 +196,8 @@ export function ThemeBundleCard({
         sharedQuestion={sharedQuestion}
         fallbackCount={`· ${items.length} related`}
         category={cat}
-        imageUrl={resolvedImageUrl}
-        imagePresentation={resolvedImagePresentation}
+        imageUrl={banner.imageUrl}
+        imagePresentation={banner.imagePresentation}
         expanded={expanded}
         canExpand
         onToggle={toggleExpanded}

@@ -176,10 +176,16 @@ SHAPES: dict[str, list[tuple[str, object, object, object]]] = {
     # LAT-P118. Alphabetical, for the reason spelled out under
     # `futures_movers_warm_mutations` above — an append at the head of this dict
     # is what six consecutive latency branches have collided on.
+    # #14073: the Search routes moved to routes/search.py. A harness whose mutants now
+    # change both files carries a second table for the second file.
     "search_origin_channel_mutations": [
-        ("MUTANTS", "needle", "replacement", "TARGET")
+        ("EVENTS_MUTANTS", "needle", "replacement", "TARGET"),
+        ("SEARCH_MUTANTS", "needle", "replacement", "SEARCH_TARGET"),
     ],
-    "search_scorer_wiring_mutations": [("MUTATIONS", 2, 3, "TARGET")],
+    "search_scorer_wiring_mutations": [
+        ("EVENTS_MUTATIONS", 2, 3, "TARGET"),
+        ("SEARCH_MUTATIONS", 2, 3, "SEARCH_TARGET"),
+    ],
     "search_tier_split_mutations": [("MUTANTS", "needle", "replacement", "TARGET")],
     "search_stemmer_alias_mutations": [("MUTANTS", 2, 3, 1)],
     # LAT-P124. Alphabetical, for the reason spelled out under
@@ -212,13 +218,19 @@ SHAPES: dict[str, list[tuple[str, object, object, object]]] = {
     # is carried per-entry at index 4, the `futures_categories_warm_mutations`
     # shape.
     "tennis_population_mutations": [("MUTANTS", 2, 3, 4)],
-    "typeahead_concept_provenance_mutations": [("MUTATIONS", 2, 3, "TARGET")],
+    "typeahead_concept_provenance_mutations": [
+        ("EVENTS_MUTATIONS", 2, 3, "TARGET"),
+        ("SEARCH_MUTATIONS", 2, 3, "SEARCH_TARGET"),
+    ],
     # LAT-P143. Alphabetical, for the reason spelled out under
     # `futures_movers_warm_mutations` above — it sorts between the two
     # `typeahead_*` entries already here, and honouring that is what keeps
     # consecutive latency branches off one hunk. Single target carried as a
     # module constant, the `cache_refresh_behind_mutations` shape.
-    "typeahead_outcome_arm_mutations": [("MUTANTS", 2, 3, "TARGET")],
+    "typeahead_outcome_arm_mutations": [
+        ("EVENTS_MUTANTS", 2, 3, "TARGET"),
+        ("SEARCH_MUTANTS", 2, 3, "SEARCH_TARGET"),
+    ],
     "typeahead_warmer_mutations": [("MUTATIONS", 3, 4, 1)],
 }
 

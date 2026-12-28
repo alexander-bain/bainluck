@@ -18,6 +18,10 @@ from datetime import datetime, timezone, timedelta
 os.environ["GITHUB_TOKEN"] = ""
 
 from app.utils.pulse import PulseDataPoint  # noqa: E402
+from tests.events_search_patches import install as _share_events_patches_with_search  # noqa: E402
+
+# #14073: a patch on app.routes.events still reaches the Search routes in routes/search.py.
+_share_events_patches_with_search()
 
 
 def pytest_collection_finish(session):

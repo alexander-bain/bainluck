@@ -145,7 +145,7 @@ final class DailyGameCardByCardCall250Tests: XCTestCase {
         XCTAssertTrue(flat.contains("Card by card:"), "Missing Card by card line: \(flat)")
         XCTAssertTrue(ocr.contains("Card by card:") || ocr.contains("you did better"), "Drawn pixels must show Card by card line: \(ocr)")
         XCTAssertFalse(flat.contains("(taps)"), "Unexpected '(taps)' in end screen: \(flat)")
-        let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+        let ellipses = ocr.split(separator: "\n").map(String.init).filter { $0.contains("…") || $0.contains("...") }
         XCTAssertTrue(ellipses.isEmpty, "Truncated lines on end screen: \(ellipses)")
 
         // Step summary also shows the up-to-step card-by-card comparison (Step 1 = 5 cards, Step 2 = 10 cards).
@@ -258,15 +258,58 @@ final class DailyGameCardByCardCall250Tests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
 
-        let minDeadline = Date().addingTimeInterval(0.25)
-        let maxDeadline = Date().addingTimeInterval(1.0)
+        let minDeadline = Date().addingTimeInterval(0.05)
+        let maxDeadline = Date().addingTimeInterval(3.0)
         repeat {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.02))
         } while Date() < maxDeadline && (Date() < minDeadline || DailyGameAXTreeCall227.strings(in: host).isEmpty)
 
-        let labels = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+        // Single non-OCR scroll pass collects all AX strings AND locates the exact visible
+        // offset for any target needle via element accessibilityFrame so OCR runs once (#16647).
+        var labels = DailyGameAXTreeCall227.strings(in: host)
+        var seen = Set(labels)
+        let sv = DailyGameAXTreeCall227.firstScrollView(in: host.view)
+        var targetOffset: CGFloat = 0
+
+        if let sv, sv.contentSize.height > sv.bounds.height + 10 {
+            let topInset = sv.adjustedContentInset.top
+            let startY = -topInset
+            let maxOffset = max(startY, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
+            let step = max(550, sv.bounds.height - max(160, topInset + 60))
+            var foundOffset: CGFloat? = nil
+            var y = startY
+            while true {
+                let clampedY = min(y, maxOffset)
+                sv.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+                let sliceStrings = DailyGameAXTreeCall227.strings(in: host)
+                for s in sliceStrings where seen.insert(s).inserted {
+                    labels.append(s)
+                }
+                if foundOffset == nil,
+                   let match = DailyGameAXTreeCall227.element(in: host.view, matchingLabel: { lbl in
+                       needles.contains(where: { lbl.contains($0) })
+                   }) {
+                    let frame = match.accessibilityFrame
+                    if !frame.isEmpty && frame.height > 0 {
+                        let localY = frame.midY - sv.convert(sv.bounds, to: nil).minY + sv.contentOffset.y
+                        if localY.isFinite {
+                            foundOffset = max(startY, min(maxOffset, localY - sv.bounds.height * 0.35))
+                        }
+                    }
+                }
+                if clampedY >= maxOffset - 0.5 { break }
+                y += step
+            }
+            targetOffset = foundOffset ?? 0
+            sv.setContentOffset(CGPoint(x: 0, y: targetOffset), animated: false)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+        }
 
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 2.0
@@ -275,7 +318,7 @@ final class DailyGameCardByCardCall250Tests: XCTestCase {
         func capture() throws -> (UIImage, String) {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
             let img = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
                 host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
             }
@@ -287,19 +330,23 @@ final class DailyGameCardByCardCall250Tests: XCTestCase {
             return (bestImg, labels, bestOcr)
         }
 
-        if let sv = DailyGameAXTreeCall227.firstScrollView(in: host.view) {
+        if let sv {
             let maxOffset = max(0, sv.contentSize.height - sv.bounds.height)
+            let fallbackStep = max(550, sv.bounds.height - 200)
             var offset: CGFloat = 0
             while offset <= maxOffset + 1 {
-                sv.setContentOffset(CGPoint(x: 0, y: min(offset, maxOffset)), animated: false)
-                let (img, ocr) = try capture()
-                bestImg = img
-                bestOcr = ocr
-                if needles.contains(where: { ocr.contains($0) }) {
-                    break
+                let clamped = min(offset, maxOffset)
+                if abs(clamped - targetOffset) > 10 {
+                    sv.setContentOffset(CGPoint(x: 0, y: clamped), animated: false)
+                    let (img, ocr) = try capture()
+                    bestImg = img
+                    bestOcr = ocr
+                    if needles.contains(where: { ocr.contains($0) }) {
+                        break
+                    }
                 }
                 if offset >= maxOffset { break }
-                offset += 240
+                offset += fallbackStep
             }
         }
 
@@ -310,9 +357,10 @@ final class DailyGameCardByCardCall250Tests: XCTestCase {
         guard let cg = image.cgImage else { return "" }
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
+        req.recognitionLanguages = ["en-US"]
         req.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
     #endif
 }

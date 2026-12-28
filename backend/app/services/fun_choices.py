@@ -10,7 +10,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket, RankingGrade as Grade, User
@@ -550,6 +550,46 @@ async def detail(
     )
 
 
+async def _change(
+    db: AsyncSession, grader: str, body: Any, previous: dict, now: datetime
+) -> None:
+    """Put the new choice in the row that holds the old one, so the pair counts once.
+
+    The row keeps the time of the first answer, the pair as it was shown and every
+    choice it held before. Call this with the owner's row locked.
+    """
+    mine = (
+        Grade.surface == choices.SURFACE,
+        Grade.slate_id == choices.BATCH,
+        Grade.grader == grader,
+        Grade.expert.is_(True),
+        Grade.item_key == body.item_key,
+    )
+    row, card = (
+        await db.execute(select(Grade.id, Grade.served_card_json).where(*mine))
+    ).one()
+    before = {
+        "answer": previous["answer"],
+        "comparison_omit": previous.get("comparison_omit"),
+        "until": now.isoformat(),
+    }
+    await db.execute(
+        update(Grade)
+        .where(Grade.id == row)
+        .values(
+            grade=choices.ENCODE[body.answer],
+            served_card_json={
+                **card,
+                "comparison": {
+                    **card["comparison"],
+                    "comparison_omit": body.comparison_omit,
+                },
+                "earlier_answers": [*card.get("earlier_answers", []), before],
+            },
+        )
+    )
+
+
 async def submit(db: AsyncSession, request: Request, body: Any) -> dict:
     uid, _ = require_owner_account(request)
     if (
@@ -587,30 +627,39 @@ async def submit(db: AsyncSession, request: Request, body: Any) -> dict:
     if selected.repeat_of and selected.repeat_of not in batch.completed():
         raise HTTPException(409, "Complete the earlier cards first.")
     previous = next((r for r in batch.answers if r["item_key"] == body.item_key), None)
-    if previous:
-        if previous["answer"] != body.answer or previous.get("comparison_omit") != omit:
-            raise HTTPException(409, "This pair already has an answer.")
-    else:
+    same = previous is not None and (
+        previous["answer"] == body.answer and previous.get("comparison_omit") == omit
+    )
+    if previous and not same and not body.revise:
+        raise HTTPException(409, "This pair already has an answer.")
+    if not same:
         now = daily_label_set.utc_now()
         if daily_label_set.today_daily_date_str(now) != batch.day:
             raise HTTPException(409, "Refresh for today's new comparisons.")
-        grade = build_ranking_grade(
-            slate_id=choices.BATCH,
-            surface=choices.SURFACE,
-            grader=f"user:{uid}",
-            expert=True,
-            position=position,
-            item_key=body.item_key,
-            grade=choices.ENCODE[body.answer],
-            graded_at=now,
-            served_card={
-                **item,
-                "comparison": {**selected.evidence(), "comparison_omit": omit},
-                "choices": choices.CHOICES,
-                **({} if batch.pinned else {"comparison_deal": batch.manifest()}),
-            },
-        )
-        db.add(grade)
+        current_labels = [c["label"] for c in choices.CHOICES]
+        if getattr(body, "comparison_labels", None) != current_labels:
+            raise HTTPException(409, "This pair changed. Refresh the inbox.")
+        if previous:
+            await _change(db, f"user:{uid}", body, previous, now)
+        else:
+            deal = {} if batch.pinned else {"comparison_deal": batch.manifest()}
+            grade = build_ranking_grade(
+                slate_id=choices.BATCH,
+                surface=choices.SURFACE,
+                grader=f"user:{uid}",
+                expert=True,
+                position=position,
+                item_key=body.item_key,
+                grade=choices.ENCODE[body.answer],
+                graded_at=now,
+                served_card={
+                    **item,
+                    "comparison": {**selected.evidence(), "comparison_omit": omit},
+                    "choices": choices.CHOICES,
+                    **deal,
+                },
+            )
+            db.add(grade)
         await commit_answer(db)
     return {
         "status": "ok",

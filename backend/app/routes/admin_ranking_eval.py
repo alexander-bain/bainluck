@@ -4397,6 +4397,7 @@ async def record_label_payment(
 
 class UnifiedLabelAnswerIn(BaseModel):
     comparison_omit: int | None = Field(None, ge=1, le=5, strict=True)
+    comparison_labels: list[str] | None = Field(None, min_length=4, max_length=4)
     played_reason: str | None = Field(None, max_length=32)
     preview_receipt: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
     elapsed_ms: int | None = Field(None, ge=1, le=60000, strict=True)
@@ -4868,6 +4869,22 @@ async def get_unified_label_batch(
     return payload
 
 
+@router.post("/label/comparison-answers")
+async def post_fun_comparison_answer(
+    body: UnifiedLabelAnswerIn,
+    request: Request,
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, Any]:
+    """Save one fun-choice comparison answer with explicit choice-label binding.
+
+    With ``revise`` the owner's own answer to this pair changes in its row (#16314).
+    """
+    if body.batch_id != fun_choices.BATCH:
+        raise HTTPException(422, "Only a group comparison uses this endpoint.")
+    _label_owner(request)
+    return await choice_service.submit(db, request, body)
+
+
 @router.post("/label/answers")
 async def post_unified_label_answer(
     body: UnifiedLabelAnswerIn,
@@ -4898,6 +4915,8 @@ async def post_unified_label_answer(
         return await choice_service.submit(db, request, body)
     if body.comparison_omit is not None:
         raise HTTPException(422, "Only a group comparison accepts a marked member.")
+    if body.comparison_labels is not None:
+        raise HTTPException(422, "Only a group comparison accepts choice labels.")
     if body.batch_id.startswith(cu_inbox_types.PREFIX):
         if body.revise:
             raise HTTPException(422, "Revising a previous answer is not supported for this set.")
