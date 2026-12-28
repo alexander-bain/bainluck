@@ -267,6 +267,8 @@ describe("dailyFunnelAttribution (cookieless first-party)", () => {
     expect(recordDailyFunnelStep("card_1", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("card_2", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("card_2", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(false);
+    expect(recordDailyFunnelStep("card_3", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
+    expect(recordDailyFunnelStep("card_4", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("card_5", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("five_card_result", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("five_card_share", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
@@ -277,7 +279,7 @@ describe("dailyFunnelAttribution (cookieless first-party)", () => {
     expect(recordDailyFunnelStep("share", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("share", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(false);
 
-    expect(globalThis.fetch).toHaveBeenCalledTimes(11);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(13);
     const [url, init] = jest.mocked(globalThis.fetch).mock.calls[0];
     expect(String(url)).toContain("/api/guess/funnel/event");
     expect(init?.keepalive).toBe(true);
