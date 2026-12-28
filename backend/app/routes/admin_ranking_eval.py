@@ -4875,13 +4875,12 @@ async def post_fun_comparison_answer(
     request: Request,
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict[str, Any]:
-    """Save one fun-choice comparison answer with explicit choice-label binding."""
+    """Save one fun-choice comparison answer with explicit choice-label binding.
+
+    With ``revise`` the owner's own answer to this pair changes in its row (#16314).
+    """
     if body.batch_id != fun_choices.BATCH:
         raise HTTPException(422, "Only a group comparison uses this endpoint.")
-    if body.revise:
-        raise HTTPException(
-            422, "Revising a previous answer is not supported for this set."
-        )
     _label_owner(request)
     return await choice_service.submit(db, request, body)
 

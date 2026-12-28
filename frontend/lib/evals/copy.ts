@@ -1210,8 +1210,19 @@ export const CU_SCORECARD_COPY = {
   fieldCol: "Field",
   rulesCol: "Fixed rules",
   aiCol: "AI",
-  countsLegend: "right / wrong / blank / said it did not know",
+  countsLegend: "right / wrong / blank / abstained (said it did not know)",
   sliceMarkets: "markets",
+  faultLibraryHeading: "Fault library",
+  faultLibraryBeforeCases: "Fixed rules are checked in CI against",
+  faultLibraryMiddleGroups: "frozen grading cases across",
+  faultLibraryAfterGroups: "rule groups with zero AI calls. Checked",
+  faultLibraryLink: "See the fault-library tests",
+  faultLibraryCaseWord: "cases",
+  totalsRowLabel: "All fields combined",
+  perMarketLabel: "per market",
+  sliceRulesLabel: "rules",
+  sliceAiLabel: "AI",
+  sliceRightOf: "right of",
 } as const;
 
 export const RESULT_CHIP_MEANING = {

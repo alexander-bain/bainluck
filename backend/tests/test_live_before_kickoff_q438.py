@@ -227,6 +227,7 @@ class TestEveryPublicSurfaceConsumesTheInvariant:
     #: serializer that skips the invariant fails here rather than in production.
     PUBLIC_SURFACES = (
         "app/routes/events.py",
+        "app/routes/search.py",  # #14073: the Search routes moved here
         "app/routes/teams.py",
         # Added by Q438, each one measured serving a raw status:
         "app/routes/league_futures.py",   # the league rail — the 08-29 specimen

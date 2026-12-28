@@ -27,6 +27,7 @@ market that DID move — so a green in the first arm cannot be the harness
 declining to reach the handler at all.
 """
 
+from tests.events_search_patches import events_and_search_source
 import ast
 import inspect
 from datetime import datetime, timedelta, timezone
@@ -242,7 +243,7 @@ def test_no_sync_llm_call_on_the_line_movement_request_path():
     """
     from app.routes import events as events_module
 
-    hits = _blocking_llm_calls(inspect.getsource(events_module))
+    hits = _blocking_llm_calls(events_and_search_source())
     assert not hits, (
         f"app/routes/events.py calls {sorted(set(hits))} on a request path — "
         "synchronous OpenAI calls block the event loop"

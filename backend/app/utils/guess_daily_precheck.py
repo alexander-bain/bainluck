@@ -42,6 +42,22 @@ logger = logging.getLogger(__name__)
 _PRECHECK_MARKER = "daily-precheck-fingerprint"
 _STEP_PLAYABLE_FLOOR = 5
 _FREEZE_MINUTE_PT = 5
+_WRITER_FAILURE_REASONS = frozenset({
+    "llm_client_unavailable",
+    "candidate_load_statement_timeout",
+    "soft_time_limit_exceeded",
+    "insufficient_valid_cards",
+    "no_candidate_markets",
+    "token_ceiling_reached",
+    "empty_day_plan",
+    "second_look_unavailable",
+    "llm_refused",
+    "provider_refused",
+    "second_look_refused",
+    "cut off before any plan was written",
+    "cut off before any card was written",
+    "cut off between cards",
+})
 _NUMERIC_PART_RE = re.compile(r"^\d+(?:\.\d+)?h?$")
 _BUILDER_STEP_RE = re.compile(r"\bstep '([a-z]+)'")
 
@@ -72,6 +88,20 @@ def _step_from_builder_error(error: str) -> Optional[str]:
     if m and m.group(1) in _STEP_KEYS:
         return m.group(1)
     return None
+
+
+def _staged_writer_failure(pack: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """Read only aggregate codes from a failed draft. Provider errors can contain card copy."""
+    metrics = pack.get("writer_metrics")
+    if not isinstance(metrics, Mapping):
+        metrics = {}
+    raw = pack.get("writer_failure_reason") or metrics.get("stopped_reason")
+    if not isinstance(raw, str) or not raw.strip():
+        return None, None
+    reason = raw.strip().partition(":")[0]
+    code = reason.replace(" ", "_") if reason in _WRITER_FAILURE_REASONS else "unclassified"
+    step = metrics.get("assembly_failed_step")
+    return code, step if isinstance(step, str) and step in _STEP_KEYS else None
 
 
 def _step_summary(
@@ -266,6 +296,7 @@ async def precheck_tomorrow_daily_pack(
     sched = schedule if schedule is not None else load_daily_schedule()
     raw_day_entry = (sched.get("days") or {}).get(day_str)
     kept_draft_entry: Optional[Mapping[str, Any]] = None
+    writer_failure_reason = assembly_failed_step = None
     if existing is not None and _is_draft_edition(existing) and isinstance(existing.pack_json, Mapping):
         raw_draft = existing.pack_json.get("draft_day_entry")
         if isinstance(raw_draft, Mapping):
@@ -285,6 +316,12 @@ async def precheck_tomorrow_daily_pack(
 
     if entry is None:
         error = f"No scheduled entry or staged written draft configured for {day_str} PT."
+        if existing is not None:
+            writer_failure_reason, assembly_failed_step = _staged_writer_failure(existing.pack_json)
+            if writer_failure_reason:
+                error += f" Recorded writer failure ({writer_failure_reason})."
+            if assembly_failed_step:
+                error += f" Assembly failed at the {assembly_failed_step} step."
         step_counts = {
             s: {
                 "primaries_playable": 0,
@@ -447,6 +484,8 @@ async def precheck_tomorrow_daily_pack(
         "source": source,
         "red": True,
         "error": error,
+        "writer_failure_reason": writer_failure_reason,
+        "assembly_failed_step": assembly_failed_step,
         "rule_faults": rule_faults,
         "short_steps": short_steps,
         "step_counts": step_counts,

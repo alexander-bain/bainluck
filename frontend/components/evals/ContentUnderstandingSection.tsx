@@ -10,12 +10,16 @@ import {
   CU_SLICE_ORDER,
   CU_SLICE_WORDS,
   cuCoverageTruth,
+  cuFaultLibraryTruth,
   cuRepeatabilityTruth,
   cuScorecardTruth,
+  formatCuAccuracyPct,
   formatCuCostUsd,
+  formatCuPerMarketUsd,
   plainCuSliceGroupLabel,
   type CuCountBucket,
   type CuCoverageResult,
+  type CuFaultLibrarySummary,
   type CuRepeatabilityResult,
   type CuScorecard,
 } from "@/lib/evals/contentUnderstanding";
@@ -115,6 +119,60 @@ function CoverageCard({ coverage }: { coverage: CuCoverageResult }) {
   );
 }
 
+function FaultLibraryCard({ library }: { library: CuFaultLibrarySummary }) {
+  const truth = cuFaultLibraryTruth(library);
+  const checkedDay = pacificDayLabel(library.asOf);
+  return (
+    <div
+      data-testid="evals-cu-fault-library"
+      data-truth-scope="last_run"
+      className="rounded-lg border border-surface-border bg-surface-elevated p-4 space-y-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-caption-strong text-text-primary">{COPY.faultLibraryHeading}</h3>
+        <TruthChip truth={truth} />
+      </div>
+      <p className="text-body text-text-primary">
+        {COPY.faultLibraryBeforeCases}{" "}
+        <Figure truth={truth} value={String(library.totalCases)}>
+          {library.totalCases.toLocaleString("en-US")}
+        </Figure>{" "}
+        {COPY.faultLibraryMiddleGroups}{" "}
+        <Figure truth={truth} value={String(library.groupCount)}>
+          {library.groupCount.toLocaleString("en-US")}
+        </Figure>{" "}
+        {COPY.faultLibraryAfterGroups}{" "}
+        <time dateTime={library.asOf}>{checkedDay ?? library.asOf}</time>.
+      </p>
+      <ul className="grid gap-1.5 sm:grid-cols-2 text-caption text-text-secondary">
+        {library.groups.map((group) => (
+          <li
+            key={group.id}
+            data-cu-fault-group={group.id}
+            className="flex items-baseline justify-between gap-2 rounded border border-surface-border bg-surface-card px-2.5 py-1.5"
+          >
+            <span>{group.label}</span>
+            <span className="whitespace-nowrap">
+              <Figure truth={truth} value={String(group.cases)} className="font-semibold text-text-primary">
+                {group.cases.toLocaleString("en-US")}
+              </Figure>{" "}
+              {COPY.faultLibraryCaseWord}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <a
+        href={truth.source.href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-block text-caption text-accent-brand hover:underline"
+      >
+        {COPY.faultLibraryLink}
+      </a>
+    </div>
+  );
+}
+
 function BucketCell({
   bucket,
   truth,
@@ -133,12 +191,21 @@ function BucketCell({
       </td>
     );
   }
+  const pct = formatCuAccuracyPct(bucket);
   return (
     <td
       data-cu-field={field}
       data-cu-decider={decider}
       className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap"
     >
+      {pct && (
+        <>
+          <Figure truth={truth} value={pct} className="font-semibold text-text-primary">
+            {pct}
+          </Figure>
+          <span className="text-text-tertiary"> · </span>
+        </>
+      )}
       <Figure truth={truth} value={String(bucket.right)}>
         {String(bucket.right)}
       </Figure>
@@ -180,6 +247,7 @@ export default function ContentUnderstandingSection({ scorecard }: { scorecard: 
       <div className="space-y-4">
         {scorecard.repeatability && <RepeatabilityCard repeatability={scorecard.repeatability} />}
         {scorecard.coverage && <CoverageCard coverage={scorecard.coverage} />}
+        {scorecard.faultLibrary && <FaultLibraryCard library={scorecard.faultLibrary} />}
         {!measuredTruth ? (
         <div className="space-y-4">
           <div
@@ -216,7 +284,20 @@ export default function ContentUnderstandingSection({ scorecard }: { scorecard: 
             </div>
           </div>
 
-          <p className="text-caption text-text-secondary">{COPY.slicesSummary}</p>
+          <div className="space-y-2">
+            <p className="text-caption text-text-secondary">{COPY.slicesSummary}</p>
+            <ul className="flex flex-wrap gap-2" data-testid="evals-cu-planned-slices">
+              {CU_SLICE_ORDER.map((sliceKey) => (
+                <li
+                  key={sliceKey}
+                  data-cu-planned-slice={sliceKey}
+                  className="rounded-full border border-surface-border bg-surface-card px-2.5 py-1 text-micro text-text-secondary"
+                >
+                  {CU_SLICE_WORDS[sliceKey]}
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
       ) : (
         <div className="space-y-4">
@@ -249,6 +330,20 @@ export default function ContentUnderstandingSection({ scorecard }: { scorecard: 
                 >
                   {formatCuCostUsd(scorecard.cost.totalUsd)}
                 </Figure>
+                {scorecard.cost.perMarketUsd !== null && (
+                  <>
+                    {" "}
+                    (
+                    <Figure
+                      truth={measuredTruth}
+                      value={formatCuPerMarketUsd(scorecard.cost.perMarketUsd)}
+                      className="text-text-primary"
+                    >
+                      {formatCuPerMarketUsd(scorecard.cost.perMarketUsd)}
+                    </Figure>{" "}
+                    {COPY.perMarketLabel})
+                  </>
+                )}
               </span>
             )}
           </div>
@@ -277,6 +372,17 @@ export default function ContentUnderstandingSection({ scorecard }: { scorecard: 
                   </tr>
                 ))}
               </tbody>
+              {(scorecard.deciderTotals.code.total > 0 || scorecard.deciderTotals.model.total > 0) && (
+                <tfoot>
+                  <tr data-cu-row="totals" className="bg-surface-elevated">
+                    <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-semibold text-text-primary">
+                      {COPY.totalsRowLabel}
+                    </th>
+                    <BucketCell bucket={scorecard.deciderTotals.code} truth={measuredTruth} field="totals" decider="code" />
+                    <BucketCell bucket={scorecard.deciderTotals.model} truth={measuredTruth} field="totals" decider="model" />
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
 
@@ -291,18 +397,52 @@ export default function ContentUnderstandingSection({ scorecard }: { scorecard: 
                   className="rounded-lg border border-surface-border bg-surface-card p-3 space-y-1.5"
                 >
                   <h3 className="text-caption-strong text-text-primary">{CU_SLICE_WORDS[sliceKey]}</h3>
-                  <ul className="space-y-1 text-micro text-text-secondary">
-                    {groups.map(([groupKey, group]) => (
-                      <li key={groupKey} className="flex items-baseline justify-between gap-2">
-                        <span>{plainCuSliceGroupLabel(groupKey)}</span>
-                        <span className="whitespace-nowrap">
-                          <Figure truth={measuredTruth} value={String(group.market_count)} className="text-text-primary">
-                            {group.market_count.toLocaleString("en-US")}
-                          </Figure>{" "}
-                          {COPY.sliceMarkets}
-                        </span>
-                      </li>
-                    ))}
+                  <ul className="space-y-1.5 text-micro text-text-secondary">
+                    {groups.map(([groupKey, group]) => {
+                      const hasCode = group.decider_totals.code.total > 0;
+                      const hasModel = group.decider_totals.model.total > 0;
+                      return (
+                        <li key={groupKey} className="space-y-0.5">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-text-primary">{plainCuSliceGroupLabel(groupKey)}</span>
+                            <span className="whitespace-nowrap">
+                              <Figure truth={measuredTruth} value={String(group.market_count)} className="text-text-primary">
+                                {group.market_count.toLocaleString("en-US")}
+                              </Figure>{" "}
+                              {COPY.sliceMarkets}
+                            </span>
+                          </div>
+                          {(hasCode || hasModel) && (
+                            <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-micro text-text-secondary">
+                              {hasCode && (
+                                <span data-cu-slice-decider="code">
+                                  {COPY.sliceRulesLabel}:{" "}
+                                  <Figure truth={measuredTruth} value={String(group.decider_totals.code.right)}>
+                                    {String(group.decider_totals.code.right)}
+                                  </Figure>{" "}
+                                  {COPY.sliceRightOf}{" "}
+                                  <Figure truth={measuredTruth} value={String(group.decider_totals.code.total)}>
+                                    {String(group.decider_totals.code.total)}
+                                  </Figure>
+                                </span>
+                              )}
+                              {hasModel && (
+                                <span data-cu-slice-decider="model">
+                                  {COPY.sliceAiLabel}:{" "}
+                                  <Figure truth={measuredTruth} value={String(group.decider_totals.model.right)}>
+                                    {String(group.decider_totals.model.right)}
+                                  </Figure>{" "}
+                                  {COPY.sliceRightOf}{" "}
+                                  <Figure truth={measuredTruth} value={String(group.decider_totals.model.total)}>
+                                    {String(group.decider_totals.model.total)}
+                                  </Figure>
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               );

@@ -344,11 +344,13 @@ MUTANTS: list[tuple[str, str, str, str, pathlib.Path]] = [
         "an unrunnable compare-and-set reports success — the caller believes a "
         "write happened that did not",
         """        logger.warning(
-            "event-concept cache: conditional write failed for %s; leaving it alone", key
+            "event-concept cache: conditional write failed for %s; leaving it alone",
+            log_safe(key),
         )
         return False""",
         """        logger.warning(
-            "event-concept cache: conditional write failed for %s; leaving it alone", key
+            "event-concept cache: conditional write failed for %s; leaving it alone",
+            log_safe(key),
         )
         return True""",
         CACHE,

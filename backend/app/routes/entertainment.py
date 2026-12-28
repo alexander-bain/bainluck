@@ -22,6 +22,7 @@ from app.services import get_db
 from app.utils.futures_liveness import market_reads_settled
 from app.utils.discover_image_policy import (
     filter_refused_image_url,
+    guard_entertainment_stock_images,
     resolve_discover_market_image,
     sanitize_entertainment_response_images,
 )
@@ -1087,13 +1088,15 @@ async def get_entertainment_cached(db: AsyncSession = Depends(get_db)):
         cached = await rc.get("bainluck:category:entertainment")
         if cached:
             await rc.aclose()
-            return sanitize_entertainment_response_images(json.loads(cached))
+            payload = sanitize_entertainment_response_images(json.loads(cached))
+            return await guard_entertainment_stock_images(db, payload)
         # Primary cache miss — try stale fallback
         stale = await rc.get("bainluck:category:entertainment:stale")
         await rc.aclose()
         if stale:
             logger.info("Entertainment: serving stale cache (primary miss)")
-            return sanitize_entertainment_response_images(json.loads(stale))
+            payload = sanitize_entertainment_response_images(json.loads(stale))
+            return await guard_entertainment_stock_images(db, payload)
     except Exception:
         pass  # Fall through to live query
 
@@ -1103,6 +1106,8 @@ async def get_entertainment_cached(db: AsyncSession = Depends(get_db)):
     except asyncio.TimeoutError:
         logger.warning("Entertainment live query timed out after 25s")
         return {"error": "timeout", "themes": {}}
+
+    response = await guard_entertainment_stock_images(db, response)
 
     # Populate stale cache for future cold-cache resilience
     try:

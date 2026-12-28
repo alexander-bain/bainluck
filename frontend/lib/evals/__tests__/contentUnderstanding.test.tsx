@@ -76,11 +76,22 @@ describe("Content Understanding section on /evals (#13901)", () => {
       )
     ).toEqual(["1,000", "959", "93"]);
 
+    const faultLib = el.querySelector('[data-testid="evals-cu-fault-library"]');
+    const faultText = faultLib?.textContent ?? "";
+    expect(faultText).toContain("Fault library");
+    expect(faultText).toContain("25 frozen grading cases across 7 rule groups with zero AI calls.");
+    expect(faultLib?.querySelector("[data-truth-chip]")?.textContent).toContain("LAST RUN · DEC 27");
+    expect(
+      faultLib?.querySelector('a[href*="/blob/master/backend/tests/evals/test_cu_fault_library_13901.py"]')
+    ).not.toBeNull();
+    expect(faultLib?.querySelectorAll("[data-cu-fault-group]")).toHaveLength(7);
+
     const unmeasured = el.querySelector('[data-testid="evals-cu-unmeasured"]');
     const statusText = unmeasured?.textContent ?? "";
     expect(statusText).toContain("Not measured yet as of Nov 27");
     expect(unmeasured?.querySelector("time")?.getAttribute("dateTime")).toBe("2026-11-27");
     expect(unmeasured?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
+    expect(el.querySelectorAll('[data-testid="evals-cu-planned-slices"] [data-cu-planned-slice]')).toHaveLength(4);
     expect(el.querySelector('[data-cu-group="code"] [data-cu-planned-field="liveness"]')?.textContent).toBe("Trading activity");
     expect(el.querySelector('[data-cu-group="model"] [data-cu-planned-field="topic"]')?.textContent).toBe("Topic");
     for (const sharedField of ["geography", "event_date", "stakes", "breadth", "junk_flags"]) {
@@ -131,7 +142,13 @@ describe("Content Understanding section on /evals (#13901)", () => {
       ],
       slices: {
         by_venue: {
-          site_a: { market_count: 150, decider_totals: {} },
+          site_a: {
+            market_count: 150,
+            decider_totals: {
+              code: { right: 295, wrong: 5, blank: 0, said_not_known: 0, total: 300 },
+              model: { right: 140, wrong: 6, blank: 2, said_not_known: 2, total: 150 },
+            },
+          },
           site_b: { market_count: 150, decider_totals: {} },
         },
         by_exposure: {
@@ -144,11 +161,18 @@ describe("Content Understanding section on /evals (#13901)", () => {
 
     const el = await mount(<ContentUnderstandingSection scorecard={measured!} />);
     expect(el.querySelector('[data-truth-scope="last_run"]')).not.toBeNull();
+    expect(el.querySelector('[data-cu-row="liveness"] [data-cu-decider="code"]')?.textContent).toContain("99%");
     expect(el.querySelector('[data-cu-row="liveness"] [data-cu-decider="code"]')?.textContent).toContain("298");
+    expect(el.querySelector('[data-cu-row="topic"] [data-cu-decider="model"]')?.textContent).toContain("93%");
     expect(el.querySelector('[data-cu-row="topic"] [data-cu-decider="model"]')?.textContent).toContain("280");
+    expect(el.querySelector('[data-cu-row="totals"] [data-cu-decider="code"]')?.textContent).toContain("590");
+    expect(el.querySelector('[data-cu-row="totals"] [data-cu-decider="model"]')?.textContent).toContain("280");
+    expect(el.querySelector('[data-cu-slice="by_venue"] [data-cu-slice-decider="code"]')?.textContent).toContain("295 right of 300");
+    expect(el.querySelector('[data-cu-slice="by_venue"] [data-cu-slice-decider="model"]')?.textContent).toContain("140 right of 150");
     expect(el.querySelector('[data-cu-slice="by_exposure"]')?.textContent).toContain("What readers see");
     expect(el.textContent).toContain("$0.140");
-    expect(el.textContent).toContain("said it did not know");
+    expect(el.textContent).toContain("$0.0005 per market");
+    expect(el.textContent).toContain("abstained (said it did not know)");
     expect(scanEvalsDom(el)).toEqual({ bareNumbers: [], figuresInPlanned: [], figuresOutsideScope: [] });
   });
 });

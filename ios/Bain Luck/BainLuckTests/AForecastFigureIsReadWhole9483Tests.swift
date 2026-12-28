@@ -44,7 +44,8 @@ final class AForecastFigureIsReadWhole9483Tests: XCTestCase {
 
     /// The view drawn in a window at `width`, at `size`, read line by line.
     private func read<V: View>(_ view: V, width: CGFloat, height: CGFloat = 700,
-                               at size: DynamicTypeSize, name: String) throws -> [String] {
+                               at size: DynamicTypeSize, name: String,
+                               requiredPhrases: [String] = []) throws -> [String] {
         let host = hostForMeasurement(
             view.frame(width: width, alignment: .leading)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -59,15 +60,20 @@ final class AForecastFigureIsReadWhole9483Tests: XCTestCase {
         window.isHidden = false
         defer { window.isHidden = true }
         host.view.frame = window.bounds
-        settle(host, 0.3)
+        settle(host, 0.12)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 3.0
-        let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in
+        let measuredH = host.sizeThatFits(in: CGSize(width: width, height: height)).height
+        let fittedH = min(height, max(260, ceil(measuredH + 24)))
+        let renderBounds = CGRect(x: 0, y: 0, width: width, height: fittedH)
+        let image = UIGraphicsImageRenderer(bounds: renderBounds, format: format).image { _ in
             host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
         }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("figure-read-whole-\(name).png")
-        try XCTUnwrap(image.pngData()).write(to: url)
-        print("Figure read whole rendered evidence: \(url.path)")
+        if ProcessInfo.processInfo.environment["FIGURE_READ_WHOLE_SAVE_PNG"] == "1" {
+            try XCTUnwrap(image.pngData()).write(to: url)
+            print("Figure read whole rendered evidence: \(url.path)")
+        }
         let cgImage = try XCTUnwrap(image.cgImage)
         var lines: [String] = []
         var seen = Set<String>()
@@ -91,22 +97,29 @@ final class AForecastFigureIsReadWhole9483Tests: XCTestCase {
             }
         }
 
-        try appendScan(cgImage, offsetY: 0, minHeight: nil)
+        try appendScan(cgImage, offsetY: 0, minHeight: 0.0)
 
-        let fittedH = min(CGFloat(cgImage.height),
-                          max(260 * format.scale,
-                              (host.sizeThatFits(in: CGSize(width: width, height: height)).height + 24) * format.scale))
-        let contentHeightPx = Int(fittedH.rounded(.up))
-        let bandPx = Int((280 * format.scale).rounded())
-        let stepPx = Int((200 * format.scale).rounded())
-        var y = 0
-        while y < contentHeightPx {
-            let h = min(bandPx, contentHeightPx - y)
-            if let crop = cgImage.cropping(to: CGRect(x: 0, y: y, width: cgImage.width, height: h)) {
-                try appendScan(crop, offsetY: CGFloat(y), minHeight: 0.0)
+        // Only run overlapping 280pt band scans when a required phrase is missed in the
+        // cropped full-card scan (avoids 10+ redundant .accurate Vision passes, #16647).
+        let needsBandScan: Bool
+        if requiredPhrases.isEmpty {
+            needsBandScan = cgImage.height > Int((800 * format.scale).rounded())
+        } else {
+            needsBandScan = !requiredPhrases.allSatisfy { isReadWhole($0, in: lines) }
+        }
+        if needsBandScan {
+            let contentHeightPx = cgImage.height
+            let bandPx = Int((280 * format.scale).rounded())
+            let stepPx = Int((200 * format.scale).rounded())
+            var y = 0
+            while y < contentHeightPx {
+                let h = min(bandPx, contentHeightPx - y)
+                if let crop = cgImage.cropping(to: CGRect(x: 0, y: y, width: cgImage.width, height: h)) {
+                    try appendScan(crop, offsetY: CGFloat(y), minHeight: 0.0)
+                }
+                if y + h >= contentHeightPx { break }
+                y += stepPx
             }
-            if y + h >= contentHeightPx { break }
-            y += stepPx
         }
         return lines
     }
@@ -237,11 +250,13 @@ final class AForecastFigureIsReadWhole9483Tests: XCTestCase {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let props = try XCTUnwrap(try decoder.decode(
             GameMarketsResponse.self, from: Data(body.utf8)).duringPlayerProps)
+        let expectedNames = Array(Self.specimenNames.values)
         for (width, phone) in [(CGFloat(393 - 32), "393"), (CGFloat(375 - 32), "375")] {
             for (size, label) in [(DynamicTypeSize.accessibility3, "ax3"), (.accessibility5, "ax5")] {
                 let name = "names-\(phone)-\(label)"
                 let lines = try read(EventPropsMatrixView(props: props, displayAsOf: Self.staleNow),
-                                     width: width, height: 2400, at: size, name: name)
+                                     width: width, height: 2400, at: size, name: name,
+                                     requiredPhrases: expectedNames + ["update"])
                 for specimen in Self.specimenNames.values {
                     XCTAssertTrue(isReadWhole(specimen, in: lines), "\(name): \"\(specimen)\" is not read whole: \(lines)")
                 }
@@ -300,12 +315,14 @@ final class AForecastFigureIsReadWhole9483Tests: XCTestCase {
             for (size, label, height) in [(DynamicTypeSize.large, "large", CGFloat(700)), (.xxxLarge, "xxxl", 900),
                                           (.accessibility3, "ax3", 1800), (.accessibility5, "ax5", 2400)] {
                 let name = "margin-figures-\(phone)-\(label)"
+                let expectedPhrases = [NBAScoringFigures9483.actualLabel(.during), "Pregame projection"]
                 let lines = try read(NBALadderCardView9483(card: Self.specimenMarginCard, awayColor: .blue,
                                                            homeColor: .orange, state: NFLCardDeckState9483()),
-                                     width: width, height: height, at: size, name: name)
+                                     width: width, height: height, at: size, name: name,
+                                     requiredPhrases: expectedPhrases)
                 // #12513 — #12399 moved these figures into `NBAScoringFigures9483`, which
                 // says "Actual so far"; ask it rather than pin the old "So far".
-                for words in [NBAScoringFigures9483.actualLabel(.during), "Pregame projection"] {
+                for words in expectedPhrases {
                     XCTAssertTrue(isReadWhole(words, in: lines), "\(name): \"\(words)\" is not read whole: \(lines)")
                 }
                 XCTAssertFalse(lines.contains { isCut($0) && ($0.contains("Preg") || $0.contains("proj")) },

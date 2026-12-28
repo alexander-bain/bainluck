@@ -442,10 +442,12 @@ class TestWiring:
         assert entry["task"] == "app.tasks.flush_search_gin_pending_lists"
         period = entry["schedule"]
         assert period == 120.0
+        from app.tasks import FRESHNESS_WARMERS_QUEUE
+
         options = entry["options"]
         assert (
-            options["queue"] == "background"
-        ), "maintenance must not contend with the realtime price poll"
+            options["queue"] == FRESHNESS_WARMERS_QUEUE
+        ), "maintenance must ride freshness_warmers ahead of background and never contend with realtime"
         assert (
             0 < options["expires"] <= period
         ), "an expires longer than the period cannot discard a superseded fire"

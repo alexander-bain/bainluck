@@ -38,6 +38,7 @@ So the guards run in BOTH directions:
   * the flag must not leak past the call      (a user must never bypass the cache)
 """
 
+from tests.events_search_patches import events_and_search_source
 import asyncio
 import inspect
 from unittest.mock import patch
@@ -265,7 +266,7 @@ class TestTheRouteHonoursTheFlagOnExactlyOneSide:
 
     def test_the_route_never_sets_the_flag(self):
         """Read-only in the route. A route that sets it can force its own misses."""
-        src = inspect.getsource(events_route)
+        src = events_and_search_source()
         sets = [
             line.strip() for line in src.splitlines()
             if "_force_cache_rebuild.set(" in line and not line.strip().startswith("#")

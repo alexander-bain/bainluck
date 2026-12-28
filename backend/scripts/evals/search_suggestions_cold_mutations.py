@@ -47,7 +47,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from _mutation_guard import guarded_targets  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-TARGET = ROOT / "app" / "routes" / "events.py"
+# #14073: the Search routes moved to routes/search.py, and this code went with them.
+TARGET = ROOT / "app" / "routes" / "search.py"
 SUITE = ROOT / "tests" / "integration" / "test_route_search_suggestions_cold_p124.py"
 
 #: (id, description, needle, replacement). The needle must appear EXACTLY once —

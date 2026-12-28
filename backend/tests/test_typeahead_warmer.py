@@ -22,6 +22,7 @@ miss still builds inline in the route, so turning the task off makes
 `/typeahead` slow again — never broken.
 """
 
+from tests.events_search_patches import events_and_search_source
 import asyncio
 import math
 import re
@@ -1448,7 +1449,7 @@ class TestTheWarmerDoesNotVoteForItsOwnHead:
         #      which is the shape of #2117 itself.
         route_src = inspect.getsource(events_route.typeahead_search)
         helper_src = inspect.getsource(events_route._record_trending)
-        module_src = inspect.getsource(events_route)
+        module_src = events_and_search_source()
 
         call = "record_query(get_redis_client()"
         assert call in helper_src, (

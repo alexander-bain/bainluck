@@ -69,11 +69,13 @@ def test_the_gold_set_is_the_sentinels_own_and_deduped():
     assert terms[0] == GOLD_SET[0][0]
 
 
-def test_the_gold_set_prewarm_fires_before_the_sentinel_on_background():
+def test_the_gold_set_prewarm_fires_before_the_sentinel_on_freshness_warmers():
+    from app.tasks import FRESHNESS_WARMERS_QUEUE
+
     entry = celery_app.conf.beat_schedule["warm-typeahead-gold-set"]
     assert entry["task"] == "app.tasks.warm_typeahead_gold_set"
     assert entry["schedule"] == crontab(hour=7, minute=5)
-    assert entry["options"]["queue"] == "background"
+    assert entry["options"]["queue"] == FRESHNESS_WARMERS_QUEUE
     sentinel = celery_app.conf.beat_schedule["flow-sentinel-daily"]["schedule"]
     assert sentinel == crontab(hour=7, minute=10)
 

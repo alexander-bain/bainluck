@@ -23,6 +23,7 @@ carries that claim; if it ever has to be relaxed, the rule has outgrown its
 safety argument and needs re-arguing, not re-baselining.
 """
 
+from tests.events_search_patches import events_and_search_source
 import ast
 import inspect
 from pathlib import Path
@@ -264,7 +265,7 @@ def test_rows_missing_the_attributes_do_not_raise():
 # --------------------------------------------------------------------------
 
 def _events_module_tree():
-    source = Path(inspect.getsourcefile(_pick_team_row_per_name)).read_text()
+    source = events_and_search_source()
     return ast.parse(source)
 
 
@@ -320,7 +321,7 @@ def test_no_surface_still_uses_the_first_writer_wins_collapse():
     fuzzy fallback, which appends to an already-collapsed pool. If a new
     first-writer-wins team collapse appears, this guard is the place it is
     caught — the count is the assertion."""
-    source = Path(inspect.getsourcefile(_pick_team_row_per_name)).read_text()
+    source = events_and_search_source()
     assert source.count("teams_seen.add(") == 2, (
         "The number of first-writer-wins team collapses changed. Read WHICH "
         "way before touching this number: a new one is the #4489 defect coming "

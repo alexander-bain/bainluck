@@ -44,6 +44,7 @@ and the `search-recall` job; the gold set is the guard there. What is asserted h
 regressed and the parts a future edit would silently undo.
 """
 
+from tests.events_search_patches import events_and_search_source
 from sqlalchemy.dialects import postgresql
 
 from app.routes.events import (
@@ -253,7 +254,7 @@ class TestTheCallSitesActuallySpendTheResolver:
 
         from app.routes import events as events_module
 
-        return inspect.getsource(events_module)
+        return events_and_search_source()
 
     def test_no_call_site_still_filters_terms_by_alias_membership(self):
         """🔴 The mutant this kills: reverting either site to

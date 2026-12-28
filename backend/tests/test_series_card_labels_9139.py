@@ -19,6 +19,8 @@ top rung ``KXNBASERIESGAMES-26MINSASR2-7`` stored as bare ``Yes``.
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import copy
 import inspect
 import re
@@ -177,7 +179,7 @@ def test_the_related_futures_route_relabels_the_card_it_serves():
     after the card is capped and before the response is composed."""
     from app.routes import events as events_route
 
-    src = inspect.getsource(events_route)
+    src = events_and_search_source()
     start = src.index("formatted_series: list[dict] = []")
     end = src.index('"series_markets": formatted_series', start)
     block = src[start:end]

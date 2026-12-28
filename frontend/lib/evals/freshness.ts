@@ -9,6 +9,7 @@
 
 import combinationsRaw from "@/lib/evals/data/combinations-study-2026-12-21.json";
 import cuCoverageRaw from "@/lib/evals/data/cu-coverage.json";
+import cuFaultLibraryRaw from "@/lib/evals/data/cu-fault-library.json";
 import cuRepeatabilityRaw from "@/lib/evals/data/cu-repeatability.json";
 import cuScorecardRaw from "@/lib/evals/data/cu-scorecard.json";
 import gapTargetsRaw from "@/lib/evals/data/gap-targets.json";
@@ -257,6 +258,17 @@ export function buildDefaultEvalSources(): EvalSourceRecord[] {
       cadenceDays: 7,
       sourceIssue: 13898,
       ownerLane: "Builder B",
+    },
+    {
+      id: "cu-fault-library",
+      label: "Content Understanding fault library",
+      file: "frontend/lib/evals/data/cu-fault-library.json",
+      kind: "dated_study",
+      evidenceDate: asDateString((cuFaultLibraryRaw as { as_of?: unknown }).as_of),
+      producer: "CI fault library fixture",
+      cadenceDays: null,
+      sourceIssue: 13901,
+      ownerLane: "Builder E",
     },
     {
       id: "source-coverage",

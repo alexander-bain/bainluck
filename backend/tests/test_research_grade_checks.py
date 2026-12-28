@@ -109,7 +109,10 @@ def test_first_eligible_utc_with_conflicts(atoms: dict[str, MarketItem]) -> None
         [before, later, first], atoms, rejection_counts=rejected
     ) == [first]
     assert rejected == {"duplicate": 1, "mismatched_or_future_snapshot": 1}
-    conflict = _row(raw_grade="dull", canonical_grade="dull", ordinal_target=0)
+    # In the same set the later grade is a correction (test_a_corrected_grade_trains_once).
+    conflict = _row(
+        slate_id="another", raw_grade="dull", canonical_grade="dull", ordinal_target=0
+    )
     assert not eligible_judgments([first, conflict], atoms)
 
 

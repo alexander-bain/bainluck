@@ -30,6 +30,8 @@ reading after the break writes its clock to the row, the snapshot and both
 
 from __future__ import annotations
 
+from tests.events_search_patches import events_and_search_source
+
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -401,7 +403,7 @@ class TestTheServedChain:
 
         from app.routes import events
 
-        src = inspect.getsource(events)
+        src = events_and_search_source()
         assert '"game_clock": snap.game_clock,' in src
         assert '"period": snap.period,' in src
         assert '"game_state": snap.game_state,' in src
