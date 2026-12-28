@@ -157,11 +157,15 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     expect(hasAnsweredBetCheck()).toBe(false);
     expect(countedSteps().filter((step) => step.startsWith("bet_check"))).toEqual([]);
 
+    // The button must not sit on the answers the note pushed down, until there is one to lock in.
+    expect(find("lock-button-sticky")?.className).toBe("mt-3");
     await click(firstTap());
+    expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
     await click(find("lock-button"));
     await click(find("next-button"));
     expect(find("prompt")?.textContent).toBe(PACK.cards[2].prompt);
     expect(find("no-betting-note")).toBeNull();
+    expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
   });
 
   it("says what the game is above an ad visitor's first card, and only there", async () => {
@@ -236,6 +240,7 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     await click(find("next-button"));
     expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
     expect(find("no-betting-note")).toBeNull();
+    expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
   });
 
   it("counts the first tap on card 1 once, before the answer is locked in", async () => {
