@@ -18,6 +18,8 @@ Privacy & safety invariants:
   ``admin_account_identity`` + ``_check_admin_secret(..., allow_readonly=True)``.
 - Conversion ratios compare aggregate step event counts rather than unique
   visitors (a returning tab records a fresh ``landing`` event).
+- ``card_1_tap`` is the first tap on a card 1 answer; ``card_1`` is that answer
+  locked in. Days stored before the tap step existed read as 0 taps.
 - Each stored count also writes one ``daily_funnel_count`` line to the private
   server log with that campaign row's running totals for the Pacific day. It
   holds the same aggregate values as the snapshot and nothing else, so a
@@ -56,6 +58,7 @@ admin_router = APIRouter(prefix="/api/admin/analytics", tags=["Admin Analytics"]
 
 DAILY_FUNNEL_STEPS: Tuple[str, ...] = (
     "landing",
+    "card_1_tap",
     "card_1",
     "card_5",
     "card_10",
@@ -66,6 +69,7 @@ DAILY_FUNNEL_DEVICES: Tuple[str, ...] = ("mobile", "tablet", "desktop", "unknown
 
 DailyFunnelStep = Literal[
     "landing",
+    "card_1_tap",
     "card_1",
     "card_5",
     "card_10",
@@ -134,12 +138,14 @@ def _pct(numerator: int, denominator: int) -> Optional[float]:
 
 def _rates_for_counts(counts: Dict[str, int]) -> Dict[str, Optional[float]]:
     landing = counts.get("landing", 0)
+    card_1_tap = counts.get("card_1_tap", 0)
     card_1 = counts.get("card_1", 0)
     card_5 = counts.get("card_5", 0)
     card_10 = counts.get("card_10", 0)
     finish = counts.get("card_15_finish", 0)
     board = counts.get("board_posted", 0)
     return {
+        "landing_to_card_1_tap": _pct(card_1_tap, landing),
         "landing_to_card_1": _pct(card_1, landing),
         "card_1_to_card_5": _pct(card_5, card_1),
         "card_5_to_card_10": _pct(card_10, card_5),

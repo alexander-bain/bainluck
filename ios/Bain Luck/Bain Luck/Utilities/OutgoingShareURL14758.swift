@@ -1,6 +1,6 @@
 import Foundation
 
-nonisolated let bainLuckFallbackURL = URL(string: "https://bainluck.com") ?? URL(fileURLWithPath: "/")
+nonisolated let bainLuckFallbackURL = URL(string: "https://www.bainluck.com") ?? URL(fileURLWithPath: "/")
 
 /// Outgoing share surface (`utm_campaign`), matching `OutgoingShareSurface` in `frontend/lib/types.ts` (#14758).
 nonisolated enum OutgoingShareSurface14758: String, CaseIterable, Sendable {
@@ -51,8 +51,8 @@ nonisolated func buildOutgoingShareURL14758(
 ) -> URL {
     let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
     let normalizedPath = trimmedPath.hasPrefix("/") ? trimmedPath : "/\(trimmedPath)"
-    var components = URLComponents(string: "https://bainluck.com\(normalizedPath)")
-        ?? URLComponents(string: "https://bainluck.com")!
+    var components = URLComponents(string: "https://www.bainluck.com\(normalizedPath)")
+        ?? URLComponents(string: "https://www.bainluck.com")!
 
     var mergedItems: [URLQueryItem] = (components.queryItems ?? []).filter {
         !outgoingShareReservedQueryKeys14758.contains($0.name)
@@ -109,11 +109,13 @@ nonisolated enum ShowdownLinkURL15350 {
     /// or `bainluck://guess/showdown/r/<roundCode>`.
     static func roundCode(from url: URL) -> String? {
         let components: [String]
-        if url.scheme == "bainluck" {
+        let loweredScheme = url.scheme?.lowercased()
+        let loweredHost = url.host?.lowercased()
+        if loweredScheme == "bainluck" {
             var list = [url.host].compactMap { $0 }
             list += url.pathComponents.filter { $0 != "/" }
             components = list
-        } else if url.host == "bainluck.com" || url.host == "www.bainluck.com" {
+        } else if loweredHost == "bainluck.com" || loweredHost == "www.bainluck.com" {
             components = url.pathComponents.filter { $0 != "/" }
         } else {
             return nil

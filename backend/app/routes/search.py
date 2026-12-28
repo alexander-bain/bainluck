@@ -42,11 +42,13 @@ from app.utils.card_projected_pair import (
     event_live_projection,
     LIVE_PROJECTION_KEY,
 )
+from app.utils import search_matched_outcome
 from app.utils.cu_entity_search import (
     OPTION_WORD_MATCH,
     EntityHit,
     fill_page,
     fill_page_by_words,
+    named_entities,
     rank_hits,
 )
 from app.utils.event_completion import EVENT_SUSPENDED
@@ -216,6 +218,7 @@ from app.routes.events import (
     _load_gei_percentiles,
     _log_safe,
     _log_search_partial_part,
+    _search_card_asks_the_registry,
     _log_search_partial_response,
     _market_facts,
     _market_has_outcome,
@@ -446,6 +449,57 @@ async def _topic_word_hits(
         )
         for row in rows
     ], "read"
+
+
+async def _search_named_entities(
+    db: AsyncSession, q: str, query_terms, markets, deadline: float
+) -> tuple:
+    """The things ``q`` names among those tied to these markets' options (#14073).
+
+    One small read under the tie read's own bound, and only when it can change a card:
+    a market here has words left for an option, no option of it spells them, and the
+    registry ties things to its options. A search the title answers, a board that
+    prints the name typed, a page with no tied option and a request with no time left
+    read nothing. Empty on every such path: the cards are then led by the words alone,
+    as they were. The log never holds what was typed.
+    """
+    among: set[int] = set()
+    for m in markets:
+        tied = search_matched_outcome.tied_option_entities(m)
+        if tied and _search_card_asks_the_registry(m, query_terms):
+            among |= tied
+    if not among or time.monotonic() >= deadline:
+        return ()
+    found = await named_entities(db, q, among)
+    logger.info(
+        "search named entities state=%s elapsed_ms=%s tied=%d named=%d",
+        found.state,
+        found.elapsed_ms,
+        len(among),
+        len(found.entities),
+    )
+    return found.entities
+
+
+def _search_future_card(market, withheld, *, query_terms, verified, named_entities) -> dict:
+    """A futures card of ``GET /search``: the shared card, and what the search names on it.
+
+    ``matched_outcome`` (#14073) is stamped here and not in the shared formatter, which
+    also makes the cards of a collection page: those carry no such field. Read off the
+    finished rows, so it says the number its own row prints. The field's contract is the
+    docstring of ``app.utils.search_matched_outcome``.
+    """
+    card = _format_futures_for_search(
+        market,
+        withheld,
+        query_terms=query_terms,
+        verified=verified,
+        named_entities=named_entities,
+    )
+    card["matched_outcome"] = search_matched_outcome.matched_outcome(
+        market, card["top_outcomes"], named_entities
+    )
+    return card
 
 
 def _search_seen_marks(seen: tuple[set, dict, list]) -> tuple[set, dict, int]:
@@ -4256,10 +4310,17 @@ async def search_events(
     _member_rps_by_market = await load_board_member_rendered_percents(
         db, (*deduped_futures, *futures_markets)
     )
+    # #14073: which of the things tied to these cards' options the search names, so a
+    # card can lead with the option meant when it is spelled another way.
+    _named_entities = await _search_named_entities(
+        db, q, expanded, (*deduped_futures, *futures_markets), _deadline
+    )
+    _mark("named_entities")
     _formatted_by_id = {
-        m.id: _format_futures_for_search(
+        m.id: _search_future_card(
             m, _withheld_by_market.get(m.id), query_terms=expanded,  # #8842
             verified=_verified_by_id.get(m.id),
+            named_entities=_named_entities,
         )
         for m in (*deduped_futures, *futures_markets)
     }

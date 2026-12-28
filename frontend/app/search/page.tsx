@@ -22,6 +22,7 @@ import { patchSearchFamilies, searchAnswerMarkets } from "@/lib/searchFuturesStr
 import EventCard from "@/components/EventCard";
 import FuturesCard from "@/components/FuturesCard";
 import SearchFamilyCard from "@/components/SearchFamilyCard";
+import SearchMatchedOutcomeLine from "@/components/SearchMatchedOutcomeLine";
 import SearchTeamCard from "@/components/SearchTeamCard";
 import DiscoverCollectionCard from "@/components/discover/DiscoverCollectionCard";
 import { admitSearchCollection } from "@/lib/discover/collectionFeed";
@@ -950,6 +951,7 @@ function SearchContent() {
                         {cardReason}
                       </div>
                     )}
+                    <SearchMatchedOutcomeLine market={market} />
                     <FuturesCard
                       market={market}
                       showSport={!sportFilter}

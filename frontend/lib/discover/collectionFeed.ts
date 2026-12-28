@@ -22,7 +22,7 @@
 
 import type { FeedCollectionData, FeedItem } from "@/lib/types";
 import type { TypeaheadSuggestion } from "@/lib/api";
-import { containerPath, isAcceptedContainerWebHref, publicContainerSlug } from "@/lib/collections";
+import { containerPath, isAcceptedContainerWebHref, isEventHubSlug, publicContainerSlug } from "@/lib/collections";
 
 export interface DiscoverCollectionEntry {
   slug: string;
@@ -81,7 +81,7 @@ export function admitCollection(item: FeedItem | null | undefined): DiscoverColl
   const data: unknown = item!.data;
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
   const card = data as FeedCollectionData;
-  if (card.slug !== canonicalSlug(card.edition)) return null;
+  if (card.edition?.kind !== "event_hub" && card.slug !== canonicalSlug(card.edition)) return null;
   return admitSearchCollection(card);
 }
 
@@ -115,6 +115,13 @@ function admitCollectionHeading(value: unknown): Omit<DiscoverCollectionEntry, "
   const href = containerPath(slug);
   const dest = card.destination;
   if (!href || !dest || dest.kind !== "container" || dest.slug !== slug || !isAcceptedContainerWebHref(slug, dest.web)) return null;
+  // Generated summaries have one public address and no legacy or admin aliases.
+  if (card.edition?.kind === "event_hub" || isEventHubSlug(publicContainerSlug(slug))) {
+    if (card.type !== "collection" || card.edition?.kind !== "event_hub" || !isEventHubSlug(slug)
+      || !Number.isSafeInteger(card.id) || !Number.isSafeInteger(card.revision)
+      || card.game_count !== 0 || !isPositiveInt(card.question_count) || !Number.isSafeInteger(card.question_count)
+      || dest.web !== href || dest.api !== `/api/containers/${slug}`) return null;
+  }
 
   return { slug: publicContainerSlug(slug), name, href };
 }

@@ -21,6 +21,7 @@ const SAMPLE_DATA: DailyFunnelUtmData = {
   end_day: "2024-06-10",
   summary_totals: {
     landing: 420,
+    card_1_tap: 333,
     card_1: 298,
     card_5: 204,
     card_10: 156,
@@ -28,6 +29,7 @@ const SAMPLE_DATA: DailyFunnelUtmData = {
     board_posted: 64,
   },
   conversion_rates: {
+    landing_to_card_1_tap: 79.3,
     landing_to_card_1: 71.0,
     card_1_to_card_5: 68.5,
     card_5_to_card_10: 76.5,
@@ -196,6 +198,7 @@ describe("dailyFunnelAttribution (cookieless first-party)", () => {
     );
     expect(recordDailyFunnelStep("landing", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("landing", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(false);
+    expect(recordDailyFunnelStep("card_1_tap", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("card_1", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("card_5", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("card_10", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
@@ -203,7 +206,7 @@ describe("dailyFunnelAttribution (cookieless first-party)", () => {
     expect(recordDailyFunnelStep("board_posted", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(true);
     expect(recordDailyFunnelStep("board_posted", { roundKey: "2024-06-10", viewportWidth: 390 })).toBe(false);
 
-    expect(globalThis.fetch).toHaveBeenCalledTimes(6);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(7);
     const [url, init] = jest.mocked(globalThis.fetch).mock.calls[0];
     expect(String(url)).toContain("/api/guess/funnel/event");
     expect(init?.keepalive).toBe(true);
@@ -273,6 +276,9 @@ describe("DailyFunnelUtmCard", () => {
     expect(text).toContain("direct");
     expect(text).toContain("winter_launch");
     expect(text).toContain("sports_feed");
+    expect(host.querySelector('[data-testid="daily-funnel-step-card_1_tap"]')?.textContent).toContain("33379.3%");
+    // Rows from a server without the tap step still render.
+    expect(host.querySelector("tbody tr")?.textContent).toContain("2200154");
     expect(text).toContain("71.0%");
     expect(text).toContain("28.8%");
     expect(text).toContain("15.2%");

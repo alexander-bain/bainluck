@@ -104,6 +104,7 @@ const ScoreDifferentialChart = preloadableDynamic(() => import("@/components/Sco
 const ProjectedFinalPointsModule = preloadableDynamic(() => import("@/components/event/ProjectedFinalPointsModule"), { loading: ChartSkeleton });
 const BookmakerTable = preloadableDynamic(() => import("@/components/BookmakerTable"));
 const RelatedFutures = preloadableDynamic(() => import("@/components/RelatedFutures"));
+const CrossEventRippleStrip = preloadableDynamic(() => import("@/components/events/CrossEventRippleStrip"));
 const GamePlayCard = preloadableDynamic(() => import("@/components/GamePlayCard"), { loading: GamePlayCardPlaceholder });
 const SeriesProbability = preloadableDynamic(() => import("@/components/SeriesProbability"));
 const DuringPlayerPropsMatrix = preloadableDynamic(() => import("@/components/DuringPlayerPropsMatrix"), { loading: ChartSkeleton });
@@ -113,6 +114,7 @@ const PlayerPropsDashboard = preloadableDynamic(() => import("@/components/Playe
 import PropDivergenceRail from "@/components/PropDivergenceRail";
 import OriginBackControl from "@/components/OriginBackControl";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
+import { relatedFuturesSwrOptions } from "@/lib/relatedFuturesRefresh";
 import { gameOrigin } from "@/lib/futuresReturnOrigin";
 const SpecialEventMarkets = preloadableDynamic(() => import("@/components/SpecialEventMarkets"));
 const MarketBrowser = preloadableDynamic(() => import("@/components/event/MarketBrowser"));
@@ -1645,11 +1647,21 @@ export default function EventPage({ params }: EventPageProps) {
 
   // #14341: warm RelatedFutures and all lazy section chunks at page boot so
   // sections below the hero paint together once their chunks and game markets arrive.
-  useSWR<RelatedFuturesResponse>(
+  const { data: relatedFuturesData, mutate: mutateRelatedFutures } = useSWR<RelatedFuturesResponse>(
     Number.isSafeInteger(eventId) && eventId > 0 ? ["related-futures", eventId] : null,
     () => fetchRelatedFutures(eventId),
-    { revalidateOnFocus: false, dedupingInterval: 300000 }
+    relatedFuturesSwrOptions(event?.status)
   );
+  const prevRelatedFuturesStatusRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const nextStatus = event?.status;
+    if (!nextStatus) return;
+    const prevStatus = prevRelatedFuturesStatusRef.current;
+    prevRelatedFuturesStatusRef.current = nextStatus;
+    if (prevStatus !== undefined && prevStatus !== nextStatus) {
+      void mutateRelatedFutures();
+    }
+  }, [event?.status, mutateRelatedFutures]);
   const hasPreloadableChunks =
     typeof window !== "undefined" &&
     BELOW_HERO_DYNAMIC_COMPONENTS.some((cmp) => {
@@ -3862,6 +3874,13 @@ export default function EventPage({ params }: EventPageProps) {
           </div>
         </SectionErrorBoundary>
       )}
+
+      {/* #16814: 1-hop cross-event playoff/division/conference ripples beneath the hero chart */}
+      <div className="empty:hidden">
+        <SectionErrorBoundary label="Season ripples" resetKey={eventId}>
+          <CrossEventRippleStrip composition={relatedFuturesData?.story_composition} />
+        </SectionErrorBoundary>
+      </div>
 
       {/* Source Comparison removed — not useful, sources already visible in OddsChart */}
       </div>

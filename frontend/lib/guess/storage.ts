@@ -45,7 +45,7 @@ export interface SavedGame {
   packId: string;
   packVersion?: string | null;
   packChanged?: boolean;
-  /** Started from an ad: the bet check stands before card 2 of this game, not card 1 (#15273). */
+  /** Started from an ad, so it has no bet check (#15273). Named for when the check stood before card 2. */
   betCheckBeforeCardTwo?: boolean;
   groupCode?: string | null;
   joinedGroups?: string[];

@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.utils import guess_rodeo_bank as bank
+from app.utils.derived_cu_review import rodeo_draft_id
 from app.utils.entity_verified_facts import (
     CrossWorldCandidate,
     make_outcome_fact_resolver,
@@ -237,6 +239,52 @@ class TestCrossWorldSharedFactDuels:
         assert lefty.gap_rp == 9
 
 
+def _release_for_test(monkeypatch, cards) -> None:
+    ids = frozenset(
+        rodeo_draft_id(
+            card_kind=card.card_kind,
+            market_id=card.market_id,
+            formula=card.formula,
+            prompt=card.prompt,
+            sub=card.sub,
+        )
+        for card in cards
+    )
+    monkeypatch.setattr(bank, "OWNER_RELEASED_DERIVED_IDS", ids)
+    monkeypatch.setenv("RODEO_DERIVED_CU_LIVE_ENABLED", "1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include_all", [False, True])
+@pytest.mark.parametrize("switch_only", [False, True])
+async def test_derived_serving_requires_both_switch_and_release(
+    monkeypatch, include_all, switch_only
+):
+    card = SimpleNamespace(
+        card_kind="one_of_two",
+        tags={"source": "derived_cu"},
+        market_id=1001,
+        formula={"outcome_a_id": 1, "outcome_b_id": 2},
+        prompt="Synthetic choice",
+        sub="Two entries",
+    )
+    _release_for_test(monkeypatch, [card])
+    if switch_only:
+        monkeypatch.setattr(bank, "OWNER_RELEASED_DERIVED_IDS", frozenset())
+    else:
+        monkeypatch.delenv("RODEO_DERIVED_CU_LIVE_ENABLED")
+    # Even a result that ignores the SQL restriction must not reach pricing.
+    fake_rows = SimpleNamespace(all=lambda: [(card, None)])
+    db = SimpleNamespace(execute=AsyncMock(return_value=fake_rows))
+    with pytest.raises(bank.RodeoBankUnavailableError, match="no_live_rodeo_cards"):
+        await load_served_rodeo_cards(db, include_all=include_all)
+    db.execute.assert_awaited_once()
+    query = db.execute.await_args.args[0]
+    assert "guess_rodeo_cards.card_kind = 'single_outcome'" in str(
+        query.compile(compile_kwargs={"literal_binds": True})
+    )
+
+
 class TestDerivedRodeoProposersAndLiveServing:
     def test_propose_derived_market_rodeo_specs_builds_all_four_kinds(self):
         outcomes = [
@@ -367,7 +415,9 @@ class TestDerivedRodeoProposersAndLiveServing:
         ) == 69
 
     @pytest.mark.asyncio
-    async def test_load_served_rodeo_cards_serves_derived_kinds_and_withholds_stale_constituents(self):
+    async def test_load_served_rodeo_cards_serves_derived_kinds_and_withholds_stale_constituents(
+        self, monkeypatch
+    ):
         now = datetime(2024, 6, 15, 20, 0, tzinfo=timezone.utc)
         market = SimpleNamespace(
             id=7001,
@@ -461,6 +511,22 @@ class TestDerivedRodeoProposersAndLiveServing:
                 side_effect=lambda obj, attr, val: setattr(obj, attr, val),
             ),
         ):
+            # A released card, a pending control and an ordinary card share a market.
+            _release_for_test(monkeypatch, cards[1:2])
+            limited = await load_served_rodeo_cards(db, now_utc=now, include_all=True)
+            assert [c["card_id"] for c in limited["cards"]] == [1, 2]
+            for change in (
+                {"prompt": "Rewritten"},
+                {"sub": "Edited"},
+                {"formula": {"favorite_outcome_id": 12}},
+                {"formula": {}},
+            ):
+                with patch.multiple(cards[1], **change):
+                    assert not bank._passes_derived_release(cards[1], bank.OWNER_RELEASED_DERIVED_IDS)
+                    edited = await load_served_rodeo_cards(db, now_utc=now, include_all=True)
+                    assert [c["card_id"] for c in edited["cards"]] == [1]
+
+            _release_for_test(monkeypatch, cards[1:])
             res = await load_served_rodeo_cards(
                 db,
                 now_utc=now,
@@ -509,7 +575,7 @@ class TestDerivedRodeoProposersAndLiveServing:
         assert [c["card_kind"] for c in res_withheld["cards"]] == ["single_outcome"]
 
     @pytest.mark.asyncio
-    async def test_favorite_flip_id_consistency_and_route_blended_one_of_two(self):
+    async def test_favorite_flip_id_consistency_and_route_blended_one_of_two(self, monkeypatch):
         now = datetime(2024, 6, 15, 20, 0, tzinfo=timezone.utc)
         market = SimpleNamespace(
             id=7002,
@@ -548,6 +614,7 @@ class TestDerivedRodeoProposersAndLiveServing:
                 tags={"source": "derived_cu"}, version=1, active=True,
             ),
         ]
+        _release_for_test(monkeypatch, cards)
         fake_result = SimpleNamespace(all=lambda: [(c, market) for c in cards])
         db = SimpleNamespace(execute=AsyncMock(return_value=fake_result))
 
@@ -589,7 +656,7 @@ class TestDerivedRodeoProposersAndLiveServing:
         assert flipped_answers == {"one_of_two": 31}
 
     @pytest.mark.asyncio
-    async def test_sync_derived_cards_persists_embedded_facts_and_serves_without_read_side_meta(self):
+    async def test_sync_derived_cards_persists_embedded_facts_and_serves_without_read_side_meta(self, monkeypatch):
         now = datetime(2024, 6, 15, 20, 0, tzinfo=timezone.utc)
         market = SimpleNamespace(
             id=7003,
@@ -657,6 +724,7 @@ class TestDerivedRodeoProposersAndLiveServing:
             assert card.tags["source"] == "derived_cu"
 
         # Serve persisted cards WITHOUT passing entity_metadata_by_outcome_id on read!
+        _release_for_test(monkeypatch, added)
         fake_result = SimpleNamespace(all=lambda: [(c, market) for c in added])
         read_db = SimpleNamespace(execute=AsyncMock(return_value=fake_result))
 
