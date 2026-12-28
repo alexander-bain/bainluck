@@ -57,8 +57,9 @@ const REFUSED = "The card changed or is unavailable, or you already reviewed thi
 const DOUBLE_TAP_MS = 300;
 
 /**
- * The server keeps the first grade a card gets. So the last grade waits here until the owner goes on
- * to the next card, finishes or leaves, and Back changes it before anything is stored.
+ * The server keeps one row per card and preserves earlier answers when `revise` is set
+ * (#16314 / 905 A). The newest unanswered grade waits here until the owner goes on,
+ * finishes or leaves; saved grades can also be revised via Back with history preserved.
  */
 function Review({ secret, close, skips }: RoundProps & { secret: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -71,32 +72,60 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
   const [round, setRound] = useState<Round>();
   const [counts, setCounts] = useState<Counts>();
   const [past, setPast] = useState<Past[]>([]);
-  // Looking at the last card again. Otherwise it is the next one, which nobody has answered.
-  const [back, setBack] = useState(false);
+  // Keep refs updated in lockstep with React state so visibility/unmount handlers
+  // firing right after a reply resolves (before React re-renders) never see a stale
+  // list or re-send an already-saved card (#16314).
+  const pastRef = useRef<Past[]>([]);
+  const roundRef = useRef<Round | undefined>(undefined);
+  // The earlier card index being looked at again. Null means the next unanswered card.
+  const [again, setAgain] = useState<number | null>(null);
   const [finished, setFinished] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const quietUntil = useRef(0);
+
+  function commitPast(nextPast: Past[]) {
+    pastRef.current = nextPast;
+    setPast(nextPast);
+  }
+  function commitRound(nextRound: Round | undefined) {
+    roundRef.current = nextRound;
+    setRound(nextRound);
+  }
+
   const next = round?.items[past.length];
   const last = past.at(-1);
-  const place = back ? past.length - 1 : past.length;
+  const place = again ?? past.length;
   const card = round?.items[place];
   const done = round && (!card || finished);
-  const looking = back && !done ? last : undefined;
-  const open = !looking || ["held", "unsure", "skipped"].includes(looking.is);
+  const looking = again !== null && !done ? past[again] : undefined;
+  const open = !looking || looking.is !== "refused";
   const many = (...kinds: Past["is"][]) => past.filter(({ is }) => kinds.includes(is)).length;
   const unconfirmed = many("unsure", "unknown");
   const named = (value?: Verdict | null) => round?.choices.find((choice) => choice.value === value)?.label;
 
-  // For a grade that is still here when the page goes away.
-  const goes = useRef<{ away: () => void; gone: () => void }>({ away: () => {}, gone: () => {} });
-  goes.current = {
-    away: () => { if (last?.is === "held") void run(async () => setPast((await sendLast()).past)); },
-    gone: () => {
-      if (last?.is !== "held" || working.current) return;
-      judge(secret, new AbortController().signal, round!.items[past.length - 1], last.label!).catch(() => {});
-    },
-  };
+  function flushHeldOnHide() {
+    const currentRound = roundRef.current;
+    const currentPast = pastRef.current;
+    const currentLast = currentPast.at(-1);
+    if (!currentRound || currentLast?.is !== "held") return;
+    void run(async () => {
+      const sent = await sendLast(currentLast, currentPast, currentRound);
+      commitPast(sent.past);
+    });
+  }
+
+  function flushHeldOnUnmount() {
+    const currentRound = roundRef.current;
+    const currentPast = pastRef.current;
+    const currentLast = currentPast.at(-1);
+    if (!currentRound || currentLast?.is !== "held" || working.current) return;
+    const targetCard = currentRound.items[currentPast.length - 1];
+    if (!targetCard) return;
+    commitPast([...currentPast.slice(0, -1), { ...currentLast, is: "saved" }]);
+    judge(secret, new AbortController().signal, targetCard, currentLast.label!).catch(() => {});
+  }
+
   useEffect(() => {
     unmounted.current = false;
     const node = dialog.current!;
@@ -105,7 +134,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     const away = () => {
       if (document.visibilityState === "hidden") {
         if (working.current) hideWhileWorking.current = true;
-        else goes.current.away();
+        else flushHeldOnHide();
       } else {
         hideWhileWorking.current = false;
       }
@@ -115,9 +144,10 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
       unmounted.current = true;
       document.removeEventListener("visibilitychange", away);
       drawing.current?.abort();
-      goes.current.gone();
+      flushHeldOnUnmount();
       node.close();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
     if (dialog.current) dialog.current.scrollTop = 0;
@@ -145,10 +175,10 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
       try {
         const drawn = await drawRound(secret, request.signal);
         // Filter only after the complete draw has passed validation. Keep served ranks.
-        setRound({ ...drawn, items: drawn.items.filter(item => !skips.current.has(item.market_id)) });
+        commitRound({ ...drawn, items: drawn.items.filter(item => !skips.current.has(item.market_id)) });
         setCounts(drawn);
-        setPast([]);
-        setBack(false);
+        commitPast([]);
+        setAgain(null);
         setFinished(false);
       } catch {
         if (!request.signal.aborted) setError("Could not load a verified round. Try again.");
@@ -158,35 +188,58 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     });
   }
 
-  /** Send the last grade if it is still here. `sure` is false when no reply came, so it needs another try. */
-  async function sendLast(entry = last, basePast = past): Promise<{ past: Past[]; sure: boolean }> {
-    if (entry?.is !== "held" && entry?.is !== "unsure") return { past: basePast, sure: true };
-    const now = (is: Past["is"]) => [...basePast.slice(0, -1), { ...entry, is }];
+  /** Send the last grade if it is still held/unsure. `sure` is false when no reply came. */
+  async function sendLast(
+    entry = pastRef.current.at(-1),
+    basePast = pastRef.current,
+    currentRound = roundRef.current,
+  ): Promise<{ past: Past[]; sure: boolean }> {
+    if (!currentRound || (entry?.is !== "held" && entry?.is !== "unsure")) {
+      return { past: basePast, sure: true };
+    }
+    const targetCard = currentRound.items[basePast.length - 1];
+    if (!targetCard) return { past: basePast, sure: true };
+    const now = (is: Past["is"], label: Verdict | null = entry.label) => [
+      ...basePast.slice(0, -1),
+      { ...entry, label, is },
+    ];
     try {
-      const receipt = await judge(secret, new AbortController().signal, round!.items[basePast.length - 1], entry.label!);
+      const receipt = await judge(secret, new AbortController().signal, targetCard, entry.label!, entry.is === "unsure");
       if (receipt !== "stale") {
         anySaved.current = true;
         setCounts(receipt);
-        return { past: now("saved"), sure: true };
+        const updated = now("saved");
+        pastRef.current = updated;
+        return { past: updated, sure: true };
       }
       setError(entry.is === "held" ? `Your last grade was not saved. ${REFUSED}` : "Could not confirm your last grade. It may be saved.");
-      return { past: now(entry.is === "held" ? "refused" : "unknown"), sure: true };
+      const updated = now(entry.is === "held" ? "refused" : "unknown");
+      pastRef.current = updated;
+      return { past: updated, sure: true };
     } catch {
       setError("Could not confirm your last grade. Try again.");
-      return { past: now("unsure"), sure: false };
+      const updated = now("unsure");
+      pastRef.current = updated;
+      return { past: updated, sure: false };
     }
   }
 
   /** Answer or skip the next card, once the grade before it is stored. */
   function goOn(label: Verdict | null) {
-    if (!next || Date.now() < quietUntil.current) return;
+    const currentRound = roundRef.current;
+    const currentNext = currentRound?.items[pastRef.current.length];
+    if (!currentRound || !currentNext || Date.now() < quietUntil.current) return;
     void run(async () => {
       const { past: sent, sure } = await sendLast();
-      if (!sure) return setPast(sent);
-      const ends = sent.length + 1 === round!.items.length;
+      if (!sure) return commitPast(sent);
+      const ends = sent.length + 1 === currentRound.items.length;
       const entry: Past = { label, is: label ? "held" : "skipped" };
       let nextPast: Past[] = [...sent, entry];
-      if (!label) skips.current.add(next.market_id);
+      // Update pastRef synchronously right after the previous reply resolves so
+      // a visibilitychange event firing before React re-renders sees the new
+      // held choice and never re-sends the already-saved card.
+      commitPast(nextPast);
+      if (!label) skips.current.add(currentNext.market_id);
       const flushNow =
         Boolean(label) &&
         hideWhileWorking.current &&
@@ -194,53 +247,124 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
         !unmounted.current;
       hideWhileWorking.current = false;
       if (flushNow) {
-        // The page was put away while the previous save was in flight, so the
-        // visibility handler saw `working.current` and returned early. Flush
-        // this newly held choice once before releasing the lock.
-        const hiddenSend = await sendLast(entry, nextPast);
+        const hiddenSend = await sendLast(entry, nextPast, currentRound);
         nextPast = hiddenSend.past;
-        setPast(nextPast);
-        setBack(ends && !hiddenSend.sure);
+        commitPast(nextPast);
+        setAgain(ends && !hiddenSend.sure ? nextPast.length - 1 : null);
         quietUntil.current = Date.now() + DOUBLE_TAP_MS;
         return;
       }
-      setPast(nextPast);
       // No card comes after the last one to go back from, so its grade stays in sight until it is saved.
-      setBack(ends && Boolean(label));
+      setAgain(ends && Boolean(label) ? nextPast.length - 1 : null);
       if (!label) setNotice("Skipped");
       else if (!ends) setNotice(`You chose ${named(label)}. Tap Back to change it.`);
       quietUntil.current = Date.now() + DOUBLE_TAP_MS;
     });
   }
 
+  /** Revise an earlier card (held, skipped, unsure, unknown, or already saved). */
   function answer(label: Verdict) {
-    if (!looking) return goOn(label);
-    if (working.current || !card) return;
-    void run(async () => {
-      const entry: Past = { label, is: looking.is === "unsure" ? "unsure" : "held" };
-      // The first try may be stored already, so there is nothing to gain by waiting with this one.
-      const sent = entry.is === "unsure" ? await sendLast(entry) : { past: [...past.slice(0, -1), entry], sure: true };
-      setPast(sent.past);
-      if (!sent.sure) return;
-      skips.current.delete(card.market_id);
-      if (label !== looking.label && sent.past.at(-1)?.is !== "unknown") setNotice(`Changed to ${named(label)}.`);
-      setBack(!next);
+    if (again === null || !looking) return goOn(label);
+    const currentRound = roundRef.current;
+    const targetCard = currentRound?.items[again];
+    if (working.current || !currentRound || !targetCard || looking.is === "refused") return;
+
+    const index = again;
+    const advanceAfter = () => {
+      if (index + 1 < pastRef.current.length) setAgain(index + 1);
+      else if (currentRound.items[pastRef.current.length]) setAgain(null);
+      else setAgain(index);
+    };
+
+    // Re-tapping the already-chosen saved/held grade is a no-op that moves forward.
+    if (looking.label === label && (looking.is === "held" || looking.is === "saved")) {
+      setError("");
+      setNotice("");
+      advanceAfter();
       quietUntil.current = Date.now() + DOUBLE_TAP_MS;
+      return;
+    }
+
+    void run(async () => {
+      const currentPast = pastRef.current;
+      const isLastSlot = index === currentPast.length - 1;
+      // Only a held grade at the very end can be changed locally before sending.
+      if (looking.is === "held" || (looking.is === "skipped" && isLastSlot)) {
+        const entry: Past = { label, is: "held" };
+        const updated = currentPast.map((old, i) => (i === index ? entry : old));
+        commitPast(updated);
+        skips.current.delete(targetCard.market_id);
+        if (label !== looking.label) setNotice(`Changed to ${named(label)}.`);
+        advanceAfter();
+        quietUntil.current = Date.now() + DOUBLE_TAP_MS;
+        return;
+      }
+
+      // Send saved revision / retry / earlier-skip grade immediately with opt-in `revise`.
+      const revise = looking.is === "saved" || looking.is === "unsure" || looking.is === "unknown";
+      try {
+        const receipt = await judge(secret, new AbortController().signal, targetCard, label, revise);
+        if (receipt !== "stale") {
+          anySaved.current = true;
+          setCounts(receipt);
+          const updated = pastRef.current.map((old, i) =>
+            i === index ? { label, is: "saved" as const } : old,
+          );
+          commitPast(updated);
+          skips.current.delete(targetCard.market_id);
+          if (label !== looking.label) setNotice(`Changed to ${named(label)}.`);
+          advanceAfter();
+          quietUntil.current = Date.now() + DOUBLE_TAP_MS;
+          return;
+        }
+        // 409 refusal: preserve any previously saved answer intact!
+        if (looking.is === "saved") {
+          setError(`No new answer saved. ${REFUSED}`);
+        } else {
+          setError(
+            looking.is === "skipped"
+              ? `Your last grade was not saved. ${REFUSED}`
+              : "Could not confirm your last grade. It may be saved.",
+          );
+          const nextState: Past["is"] = looking.is === "skipped" ? "refused" : "unknown";
+          commitPast(
+            pastRef.current.map((old, i) =>
+              i === index ? { ...old, is: nextState } : old,
+            ),
+          );
+        }
+      } catch {
+        setError("Could not confirm your last grade. Try again.");
+        commitPast(
+          pastRef.current.map((old, i) =>
+            i === index ? { label, is: "unsure" as const } : old,
+          ),
+        );
+      }
     });
   }
 
-  function look(again: boolean) {
-    if (working.current) return;
+  function stepBack() {
+    if (working.current || place === 0) return;
     setError("");
     setNotice("");
     setFinished(false);
-    setBack(again);
+    setAgain(place - 1);
+  }
+
+  function stepNext() {
+    if (working.current || again === null) return;
+    setError("");
+    setNotice("");
+    setFinished(false);
+    setAgain(again + 1 < past.length ? again + 1 : null);
   }
 
   function finish() {
     void run(async () => {
-      setPast((await sendLast()).past);
-      setBack(false);
+      const sent = await sendLast();
+      commitPast(sent.past);
+      setAgain(null);
       setFinished(true);
     });
   }
@@ -266,7 +390,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
         <div className="space-y-4">
           <p className="text-sm leading-relaxed">Help choose what readers see first. Review up to 20 cards from the current feed. Stop after any card.</p>
           <p className="text-sm text-text-secondary-strong">Drop records a grade. It does not remove the card. Skip leaves it unanswered.</p>
-          <p className="text-sm text-text-secondary-strong">Back changes your last grade. It is saved when you go on, finish or leave.</p>
+          <p className="text-sm text-text-secondary-strong">Back lets you revise earlier grades while keeping your first answer in history.</p>
           <button type="button" disabled={busy} className={primary} onClick={start}>{busy ? "Loading…" : "Start round"}</button>
         </div>
       ) : done ? (
@@ -287,26 +411,26 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
             ))}
           </dl>
           <button type="button" className={primary} disabled={busy} onClick={start}>{busy ? "Loading…" : "Start a fresh round"}</button>
-          {(last?.is === "skipped" || last?.is === "unsure") && (
-            <button type="button" className={secondary + " w-full"} disabled={busy} onClick={() => look(true)}>Back to last card</button>
+          {past.length > 0 && (
+            <button type="button" className={secondary + " w-full"} disabled={busy} onClick={stepBack}>Back to last card</button>
           )}
         </div>
       ) : card && (
         <>
           <div className="mb-3 flex items-center gap-2 text-sm font-medium">
-            <button type="button" disabled={busy || back || !last} className={secondary} onClick={() => look(true)}>← Back</button>
-            {back && next && <button type="button" disabled={busy} className={secondary} onClick={() => look(false)}>Next →</button>}
+            <button type="button" disabled={busy || place === 0} className={secondary} onClick={stepBack}>← Back</button>
+            {again !== null && next && <button type="button" disabled={busy} className={secondary} onClick={stepNext}>Next →</button>}
             <div aria-live="polite" className="flex grow flex-wrap items-center justify-between gap-x-2">
-              <span>{!back && selection[card.selection_reason]}</span>
+              <span>{again === null && selection[card.selection_reason]}</span>
               <span className="tabular-nums text-text-secondary-strong">{place + 1} of {round.items.length}</span>
             </div>
           </div>
           {looking && (
             <p data-testid="discover-last-grade" className="mb-3 text-sm text-text-secondary-strong">
-              {looking.is === "held" ? <>You chose <strong className="text-text-primary">{named(looking.label)}</strong>. Tap another to change it.</>
+              {looking.is === "held" || looking.is === "saved"
+                ? <>You chose <strong className="text-text-primary">{named(looking.label)}</strong>. Tap another to change it.</>
                 : looking.is === "unsure" ? "Could not confirm your grade on this card. Choose again."
                 : looking.is === "unknown" ? "Could not confirm your grade on this card. It may be saved."
-                : looking.is === "saved" ? `${named(looking.label)} is saved, so it can’t change here any more.`
                 : looking.is === "refused" ? `No new answer saved. ${REFUSED}`
                 : "You skipped this card."}
             </p>
@@ -315,15 +439,21 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
           {open && (
             <div className="mt-4 grid grid-cols-2 gap-2">
               {round.choices.map(({ value, label, hint }) => (
-                <button key={value} type="button" disabled={busy} aria-pressed={looking && looking.is === "held" && looking.label === value}
-                  className={secondary + " py-2 aria-pressed:border-kit-accent aria-pressed:bg-kit-accent/10"} onClick={() => answer(value)}>
+                <button
+                  key={value}
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={Boolean(looking && (looking.is === "held" || looking.is === "saved") && looking.label === value)}
+                  className={secondary + " py-2 aria-pressed:border-kit-accent aria-pressed:bg-kit-accent/10"}
+                  onClick={() => answer(value)}
+                >
                   {label}<span className="block text-xs font-normal text-text-secondary-strong">{hint}</span>
                 </button>
               ))}
               {!looking && <button type="button" disabled={busy} className={secondary} onClick={() => goOn(null)}>Skip</button>}
             </div>
           )}
-          {back && !next && (
+          {again !== null && !next && (
             <button type="button" disabled={busy} className={primary + " mt-4"} onClick={finish}>
               {last?.is === "held" || last?.is === "unsure" ? "Save and finish" : "Finish"}
             </button>
