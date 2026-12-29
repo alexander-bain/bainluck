@@ -509,8 +509,11 @@ export default function DailyFunnelUtmCard({
           shown.device !== deviceClass
         : loading),
   );
+  // An older server's answer that is still on the card while another loads: what it was made
+  // for is not known, and the card does not guess. It is called the earlier answer, no more.
+  const scopeUnknown = waitingForChoice && !applied;
   // The choices behind the numbers, in the card's own words: said back where they match nothing.
-  const scope = [
+  const scope = scopeUnknown ? [] : [
     shown.source && `source ${shown.source}`,
     shown.campaign && `campaign ${shown.campaign}`,
     shown.content && `ad ${shown.content}`,
@@ -685,11 +688,12 @@ export default function DailyFunnelUtmCard({
           role="status"
           className="rounded-lg border border-kit-warn/40 bg-surface-elevated px-2.5 py-1.5 text-[11px] font-semibold text-text-secondary-strong"
         >
-          Loading your new choice. The numbers below are still for{" "}
-          {[`${shown.days === 1 ? "today" : `the last ${shown.days} PT days`}`, ...(scope.length > 0 ? scope : ["all traffic"])].join(
-            " · ",
-          )}
-          .
+          {scopeUnknown
+            ? "Loading your new choice. The numbers below are from the choice before it."
+            : `Loading your new choice. The numbers below are still for ${[
+                shown.days === 1 ? "today" : `the last ${shown.days} PT days`,
+                ...(scope.length > 0 ? scope : ["all traffic"]),
+              ].join(" · ")}.`}
         </p>
       )}
 
@@ -842,7 +846,7 @@ export default function DailyFunnelUtmCard({
           <DailyFunnelCreativeTable
             creatives={data.creatives}
             paidFlowSince={paidFlowSince}
-            deviceClass={shown.device}
+            deviceClass={scopeUnknown ? null : shown.device}
             scope={scope}
           />
 

@@ -124,8 +124,8 @@ export default function DailyFunnelCreativeTable({
   creatives: DailyFunnelCreativeRow[] | undefined;
   /** The first whole Pacific day on the paid flow as it is now, e.g. "2026-12-29". */
   paidFlowSince?: string | null;
-  /** The device chosen on the card, or "" for all of them. */
-  deviceClass?: string;
+  /** The device the numbers are for, "" for all of them, or null when that is not known. */
+  deviceClass?: string | null;
   /** The choices in force on the card, said back when nothing matches them. */
   scope?: string[];
 }) {
@@ -139,8 +139,8 @@ export default function DailyFunnelCreativeTable({
       <div className="min-w-0">
         <h4 className="text-sm font-bold text-text-primary">Ad by ad · paid links only</h4>
         <p className="text-[11px] text-text-secondary-strong" data-testid="daily-funnel-creatives-scope">
-          One block for each paid ad (campaign · ad),{" "}
-          {deviceClass ? `${deviceClass} only` : "all devices together"}. Other traffic is in the tables below, not
+          One block for each paid ad (campaign · ad)
+          {deviceClass === null ? "" : deviceClass ? `, ${deviceClass} only` : ", all devices together"}. Other traffic is in the tables below, not
           here. Each step is the share of the step before it, on the Pacific days that counted both. Event counts,
           not people.
         </p>

@@ -446,12 +446,38 @@ describe("#15273: the Daily funnel, ad by ad", () => {
     );
   });
 
-  it("with a server that does not say what its answer was for, says it is waiting whenever one is loading", async () => {
-    await card({ data: data({ creatives: [AD_A] }), loading: true, deviceClass: "mobile" });
-    expect(find("daily-funnel-waiting-for-choice")).not.toBeNull();
+  it("with a server that does not say what its answer was for, calls a loading answer the earlier one and guesses nothing", async () => {
+    // During a rollout the page can be newer than the server. The answer on the card was made for all
+    // devices and 14 days; mobile and Today have just been chosen. None of that may be stated as fact.
+    await card({ data: data({ creatives: [AD_A] }), loading: true, days: 1, utmSource: "meta", utmContent: "ad_a", onUtmContentChange: jest.fn(), deviceClass: "mobile" });
+    const waiting = find("daily-funnel-waiting-for-choice")?.textContent ?? "";
+    expect(waiting).toBe("Loading your new choice. The numbers below are from the choice before it.");
+    for (const guess of ["mobile", "today", "PT days", "meta", "ad_a", "all traffic"]) expect(waiting).not.toContain(guess);
+    // The block does not say which device its numbers are for either.
+    const scope = find("daily-funnel-creatives-scope")?.textContent ?? "";
+    expect(scope).toContain("One block for each paid ad (campaign · ad). Other traffic");
+    expect(scope).not.toContain("mobile only");
+    expect(scope).not.toContain("all devices together");
+    // The choice itself still shows as chosen.
+    expect(select("Filter by device class")?.value).toBe("mobile");
+
+    // An empty earlier answer is not said to be empty for the new choice.
+    await card({ data: data({ creatives: [] }), loading: true, utmCampaign: "winter_made_up", deviceClass: "mobile" });
+    expect(find("daily-funnel-creatives-empty")?.textContent).toBe("No paid visits counted for this choice yet.");
+
+    // The answer has arrived: with nothing else to go on, the labels are the choices made.
     await card({ data: data({ creatives: [AD_A] }), loading: false, deviceClass: "mobile" });
     expect(find("daily-funnel-waiting-for-choice")).toBeNull();
-    expect(find("daily-funnel-creatives-scope")?.textContent).toContain("mobile only");
+    expect(find("daily-funnel-creatives-scope")?.textContent).toContain(", mobile only.");
+  });
+
+  it("says which device the block is for only when that is known", async () => {
+    await act(async () => root.render(<DailyFunnelCreativeTable creatives={[AD_A]} paidFlowSince="2026-12-30" deviceClass={null} />));
+    expect(find("daily-funnel-creatives-scope")?.textContent).toContain("(campaign · ad). Other traffic");
+    await act(async () => root.render(<DailyFunnelCreativeTable creatives={[AD_A]} paidFlowSince="2026-12-30" deviceClass="" />));
+    expect(find("daily-funnel-creatives-scope")?.textContent).toContain("(campaign · ad), all devices together. Other traffic");
+    await act(async () => root.render(<DailyFunnelCreativeTable creatives={[AD_A]} paidFlowSince="2026-12-30" deviceClass="tablet" />));
+    expect(find("daily-funnel-creatives-scope")?.textContent).toContain("(campaign · ad), tablet only. Other traffic");
   });
 
   it("keeps the device chosen in its list when the window no longer has it", async () => {
