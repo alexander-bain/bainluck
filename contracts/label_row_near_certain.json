@@ -1,10 +1,10 @@
 {
-  "_about": "#12288: what a grading row carries for a chance, and what the grading card prints for it. A whole percent cannot say that an open market is nearly certain and not over, so such a row carries words instead. The server builds the open rows from these prices (backend/tests/test_label_row_near_certain_12288.py) and the website draws every row (frontend/__tests__/components/labelRowNearCertain12288.test.tsx).",
+  "_about": "#12288: what a grading row carries for a chance, and what the grading card prints for it. A whole percent cannot say that an open market is nearly certain and not over, so such a row carries the words to print beside its number. The number still ranks the row and fills its bar. The server builds the open rows from these prices (backend/tests/test_label_row_near_certain_12288.py) and the website draws every row (frontend/__tests__/components/labelRowNearCertain12288.test.tsx).",
   "open": [
-    {"price": 0.996, "row": {"percent": null, "display_value": ">99%"}, "prints": ">99%", "fills": 99},
-    {"price": 0.997, "row": {"percent": null, "display_value": ">99%"}, "prints": ">99%", "fills": 99},
-    {"price": 0.998, "row": {"percent": null, "display_value": ">99%"}, "prints": ">99%", "fills": 99},
-    {"price": 0.999, "row": {"percent": null, "display_value": ">99%"}, "prints": ">99%", "fills": 99},
+    {"price": 0.996, "row": {"percent": 100, "display_value": ">99%"}, "prints": ">99%", "fills": 100},
+    {"price": 0.997, "row": {"percent": 100, "display_value": ">99%"}, "prints": ">99%", "fills": 100},
+    {"price": 0.998, "row": {"percent": 100, "display_value": ">99%"}, "prints": ">99%", "fills": 100},
+    {"price": 0.999, "row": {"percent": 100, "display_value": ">99%"}, "prints": ">99%", "fills": 100},
     {"price": 0.58, "row": {"percent": 58, "display_value": null}, "prints": "58%", "fills": 58},
     {"price": 0.98, "row": {"percent": 98, "display_value": null}, "prints": "98%", "fills": 98},
     {"price": 0.99, "row": {"percent": 99, "display_value": null}, "prints": "99%", "fills": 99},

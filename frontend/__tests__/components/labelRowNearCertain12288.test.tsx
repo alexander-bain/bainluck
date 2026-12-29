@@ -6,6 +6,9 @@
  * `contracts/label_row_near_certain.json` holds the rows the server sends
  * (backend/tests/test_label_row_near_certain_12288.py builds the open ones from their
  * prices). Each is drawn here by the real card, on both ways a draft reaches it.
+ *
+ * A row that says so in words keeps its number. That number ranks it and fills its bar,
+ * on the iPhone too, so every place that prints a row prints its words when it has them.
  */
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -23,7 +26,14 @@ const CASES = [
   ...TABLE.settled.map((c) => ["settled", c] as const),
 ];
 
-async function draw(row: Omit<ReaderCardRow, "label">, source: string, layout: "rows" | "bars", kind: Kind) {
+const LABEL = "Lower score · Marsh";
+const NEAR_CERTAIN = { label: LABEL, ...TABLE.open[0].row };
+
+function draw(row: Omit<ReaderCardRow, "label">, source: string, layout: "rows" | "bars", kind: Kind) {
+  return drawAll([{ label: LABEL, ...row }], source, layout, kind);
+}
+
+async function drawAll(rows: ReaderCardRow[], source: string, layout: "rows" | "bars" | "binary", kind: Kind) {
   const card: KeepFixDropCardData = {
     title: "Five made-up markets",
     headline: "Winter games",
@@ -31,8 +41,8 @@ async function draw(row: Omit<ReaderCardRow, "label">, source: string, layout: "
     category: "Collection preview",
     date_line: "As it looked Jan 8, 2032 · 12:00 PM PT",
     layout,
-    preview_rows: [{ label: "Lower score · Marsh", ...row }],
-    outcomes: ["Lower score · Marsh"],
+    preview_rows: rows,
+    outcomes: rows.map((row) => row.label),
     what_to_check: [],
   };
   const page = document.createElement("div");
@@ -68,6 +78,30 @@ describe.each(["keep_fix_drop", "assigned_card"] as const)("a row of a %s draft"
       const bars = [...page.querySelectorAll<HTMLElement>(".h-1\\.5 .bg-accent-brand")];
       expect(bars.map((bar) => bar.style.width)).toEqual([`${c.fills}%`]);
     });
+
+    test.each(["first", "second"])("an open market says it is not over as the %s of two answers", async (place) => {
+      const other = { label: "Lower score · Reed", percent: 0, display_value: null };
+      const rows = place === "first" ? [NEAR_CERTAIN, other] : [other, NEAR_CERTAIN];
+      const page = await drawAll(rows, source, "binary", kind);
+      expect(page.textContent).toContain(TABLE.open[0].prints);
+      expect(page.textContent).not.toContain("100%");
+    });
+  });
+
+  test.each(["last", "first"])("leads the game card's reveal when it comes %s", async (place) => {
+    const others = [38, 37, 46, 41].map((percent) => ({ label: `Other ${percent}`, percent, display_value: null }));
+    const rows = place === "last" ? [...others, NEAR_CERTAIN] : [NEAR_CERTAIN, ...others];
+    const page = await drawAll(rows, "guess", "rows", kind);
+    await act(async () => page.querySelector<HTMLElement>('[data-testid="label-card-peek-toggle"]')!.click());
+    const shown = [...page.querySelectorAll(".space-y-1")].map((row) => ({
+      says: row.firstElementChild?.textContent,
+      leads: row.querySelector(".font-bold") !== null,
+      fills: row.querySelector<HTMLElement>("[style]")?.style.width,
+    }));
+    expect(shown).toEqual([
+      { says: `${LABEL}${TABLE.open[0].prints}`, leads: true, fills: "100%" },
+      ...[46, 41, 38, 37].map((p) => ({ says: `Other ${p}${p}%`, leads: false, fills: `${p}%` })),
+    ]);
   });
 });
 

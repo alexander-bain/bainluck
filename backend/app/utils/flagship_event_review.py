@@ -96,14 +96,13 @@ def _preview_pages(snapshot: Snapshot, now: datetime) -> list[dict]:
 def _row(member: dict) -> Line:
     """The number the preview prints for this member, so the grade is about that number.
 
-    A whole percent cannot say that an open market is nearly certain and not over. The
-    preview prints ">99%" there, and the row then carries those words instead of 100.
+    A whole 100 cannot say that an open market is nearly certain and not over. The preview
+    prints ">99%" there, so the row carries those words beside its number.
     """
     percent = member["rendered_percent"]
     printed = _pct_display(member["probability"], percent)
-    if printed != f"{percent}%":
-        return Line(label=member["name"], display_value=printed)
-    return Line(label=member["name"], percent=percent)
+    words = printed if percent == 100 and printed != "100%" else None
+    return Line(label=member["name"], percent=percent, display_value=words)
 
 
 def flagship_review_batch(snapshot: Snapshot) -> Batch:

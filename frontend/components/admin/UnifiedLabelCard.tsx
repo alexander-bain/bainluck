@@ -4,7 +4,7 @@ import { useState } from "react";
 import { VerdictCircleMark } from "@/app/guess/CardReveal";
 import { QuietFillPercentBox } from "@/components/discover/QuietFillPercentBox";
 import { formatDeclaredOrInstantDate } from "@/lib/gameTimeLabel";
-import { ABOVE_NINETY_NINE_PERCENT, BELOW_ONE_PERCENT } from "@/lib/probabilityDisplay";
+import { BELOW_ONE_PERCENT } from "@/lib/probabilityDisplay";
 import {
   type ClaimTruthCardData,
   type ComparePairCardData,
@@ -142,18 +142,11 @@ function formatCardPercent(percent: number): string {
 }
 
 /**
- * How full to draw a row's box, or `null` for a row without a percent.
- *
- * #12288 — a whole 100 is a result. An open market that rounds to it is sent as the
- * words ">99%" instead, and is drawn just short of full.
+ * #12288 — a whole 100 is a result. An open market can round to it too, and its row then
+ * brings the words to print. The number still fills the bar.
  */
-function rowFill(row: ReaderCardRow): number | null {
-  if (typeof row.percent === "number") return row.percent;
-  return row.display_value === ABOVE_NINETY_NINE_PERCENT ? 99 : null;
-}
-
-function rowText(row: ReaderCardRow): string {
-  return typeof row.percent === "number" ? formatCardPercent(row.percent) : row.display_value ?? "";
+function rowText({ percent, display_value }: Pick<ReaderCardRow, "percent" | "display_value">): string {
+  return display_value ?? (typeof percent === "number" ? formatCardPercent(percent) : "");
 }
 
 export default function UnifiedLabelCard({
@@ -684,9 +677,7 @@ function PlayableGameLabelCard({
                         {row.label}
                       </span>
                       <span className="shrink-0 font-black tabular-nums text-text-primary">
-                        {row.percent !== null
-                          ? formatCardPercent(row.percent)
-                          : (row.display_value ?? "")}
+                        {rowText(row)}
                       </span>
                     </div>
                     {row.percent !== null && (
@@ -776,7 +767,7 @@ function DiscoverFaceLabelCard({
                 <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
                     <span className="text-2xl font-black tabular-nums text-text-primary">
-                      {formatCardPercent(firstRow.percent)}
+                      {rowText(firstRow)}
                     </span>
                     <span className="min-w-0 break-words text-sm font-semibold text-text-secondary-strong [overflow-wrap:anywhere]">
                       {firstRow.label}
@@ -784,7 +775,7 @@ function DiscoverFaceLabelCard({
                   </div>
                   {secondRow && typeof secondRow.percent === "number" && (
                     <span className="min-w-0 break-words text-sm font-semibold tabular-nums text-text-secondary [overflow-wrap:anywhere]">
-                      {secondRow.label} {formatCardPercent(secondRow.percent)}
+                      {secondRow.label} {rowText(secondRow)}
                     </span>
                   )}
                 </div>
@@ -821,25 +812,25 @@ function DiscoverFaceLabelCard({
                 <span className="min-w-0 break-words text-sm font-medium text-text-primary [overflow-wrap:anywhere]">
                   {r.label}
                 </span>
-                {rowFill(r) !== null ? (
-                  <QuietFillPercentBox percent={rowFill(r)} tone="emerald">
+                {typeof r.percent === "number" ? (
+                  <QuietFillPercentBox percent={r.percent} tone="emerald">
                     <span className="text-xs font-semibold tabular-nums text-text-primary">
                       {rowText(r)}
                     </span>
                   </QuietFillPercentBox>
                 ) : (
                   <span className="inline-flex min-w-[3.5rem] justify-end rounded-md border border-surface-border bg-surface-elevated px-2 py-0.5 text-xs font-semibold tabular-nums text-text-primary">
-                    {rowText(r)}
+                    {r.display_value ?? ""}
                   </span>
                 )}
-                {cardStyle === "bars" && rowFill(r) !== null && (
+                {cardStyle === "bars" && typeof r.percent === "number" && (
                   <span
                     aria-hidden="true"
                     className="col-span-2 h-1.5 overflow-hidden rounded-full bg-surface-elevated"
                   >
                     <span
                       className="block h-full rounded-full bg-accent-brand"
-                      style={{ width: `${Math.max(0, Math.min(rowFill(r) ?? 0, 100))}%` }}
+                      style={{ width: `${Math.max(0, Math.min(r.percent, 100))}%` }}
                     />
                   </span>
                 )}
@@ -1016,11 +1007,11 @@ function DiscoverReaderCard({
             <>
               <div className="flex items-center justify-between text-xs font-semibold text-text-primary">
                 <span>
-                  {firstRow.label} {formatCardPercent(firstRow.percent)}
+                  {firstRow.label} {rowText(firstRow)}
                 </span>
                 {secondRow && typeof secondRow.percent === "number" && (
                   <span className="text-text-secondary-strong">
-                    {secondRow.label} {formatCardPercent(secondRow.percent)}
+                    {secondRow.label} {rowText(secondRow)}
                   </span>
                 )}
               </div>
@@ -1057,25 +1048,25 @@ function DiscoverReaderCard({
               <span className="text-sm font-medium text-text-primary [overflow-wrap:anywhere]">
                 {r.label}
               </span>
-              {rowFill(r) !== null ? (
-                <QuietFillPercentBox percent={rowFill(r)} tone="emerald">
+              {typeof r.percent === "number" ? (
+                <QuietFillPercentBox percent={r.percent} tone="emerald">
                   <span className="text-xs font-semibold tabular-nums text-text-primary">
                     {rowText(r)}
                   </span>
                 </QuietFillPercentBox>
               ) : (
                 <span className="inline-flex min-w-[3.5rem] justify-end rounded-md border border-surface-border bg-surface-elevated px-2 py-0.5 text-xs font-semibold tabular-nums text-text-primary">
-                  {rowText(r)}
+                  {r.display_value ?? ""}
                 </span>
               )}
-              {cardStyle === "bars" && rowFill(r) !== null && (
+              {cardStyle === "bars" && typeof r.percent === "number" && (
                 <span
                   aria-hidden="true"
                   className="col-span-2 h-1.5 overflow-hidden rounded-full bg-surface-elevated"
                 >
                   <span
                     className="block h-full rounded-full bg-accent-brand"
-                    style={{ width: `${Math.max(0, Math.min(rowFill(r) ?? 0, 100))}%` }}
+                    style={{ width: `${Math.max(0, Math.min(r.percent, 100))}%` }}
                   />
                 </span>
               )}

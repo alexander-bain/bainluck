@@ -107,16 +107,41 @@ async def test_a_settled_row_keeps_its_hundred(case):
 
 
 @pytest.mark.usefixtures("setup")
-async def test_the_words_are_still_there_when_the_owner_opens_the_batch():
-    snapshot, _ = priced(0.997, 0)
+@pytest.mark.parametrize("side", [0, 1], ids=["first", "second"])
+async def test_the_words_are_still_there_when_the_owner_opens_the_batch(side):
+    """And the number with them. The iPhone gives the bold name and the green bar to the
+    row with the highest number, so words alone would hand both to the 46% beside it."""
+    snapshot, _ = priced(0.997, side)
     batch = flagship_review_batch(snapshot).model_dump(exclude_none=True)
     assert (await upload(batch)).status_code == 200
     async with client("o") as owner:
         answer = await owner.get(f"{ROOT}/batch/{batch['batch_id']}")
-    rows = [
-        values(row)
-        for item in answer.json()["items"]
-        for row in item["card"]["preview_rows"]
-    ]
-    assert rows.count({"percent": None, "display_value": ">99%"}) == 4
-    assert not [row for row in rows if row["percent"] == 100]
+    cards = [item["card"]["preview_rows"] for item in answer.json()["items"]]
+    assert len(cards) == 4
+    for rows in cards:
+        assert [row["percent"] for row in rows] == [38, 37, 46, 41, 100]
+        assert [row["display_value"] for row in rows] == [None] * 4 + [">99%"]
+
+
+@pytest.mark.parametrize(
+    "percent, words, taken",
+    [
+        (100, ">99%", True),
+        (100, None, True),
+        (None, "First", True),
+        # Any other pair says two things.
+        (99, ">99%", False),
+        (62, ">99%", False),
+        (100, "Won", False),
+        (0, "<1%", False),
+    ],
+)
+def test_a_row_carries_both_only_for_an_open_market_that_rounds_to_100(
+    percent, words, taken
+):
+    given = {"label": "Ridge", "percent": percent, "display_value": words}
+    if taken:
+        assert drafts.Line(**given).model_dump() == given
+    else:
+        with pytest.raises(ValueError, match="Choose one representation"):
+            drafts.Line(**given)
