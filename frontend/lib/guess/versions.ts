@@ -1,0 +1,156 @@
+/**
+ * Shows ad visitors different versions of a screen at the same time, and counts each version apart
+ * (#15273). A visit draws one version at random and keeps it until its tab closes.
+ *
+ * What is kept is in `sessionStorage`, so the browser drops it with the tab: the round, the version
+ * and which steps were counted. The server only adds to totals for a version and the ad's own tags.
+ * Nothing sent says who or which device this is, or what was answered.
+ *
+ * To start a new test, give it the next number, so its counts never mix with an earlier one's.
+ * To end one, take its draw out of `GuessPageClient.tsx` and keep the winner's look.
+ */
+
+import { isPaidAdLink } from "./adLink";
+
+/** Card 1. a: as it was. b: no small text, bigger answers. c: the ad's own split screen. */
+export const CARD_ONE_TEST = "card_one_1";
+export const CARD_ONE_VERSIONS = ["a", "b", "c"] as const;
+export type CardOneVersion = (typeof CARD_ONE_VERSIONS)[number];
+
+export const VERSIONS_STORE = "bl_guess_versions";
+
+/** The steps a version is compared on. The server refuses any other. */
+const COUNTED = new Set([
+  "landing",
+  "card_1",
+  "card_2",
+  "card_3",
+  "card_4",
+  "card_5",
+  "five_card_result",
+  "five_card_share",
+  "card_6",
+  "card_10",
+  "card_15_finish",
+]);
+
+interface Drawn {
+  round: string;
+  version: string;
+  /** Reached and not yet stored. */
+  owed: string[];
+  told: string[];
+}
+
+interface AdTags {
+  utm_source: string;
+  utm_content: string;
+}
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+let drawn: Record<string, Drawn> | null = null;
+const busy = new Set<string>();
+
+/** Forget everything, as a new tab does. */
+export function resetVersionsForTests(): void {
+  drawn = null;
+  busy.clear();
+}
+
+function all(): Record<string, Drawn> {
+  if (drawn) return drawn;
+  drawn = {};
+  try {
+    const kept = JSON.parse(window.sessionStorage.getItem(VERSIONS_STORE) ?? "null") as Record<string, Drawn> | null;
+    for (const [test, one] of Object.entries(kept ?? {})) {
+      if (typeof one?.round === "string" && typeof one.version === "string" && Array.isArray(one.owed) && Array.isArray(one.told)) {
+        drawn[test] = one;
+      }
+    }
+  } catch {
+    // Nothing readable: this page load keeps its own.
+  }
+  return drawn;
+}
+
+function keep(): void {
+  try {
+    window.sessionStorage.setItem(VERSIONS_STORE, JSON.stringify(drawn));
+  } catch {
+    // A browser that keeps nothing still holds its version until the page is reloaded.
+  }
+}
+
+/** `?look=b` on an ad's link shows one version, for a picture or a check. It is not counted. */
+function lookAsked(versions: readonly string[]): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const look = params.get("look");
+  return look !== null && isPaidAdLink(params) && versions.includes(look) ? look : null;
+}
+
+/** Draws this visit's version of a test, once. Call it before the visit's landing is counted. */
+export function drawVersion(test: string, versions: readonly string[], round: string): void {
+  if (typeof window === "undefined" || lookAsked(versions) !== null) return;
+  const mine = all();
+  if (mine[test]?.round === round) return;
+  mine[test] = { round, version: versions[Math.floor(Math.random() * versions.length)], owed: [], told: [] };
+  keep();
+}
+
+/** The version of card 1 to show. Anyone who isn't in the test sees `a`, the card as it was. */
+export function cardOneVersion(round: string): CardOneVersion {
+  if (typeof window === "undefined") return "a";
+  const mine = all()[CARD_ONE_TEST];
+  const version = lookAsked(CARD_ONE_VERSIONS) ?? (mine?.round === round ? mine.version : "a");
+  return (CARD_ONE_VERSIONS as readonly string[]).includes(version) ? (version as CardOneVersion) : "a";
+}
+
+/** Counts a step for every test this visit is in. Each step counts once a visit, reloads included. */
+export function countVersionStep(step: string, round: string, tags: AdTags): void {
+  if (typeof window === "undefined" || !COUNTED.has(step)) return;
+  for (const [test, one] of Object.entries(all())) {
+    if (one.round !== round || one.owed.includes(step) || one.told.includes(step)) continue;
+    one.owed.push(step);
+    keep();
+    tell(test, one, tags);
+  }
+}
+
+function tell(test: string, one: Drawn, tags: AdTags): void {
+  if (busy.has(test) || one.owed.length === 0 || typeof fetch !== "function") return;
+  const steps = [...one.owed];
+  busy.add(test);
+  const settle = (nothingStored: boolean) => {
+    busy.delete(test);
+    // A refused step goes out again with the next one. After any other failure it may have been
+    // stored, so it isn't sent twice. Both happen to every version alike.
+    if (nothingStored) return;
+    one.owed = one.owed.filter((step) => !steps.includes(step));
+    one.told.push(...steps);
+    keep();
+    tell(test, one, tags);
+  };
+  try {
+    Promise.resolve(
+      fetch(`${API_URL}/api/guess/versions/step`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          test,
+          version: one.version,
+          steps,
+          utm_source: tags.utm_source,
+          utm_content: tags.utm_content,
+        }),
+        keepalive: true,
+        credentials: "omit",
+      }),
+    ).then(
+      (response) => settle(response?.status >= 400 && response.status < 500),
+      () => settle(false),
+    );
+  } catch {
+    busy.delete(test);
+  }
+}

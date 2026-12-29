@@ -12,6 +12,9 @@
  *   gameplay latency is 0 ms and cross-origin CORS sends zero credentials.
  */
 
+import { isPaidAdLink } from "./adLink";
+import { countVersionStep } from "./versions";
+
 export const DAILY_FUNNEL_STEPS = [
   "landing",
   "card_1_tap",
@@ -180,6 +183,8 @@ export function recordDailyFunnelStep(
   }
 
   firedSteps.add(dedupKey);
+  // Only ad visitors are shown versions of a screen, and `versions.ts` keeps theirs for the tab.
+  if (isPaidAdLink(new URLSearchParams({ utm_medium: utm.utm_medium }))) countVersionStep(step, roundKey, utm);
 
   if (typeof fetch !== "function") return false;
 

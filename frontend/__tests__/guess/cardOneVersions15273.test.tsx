@@ -1,0 +1,233 @@
+/** @jest-environment jsdom */
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+import GuessPageClient from "@/app/guess/GuessPageClient";
+import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
+import { GUESS_PACK } from "@/lib/guess/pack";
+import type { GamePack } from "@/lib/guess/types";
+import {
+  CARD_ONE_TEST,
+  CARD_ONE_VERSIONS,
+  cardOneVersion,
+  countVersionStep,
+  drawVersion,
+  resetVersionsForTests,
+  VERSIONS_STORE,
+} from "@/lib/guess/versions";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const DAY = "2025-11-18";
+const AD = "?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=ad_a";
+const TAGS = { utm_source: "meta", utm_content: "ad_a" };
+const realFetch = globalThis.fetch;
+
+const answer = (status: number) => ({ ok: status < 300, status, json: async () => ({}) }) as unknown as Response;
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+};
+function sent(): { version: string; steps: string[]; [key: string]: unknown }[] {
+  return jest
+    .mocked(globalThis.fetch)
+    .mock.calls.filter(([input]) => String(input).includes("/api/guess/versions/step"))
+    .map(([, init]) => JSON.parse(String(init?.body)));
+}
+/** 0 draws a, 0.4 draws b, 0.9 draws c. */
+const draw = (roll: number) => jest.spyOn(Math, "random").mockReturnValue(roll);
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  window.history.replaceState(null, "", "/guess");
+  resetVersionsForTests();
+  resetDailyFunnelAttributionForTests();
+  globalThis.fetch = jest.fn(async () => answer(202)) as unknown as typeof fetch;
+});
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  window.history.replaceState(null, "", "/");
+  jest.restoreAllMocks();
+});
+
+describe("#15273: versions of a screen", () => {
+  it("draws every version, keeps one through a reload and counts each step once", async () => {
+    for (const [roll, version] of [[0, "a"], [0.4, "b"], [0.9, "c"]] as const) {
+      window.sessionStorage.clear();
+      resetVersionsForTests();
+      draw(roll);
+      drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
+      expect(cardOneVersion(DAY)).toBe(version);
+    }
+    countVersionStep("landing", DAY, TAGS);
+    await settle();
+    countVersionStep("card_1", DAY, TAGS);
+    await settle();
+
+    // A reload: the page forgets, the tab does not, and a new roll changes nothing.
+    resetVersionsForTests();
+    draw(0);
+    drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
+    expect(cardOneVersion(DAY)).toBe("c");
+    for (const step of ["landing", "card_1", "card_1_tap", "card_2"]) countVersionStep(step, DAY, TAGS);
+    await settle();
+    expect(sent()).toEqual(
+      ["landing", "card_1", "card_2"].map((step) => ({ test: CARD_ONE_TEST, version: "c", steps: [step], ...TAGS })),
+    );
+  });
+
+  it("sends a refused step again with the next one, and an unanswered one only once", async () => {
+    draw(0.4);
+    drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
+    jest.mocked(globalThis.fetch).mockResolvedValueOnce(answer(404));
+    countVersionStep("landing", DAY, TAGS);
+    await settle();
+    jest.mocked(globalThis.fetch).mockResolvedValueOnce(answer(503));
+    countVersionStep("card_1", DAY, TAGS);
+    await settle();
+    countVersionStep("card_2", DAY, TAGS);
+    await settle();
+    expect(sent().map((message) => message.steps)).toEqual([["landing"], ["landing", "card_1"], ["card_2"]]);
+  });
+
+  it("counts nobody who drew nothing, and nothing from another day's round", async () => {
+    countVersionStep("landing", DAY, TAGS);
+    drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
+    countVersionStep("card_1", "2025-11-19", TAGS);
+    await settle();
+    expect(sent()).toEqual([]);
+    expect(cardOneVersion("2025-11-19")).toBe("a");
+  });
+
+  it("holds the version for the page when the browser keeps nothing", async () => {
+    draw(0.9);
+    jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
+    countVersionStep("landing", DAY, TAGS);
+    await settle();
+    expect(cardOneVersion(DAY)).toBe("c");
+    expect(sent()).toHaveLength(1);
+  });
+
+  it("shows the version an ad's link asks for, without counting it", async () => {
+    window.history.replaceState(null, "", `/guess${AD}&look=b`);
+    drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
+    expect(cardOneVersion(DAY)).toBe("b");
+    countVersionStep("landing", DAY, TAGS);
+    await settle();
+    expect(sent()).toEqual([]);
+    window.history.replaceState(null, "", "/guess?look=b");
+    expect(cardOneVersion(DAY)).toBe("a");
+  });
+});
+
+describe("#15273: three versions of an ad visitor's card 1", () => {
+  const versus = GUESS_PACK.cards.find((card) => card.kind === "versus");
+  if (!versus || versus.kind !== "versus") throw new Error("The set has no card of two");
+  const others = GUESS_PACK.cards.filter((card) => card !== versus);
+  const PACK: GamePack = { ...GUESS_PACK, id: DAY, code: "versions", cards: [versus, ...others] };
+  const realScrollTo = window.scrollTo;
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot> | null = null;
+  const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+
+  async function open(address: string): Promise<void> {
+    window.history.replaceState(null, "", address);
+    root = createRoot(host);
+    await act(async () => root?.render(<GuessPageClient />));
+    for (let i = 0; i < 35 && !["card", "guess-home-container", "bet-check-gate"].some((id) => find(id)); i++) {
+      await act(settle);
+    }
+  }
+  const tap = async (place: number) => act(async () => find(`tap-${place}`)?.click());
+
+  beforeEach(() => {
+    jest.useFakeTimers({
+      doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setTimeout", "clearTimeout", "queueMicrotask"],
+      now: new Date(`${DAY}T19:00:00Z`),
+    });
+    window.scrollTo = jest.fn();
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const body = String(input).includes("/api/guess/today")
+        ? { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack: PACK }
+        : { entries: [] };
+      return { ok: true, status: 200, json: async () => body } as unknown as Response;
+    }) as typeof fetch;
+    host = document.body.appendChild(document.createElement("div"));
+  });
+
+  afterEach(async () => {
+    if (root) await act(async () => root?.unmount());
+    root = null;
+    host.remove();
+    window.scrollTo = realScrollTo;
+    jest.useRealTimers();
+  });
+
+  it("a is the card as it was", async () => {
+    draw(0);
+    await open(`/guess${AD}`);
+    expect(find("context")?.textContent).toBeTruthy();
+    expect(find("card-topic-chip")).not.toBeNull();
+    expect(find("one-tap-hint")).not.toBeNull();
+    expect(find("card-one-split")).toBeNull();
+    expect(find("tap-0")?.className).toContain("min-h-[64px]");
+  });
+
+  it("b drops the small text and makes the answers bigger", async () => {
+    draw(0.4);
+    await open(`/guess${AD}`);
+    expect(find("ad-visitor-identity")).not.toBeNull();
+    expect(find("prompt")?.textContent).toBe(versus.prompt);
+    expect(find("context")).toBeNull();
+    expect(find("card-topic-chip")).toBeNull();
+    expect(find("tap-0")?.className).toContain("min-h-[112px]");
+    await tap(1);
+    // What the small text said is still there once they have answered.
+    expect(find("reveal")).not.toBeNull();
+    expect(find("context")?.textContent).toBeTruthy();
+    expect(sent().map((message) => [message.version, ...message.steps])).toEqual([["b", "landing"], ["b", "card_1"]]);
+  });
+
+  it("c is the ad's split screen, where each half is an answer", async () => {
+    draw(0.9);
+    await open(`/guess${AD}`);
+    expect(find("ad-visitor-identity")).not.toBeNull();
+    expect(find("prompt")?.textContent).toBe(`${versus.prompt} Tap one.`);
+    expect(find("card-one-split")?.querySelectorAll("button")).toHaveLength(2);
+    expect(find("tap-0")?.getAttribute("aria-label")).toBe(versus.options[0].label);
+
+    // The second half of a double tap on the ad is not an answer.
+    await tap(0);
+    expect(find("reveal")).toBeNull();
+    jest.setSystemTime(Date.now() + 1000);
+    await tap(0);
+    expect(find("reveal")).not.toBeNull();
+    expect(sent().map((message) => [message.version, ...message.steps])).toEqual([["c", "landing"], ["c", "card_1"]]);
+
+    // Card 2 is the same for everyone.
+    jest.setSystemTime(Date.now() + 1000);
+    await act(async () => find("next-button")?.click());
+    expect(find("card-one-split")).toBeNull();
+    expect(find("no-betting-note")).not.toBeNull();
+  });
+
+  it("leaves everyone who didn't come from an ad on the card as it was, with nothing kept", async () => {
+    draw(0.9);
+    await open("/guess?from=start");
+    expect(find("card-one-split")).toBeNull();
+    expect(window.sessionStorage.getItem(VERSIONS_STORE)).toBeNull();
+    expect(sent()).toEqual([]);
+  });
+});
