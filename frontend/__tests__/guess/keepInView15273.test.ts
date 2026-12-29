@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { clearArea, ENOUGH_TO_TAP_PX, scrollToShow, scrollToShowOnPage, VIEW_MARGIN_PX } from "@/lib/guess/keepInView";
+import { clearArea, ENOUGH_TO_TAP_PX, isInClearView, scrollToShow, scrollToShowOnPage, VIEW_MARGIN_PX } from "@/lib/guess/keepInView";
 
 // A 375 by 553 screen: the site header to 57, the privacy banner from 446, the tab bar from 496.
 const CLEAR = { top: 57, bottom: 446 };
@@ -106,6 +106,22 @@ describe("#15273: what part of the screen is clear, measured on the page", () =>
     expect(clearArea(document, 553)).toEqual({ top: 57, bottom: 496 });
     nav.style.position = "static";
     expect(clearArea(document, 553)).toEqual({ top: 57, bottom: 553 });
+  });
+
+  it("says whether something shows clear of the bars now", () => {
+    const { banner } = phone();
+    const line = put("<a>Get the app</a>");
+    expect(isInClearView(line, 553)).toBe(false);
+    at(line, 446, 490);
+    expect(isInClearView(line, 553)).toBe(false);
+    at(line, 402, 446);
+    expect(isInClearView(line, 553)).toBe(true);
+    // Under the site header, once the page has moved past it.
+    at(line, 30, 74);
+    expect(isInClearView(line, 553)).toBe(false);
+    at(line, 446, 490);
+    banner.remove();
+    expect(isInClearView(line, 553)).toBe(true);
   });
 
   it("without the privacy banner, reaches down to the tab bar", () => {

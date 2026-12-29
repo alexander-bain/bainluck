@@ -90,6 +90,8 @@ def test_post_records_aggregate_counts_without_pii():
             "board_posted",
             "share",
             "question_share",
+            "five_card_app_seen",
+            "five_card_app_tap",
         ):
             res = client.post(
                 "/api/guess/funnel/event",
@@ -132,6 +134,8 @@ def test_post_records_aggregate_counts_without_pii():
         "board_posted": 1,
         "share": 1,
         "question_share": 1,
+        "five_card_app_seen": 1,
+        "five_card_app_tap": 1,
     }
 
 
@@ -291,13 +295,13 @@ def test_each_stored_count_logs_running_totals_per_ad_without_pii(caplog):
     assert lines[1] == (
         "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_b device=mobile step=landing "
-        "landing=1 card_1_tap=0 card_1=0 card_2=0 card_3=0 card_4=0 card_5=0 five_card_result=0 five_card_share=0 card_10=0 card_15_finish=0 board_posted=0 share=0 question_share=0"
+        "landing=1 card_1_tap=0 card_1=0 card_2=0 card_3=0 card_4=0 card_5=0 five_card_result=0 five_card_share=0 card_10=0 card_15_finish=0 board_posted=0 share=0 question_share=0 five_card_app_seen=0 five_card_app_tap=0"
     )
     assert " step=card_1_tap landing=2 card_1_tap=1 card_1=0 card_2=0 " in lines[3]
     assert lines[4] == (
         "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_a device=mobile step=card_1 "
-        "landing=2 card_1_tap=1 card_1=1 card_2=0 card_3=0 card_4=0 card_5=0 five_card_result=0 five_card_share=0 card_10=0 card_15_finish=0 board_posted=0 share=0 question_share=0"
+        "landing=2 card_1_tap=1 card_1=1 card_2=0 card_3=0 card_4=0 card_5=0 five_card_result=0 five_card_share=0 card_10=0 card_15_finish=0 board_posted=0 share=0 question_share=0 five_card_app_seen=0 five_card_app_tap=0"
     )
     assert "SecretBrowser" not in " ".join(lines)
     assert "203.0.113.42" not in " ".join(lines)
