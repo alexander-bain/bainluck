@@ -1331,8 +1331,11 @@ def test_the_background_queue_carries_105_beats_and_45_are_fall_through():
     # 2026-12-25: six short-cadence Search & Related-Markets warmer beats moved
     # off `background` to `freshness_warmers` (explicit 131 -> 125, implicit 37,
     # total 168 -> 162).
-    assert explicit == 125, f"explicitly-routed background beats moved: {explicit}"
-    assert implicit == 37, f"default-queue fall-through moved: {implicit}"
+    # #16744: pinned 8 bulk >=360s background tasks (9 beat entries, including
+    # both `collapse_snapshots` entries) explicitly to `background` in
+    # `task_routes`: explicit 125 -> 134, implicit 37 -> 28, total unchanged 162.
+    assert explicit == 134, f"explicitly-routed background beats moved: {explicit}"
+    assert implicit == 28, f"default-queue fall-through moved: {implicit}"
     assert explicit + implicit == BACKGROUND_BEAT_COUNT == 162
 
     # ruling 110's two movers are OFF this queue and ON heavy — asserted here
