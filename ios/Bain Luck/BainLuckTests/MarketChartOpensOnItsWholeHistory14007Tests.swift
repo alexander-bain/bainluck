@@ -203,6 +203,21 @@ final class MarketChartOpensOnItsWholeHistory14007Tests: XCTestCase {
         XCTAssertFalse(EvolutionFullRange.broughtTheWholeHistory(shorter))
         XCTAssertEqual(shorter.preparingFullRange, true)
         XCTAssertEqual(shorter.retryAfterSeconds, 20)
+        XCTAssertEqual(Chart.preparingFullRangeRetryDelay14007(for: shorter), .seconds(20))
+        XCTAssertNil(Chart.preparingFullRangeRetryDelay14007(for: try makeWhole()))
+        XCTAssertNil(Chart.preparingFullRangeRetryDelay14007(for: try makeWeek(extra: #""served_hours": 168,"#)))
+        XCTAssertEqual(
+            Chart.preparingFullRangeRetryDelay14007(
+                for: try makeWeek(extra: #""served_hours": 168, "preparing_full_range": true,"#)),
+            .seconds(20))
+        XCTAssertEqual(
+            Chart.preparingFullRangeRetryDelay14007(
+                for: try makeWeek(extra: #""served_hours": 168, "preparing_full_range": true, "retry_after_seconds": 0,"#)),
+            .seconds(1))
+        XCTAssertEqual(
+            Chart.preparingFullRangeRetryDelay14007(
+                for: try makeWeek(extra: #""served_hours": 168, "preparing_full_range": true, "retry_after_seconds": 120,"#)),
+            .seconds(60))
     }
 
     /// A price change reads a week, not months, and goes on the end of the line in hand. Every point
@@ -487,6 +502,102 @@ final class MarketChartOpensOnItsWholeHistory14007Tests: XCTestCase {
         defer { ready.tearDown() }
         XCTAssertTrue(try ocrText(ready.pumpAndSnapshot()).contains("Max"), "drawn at once")
         XCTAssertTrue(recorder.snapshotCalls().isEmpty, "\(recorder.snapshotCalls())")
+    }
+
+    /// #16831 — fullscreen opened without a shared `fullHistory14007` ask retries up to 3x when
+    /// the server answers with a shorter chart marked `preparing_full_range`.
+    func testFullChartWithoutSharedHistoryRetriesWhenPreparingFullRange() async throws {
+        let whole = try makeWhole()
+        let shorter = try makeWeek(
+            extra: #""served_hours": 168, "preparing_full_range": true, "retry_after_seconds": 1,"#)
+        let recorder = Recorder14007()
+        let harness = mountHarness(
+            EvolutionChartView(
+                marketId: 14007,
+                height: EvolutionChartView.fullscreenChartHeight192A,
+                isPresentedFullscreen192A: true,
+                headlineContenderNames: names,
+                referenceNow: referenceNow,
+                initialSelectedRange: .season,
+                fullHistory14007: nil,
+                timelineFetcher: { _, _, hours, _, isFull, _ in
+                    let asks = recorder.record(hours: hours, fullRange: isFull)
+                    return asks == 1 ? shorter : whole
+                },
+                historyFetcher: { _, _, _, _, _ in throw CancellationError() }
+            )
+            .padding(16)
+            .environment(\.timeZone, TimeZone(identifier: "UTC")!)
+        )
+        defer { harness.tearDown() }
+
+        let frames = try await readUntil("Max", on: harness, tries: 160)
+        XCTAssertFalse(
+            frames.contains { $0.contains("Older readings haven't loaded yet") },
+            "shorter preparing response should not flash while retrying: \(frames)")
+        XCTAssertEqual(recorder.snapshotCalls().filter(\.fullRange).count, 2)
+    }
+
+    /// #16831 — bounded to 3 attempts: if the server keeps answering `preparing_full_range`,
+    /// fullscreen draws the shorter answer with the honest note instead of looping forever.
+    func testFullChartWithoutSharedHistoryStopsAfterThreePreparingAttempts() async throws {
+        let shorter = try makeWeek(
+            extra: #""served_hours": 168, "preparing_full_range": true, "retry_after_seconds": 1,"#)
+        let recorder = Recorder14007()
+        let harness = mountHarness(
+            EvolutionChartView(
+                marketId: 14007,
+                height: EvolutionChartView.fullscreenChartHeight192A,
+                isPresentedFullscreen192A: true,
+                headlineContenderNames: names,
+                referenceNow: referenceNow,
+                initialSelectedRange: .season,
+                fullHistory14007: nil,
+                timelineFetcher: { _, _, hours, _, isFull, _ in
+                    recorder.record(hours: hours, fullRange: isFull)
+                    return shorter
+                },
+                historyFetcher: { _, _, _, _, _ in throw CancellationError() }
+            )
+            .padding(16)
+            .environment(\.timeZone, TimeZone(identifier: "UTC")!)
+        )
+        defer { harness.tearDown() }
+
+        _ = try await readUntil("Older readings", on: harness, tries: 200)
+        XCTAssertEqual(recorder.snapshotCalls().filter(\.fullRange).count, 3)
+    }
+
+    /// #16831 — if a retry fails after an earlier `preparing_full_range` answer arrived,
+    /// fullscreen keeps that shorter answer with its honest note instead of showing an error.
+    func testFullChartWithoutSharedHistoryKeepsShorterAnswerWhenRetryFails() async throws {
+        let shorter = try makeWeek(
+            extra: #""served_hours": 168, "preparing_full_range": true, "retry_after_seconds": 1,"#)
+        let recorder = Recorder14007()
+        let harness = mountHarness(
+            EvolutionChartView(
+                marketId: 14007,
+                height: EvolutionChartView.fullscreenChartHeight192A,
+                isPresentedFullscreen192A: true,
+                headlineContenderNames: names,
+                referenceNow: referenceNow,
+                initialSelectedRange: .season,
+                fullHistory14007: nil,
+                timelineFetcher: { _, _, hours, _, isFull, _ in
+                    let asks = recorder.record(hours: hours, fullRange: isFull)
+                    if asks == 1 { return shorter }
+                    throw APIError.httpError(statusCode: 503, body: nil)
+                },
+                historyFetcher: { _, _, _, _, _ in throw CancellationError() }
+            )
+            .padding(16)
+            .environment(\.timeZone, TimeZone(identifier: "UTC")!)
+        )
+        defer { harness.tearDown() }
+
+        let frames = try await readUntil("Older readings", on: harness, tries: 160)
+        XCTAssertFalse(frames.contains { $0.contains("Server error") }, "\(frames)")
+        XCTAssertEqual(recorder.snapshotCalls().filter(\.fullRange).count, 2)
     }
 
     func testTheCaptionFitsTheSmallestPhoneAtTheLargestText() throws {
