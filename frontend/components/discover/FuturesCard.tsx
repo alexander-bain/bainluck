@@ -261,13 +261,16 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
   const shareUrl = buildOutgoingShareUrl({ path: detailHref, surface: "card", contentType: "futures", itemId: data.id });
   const sharePick = pickMarketShareOutcome(data.top_outcomes, leader);
   const shareOutcome = sharePick.outcome;
-  const shareProbability = shareOutcome?.probability != null ? formatOpenShareProbability(shareOutcome.probability) : null;
-  const shareText = buildMarketShareSentence({
-    name: data.name,
-    leaderName: shareOutcome?.name ?? null,
-    percent: shareProbability,
-    isBinaryYesNo: sharePick.isBinaryYesNo,
-  });
+  // #14071 — Share and Copy say the number this card shows for the answer they name. They
+  // used to round the chance again, and sent 80% from a card that reads 79%.
+  const shareTextAt = (rendered: number | null) =>
+    buildMarketShareSentence({
+      name: data.name,
+      leaderName: shareOutcome?.name ?? null,
+      percent: formatOpenShareProbability(shareOutcome?.probability, { rendered }),
+      isBinaryYesNo: sharePick.isBinaryYesNo,
+    });
+  const shareText = shareTextAt(renderedLeaderPercent(data.top_outcomes, shareOutcome));
   const now = new Date();
   const heatmapCells = heatmapShownCells(data, now);
   // UX-P248 / CERT-678 repair — computed ONCE, above the variant fork, because
@@ -313,6 +316,7 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
             leaderCell.probability,
             shownCells.length,
             ladderKind(shownCells),
+            leaderCell.renderedPercent,
           )
         : shareText;
 
@@ -483,6 +487,8 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
     // /categories and 60/40 on /discover — the disagreement this ship exists to
     // end, reintroduced by the ship itself.
     const { rows: shownRows, remainingCount, rowPercents: racePairPercents } = board;
+    // #14071 — a row's percent can be another than the one served with its answer.
+    const sharedRow = shownRows.findIndex((row) => row.label === shareOutcome?.name);
     const anyRowHasPoster = shownRows.some((r) => Boolean(verifiedFilmPosterUrl(r.art)));
     const rowPictureKeys = new Set(
       shownRows
@@ -745,7 +751,7 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
             setLiked={setLiked}
             shareUrl={shareUrl}
             shareTitle={data.name}
-            shareText={shareText}
+            shareText={sharedRow < 0 ? shareText : shareTextAt(racePairPercents[sharedRow])}
             contentType="futures"
             itemId={data.id}
             onShare={onShare}

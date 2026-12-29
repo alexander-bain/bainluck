@@ -7,6 +7,8 @@
     "website makes of that JSON. This table keeps the two together: every market and game is made",
     "up, `prints` is what a reader sees, the collector's tests read it from the answer and",
     "frontend/__tests__/oneNumberSurfaces14071.test.tsx draws the real card, page and title.",
+    "`shares` is what the card's Share buttons say, a group's own last. The collector cannot press",
+    "them, so only frontend/__tests__/shareSaysTheCardsNumber14071.test.tsx reads those.",
     "",
     "Most chances sit on a half per cent, where a second rounding shows: the middle of a one-cent",
     "spread is a half cent. A Yes/No pair gives the spare point to No, so Yes at 79.5% is 79%."
@@ -27,7 +29,8 @@
         }
       },
       "prints": {"Yes": "79%", "No": "21%"},
-      "draws": ["Yes"]
+      "draws": ["Yes"],
+      "shares": ["Will the Ashfern bridge open in 2097? 79% chance."]
     },
     {
       "name": "a card that draws its leader does not print the board it was sent",
@@ -53,7 +56,8 @@
         }
       },
       "prints": {"Avery Stone": "43%", "Blake Rivers": "31%", "Casey Moor": "16%"},
-      "draws": ["Avery Stone"]
+      "draws": ["Avery Stone"],
+      "shares": ["Who will open the Ashfern festival? Avery Stone, 43% chance."]
     },
     {
       "name": "a ladder card: the three highest rungs wear the percent served with them, the others round",
@@ -80,7 +84,8 @@
         }
       },
       "prints": {"Above 10": "88%", "Above 20": "79%", "Above 30": "62%", "Above 40": "45%", "Above 50": "12%"},
-      "draws": ["Above 10", "Above 20", "Above 30", "Above 40", "Above 50"]
+      "draws": ["Above 10", "Above 20", "Above 30", "Above 40", "Above 50"],
+      "shares": ["How many bridges will Ashfern open in 2097? Above 30, 62% chance."]
     },
     {
       "name": "a ladder whose top rungs share a price: they print one number, served with it or not",
@@ -108,7 +113,8 @@
         }
       },
       "prints": {"Above 100": "98%", "Above 200": "98%", "Above 300": "98%", "Above 400": "98%", "Above 500": "62%"},
-      "draws": ["Above 100", "Above 400", "Above 500"]
+      "draws": ["Above 100", "Above 400", "Above 500"],
+      "shares": ["How many lanterns will be lit at the Ashfern festival? Above 500, 62% chance."]
     },
     {
       "name": "a board of dates: the same rule on its rows",
@@ -135,7 +141,8 @@
         }
       },
       "prints": {"June 30, 2097": "85%", "June 16, 2097": "70%", "June 2, 2097": "50%", "May 19, 2097": "50%", "May 5, 2097": "12%"},
-      "draws": ["June 30, 2097", "June 16, 2097", "June 2, 2097", "May 19, 2097"]
+      "draws": ["June 30, 2097", "June 16, 2097", "June 2, 2097", "May 19, 2097"],
+      "shares": ["When will the Ashfern line open? June 30, 2097, 85% chance."]
     },
     {
       "name": "a board of one winner: every row wears its share of 100",
@@ -161,7 +168,8 @@
         }
       },
       "prints": {"Avery Stone": "50%", "Blake Rivers": "25%", "Casey Moor": "15%", "Dana Hill": "10%"},
-      "draws": ["Avery Stone", "Blake Rivers", "Casey Moor", "Dana Hill"]
+      "draws": ["Avery Stone", "Blake Rivers", "Casey Moor", "Dana Hill"],
+      "shares": ["Who wins the Ashfern Cup? Avery Stone, 50% chance."]
     },
     {
       "name": "a grouped card: each member's highlighted answer, one of them outside its three highest",
@@ -212,7 +220,12 @@
         "June 16, 2097": "28%", "June 23, 2097": "37%", "June 30, 2097": "52%", "July 7, 2097": "65%", "July 14, 2097": "78%", "July 21, 2097": "91%",
         "Yes": "79%", "No": "21%"
       },
-      "draws": ["June 30, 2097", "Yes"]
+      "draws": ["June 30, 2097", "Yes"],
+      "shares": [
+        "When will Ashfern premiere? June 30, 2097, 52% chance.",
+        "Will the Ashfern bridge open in 2097? 79% chance.",
+        "Today's biggest swings on Bain Luck."
+      ]
     },
     {
       "name": "a grouped card reads the same closed and open: its date shares a half per cent with its third highest",
@@ -251,7 +264,12 @@
         }
       },
       "prints": {"July 1, 2097": "24%", "July 2, 2097": "36%", "July 3, 2097": "79%", "July 4, 2097": "79%", "July 5, 2097": "83%", "July 6, 2097": "92%", "Yes": "79%", "No": "21%"},
-      "draws": ["July 3, 2097", "Yes"]
+      "draws": ["July 3, 2097", "Yes"],
+      "shares": [
+        "When will the Ashfern ferry return? July 3, 2097, 79% chance.",
+        "Will the Ashfern bridge open in 2097? 79% chance.",
+        "Today's biggest swings on Bain Luck."
+      ]
     },
     {
       "name": "a round-up: a long shot and a near certainty keep their marks",
