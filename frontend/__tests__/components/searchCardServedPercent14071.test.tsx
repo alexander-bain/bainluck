@@ -41,7 +41,8 @@ import SearchFamilyCard from "@/components/SearchFamilyCard";
 import SearchInstantAnswerStrip from "@/components/SearchInstantAnswerStrip";
 import SearchMatchedOutcomeLine from "@/components/SearchMatchedOutcomeLine";
 import type { DiscoverPriceCards } from "@/lib/discover/priceRefresh";
-import { adoptSearchPriceCards, liveSearchMarket } from "@/lib/searchFuturesStream";
+import { adoptSearchPriceCards, liveSearchMarket, type SearchPriceBook } from "@/lib/searchFuturesStream";
+import { matchedOutcomeDisplay } from "@/lib/searchMatchedOutcome";
 import type { FuturesFamily, FuturesMarket, SearchInstantAnswer } from "@/lib/types";
 
 type Answer = {
@@ -121,7 +122,7 @@ function rowsOf(drawn: DocumentFragment, one: FuturesMarket): Said {
 const card = (one: FuturesMarket) => rowsOf(draw(<FuturesCard market={one} showSport readsOpenFieldOuts />), one);
 
 /** The strip above the results, for one answer of this market. A second row fills it to its fewest. */
-function strip(one: FuturesMarket, answer: Answer): string | undefined {
+function strip(one: FuturesMarket, answer: Answer, grouped = false): string | undefined {
   const other = market([{ id: 91, name: "Lakeside", probability: 0.4 }], { id: 2199, name: "Another market" });
   const served = {
     label: answer.name,
@@ -133,8 +134,17 @@ function strip(one: FuturesMarket, answer: Answer): string | undefined {
       probability: 0.4,
     })),
   } as unknown as SearchInstantAnswer;
-  return draw(<SearchInstantAnswerStrip answer={served} markets={[one, other]} />)
+  return draw(<SearchInstantAnswerStrip answer={served} markets={grouped ? [other] : [one, other]} grouped={grouped ? [one] : []} />)
     .querySelector(`[data-testid="search-instant-answer-row-${one.id}"] .tabular-nums`)?.textContent ?? undefined;
+}
+
+/** What the market's row in a group prints beside this answer. */
+function inAGroup(one: FuturesMarket, answer: Answer): string | undefined {
+  const family = { family_key: "f", label: "Ashfern", headline: one, members: [], more_count: 0, member_count: 1 };
+  const found: string[] = [];
+  const read = (node: Node) => (node.nodeType === 3 ? found.push(node.textContent!.trim()) : node.childNodes.forEach(read));
+  read(draw(<SearchFamilyCard family={family as unknown as FuturesFamily} />));
+  return new RegExp(` ${answer.name} (?:· )?([<>]?\\d+%)`).exec(found.filter(Boolean).join(" "))?.[1];
 }
 
 /** The line over the card, when the search names this answer. */
@@ -162,6 +172,12 @@ afterAll(() => {
 });
 
 const BRIDGE = { name: "Will the Ashfern bridge open in 2097?", market_type: "binary_child" };
+const TOWNS: Answer[] = [
+  { id: 61, name: "Ashfern", probability: 0.505, rendered_percent: 50 },
+  { id: 62, name: "Pinecrest", probability: 0.255, rendered_percent: 25 },
+  { id: 63, name: "Lakeside", probability: 0.145, rendered_percent: 15 },
+  { id: 64, name: "Hillside", probability: 0.095, rendered_percent: 10 },
+];
 const yesNo = (yes: number, sentYes?: number | null, sentNo?: number | null): Answer[] => [
   { id: 51, name: "Yes", probability: yes, ...(sentYes === undefined ? {} : { rendered_percent: sentYes }) },
   { id: 52, name: "No", probability: Math.round((1 - yes) * 1000) / 1000, ...(sentNo === undefined ? {} : { rendered_percent: sentNo }) },
@@ -174,10 +190,7 @@ describe("a yes-or-no market", () => {
   ])("at 51.5%%, sent as 51%%: the card, its line, its strip, its page and a group agree, %s", (_order, order) => {
     const answers = order(yesNo(0.515, 51, 49));
     expect(expectThePagesNumbers(answers, BRIDGE)).toEqual({ Yes: "51%", No: "49%" });
-    const family = { family_key: "f", label: "Ashfern", headline: market(answers, BRIDGE), members: [], more_count: 0, member_count: 1 };
-    const row = draw(<SearchFamilyCard family={family as unknown as FuturesFamily} />).querySelector('[data-testid="search-answer-two-outcome"]');
-    expect(row?.textContent).toMatch(/Yes 51%/);
-    expect(row?.textContent).toMatch(/No 49%/);
+    expect(answers.map((answer) => [answer.name, inAGroup(market(answers, BRIDGE), answer)]).sort()).toEqual([["No", "49%"], ["Yes", "51%"]]);
   });
 
   test("at every half per cent, whichever way the spare point was sent, and when none was", () => {
@@ -196,13 +209,6 @@ describe("a yes-or-no market", () => {
 });
 
 describe("a market of several answers", () => {
-  const TOWNS: Answer[] = [
-    { id: 61, name: "Ashfern", probability: 0.505, rendered_percent: 50 },
-    { id: 62, name: "Pinecrest", probability: 0.255, rendered_percent: 25 },
-    { id: 63, name: "Lakeside", probability: 0.145, rendered_percent: 15 },
-    { id: 64, name: "Hillside", probability: 0.095, rendered_percent: 10 },
-  ];
-
   test("prints the percents that share one hundred, as its page does", () => {
     expect(expectThePagesNumbers(TOWNS)).toEqual({ Ashfern: "50%", Pinecrest: "25%", Lakeside: "15%", Hillside: "10%" });
   });
@@ -221,6 +227,26 @@ describe("a market of several answers", () => {
     expect(expectThePagesNumbers(edge)).toEqual({ Ashfern: ">99%", Pinecrest: "<1%", Lakeside: "<1%" });
   });
 
+  test("in a group, the strip says what the group's row says, for its leader and for an answer the search names", () => {
+    let compared = 0;
+    for (let half = 85; half < 196; half += 2) {
+      const [first, second] = [half / 200, Math.floor((200 - half) * 0.6) / 200];
+      const third = Math.round((1 - first - second) * 1000) / 1000;
+      for (const spare of [0, 1, undefined]) {
+        const sent = (price: number) => (spare === undefined ? {} : { rendered_percent: Math.floor(price * 100 + 1e-9) + spare });
+        const answers = [first, second, third].map((probability, i) => ({ ...TOWNS[i], rendered_percent: undefined, probability, ...sent(probability) }));
+        const plain = market(answers);
+        const named = market(answers, { matched_outcome: { id: 62, name: "Pinecrest", probability: second, rank: 2, entity_id: null } });
+        const pairs = [[plain, answers[0]], [named, answers[0]], [named, answers[1]]] as const;
+        for (const [one, answer] of pairs) {
+          expect([first, spare, answer.name, strip(one, answer, true)]).toEqual([first, spare, answer.name, inAGroup(one, answer) ?? "not drawn"]);
+          compared += 1;
+        }
+      }
+    }
+    expect(compared).toBe(504);
+  });
+
   test("a finished one keeps its results, not the last percent sent", () => {
     const over = TOWNS.map((answer, i) => ({ ...answer, is_winner: i === 0, resolution_source: "api_settlement" }));
     expect(card(market(over, { status: "resolved" }))).toEqual({ Ashfern: "Won", Pinecrest: "Lost", Lakeside: "Lost", Hillside: "Lost" });
@@ -234,26 +260,103 @@ test("a pinned market's card on My Stuff, which holds the page's own answer, pri
   expect(page).toEqual({ Yes: "51%", No: "49%" });
 });
 
-test("after a live price in Search, the card and its strip print the new price, not the percent sent with the old one", () => {
-  const [yes, no] = yesNo(0.515, 51, 49);
-  const served = market([yes, no], BRIDGE);
-  const at = "2097-03-01T10:00:30.000000+00:00";
-  const fresh = {
-    items: [{
-      type: "futures",
-      data: {
-        id: served.id, name: served.name, source: served.source, status: "open", outcome_count: 2,
-        outcome_revision_at: { 51: at, 52: at },
-        top_outcomes: [[51, 0.62], [52, 0.38]].map(([id, probability]) => ({
-          id, name: String(id), probability, rank: null, movement: null, price_revision_at: at,
-        })),
-      },
-    }],
-    built_at: 1,
-    dispositions: { [`futures-${served.id}`]: "updated" },
-  } as unknown as DiscoverPriceCards;
-  const book = adoptSearchPriceCards(new Map(), [served], fresh, new Set([served.id]));
-  const live = liveSearchMarket(served, book, {}, NOW);
-  expect(card(live)).toEqual({ Yes: "62%", No: "38%" });
-  expect([strip(live, yes), strip(live, no)]).toEqual(["62%", "38%"]);
+describe("a live price in Search", () => {
+  const AT = "2097-03-01T10:00:30.000000+00:00";
+
+  /** The card after the server's live price answers, one after another. Each prices some answers, as it was sent them. */
+  const after = (served: FuturesMarket, ...sent: Answer[][]) => afterAll(served, sent.map((rows) => ({ rows })));
+
+  /** As above, for answers that also date options they do not price, or date nothing. */
+  function afterAll(served: FuturesMarket, sent: { rows: Answer[]; dates?: Record<number, string>; undated?: boolean }[]): FuturesMarket {
+    let book: SearchPriceBook = new Map();
+    for (const { rows, dates, undated } of sent) {
+      const fresh = {
+        items: [{
+          type: "futures",
+          data: {
+            id: served.id, name: served.name, source: served.source, status: "open", outcome_count: served.outcome_count,
+            ...(dates ? { outcome_revision_at: dates } : {}),
+            ...(rows.every((row) => row.rendered_percent != null) ? { full_field_rendered: true } : {}),
+            top_outcomes: rows.map((row, i) => ({ movement: null, rank: i + 1, price_revision_at: undated ? null : AT, ...row })),
+          },
+        }],
+        built_at: 1,
+        dispositions: { [`futures-${served.id}`]: "updated" },
+      } as unknown as DiscoverPriceCards;
+      book = adoptSearchPriceCards(book, [served], fresh, new Set([served.id]));
+    }
+    return liveSearchMarket(served, book, {}, NOW);
+  }
+
+  test("brings its own percents: the card, its strip and a group print them, as the page does", () => {
+    const served = market(yesNo(0.515, 51, 49), BRIDGE);
+    let compared = 0;
+    for (let half = 1; half < 200; half += 2) {
+      for (const spare of [0, 1]) {
+        const down = Math.floor(half / 2) + spare;
+        const moved = yesNo(half / 200, down, 100 - down);
+        const live = after(served, moved);
+        const page = onItsPage(moved, BRIDGE);
+        expect([half, spare, card(live)]).toEqual([half, spare, page]);
+        for (const answer of moved) {
+          const said = [strip(live, answer), strip(live, answer, true), inAGroup(live, answer)];
+          expect([half, spare, answer.name, ...said]).toEqual([half, spare, answer.name, ...Array(3).fill(page[answer.name])]);
+        }
+        compared += 1;
+      }
+    }
+    expect(compared).toBe(200);
+  });
+
+  test("brings them for a field too, shared out of the new prices", () => {
+    const field = (prices: number[], sent: number[]) => prices.map((probability, i) => ({ ...TOWNS[i], probability, rendered_percent: sent[i] }));
+    const now = field([0.505, 0.255, 0.24], [51, 25, 24]);
+    const live = after(market(field([0.5, 0.26, 0.24], [50, 26, 24])), now);
+    expect(card(live)).toEqual(onItsPage(now));
+    expect(card(live)).toEqual({ Ashfern: "51%", Pinecrest: "25%", Lakeside: "24%" });
+  });
+
+  test("changes a percent whose price stayed, when another answer's price moved the shares", () => {
+    const names = ["Ashfern", "Pinecrest", "Lakeside", "Hillside", "Riverton"];
+    const field = (prices: number[], sent: number[]): Answer[] =>
+      prices.map((probability, i) => ({ id: 71 + i, name: names[i], probability, rendered_percent: sent[i] }));
+    const before = field([0.305, 0.25, 0.2, 0.125, 0.12], [30, 25, 20, 13, 12]);
+    const now = field([0.305, 0.25, 0.2, 0.13, 0.115], [31, 25, 20, 13, 11]);
+    const page = onItsPage(now);
+    // A live answer prices the three likeliest. The other two keep what they had.
+    const expected = { ...page, Riverton: "12%" };
+    expect(expected).toEqual({ Ashfern: "31%", Pinecrest: "25%", Lakeside: "20%", Hillside: "13%", Riverton: "12%" });
+    expect(card(after(market(before), now.slice(0, 3)))).toEqual(expected);
+    // The same when an earlier answer had sent the old shares at the same moment.
+    expect(card(after(market(before), before.slice(0, 3), now.slice(0, 3)))).toEqual(expected);
+    // An answer the search names keeps its place, beside the leader's new percent.
+    const named = market(before, { outcome_count: 9, matched_outcome: { id: 74, name: "Hillside", probability: 0.125, rank: 4, entity_id: null } });
+    expect(matchedOutcomeDisplay(after(named, now.slice(0, 3)))).toMatchObject({
+      percentText: "13%", placeText: "#4 of 9", leader: { name: "Ashfern", percentText: "31%" },
+    });
+  });
+
+  test("that comes without percents takes the old ones away, on every row", () => {
+    const bare = yesNo(0.62);
+    expect(card(after(market(yesNo(0.515, 51, 49), BRIDGE), bare))).toEqual({ Yes: "62%", No: "38%" });
+    const field = market(TOWNS);
+    const moved = [{ ...TOWNS[0], probability: 0.515, rendered_percent: null }, TOWNS[1]];
+    expect(card(after(field, moved))).toEqual({ Ashfern: "52%", Pinecrest: "26%", Lakeside: "15%", Hillside: "10%" });
+  });
+
+  test("keeps the percent of an answer that a later one leaves out at the price it shows", () => {
+    const moved = [TOWNS[0], TOWNS[1], { ...TOWNS[2], probability: 0.155, rendered_percent: 16 }];
+    const expected = { Ashfern: "50%", Pinecrest: "25%", Lakeside: "16%", Hillside: "10%" };
+    const LATER = "2097-03-01T10:00:40.000000+00:00";
+    expect(card(afterAll(market(TOWNS), [{ rows: moved }, { rows: TOWNS.slice(0, 2), dates: { 63: LATER } }]))).toEqual(expected);
+    const lower = [TOWNS[0], TOWNS[1], { ...TOWNS[3], probability: 0.1, rendered_percent: 10 }];
+    expect(card(afterAll(market(TOWNS), [{ rows: moved, undated: true }, { rows: lower, undated: true }]))).toEqual(expected);
+  });
+
+  test("that changes nothing leaves the card as it came, and so does one that brings percents to a card sent none", () => {
+    const served = market(TOWNS);
+    expect(after(served, TOWNS.slice(0, 3))).toBe(served);
+    const none = market(yesNo(0.515), BRIDGE);
+    expect(after(none, yesNo(0.515, 51, 49))).toBe(none);
+  });
 });

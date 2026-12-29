@@ -29,11 +29,13 @@
  * * **What the server stamped from the old price goes with it** (#14073). A
  *   search row carries `rendered_percent`, the whole number the server rounded
  *   its price to, and the card may carry `matched_outcome` with the named
- *   option's number and place. Each was true of the served price. A re-priced
- *   card drops every row's `rendered_percent`, so each row prints from the price
- *   it now holds (all of them: a card never prints a derived number beside a
- *   served one, #2279), and `matchedOutcomeRepriced` brings the named option's
- *   number and place in step.
+ *   option's number and place. Each was true of the served price. A fresh leg
+ *   brings its own whole number, the one the market's page prints, and it takes
+ *   the old one's place, also when only another option's price has moved the
+ *   shares (#14071). When a re-priced row comes without one, the card drops every
+ *   row's `rendered_percent`, so each row prints from the price it now holds (all
+ *   of them: a card never prints a derived number beside a served one, #2279).
+ *   `matchedOutcomeRepriced` brings the named option's number and place in step.
  *
  * Provisional `market_preview` moves are not shown here yet.
  */
@@ -46,6 +48,8 @@ import { matchedOutcomeRepriced } from '@/lib/searchMatchedOutcome';
 export interface HeldLeg {
   probability: number | null;
   revision: number | null;
+  /** The whole percent the server sent with this price (#14071). */
+  percent?: number | null;
   /**
    * #14073: true when an answer dated this option later than the price held for
    * it and did not send the newer price (the option left the answer's top
@@ -103,10 +107,11 @@ export function adoptSearchPriceCards(
       const revision = revisionMs((row as { price_revision_at?: unknown }).price_revision_at);
       if (prior) {
         if (prior.revision !== null && (revision === null || revision < prior.revision)) continue;
-        if (prior.probability === row.probability && prior.revision === revision && !prior.unpriced) continue;
+        if (prior.probability === row.probability && prior.revision === revision &&
+          prior.percent === row.rendered_percent && !prior.unpriced) continue;
       }
       legs ??= new Map(held ?? []);
-      legs.set(row.id, { probability: row.probability ?? null, revision });
+      legs.set(row.id, { probability: row.probability ?? null, revision, percent: row.rendered_percent });
     }
     // #14073: the answer dates EVERY option (`outcome_revision_at`) and prices
     // only its top ones. An option held at a price from an earlier answer, that
@@ -125,7 +130,7 @@ export function adoptSearchPriceCards(
         const revision = revisionMs(clocks[String(id)]);
         if (revision === null || revision <= leg.revision) continue;
         legs ??= new Map(held ?? []);
-        legs.set(id, { probability: shown.has(id) ? leg.probability : null, revision, unpriced: true });
+        legs.set(id, { ...leg, probability: shown.has(id) ? leg.probability : null, revision, unpriced: true });
       }
     }
     // #14073: a row the book holds no date for has nothing for the check above
@@ -147,7 +152,7 @@ export function adoptSearchPriceCards(
         const price = leg ? leg.probability : row.probability ?? null;
         if (!printable(price) || price <= lowest) continue;
         legs ??= new Map(held ?? []);
-        legs.set(id, { probability: price, revision: clocks ? revisionMs(clocks[String(id)]) : null, unpriced: true });
+        legs.set(id, { ...leg, probability: price, revision: clocks ? revisionMs(clocks[String(id)]) : null, unpriced: true });
       }
     }
     if (!legs) continue;
@@ -212,6 +217,7 @@ function withoutServedPercents(rows: Rows): Rows {
 
 /**
  * `market` with re-priced rows, and nothing left on it that describes the old prices.
+ * `percents` is true when every re-priced row came with its own whole percent.
  *
  * `served` is the card as the search answered it, when `market` is not that card
  * (the preview overlay is handed one that committed prices have already moved).
@@ -220,11 +226,13 @@ function withoutServedPercents(rows: Rows): Rows {
  * preview that puts the served prices back must find the served place again,
  * whatever was committed on the way.
  */
-function repricedCard(market: FuturesMarket, top: Rows, all: Rows, served: FuturesMarket = market): FuturesMarket {
+function repricedCard(
+  market: FuturesMarket, top: Rows, all: Rows, served: FuturesMarket = market, percents = false,
+): FuturesMarket {
   return matchedOutcomeRepriced(served, {
     ...market,
-    top_outcomes: withoutServedPercents(top),
-    outcomes: withoutServedPercents(all),
+    top_outcomes: percents ? top : withoutServedPercents(top),
+    outcomes: percents ? all : withoutServedPercents(all),
   });
 }
 
@@ -265,14 +273,20 @@ export function patchSearchFutures(market: FuturesMarket, book: SearchPriceBook)
   const counted: FuturesMarket = unlisted.unknown
     ? { ...market, live_unlisted_prices: unlisted.prices, live_place_unknown: true }
     : unlisted.prices.length ? { ...market, live_unlisted_prices: unlisted.prices } : market;
+  let percents = true;
   const patchRows = (rows: FuturesMarket['outcomes']) => {
     if (!rows) return rows;
     let changed = false;
     const next = rows.map((row) => {
       const leg = legs.get(row.id);
-      if (!leg || leg.probability === row.probability) return row;
+      if (!leg) return row;
+      const sent = row.rendered_percent != null && leg.percent != null;
+      if (leg.probability === row.probability && (!sent || leg.percent === row.rendered_percent)) return row;
       changed = true;
-      return { ...row, probability: leg.probability };
+      if (!sent) percents = false;
+      return sent
+        ? { ...row, probability: leg.probability, rendered_percent: leg.percent }
+        : { ...row, probability: leg.probability };
     });
     return changed ? next : rows;
   };
@@ -284,7 +298,7 @@ export function patchSearchFutures(market: FuturesMarket, book: SearchPriceBook)
     // recounted; the rows keep everything they hold.
     return counted === market ? market : matchedOutcomeRepriced(market, counted);
   }
-  return repricedCard(counted, top, all, market);
+  return repricedCard(counted, top, all, market, percents);
 }
 
 /**

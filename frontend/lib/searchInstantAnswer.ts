@@ -14,13 +14,14 @@
 //     other row is rounded from its price.
 //   * as a row of a group (`SearchFamilyCard`): `groupedRowPercentText`. A
 //     two-sided row prints both sides as `twoOutcomePair` decides them, reading
-//     the served whole percents when both are there.
+//     the served whole percents when both are there. A leader on its own is the
+//     exception: that row still rounds its price, so the strip does too.
 //
 // Probabilities only (D1): no betting price is typed, read or printed.
 
 import type { FuturesFamily, FuturesMarket, FuturesOutcome, SearchInstantAnswer } from "@/lib/types";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
-import { cardRowPercentText } from "@/lib/searchMatchedOutcome";
+import { cardRowPercentText, matchedOutcomeDisplay } from "@/lib/searchMatchedOutcome";
 import { twoOutcomePair } from "@/lib/twoOutcomeDisplay";
 import { spreadSideLabels } from "@/lib/gamePropCardContext";
 import { relatedGameListingText } from "@/lib/relatedGameListing";
@@ -64,8 +65,9 @@ function isId(value: unknown): value is number {
  * The row draws a two-sided market as both sides, decided by `twoOutcomePair` from
  * the rows it was shipped, its own leader first. This asks that same function the
  * same question, with the same gates (not beside a result or a game's listing), and
- * reads off the side for `id`. For any other row the group prints the option's
- * number by the card's rule, so that is the answer here too.
+ * reads off the side for `id`. An option the search names, and the leader beside
+ * it, are printed by the card's rule. A leader on its own is rounded from its price,
+ * whatever percent was served, so that is the answer here too.
  *
  * Kept equal to the component by `searchInstantAnswer14073.test.tsx`, which draws
  * the strip and the group together across every complementary price.
@@ -91,6 +93,7 @@ export function groupedRowPercentText(market: FuturesMarket, id: number): string
     });
     const side = pair?.find((one) => one.id === id);
     if (side) return side.percentText;
+    if (leader.id === id && !matchedOutcomeDisplay(market)) return formatProbabilityPercent(leader.probability);
   }
   return cardRowPercentText(market, id);
 }
