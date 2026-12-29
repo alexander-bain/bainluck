@@ -484,11 +484,15 @@ describe("#14073 — the strip and a group's row print one number for one outcom
         }
       });
 
-      test("a card of its own, a group's row and the strip say one number: every half point, both sides (#14071)", () => {
+      test.each([
+        ["sent with whole percents", 51, 49],
+        ["sent without them", undefined, undefined],
+      ])("a card of its own, a group's row and the strip say one number after a live price, %s: every half point, both sides (#14071)", (_sent, wholeYes, wholeNo) => {
         for (let half = 1; half < 200; half += 1) {
           const yes = half / 200;
           const no = Math.round((1 - yes) * 1000) / 1000;
-          const { head, member, board: champion } = cards();
+          const served = (id: number, name: string) => yesNo(id, name, { p: 0.51, whole: wholeYes }, { p: 0.49, whole: wholeNo }, yesFirst, source);
+          const [head, member, champion] = [served(905, MAKES), served(906, REACHES), board(900, CHAMPION, 0.014)];
           const priced = (card: FuturesMarket) => reply(card, [{ id: card.id * 10, p: yes }, { id: card.id * 10 + 1, p: no }]);
           const alone = drawnPage(stripOf([905]), [champion, head], [], [priced(head)]);
           const said = [alone.onCard("Yes"), alone.onCard("No")];
