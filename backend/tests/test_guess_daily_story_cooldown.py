@@ -1,6 +1,6 @@
 """Synthetic board aliases, the seven prior PT dates and the stock safety net."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -144,6 +144,49 @@ def test_stock_preserves_the_last_two_openings_for_a_thin_step(monkeypatch, same
     assert all(not t["id"].endswith(fp) for t in bank["step_cards"]["easy"])
     pack, _ = daily.build_daily_pack(DAY, bank, details, _NOW)
     assert len(pack["cards"]) == 15
+
+
+@pytest.mark.parametrize("order", ["forward", "reverse", "without_overlap"])
+def test_two_disjoint_fresh_pairs_beat_an_overlap_and_a_recent_pair(monkeypatch, order):
+    entry, details, card = _synthetic_day()
+    singles = entry["step_cards"]["easy"][1:4]
+
+    def pair(left, right):
+        template = card(left, "versus")
+        template["topic"] = "t1"
+        template["options"][1] = card(right, "versus")["options"][1]
+        return template
+
+    a, b, recent = pair(16, 17), pair(18, 19), pair(20, 21)
+    overlap = dict(a, id="s22", options=[a["options"][0], b["options"][1]])
+    entry["step_cards"]["easy"] = [
+        *singles, recent, a if order == "without_overlap" else overlap,
+    ]
+    entry["spares"]["easy"] = {
+        "forward": [a, b], "reverse": [b, a], "without_overlap": [b],
+    }[order]
+    monkeypatch.setattr(daily, "is_live_taste_scoring_enabled", lambda: False)
+    monkeypatch.setattr(daily, "_draw_random_games_curve", lambda *_: {})
+    repeats = 0
+    for offset in range(100):
+        day = date(2025, 1, 1) + timedelta(days=offset)
+        schedule = {"days": {
+            (day - timedelta(days=8)).isoformat(): entry,
+            (day - timedelta(days=1)).isoformat(): {},
+        }}
+        bank = daily.synthesize_daily_schedule_day(
+            day, schedule, extra_recent_fps={"market:20"}, market_details=details,
+        )
+        assert bank
+        assert {
+            option["market_id"]
+            for template in bank["step_cards"]["easy"]
+            for option in template.get("options", ())
+        } == {16, 17, 18, 19}
+        pack, sources = daily.build_daily_pack(day, bank, details, _NOW)
+        assert len(pack["cards"]) == 15
+        repeats += any(row["market_id"] in {20, 21} for row in sources)
+    assert repeats == 0
 
 
 def test_simulated_stock_days_do_not_cool_unplayed_alternatives(monkeypatch):

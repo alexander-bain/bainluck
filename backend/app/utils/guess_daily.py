@@ -2263,6 +2263,7 @@ def _pick_step_primaries(
         used_clusters = set()
     if clusters_by_fp is None:
         clusters_by_fp = {fp: story_clusters(card) for fp, card in pool}
+    cooling = {fp for fp, _ in pool if not clusters_by_fp[fp].isdisjoint(recent_clusters)}
     used_fps: set[str] = set()
     chosen: list[tuple[str, dict[str, Any]]] = []
     if rules is None:
@@ -2284,6 +2285,16 @@ def _pick_step_primaries(
     positions = sorted(
         range(len(desired_kinds)), key=lambda i: desired_kinds[i] != "side"
     )
+
+    def _leaves_room_for_later_steps(after: set[str]) -> bool:
+        if not later_clusters:
+            return True
+        # Two different steps may both depend on the same last board.
+        return all(_has_story_capacity(later, after, 5) for later in later_clusters) and (
+            len(later_clusters) == 1
+            or _has_story_capacity(chain(*later_clusters), after, 5 * len(later_clusters))
+        )
+
     for position in positions:
         target_kind = desired_kinds[position]
         required = required_template_families(later_steps, used_families)
@@ -2323,37 +2334,59 @@ def _pick_step_primaries(
         ranked = sorted(
             eligible,
             key=lambda item: (
-                not clusters_by_fp[item[0]].isdisjoint(recent_clusters),
+                item[0] in cooling,
                 item[1]["kind"] != target_kind,
                 _sort_key(item),
             ),
         )
 
-        def _leaves_room(fp: str) -> bool:
-            # A single pair can take two remaining options. Two venue
-            # aliases can fill only one slot.
-            after = used_clusters | clusters_by_fp[fp]
-            left = len(positions) - len(chosen) - 1
-            remaining = (clusters_by_fp[k] for k, _ in eligible if k != fp)
-            if left and not _has_story_capacity(remaining, after, left):
-                return False
-            if not later_clusters:
-                return True
-            # Two different steps may both depend on the same last board.
-            return all(_has_story_capacity(later, after, 5) for later in later_clusters) and (
-                len(later_clusters) == 1
-                or _has_story_capacity(chain(*later_clusters), after, 5 * len(later_clusters))
-            )
+        slots = len(positions) - len(chosen)
+        fresh = [item for item in ranked if item[0] not in cooling] if cooling else ranked
 
-        # Preserve room for later slots before optimizing writing preferences.
-        # A preview cannot see every conflict; keep the bounded live repair.
-        viable = (item for item in ranked if _leaves_room(item[0]))
-        first = next(viable, ranked[0])
-        picked_fp, picked_tmpl = next(
-            (item for item in chain((first,), viable)
-             if not selection_faults((*selected_rules, rules[item[0]]))),
-            first,
-        )
+        def _fresh_choice(
+            start: int, needed: int, taken: set[str], prefix: list[CardRules], budget: int,
+        ) -> tuple[str, dict[str, Any]] | None:
+            # A greedy count can take A+C before A+B and C+D. Search combinations
+            # of at most five fresh cards, then re-rank for the next position.
+            for i in range(start, len(fresh) - needed + 1):
+                fp, _ = fresh[i]
+                keys = clusters_by_fp[fp]
+                rule = rules[fp]
+                if not keys.isdisjoint(taken) or (rule.awards and budget <= 0):
+                    continue
+                after = taken | keys
+                if not _leaves_room_for_later_steps(after):
+                    continue
+                trial = [*prefix, rule]
+                if selection_faults(trial):
+                    continue
+                if needed == 1 or _fresh_choice(
+                    i + 1, needed - 1, after, trial, budget - int(rule.awards)
+                ):
+                    return fresh[i]
+            return None
+
+        pick = None
+        if slots <= len(fresh) < len(ranked):
+            pick = _fresh_choice(0, slots, used_clusters, selected_rules, awards_left)
+        if pick is None:
+            # No all-fresh completion, or no cooling cards to choose between.
+            # Preserve the thin-bank fallback and bounded repair at freeze.
+            def _leaves_room(fp: str) -> bool:
+                after = used_clusters | clusters_by_fp[fp]
+                remaining = (clusters_by_fp[k] for k, _ in eligible if k != fp)
+                if slots > 1 and not _has_story_capacity(remaining, after, slots - 1):
+                    return False
+                return _leaves_room_for_later_steps(after)
+
+            viable = (item for item in ranked if _leaves_room(item[0]))
+            first = next(viable, ranked[0])
+            pick = next(
+                (item for item in chain((first,), viable)
+                 if not selection_faults((*selected_rules, rules[item[0]]))),
+                first,
+            )
+        picked_fp, picked_tmpl = pick
         selected_rules.append(rules[picked_fp])
         awards_left -= int(rules[picked_fp].awards)
         used_fps.add(picked_fp)
