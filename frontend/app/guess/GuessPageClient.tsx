@@ -24,9 +24,10 @@ import {
 } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
-import { alreadyAnsweredSearch, friendPickFrom } from "@/lib/guess/oneQuestion";
+import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
 
 import DailyGame from "./DailyGame";
+import { FriendCard } from "./FriendCard";
 import GameLoading from "./GameLoading";
 import { AlreadyAnswered } from "./OneQuestion";
 import usePacificDay from "@/hooks/usePacificGuessDay";
@@ -42,8 +43,12 @@ interface ResolvedEdition {
   autoStartFromDoor: boolean;
   startedFromAd: boolean;
   friendPick?: number | null;
-  /** Both answers to card 1, when this visitor had given theirs before a friend's link arrived. */
-  alreadyAnswered?: { mine: number; theirs: number } | null;
+  /** One of cards 2 to 5 that a friend sent, answered by itself before the game. */
+  friendCard?: FriendQuestion | null;
+  /** This visitor's own answer to that card, for the game to keep. */
+  keptAnswer?: FriendQuestion | null;
+  /** Both answers to a card, when this visitor had given theirs before a friend's link arrived. */
+  alreadyAnswered?: { index: number; mine: number; theirs: number } | null;
   initialGroupError: string | null;
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
@@ -131,11 +136,12 @@ export default function GuessPage({
       }
       const isToday = resp.is_today !== false;
       // One question from a friend opens on that question, also when it is read a day late.
-      const askedPick = rawGroup ? null : friendPickFrom(params, resp.pack);
+      const asked = rawGroup ? null : friendQuestionFrom(params, resp.pack);
       // Someone who had answered it here before keeps their own game, and is not a new answer.
-      const savedGame = askedPick === null ? null : loadGame(resp.pack);
-      const earlierPick = savedGame?.here[0]?.guesses[0] ?? null;
-      if (isToday || askedPick !== null) {
+      const savedGame = asked === null ? null : loadGame(resp.pack);
+      const savedKept = savedGame?.keptAnswer?.index === asked?.index ? savedGame?.keptAnswer?.pick : null;
+      const earlierPick = asked === null ? null : savedGame?.here[0]?.guesses[asked.index] ?? savedKept ?? null;
+      if (isToday || asked !== null) {
         recordDailyFunnelStep("landing", {
           roundKey: resp.pack.id,
           search: earlierPick === null ? window.location.search : alreadyAnsweredSearch(window.location.search),
@@ -146,7 +152,8 @@ export default function GuessPage({
       }
       const restoredGroup = !rawGroup ? loadPendingGroup(resp.pack.id) : null;
       const effectiveGroup = validGroup ?? restoredGroup;
-      const friendPick = effectiveGroup || earlierPick !== null ? null : askedPick;
+      const opensOn = effectiveGroup || earlierPick !== null ? null : asked;
+      const friendPick = opensOn?.index === 0 ? opensOn.pick : null;
       const sameCards =
         !savedGame?.packChanged &&
         !(savedGame?.packVersion && resp.pack_version && savedGame.packVersion !== resp.pack_version);
@@ -160,7 +167,7 @@ export default function GuessPage({
                 ? `/guess?group=${encodeURIComponent(restoredGroup)}${window.location.hash}`
                 : `/guess?group=${encodeURIComponent(restoredGroup)}&day=${encodeURIComponent(resp.pack.id)}${window.location.hash}`,
             );
-          } else if (isToday && rawDay && askedPick === null) {
+          } else if (isToday && rawDay && asked === null) {
             const nextParams = new URLSearchParams(params);
             nextParams.delete("day");
             const nextQuery = nextParams.toString();
@@ -185,9 +192,10 @@ export default function GuessPage({
         autoStartFromDoor: (fromStartDoor && !effectiveGroup && isToday) || friendPick !== null,
         startedFromAd: fromPaidAd && !effectiveGroup && isToday,
         friendPick,
+        friendCard: opensOn && opensOn.index > 0 ? opensOn : null,
         alreadyAnswered:
-          askedPick !== null && earlierPick !== null && sameCards && savedGame?.here.length === 1
-            ? { mine: earlierPick, theirs: askedPick }
+          asked !== null && earlierPick !== null && sameCards && savedGame?.here.length === 1
+            ? { index: asked.index, mine: earlierPick, theirs: asked.pick }
             : null,
         initialGroupError: groupErr,
         earlierDayNotice: earlierNotice,
@@ -321,9 +329,28 @@ export default function GuessPage({
         </div>
       )}
       {edition?.alreadyAnswered && (
-        <AlreadyAnswered card={edition.pack.cards[0]} {...edition.alreadyAnswered} />
+        <AlreadyAnswered
+          card={edition.pack.cards[edition.alreadyAnswered.index]}
+          mine={edition.alreadyAnswered.mine}
+          theirs={edition.alreadyAnswered.theirs}
+        />
       )}
-      {edition ? (
+      {edition?.friendCard ? (
+        <FriendCard
+          key={`${edition.pack.id}:${edition.friendCard.index}`}
+          pack={edition.pack}
+          asked={edition.friendCard}
+          isToday={edition.isToday && !previousEdition}
+          onPlay={(mine) => {
+            window.scrollTo(0, 0);
+            setEdition((now) =>
+              now?.friendCard
+                ? { ...now, friendCard: null, keptAnswer: { index: now.friendCard.index, pick: mine }, autoStartFromDoor: true }
+                : now,
+            );
+          }}
+        />
+      ) : edition ? (
         <DailyGame
           key={`${edition.pack.id}:${edition.packVersion ?? ""}:${edition.initialGroupCode ?? ""}:${edition.isLegacyPack ? "legacy" : "daily"}`}
           pack={edition.pack}
@@ -335,6 +362,7 @@ export default function GuessPage({
           autoStartFromDoor={edition.autoStartFromDoor}
           startedFromAd={edition.startedFromAd}
           friendPick={edition.friendPick ?? null}
+          keptAnswer={edition.keptAnswer ?? null}
           initialGroupError={edition.initialGroupError}
           earlierDayNotice={edition.earlierDayNotice}
           expiredDayNotice={edition.expiredDayNotice}

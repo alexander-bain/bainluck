@@ -1,0 +1,132 @@
+"use client";
+
+// A friend was sent one of cards 2 to 5 (#15273). They answer it by itself, see how they compare,
+// and go on to the day's game, which keeps this answer. Card 1 needs none of this: it is where the
+// game opens anyway.
+
+import { useState } from "react";
+
+import { trackGuessLinkShare } from "@/lib/guess/analytics";
+import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { fullGuess, pointsFor } from "@/lib/guess/engine";
+import {
+  comparePicks,
+  ONE_QUESTION_PASSED_ON_TAG,
+  questionShareText,
+  todaysGameAfterQuestion,
+  type FriendQuestion,
+} from "@/lib/guess/oneQuestion";
+import type { GamePack } from "@/lib/guess/types";
+import { recordFunnelStep } from "@/lib/funnelCount";
+
+import CardFace from "./CardFace";
+import CardReveal, { RevealVerdictBar } from "./CardReveal";
+import { DOTS } from "./DailyBoard";
+import { withoutMarketWord } from "./DailyCard";
+import { FirstMomentShield } from "./FirstMomentShield";
+import { AskAFriend, FriendAsk, questionShareUrl } from "./OneQuestion";
+import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
+
+export function FriendCard({
+  pack,
+  asked,
+  isToday,
+  onPlay,
+}: {
+  pack: GamePack;
+  asked: FriendQuestion;
+  isToday: boolean;
+  /** On to the day's game, with the answer just given. */
+  onPlay: (mine: number) => void;
+}) {
+  const [mine, setMine] = useState<number | null>(null);
+  const card = pack.cards[asked.index];
+  const context = card.context ? withoutMarketWord(card.context) : "";
+
+  const answer = (value: number) => {
+    // It is the first card this visitor answers, whatever its place in the day's fifteen.
+    recordFunnelStep("G", "first_card_answered");
+    recordDailyFunnelStep("card_1_tap", { roundKey: pack.id });
+    recordDailyFunnelStep("card_1", { roundKey: pack.id });
+    setMine(value);
+    window.scrollTo(0, 0);
+  };
+
+  const head = (
+    <div>
+      <h2 className="text-xl font-black leading-tight text-text-primary" data-testid="prompt">
+        {card.prompt}
+      </h2>
+      {card.sub && mine === null && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
+      {context && <p className="mt-1.5 text-sm leading-snug text-text-secondary">{context}</p>}
+    </div>
+  );
+
+  if (mine === null) {
+    return (
+      <div className="mx-auto max-w-md space-y-2 px-1 pb-4" data-testid="friend-card">
+        <FriendAsk card={card} pick={asked.pick} />
+        <section className={`${PANEL} space-y-3`} data-testid="card" data-kind={card.kind}>
+          {head}
+          <CardFace card={card} value={null} onChange={answer} />
+        </section>
+        <p className="text-center text-base font-bold text-text-primary">Tap your answer</p>
+      </div>
+    );
+  }
+
+  const right = fullGuess(card);
+  const slots = [
+    { name: "You", guess: mine, points: pointsFor(card, mine), dot: DOTS[0], house: false },
+    { name: "Your friend", guess: asked.pick, points: pointsFor(card, asked.pick), dot: DOTS[1], house: false },
+  ];
+  return (
+    <div
+      className="mx-auto max-w-md px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4"
+      data-testid="friend-card-answered"
+    >
+      <section className={`${PANEL} space-y-3`} data-testid="reveal" data-kind={card.kind}>
+        <RevealVerdictBar outcome={mine === right ? "right" : "wrong"} points={pointsFor(card, mine)} />
+        {/* These come up where an answer was just tapped, so a double tap must press neither. */}
+        <FirstMomentShield className="space-y-2">
+          <p className="text-center text-base font-black text-text-primary" data-testid="friend-compare">
+            {comparePicks(mine, asked.pick, right)}
+          </p>
+          <AskAFriend
+            label="Ask another friend"
+            text={questionShareText(card, mine)}
+            url={questionShareUrl(pack, mine, ONE_QUESTION_PASSED_ON_TAG, asked.index)}
+            onSent={(method) => {
+              recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+              recordDailyFunnelStep("question_share", { roundKey: pack.id });
+              trackGuessLinkShare({
+                guess_day: pack.id,
+                share_method: method,
+                share_surface: "one_question",
+                has_group: false,
+                is_legacy_pack: false,
+              });
+            }}
+          />
+        </FirstMomentShield>
+        {head}
+        <CardReveal card={card} slots={slots} />
+        <FirstMomentShield className={GAME_STICKY_CTA_CLASS}>
+          {isToday ? (
+            <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => onPlay(mine)} data-testid="friend-card-play">
+              Play today&apos;s game
+            </button>
+          ) : (
+            <a
+              className={`${PRIMARY} flex items-center justify-center shadow-lg`}
+              href={todaysGameAfterQuestion()}
+              data-testid="todays-game-link"
+            >
+              Play today&apos;s game
+            </a>
+          )}
+        </FirstMomentShield>
+      </section>
+    </div>
+  );
+}

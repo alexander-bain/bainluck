@@ -33,10 +33,12 @@ Privacy & safety invariants:
   holds the same aggregate values as the snapshot and nothing else, so a
   scheduled report can read them without an admin sign-in.
 - ``five_card_result`` is a paid-ad visitor reaching the result shown after five
-  cards; ``five_card_share`` is card 1 sent to a friend from that screen. Neither
-  is a finish: ``card_15_finish`` still means all fifteen cards. A friend who opens
-  that link lands on their own row, ``utm_source=share``
-  ``utm_content=five_card_question`` (``five_card`` while it sent the whole game).
+  cards; ``five_card_share`` is one of the five sent to a friend from that screen.
+  Neither is a finish: ``card_15_finish`` still means all fifteen cards. A friend who
+  opens that link lands on their own row, ``utm_source=share``
+  ``utm_content=five_card_surprise`` (``five_card_question`` while it sent card 1
+  only, ``five_card`` while it sent the whole game). When it was one of cards 2 to 5
+  they answer it before the game, and that answer is their ``card_1``.
   A row stored before these two steps existed never tracks them as a zero.
 """
 

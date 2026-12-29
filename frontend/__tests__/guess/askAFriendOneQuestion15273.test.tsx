@@ -13,7 +13,7 @@ import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttr
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import {
   comparePicks,
-  friendPickFrom,
+  friendQuestionFrom,
   questionInWords,
   questionShareText,
   todaysGameAfterQuestion,
@@ -161,7 +161,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     expect([...link.searchParams.keys()].sort()).toEqual(
       ["ask", "c", "content_type", "day", "item_id", "utm_campaign", "utm_content", "utm_medium", "utm_source"],
     );
-    expect(friendPickFrom(link.searchParams, PACK)).toBe(0);
+    expect(friendQuestionFrom(link.searchParams, PACK)).toEqual({ index: 0, pick: 0 });
 
     // Only the lead question is sent on its own.
     await click(find("next-button"));
@@ -241,7 +241,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     // The friend's own pick travels, not the one they were sent.
     expect(sent.text).toContain("I said “A kite record.”");
     const link = new URL(sent.url);
-    expect(friendPickFrom(link.searchParams, PACK)).toBe(0);
+    expect(friendQuestionFrom(link.searchParams, PACK)).toEqual({ index: 0, pick: 0 });
     expect(link.searchParams.get("utm_content")).toBe("one_question_passed_on");
     expect(link.hash).toBe("");
 

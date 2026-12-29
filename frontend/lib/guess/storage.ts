@@ -49,6 +49,8 @@ export interface SavedGame {
   betCheckBeforeCardTwo?: boolean;
   /** Started from one question a friend sent (#15273), so card 2 still owes the no-betting note. */
   fromFriendQuestion?: boolean;
+  /** An answer given to one of cards 2 to 5 from a friend's link, until the game gets to that card. */
+  keptAnswer?: { index: number; pick: number };
   groupCode?: string | null;
   joinedGroups?: string[];
   groupEntries?: Record<string, SavedGroupBoardEntry>;
@@ -428,6 +430,13 @@ function cleanEntry(pack: GamePack, raw: unknown, from: PlayerEntry["from"]): Pl
   };
 }
 
+function cleanKeptAnswer(pack: GamePack, raw: unknown): SavedGame["keptAnswer"] {
+  const { index, pick } = (raw ?? {}) as Record<string, unknown>;
+  if (typeof index !== "number" || typeof pick !== "number") return undefined;
+  const card = pack.cards[index];
+  return card && isValidGuess(card, pick) ? { index, pick } : undefined;
+}
+
 function readSavedSlot(packId: string): string | null {
   const key = slotFor(packId);
   let durable: string | null = null;
@@ -624,12 +633,14 @@ export function loadGame(pack: GamePack): SavedGame | null {
         ? raw.packVersion.trim()
         : null;
     const packChanged = raw.packChanged === true;
+    const keptAnswer = cleanKeptAnswer(pack, raw.keptAnswer);
     return {
       packId: pack.id,
       ...(packVersion ? { packVersion } : {}),
       ...(packChanged ? { packChanged: true } : {}),
       ...(raw.betCheckBeforeCardTwo === true ? { betCheckBeforeCardTwo: true } : {}),
       ...(raw.fromFriendQuestion === true ? { fromFriendQuestion: true } : {}),
+      ...(keptAnswer ? { keptAnswer } : {}),
       groupCode,
       joinedGroups,
       ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),

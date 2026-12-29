@@ -106,7 +106,7 @@ export function dailyCard(daily: Daily) {
 
   const tint = tintFor(card.topic);
   // Someone who came from an ad, or for one question a friend sent, has not seen the first screen.
-  const { friendPick, friendGame } = daily;
+  const { friendPick, friendGame, kept } = daily;
   const opensOnCard = adGame || friendGame;
   const adFirstCard = game.index === 0 && opensOnCard;
   const askedPick = game.index === 0 ? friendPick : null;
@@ -421,6 +421,11 @@ export function dailyCard(daily: Daily) {
             <div className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3">{pureLuckIntro}</div>
           )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
+            {kept?.index === game.index && kept.pick === selfGuess && (
+              <p className="text-sm font-semibold text-text-primary" data-testid="kept-answer-note">
+                You already answered this one, from your friend&apos;s link.
+              </p>
+            )}
             <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={selfVerdictMissLabel} />
             {askedPick !== null && selfGuess !== null && (
               <div className="space-y-2" data-testid="friend-pass-on">
