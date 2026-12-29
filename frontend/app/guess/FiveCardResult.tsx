@@ -70,13 +70,15 @@ export function fiveCardResult(daily: Daily) {
             <span className="font-semibold" data-testid="five-card-played">
               You&apos;ve played {dayPossessive} game.
             </span>{" "}
-            <span data-testid="five-card-stop-note">You can stop here.</span>
+            {/* The streak arrives once the day is saved. It takes this place, so no button moves under a finger. */}
+            {fiveCardStreak > 0 ? (
+              <span className="font-semibold" data-testid="five-card-streak">
+                {fiveCardStreak}-day streak.
+              </span>
+            ) : (
+              <span data-testid="five-card-stop-note">You can stop here.</span>
+            )}
           </p>
-          {fiveCardStreak > 0 && (
-            <p className="font-semibold" data-testid="five-card-streak">
-              {fiveCardStreak}-day streak on your account.
-            </p>
-          )}
         </div>
 
         {/* A double tap on "See your score" must not press either of these. */}
