@@ -64,6 +64,7 @@ export function FiveCardAppLink({ roundKey, isToday }: { roundKey: string; isTod
   return (
     <p className="text-center text-sm text-text-secondary" data-testid="five-card-app">
       <a
+        ref={link}
         href={appStoreCampaignUrl(APP_STORE_CAMPAIGNS.fiveCardGetTheApp)}
         onClick={() => {
           if (!isToday) return;
