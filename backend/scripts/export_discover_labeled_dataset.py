@@ -124,7 +124,7 @@ NEGATIVE_ACTIONS = ("dismiss", "unlike")
 def build_labeled_dataset_statement(
     *,
     since: datetime,
-    limit: int = 5000,
+    limit: int | None = 5000,
     surface: str | None = None,
     reviewer: str | None = None,
     labels: tuple[str, ...] | None = None,
@@ -198,7 +198,7 @@ def build_labeled_dataset_statement(
         .lateral("interaction_stats")
     )
 
-    return (
+    stmt = (
         select(
             RankingJudgment.id.label("judgment_id"),
             RankingJudgment.created_at,
@@ -243,8 +243,13 @@ def build_labeled_dataset_statement(
         .outerjoin(interaction_stats, true())
         .where(*judgment_filters)
         .order_by(desc(RankingJudgment.created_at), RankingJudgment.id.desc())
-        .limit(limit)
     )
+    # When ``before`` is set, historical label reconstruction happens in Python
+    # after reading the rows, so applying SQL ``LIMIT`` up front would let newer
+    # non-matching rows consume slots ahead of older matching rows (#16314).
+    if limit is not None and before is None:
+        stmt = stmt.limit(limit)
+    return stmt
 
 
 def format_labeled_row(
@@ -361,9 +366,11 @@ async def export_rows(
     labels: tuple[str, ...] | None,
     before: datetime | None = None,
 ) -> list[dict[str, Any]]:
+    if limit <= 0:
+        return []
     statement = build_labeled_dataset_statement(
         since=since,
-        limit=limit,
+        limit=None if before is not None else limit,
         surface=surface,
         reviewer=reviewer,
         labels=labels,
@@ -388,6 +395,8 @@ async def export_rows(
             if label_set and raw["label"] not in label_set:
                 continue
         out.append(format_labeled_row(raw))
+        if len(out) >= limit:
+            break
     return out
 
 
