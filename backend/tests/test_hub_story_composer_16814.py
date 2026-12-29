@@ -761,3 +761,80 @@ def test_withholds_when_any_contributing_probability_source_is_undated():
         ln["text"] for ln in f_comm["lines"]
     )
     assert [m["kind"] for m in f_ranked["modules"]] == ["pre_game_outlook"]
+
+
+def test_win_probability_sources_precede_bookmaker_current_odds_timestamp():
+    """Checker #8188301653:
+    When a card carries `win_probability_sources`, evaluate its complete-source
+    clock BEFORE `current_odds.captured_at`:
+    (a) fresh kalshi (0.68) + undated espn (0.58) with fresh bookmaker block (69%, 1m ago)
+        -> must withhold (`missing_timestamp`), never borrow the bookmaker timestamp.
+    (b) two fresh `win_probability_sources` with an old/stale bookmaker block
+        -> must stay `ready` with the fresh source clock.
+    """
+    from app.utils.container_presentation import present_sections
+
+    one_min_ago = (FIXED_NOW - timedelta(minutes=1)).isoformat()
+
+    def _run_with_books(sources: dict, books_captured_at: str):
+        sections, _ = present_sections(
+            [{"type": "event", "id": 88, "container_id": 1, "class": "games"}],
+            event_cards={
+                88: {
+                    "id": 88,
+                    "status": "scheduled",
+                    "hero_probability": 0.58,
+                    "win_probability_sources": sources,
+                    "current_odds": {
+                        "home_probability": 0.69,
+                        "away_probability": 0.31,
+                        "captured_at": books_captured_at,
+                    },
+                }
+            },
+            market_cards={},
+            market_event_ids={},
+            failed={},
+            order_classes=lambda present: sorted(present),
+            unclassified="unclassified",
+        )
+        return build_hub_story_stack(_hub("Bookmaker Clock Hub", sections), now=FIXED_NOW)
+
+    # (a) Undated legacy source + fresh bookmaker block -> must withhold
+    w_ranked, w_comm = _run_with_books(
+        {"kalshi": {"value": 0.68, "updated_at": one_min_ago}, "espn": 0.58},
+        one_min_ago,
+    )
+    assert w_ranked["phase"] == "pre_event"
+    assert w_comm["status"] == "withheld"
+    assert w_comm["withheld_reason"] == "missing_timestamp"
+    assert w_comm["as_of"] is None
+    assert w_ranked["modules"] == []
+
+    # (a2) Stale source + fresh bookmaker block -> must withhold as stale_quote
+    s_ranked, s_comm = _run_with_books(
+        {
+            "kalshi": {"value": 0.68, "updated_at": one_min_ago},
+            "espn": {"value": 0.58, "updated_at": AGED_ISO},
+        },
+        one_min_ago,
+    )
+    assert s_comm["status"] == "withheld"
+    assert s_comm["withheld_reason"] == "stale_quote"
+    assert s_comm["as_of"] == AGED_ISO
+    assert s_ranked["modules"] == []
+
+    # (b) Two fresh sources + stale bookmaker block -> must stay ready
+    r_ranked, r_comm = _run_with_books(
+        {
+            "kalshi": {"value": 0.68, "updated_at": one_min_ago},
+            "espn": {"value": 0.58, "updated_at": one_min_ago},
+        },
+        AGED_ISO,
+    )
+    assert r_comm["status"] == "ready"
+    assert r_comm["as_of"] == one_min_ago
+    assert "1 entry currently between 35% and 65% probability." in " ".join(
+        ln["text"] for ln in r_comm["lines"]
+    )
+    assert [m["kind"] for m in r_ranked["modules"]] == ["pre_game_outlook"]

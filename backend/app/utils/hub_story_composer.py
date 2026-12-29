@@ -279,13 +279,9 @@ def _card_observed_at(
         ts = _parse_utc(card.get(key))
         if ts is not None:
             return ts
-    current_odds = card.get("current_odds")
-    if isinstance(current_odds, Mapping):
-        ts = _parse_utc(current_odds.get("captured_at"))
-        if ts is not None:
-            return ts
+    hero_src = str(card.get("hero_probability_source") or "").strip().lower()
     wp_sources = card.get("win_probability_sources")
-    if isinstance(wp_sources, Mapping) and wp_sources:
+    if isinstance(wp_sources, Mapping) and wp_sources and hero_src not in ("books", "sportsbooks", "bookmaker"):
         src_times: list[datetime] = []
         for entry in wp_sources.values():
             if not isinstance(entry, Mapping):
@@ -296,6 +292,11 @@ def _card_observed_at(
             src_times.append(ts)
         # Conservative oldest-contributor clock so one stale or undated source cannot hide behind a fresh one.
         return min(src_times)
+    current_odds = card.get("current_odds")
+    if isinstance(current_odds, Mapping):
+        ts = _parse_utc(current_odds.get("captured_at"))
+        if ts is not None:
+            return ts
     return None
 
 
