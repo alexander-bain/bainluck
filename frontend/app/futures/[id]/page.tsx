@@ -75,7 +75,7 @@ import FuturesShapeBody, {
 import { SERIES_COLORS } from "@/lib/seriesColors";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import TournamentProgressionTable from "@/components/TournamentProgressionTable";
-import QuantityGroup, { buildThresholdRungs } from "@/components/QuantityGroup";
+import QuantityGroup, { buildThresholdRungs, type QuantityRung } from "@/components/QuantityGroup";
 import ProgressionTable from "@/components/ProgressionTable";
 import OutcomeRow, {
   outcomeRowPrintsMove,
@@ -710,6 +710,12 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
       outs.map((o, i) => [o.id, { current: o.rendered_percent ?? current[i] ?? null, opening: opening[i] ?? null }]),
     );
   }, [market?.outcomes]);
+
+  // #14071: a ladder on this page prints the number the page has for the answer, not
+  // a second rounding of its price. A rung that states a result keeps its result, and
+  // a rung of another market, which has no number here, still rounds its own price.
+  const withPagePercent = (rung: QuantityRung): QuantityRung =>
+    rung.verdict ? rung : { ...rung, renderedPercent: renderedById.get(rung.key as number)?.current };
 
   // #8892 — on a live game container the server names the match-winner leg,
   // and that leg leads: the hero, its movement and the row badge follow it.
@@ -2061,7 +2067,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           <QuantityGroup
             key={stem}
             title={thresholdLadderHeadings[i]}
-            rungs={rungs}
+            rungs={rungs.map(withPagePercent)}
             atlas={atlasEnabled}
             onRungSelect={
               atlasEnabled
@@ -2109,7 +2115,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
                one is, so no other caller of the component changes. */
             <QuantityGroup
               title={isResolved ? "Final Results" : "All Outcomes"}
-              rungs={pricedRungs}
+              rungs={pricedRungs.map(withPagePercent)}
               // #2437 — the freshness line is a claim about PRICES, and a settled
               // ladder prints results. The ranked table suppresses it on resolved
               // markets (`!isResolved`, below); the ladder does the same, now that
