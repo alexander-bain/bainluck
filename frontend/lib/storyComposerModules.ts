@@ -258,8 +258,15 @@ const RECOVERABLE_WITHHELD_REASONS = new Set<string>([
   "live_price_updated",
 ]);
 
+const DEFAULT_COMMENTARY_MAX_AGE_HOURS = 2.0;
+
 function isValidIsoTimestamp(value: string | null | undefined): boolean {
   return typeof value === "string" && value.trim().length > 0 && Number.isFinite(Date.parse(value));
+}
+
+function isAgedOrFutureTimestamp(iso: string, nowMs: number): boolean {
+  const ageHours = (nowMs - Date.parse(iso)) / 3600000;
+  return ageHours > DEFAULT_COMMENTARY_MAX_AGE_HOURS || ageHours < -0.25;
 }
 
 export function shouldSyncStoryOnLiveFrame(
@@ -273,6 +280,14 @@ export function shouldSyncStoryOnLiveFrame(
     !Number.isFinite(prevProb) ||
     Math.abs(nextProb - prevProb) > 1e-9;
   if (priceChanged) return true;
+  // Recompute whenever the observation timestamp changes (e.g., removing a newer
+  // source drops the displayed clock to a 3h-old reading while probability stays flat).
+  const prevObs =
+    typeof prev.hero_probability_observed_at === "string"
+      ? prev.hero_probability_observed_at.trim()
+      : "";
+  const nextObs = typeof updatedAt === "string" ? updatedAt.trim() : "";
+  if (prevObs !== nextObs) return true;
   const prevComm = prev.story_commentary as GroundedCommentaryPayload | null | undefined;
   if (
     prevComm &&
@@ -288,17 +303,19 @@ export function shouldSyncStoryOnLiveFrame(
 
 /**
  * Keep `story_commentary` and `story_ranked_modules` synchronized when a live
- * probability frame replaces `hero_probability` or refreshes an aged/missing
- * observation (#16814 Slice 3).
+ * probability frame replaces `hero_probability` or changes the observation clock
+ * (#16814 Slice 3).
  *
- * Recomputes headline/opening lines and module eligibility (including newly
- * eligible `threshold_sweat` and `live_swing`) so an updated open event matches
- * a fresh open of the same event, while preserving pin and verification rules.
+ * Recomputes headline/opening lines, freshness warnings, and module eligibility
+ * (including newly eligible `threshold_sweat` and `live_swing`) so an updated open
+ * event matches a fresh open of the same event, while preserving pin and
+ * verification rules.
  */
 export function syncStoryWithLivePrice(
   prev: Record<string, unknown>,
   nextProb: number,
   updatedAt: string,
+  nowMs: number = Date.now(),
 ): {
   story_commentary?: GroundedCommentaryPayload | null;
   story_ranked_modules?: StoryRankedModulesPayload | null;
@@ -318,6 +335,7 @@ export function syncStoryWithLivePrice(
   const pinnedBlock = prev.live_probability_pinned as { pinned?: unknown } | null | undefined;
   const isPinned = typeof pinnedBlock === "object" && pinnedBlock !== null && Boolean(pinnedBlock.pinned);
   const hasValidTs = isValidIsoTimestamp(updatedAt);
+  const isStaleTs = hasValidTs && isAgedOrFutureTimestamp(updatedAt, nowMs);
   const prevAsOfMs = prevComm && isValidIsoTimestamp(prevComm.as_of) ? Date.parse(prevComm.as_of!) : NaN;
   const nextAsOfMs = hasValidTs ? Date.parse(updatedAt) : NaN;
   const isNewerTs = hasValidTs && (!Number.isFinite(prevAsOfMs) || nextAsOfMs > prevAsOfMs);
@@ -331,10 +349,14 @@ export function syncStoryWithLivePrice(
       RECOVERABLE_WITHHELD_REASONS.has(prevComm.withheld_reason) &&
       !isPinned &&
       hasValidTs &&
+      !isStaleTs &&
       (prevComm.withheld_reason !== "stale_quote" || isNewerTs);
 
     if (prevComm.status === "withheld" && !canRecover) {
-      out.story_commentary = prevComm;
+      out.story_commentary =
+        isStaleTs && prevComm.withheld_reason === "stale_quote"
+          ? { ...prevComm, as_of: updatedAt }
+          : prevComm;
     } else if (isPinned && effectivePhase && ACTIVE_STORY_PHASES.has(effectivePhase)) {
       out.story_commentary = {
         ...prevComm,
@@ -343,12 +365,28 @@ export function syncStoryWithLivePrice(
         as_of: hasValidTs ? updatedAt : prevComm.as_of,
         lines: [],
       };
-    } else if (!effectivePhase || effectivePhase === "settled" || !subject || !isValidUnitProb(nextProb) || !hasValidTs) {
+    } else if (!hasValidTs) {
       out.story_commentary = {
         ...prevComm,
         status: "withheld",
-        withheld_reason: !hasValidTs ? "missing_timestamp" : "live_price_updated",
-        as_of: hasValidTs ? updatedAt : prevComm.as_of,
+        withheld_reason: "missing_timestamp",
+        as_of: null,
+        lines: [],
+      };
+    } else if (isStaleTs && effectivePhase && effectivePhase !== "settled") {
+      out.story_commentary = {
+        ...prevComm,
+        status: "withheld",
+        withheld_reason: "stale_quote",
+        as_of: updatedAt,
+        lines: [],
+      };
+    } else if (!effectivePhase || effectivePhase === "settled" || !subject || !isValidUnitProb(nextProb)) {
+      out.story_commentary = {
+        ...prevComm,
+        status: "withheld",
+        withheld_reason: "live_price_updated",
+        as_of: updatedAt,
         lines: [],
       };
     } else {

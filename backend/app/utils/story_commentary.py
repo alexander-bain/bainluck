@@ -467,7 +467,7 @@ def build_grounded_commentary(
     elif canonical_phase == "in_play":
         lines.append({
             "kind": "headline_prob",
-            "text": f"Live: {subject} is priced at {cur_str}.",
+            "text": f"Live: {subject} stands at {cur_str}.",
             "metrics": {"current_prob": round(cur_p, 4), "current_pct": cur_str},
         })
     elif canonical_phase == "intermission":
@@ -575,7 +575,7 @@ _INTERMISSION_MARKERS: tuple[str, ...] = (
 
 # Blend-is-the-product rule: never emit venue names in commentary metadata.
 _GENERIC_SOURCE_LABELS: dict[str, str] = {
-    "blend": "Blended market",
+    "blend": "Blended probability",
     "opening": "Opening line",
     "settled": "Final result",
 }

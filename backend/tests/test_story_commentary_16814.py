@@ -129,7 +129,7 @@ def test_commentary_never_calls_distinct_displayed_readings_unchanged():
         now=FIXED_NOW,
     )
     assert out["status"] == "ready"
-    assert out["lines"][0]["text"] == "Live: Buffalo Bills is priced at 59%."
+    assert out["lines"][0]["text"] == "Live: Buffalo Bills stands at 59%."
     assert out["lines"][1]["kind"] == "baseline_delta"
     assert out["lines"][1]["text"] == "Compared with opening (58%), Buffalo Bills moved +0.2 pts."
     assert "unchanged" not in out["lines"][1]["text"].lower()
@@ -267,7 +267,7 @@ def test_grounded_commentary_emits_verified_metrics_and_no_causal_claims():
     assert out["withheld_reason"] is None
     assert out["source_label"] == "Kalshi · Sportsbooks"
     texts = [line["text"] for line in out["lines"]]
-    assert texts[0] == "Live: Buffalo Bills is priced at 64%."
+    assert texts[0] == "Live: Buffalo Bills stands at 64%."
     assert texts[1] == "Compared with kickoff (52%), Buffalo Bills moved +12.0 pts."
     assert texts[2] == "Over the past hour, Buffalo Bills shifted +7.5 pts."
     assert texts[3] == "Related market Win AFC East: >99% (+4.2 pts over 1h)."
@@ -423,7 +423,7 @@ def test_build_event_story_stack_all_phases_and_safety():
         "prop_spotlight",
     ]
     assert pre_comm["status"] == "ready"
-    assert pre_comm["source_label"] == "Blended market"
+    assert pre_comm["source_label"] == "Blended probability"
     _assert_no_venues_or_causal(pre_ranked, pre_comm)
 
     # 2. In-play with meaningful swing and close-finish watch

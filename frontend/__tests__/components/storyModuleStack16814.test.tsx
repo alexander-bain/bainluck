@@ -305,11 +305,11 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
             status: "ready" as const,
             withheld_reason: null,
             as_of: baseTs,
-            source_label: "Blended market",
+            source_label: "Blended probability",
             lines: [
               {
                 kind: "headline_prob",
-                text: `Live: Buffalo Bills is priced at 55%.`,
+                text: `Live: Buffalo Bills stands at 55%.`,
                 metrics: { current_prob: 0.55, current_pct: "55%" },
               },
               {
@@ -350,8 +350,21 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
           }
         }
 
-        // Unchanged price control (6 cases)
+        // Unchanged price + unchanged observation clock control (6 cases)
         const same = applyLiveFrameRail(prevEvent, {
+          event_id: 1,
+          source: "kalshi",
+          p: 0.55,
+          source_value: 0.55,
+          updated_at: baseTs,
+          ...(useRev ? { rev: { "1": 2 } } : {}),
+        });
+        expect(same.next).toBeDefined();
+        expect(same.next!.story_commentary).toBe(prevEvent.story_commentary);
+        expect(same.next!.story_ranked_modules).toBe(prevEvent.story_ranked_modules);
+
+        // Flat price with a newer observation clock refreshes as_of (Checker #8173079585).
+        const clockOnly = applyLiveFrameRail(prevEvent, {
           event_id: 1,
           source: "kalshi",
           p: 0.55,
@@ -359,9 +372,10 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
           updated_at: pushTs,
           ...(useRev ? { rev: { "1": 2 } } : {}),
         });
-        expect(same.next).toBeDefined();
-        expect(same.next!.story_commentary).toBe(prevEvent.story_commentary);
-        expect(same.next!.story_ranked_modules).toBe(prevEvent.story_ranked_modules);
+        expect(clockOnly.next).toBeDefined();
+        expect(clockOnly.next!.story_commentary.as_of).toBe(pushTs);
+        expect(clockOnly.next!.story_commentary.lines[0].text).toContain("55%");
+        expect(clockOnly.next!.story_commentary.lines[0].text).not.toMatch(/\bprice[ds]?\b/i);
       }
     }
 
@@ -374,7 +388,7 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
           lines: [
             {
               kind: "headline_prob",
-              text: "Live: Buffalo Bills is priced at 55%.",
+              text: "Live: Buffalo Bills stands at 55%.",
               metrics: { current_prob: 0.55, current_pct: "55%" },
             },
           ],
@@ -589,6 +603,78 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
           "live_swing"
         );
       }
+    }
+  });
+
+  it("withholds commentary and modules when source removal ages the observation clock at the same probability (Checker #8173079585)", () => {
+    const freshTs = "2026-12-28T16:58:00Z";
+    const agedTs = "2026-12-28T14:00:00Z";
+    for (const phase of ["in_play", "intermission", "delayed"] as const) {
+      const prevEvent = {
+        id: 1,
+        home_team: "Buffalo Bills",
+        away_team: "Miami Dolphins",
+        status: "live",
+        sport: "football",
+        hero_probability: 0.55,
+        hero_probability_away: 0.45,
+        hero_probability_source: "blend",
+        hero_probability_observed_at: freshTs,
+        blend_fold_revision: { "1": 1 },
+        opening_odds: { home_probability: 0.45 },
+        win_probability_sources: {
+          kalshi: { value: 0.55, updated_at: agedTs, display_name: "Kalshi", type: "prediction_market", color: "#006747" },
+          polymarket: { value: 0.55, updated_at: freshTs, display_name: "Polymarket", type: "prediction_market", color: "#2563EB" },
+        },
+        story_ranked_modules: rankHeroModules(phase, [
+          { kind: "pre_game_outlook", title: "Matchup Preview", item_count: 1 },
+          { kind: "live_swing", title: "Biggest Swing", item_count: 1, signal_boost: 5 },
+          { kind: "threshold_sweat", title: "Close Finish Watch", item_count: 1 },
+        ]),
+        story_commentary: {
+          schema_version: 1,
+          phase,
+          phase_label: phase === "in_play" ? "Live" : phase === "intermission" ? "Intermission" : "Delayed",
+          status: "ready" as const,
+          withheld_reason: null,
+          as_of: freshTs,
+          source_label: "Blended probability",
+          lines: [
+            { kind: "headline_prob", text: "Live: Buffalo Bills stands at 55%.", metrics: { current_prob: 0.55, current_pct: "55%" } },
+          ],
+        },
+      };
+
+      const out = adoptFoldedQuote(
+        prevEvent,
+        {
+          event_id: 1,
+          status: "live",
+          folded_quote: {
+            event_id: 1,
+            hero_probability: 0.55,
+            hero_probability_away: 0.45,
+            hero_probability_source: "blend",
+            hero_probability_observed_at: agedTs,
+            blend_fold_revision: { "1": 2 },
+            hero_sportsbook_count: null,
+            win_probability_sources: {
+              kalshi: { value: 0.55, updated_at: agedTs, display_name: "Kalshi", type: "prediction_market", color: "#006747" },
+            },
+            status: "live",
+            sport: "football",
+            hero_settled_result: null,
+          },
+        },
+        1,
+      );
+      expect(out.handled).toBe(true);
+      const next = out.next as typeof prevEvent;
+      expect(next.story_commentary.status).toBe("withheld");
+      expect(next.story_commentary.withheld_reason).toBe("stale_quote");
+      expect(next.story_commentary.as_of).toBe(agedTs);
+      expect(next.story_commentary.lines).toEqual([]);
+      expect(next.story_ranked_modules.modules).toEqual([]);
     }
   });
 });
