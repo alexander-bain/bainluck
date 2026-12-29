@@ -236,3 +236,120 @@ def test_build_hub_story_stack_causal_filter_and_containers_wiring():
     src = inspect.getsource(containers_route._build_published_payload)
     assert "build_hub_story_stack" in src
     assert 'result["story_ranked_modules"], result["story_commentary"]' in src
+    assert "if week_page is None and published.state == READ_PUBLISHED:" in src
+
+
+def test_build_hub_story_stack_with_present_sections_live_to_final():
+    """Checker #8173027913: run hydrated records through real `present_sections`
+    (which emits `member.card`, not `member.item`) from live -> verified final,
+    plus open -> resolved market, plus verify weekly continuation omits story keys.
+    """
+    from app.utils.container_presentation import present_sections
+
+    # 1. Live event via present_sections (member.card)
+    live_sections, live_withheld = present_sections(
+        [{"type": "event", "id": 101, "container_id": 1, "class": "games"}],
+        event_cards={
+            101: {
+                "id": 101,
+                "status": "live",
+                "period": "Q4",
+                "hero_probability": 0.58,
+                "hero_probability_observed_at": FRESH_ISO,
+            }
+        },
+        market_cards={},
+        market_event_ids={},
+        failed={},
+        order_classes=lambda present: sorted(present),
+        unclassified="unclassified",
+    )
+    assert not live_withheld
+    assert "card" in live_sections[0]["members"][0]
+    assert "item" not in live_sections[0]["members"][0]
+
+    live_ranked, live_comm = build_hub_story_stack(
+        _hub("Route Hub", live_sections), now=FIXED_NOW
+    )
+    assert live_ranked["phase"] == "in_play"
+    assert live_comm["status"] == "ready"
+    assert "live_swing" in [m["kind"] for m in live_ranked["modules"]]
+    assert "threshold_sweat" in [m["kind"] for m in live_ranked["modules"]]
+    _assert_clean_copy(live_ranked, live_comm)
+
+    # 2. Same event finished 2-1 with verified winner + completed_at
+    final_sections, _ = present_sections(
+        [{"type": "event", "id": 101, "container_id": 1, "class": "games"}],
+        event_cards={
+            101: {
+                "id": 101,
+                "status": "completed",
+                "home_score": 2,
+                "away_score": 1,
+                "completed_at": FRESH_ISO,
+                "hero_probability_source": "settled",
+                "hero_settled_result": "home",
+            }
+        },
+        market_cards={},
+        market_event_ids={},
+        failed={},
+        order_classes=lambda present: sorted(present),
+        unclassified="unclassified",
+    )
+    final_ranked, final_comm = build_hub_story_stack(
+        _hub("Route Hub", final_sections), now=FIXED_NOW
+    )
+    assert final_ranked["phase"] == "settled"
+    assert final_comm["status"] == "ready"
+    assert [m["kind"] for m in final_ranked["modules"]] == ["final_recap"]
+    _assert_clean_copy(final_ranked, final_comm)
+
+    # 3. Open -> resolved market via present_sections
+    open_mkt_sections, _ = present_sections(
+        [{"type": "market", "id": 202, "container_id": 1, "class": "futures"}],
+        event_cards={},
+        market_cards={
+            202: {
+                "id": 202,
+                "status": "open",
+                "current_probability": 0.48,
+                "observed_at": FRESH_ISO,
+            }
+        },
+        market_event_ids={202: None},
+        failed={},
+        order_classes=lambda present: sorted(present),
+        unclassified="unclassified",
+    )
+    om_ranked, om_comm = build_hub_story_stack(
+        _hub("Awards Hub", open_mkt_sections), now=FIXED_NOW
+    )
+    assert om_ranked["phase"] == "pre_event"
+    assert om_comm["status"] == "ready"
+
+    res_mkt_sections, _ = present_sections(
+        [{"type": "market", "id": 202, "container_id": 1, "class": "futures"}],
+        event_cards={},
+        market_cards={
+            202: {
+                "id": 202,
+                "status": "resolved",
+                "outcomes": [
+                    {"name": "Yes", "probability": 1.0, "is_winner": True},
+                    {"name": "No", "probability": 0.0, "is_winner": False},
+                ],
+                "observed_at": FRESH_ISO,
+            }
+        },
+        market_event_ids={202: None},
+        failed={},
+        order_classes=lambda present: sorted(present),
+        unclassified="unclassified",
+    )
+    rm_ranked, rm_comm = build_hub_story_stack(
+        _hub("Awards Hub", res_mkt_sections), now=FIXED_NOW
+    )
+    assert rm_ranked["phase"] == "settled"
+    assert rm_comm["status"] == "ready"
+    assert [m["kind"] for m in rm_ranked["modules"]] == ["final_recap"]

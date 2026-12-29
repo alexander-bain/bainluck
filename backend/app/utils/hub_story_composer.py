@@ -100,8 +100,10 @@ def _extract_members(sections: Sequence[Mapping[str, Any]]) -> tuple[list[Mappin
             if not isinstance(m, Mapping):
                 continue
             m_type = m.get("type")
-            item = m.get("item")
-            card = item if isinstance(item, Mapping) else {}
+            raw_card = m.get("card")
+            if not isinstance(raw_card, Mapping):
+                raw_card = m.get("item")
+            card = raw_card if isinstance(raw_card, Mapping) else {}
             if m_type == "event":
                 events.append(card)
             elif m_type == "market":
