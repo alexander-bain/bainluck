@@ -198,9 +198,9 @@ describe("#15273: the game tells it what happened", () => {
     });
     window.scrollTo = jest.fn();
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
-      const today = String(input).includes("/api/guess/today");
-      const body = today
-        ? { day: PACK.id, today_day: PACK.id, is_today: true, edition_code: PACK.code, pack: PACK }
+      const day = new Date().toISOString().slice(0, 10);
+      const body = String(input).includes("/api/guess/today")
+        ? { day, today_day: day, is_today: true, edition_code: PACK.code, pack: { ...PACK, id: day } }
         : { entries: [] };
       return { ok: true, status: 200, json: async () => body } as unknown as Response;
     }) as typeof fetch;

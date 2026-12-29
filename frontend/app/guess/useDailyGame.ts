@@ -9,7 +9,7 @@ import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
-import { noteFirstDayStage, noteGameOpened } from "@/lib/guess/firstDayGroup";
+import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
@@ -813,8 +813,6 @@ export function useDailyGame({
 
   useEffect(() => {
     recordFunnelStep("G", "arrived");
-    // Before the line under it, which stores the first-open day that tells a new browser from an old one.
-    noteGameOpened();
     checkAndRecordFunnelReturn("G");
   }, [pack.id]);
 

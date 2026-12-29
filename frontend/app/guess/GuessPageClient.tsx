@@ -13,6 +13,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { fetchTodayPack, formatDayLabel, GuessApiError, isValidGroupCode } from "@/lib/guess/api";
 import { captureDailyFunnelAttribution, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { noteGameOpened } from "@/lib/guess/firstDayGroup";
 import type { GuessFirstScreenExample } from "@/lib/guess/examples";
 import { LATEST_PACK, packForHash } from "@/lib/guess/packs";
 import {
@@ -141,6 +142,8 @@ export default function GuessPage({
           search: earlierPick === null ? window.location.search : alreadyAnsweredSearch(window.location.search),
         });
       }
+      // Before the game shows, which stores the first-open day that tells a new browser from an old one.
+      noteGameOpened();
       if (validGroup) {
         savePendingGroup(resp.pack.id, validGroup);
       }
