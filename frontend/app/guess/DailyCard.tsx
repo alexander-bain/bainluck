@@ -22,6 +22,7 @@ import { cardMarkOutcome, CardProgressMarks } from "./CardProgressMarks";
 import CardRatingBar from "./CardRatingBar";
 import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
 import { GameBoardWithGraphs, HOUSE_DOT } from "./DailyBoard";
+import { AdVisitorIdentity } from "./FirstScreenHero";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
 import PureLuckFace from "./PureLuckFace";
 import { ReturnForecastCard } from "./ReturnForecastCard";
@@ -57,11 +58,24 @@ export function formatBetCheckReply(
   return "Right: nothing to bet, nothing to buy. You just guess.";
 }
 
+// "This market" on the first card made people think of a prediction market. Only words that
+// point at the card's own market change, so "the stock market" and "market value" stay.
+const OWN_MARKET: [RegExp, string][] = [
+  [/\bin (this|that|the same) market\b(?! (?:cap|share|value|price))/gi, "in $1 group"],
+  [/\b(this|that) market\b(?! (?:cap|share|value|price))/gi, "$1 card"],
+  [/\b(each|either) market\b(?! (?:cap|share|value|price))/gi, "$1 one"],
+  [/\b(both|these|those) markets\b/gi, "$1"],
+];
+
+export function withoutMarketWord(text: string): string {
+  return OWN_MARKET.reduce((words, [found, instead]) => words.replace(found, instead), text);
+}
+
 /** A card to answer, and the same card once it is answered. */
 export function dailyCard(daily: Daily) {
   const {
     pack, isLegacyPack, isToday, betCheckYesPct, isDesktop, game, canShare, groupCode, boardError,
-    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, betCheckAnswer,
+    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, adFiveCards, betCheckAnswer,
     boardGraphsOpen, setBoardGraphsOpen, handleBetCheck, browserSaved, liveReturnForecast,
     effectiveReturnStage, chooseReturnSelfForecast, retryReturnForecastSync, loadBoard, leaveFailedGroup,
     card, step, ownEntryIdSet, visiblePeople, coinOn, board, done, dotOf, boardSkills, rows, line, draft,
@@ -69,12 +83,17 @@ export function dailyCard(daily: Daily) {
   } = daily;
 
   const tint = tintFor(card.topic);
+  const adFirstCard = game.index === 0 && adGame;
+  const context = game.index === 0 ? withoutMarketWord(card.context) : card.context;
   // The play screen has to fit a phone with the answer in view above the Lock in
   // button, so the head is kept short: tags, the place in the step, the sentence.
   const cardHead = (answered: boolean) => (
     <div>
       {!answered && (
-        <div className="mb-2 flex flex-wrap items-center gap-1.5" data-testid="card-head-row">
+        <div
+          className={`mb-2 flex flex-wrap items-center gap-1.5${adFirstCard ? " [@media(max-height:599px)]:hidden" : ""}`}
+          data-testid="card-head-row"
+        >
           <span className="shrink-0 whitespace-nowrap rounded-full bg-text-primary px-2.5 py-1 text-xs font-black uppercase tracking-wide text-white">
             {kindLabel(card)}
           </span>
@@ -93,9 +112,9 @@ export function dailyCard(daily: Daily) {
         {card.prompt}
       </h2>
       {card.sub && !answered && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
-      {card.context && (
+      {context && (
         <p className="mt-1.5 text-sm leading-snug text-text-secondary" data-testid="context">
-          {card.context}
+          {context}
         </p>
       )}
       <YourChance chance={myChance} testId="personal-hit-chance" aboveAnswers />
@@ -150,9 +169,9 @@ export function dailyCard(daily: Daily) {
     // A tap card has nothing to lock in until something is tapped.
     const action = ready ? `lock in ${guessLabel(card, draft)}` : "tap your answer";
     const lockLabel = game.here.length > 1 ? `${who.name}: ${action}` : `${action.charAt(0).toUpperCase()}${action.slice(1)}`;
-    // An ad visitor's first card has one line above it, saying what this is, and the button stays
-    // under the answers until one is tapped, so a short phone shows them both.
-    const answersFirst = game.index === 0 && adGame;
+    // An ad visitor's first card has only what this is above it, and the button stays under the
+    // answers until one is tapped, so a short phone shows them both.
+    const answersFirst = adFirstCard;
     // Everyone else is asked before card 1. An ad visitor is told, on card 2.
     // The note pushes the answers down, so there too the button waits under them until one is tapped.
     const tellNoBetting = game.index === 1 && adGame;
@@ -214,9 +233,7 @@ export function dailyCard(daily: Daily) {
             />
           )}
           {answersFirst ? (
-            <p className="text-center text-base font-black leading-tight text-text-primary" data-testid="free-game-line">
-              Free guessing game, nothing to bet
-            </p>
+            <AdVisitorIdentity />
           ) : (
             aroundCard
           )}
@@ -255,7 +272,8 @@ export function dailyCard(daily: Daily) {
             </p>
           )}
           {answersFirst && aroundCard}
-          {!isLegacyPack && effectiveReturnStage === "first_session" && (
+          {/* A percentage about the visitor reads as odds before they know what this is. */}
+          {!isLegacyPack && !adFirstCard && effectiveReturnStage === "first_session" && (
             <ReturnForecastCard
               forecast={liveReturnForecast}
               selfForecast={returnSelfForecast}
@@ -289,7 +307,7 @@ export function dailyCard(daily: Daily) {
       .sort((a, b) => b.points - a.points);
     const lastOfGame = game.index + 1 >= total;
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
-    const nextWord = lastOfGame ? `See ${dayPossessive} result` : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
+    const nextWord = lastOfGame ? `See ${dayPossessive} result` : adFiveCards ? "See your score" : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
     const answered = visiblePeople.filter((p) => p.guesses[game.index] !== null);
     const note = isTap(card)
       ? tapNote(
@@ -342,7 +360,7 @@ export function dailyCard(daily: Daily) {
             stepLabel={`${game.index + 1} of ${total}`}
           />
           {/* An ad visitor's one tap skips past the line under card 1, so Pure Luck is explained beside its first score. */}
-          {adGame && game.index === 0 && coinOn && (
+          {adFirstCard && coinOn && (
             <div className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3">{pureLuckIntro}</div>
           )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>

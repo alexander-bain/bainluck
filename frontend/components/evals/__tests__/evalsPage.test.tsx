@@ -90,8 +90,11 @@ let root: Root | null = null;
 let host: HTMLElement | null = null;
 
 async function mount(node: React.ReactElement): Promise<HTMLElement> {
-  host = document.createElement("div");
-  document.body.appendChild(host);
+  // jsdom's selector cache lives on the document and keeps what each selector last matched,
+  // whole page included: one shared document held 1.9 GB of old pages by the end (#16548).
+  const own = document.implementation.createHTMLDocument("");
+  host = own.createElement("div");
+  own.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
     root?.render(node);
@@ -160,6 +163,14 @@ function freezeClockAt(iso: string) {
     ],
   });
 }
+
+it("puts every page in a document of its own, so no page outlives its test (#16548)", async () => {
+  const first = await mount(<p>first</p>);
+  await act(async () => root?.unmount());
+  const second = await mount(<p>second</p>);
+  expect(first.ownerDocument).not.toBe(document);
+  expect(second.ownerDocument).not.toBe(first.ownerDocument);
+});
 
 describe("/evals S1 renders the shell", () => {
   it("carries the page marker a served-DOM probe reads, and the title", async () => {

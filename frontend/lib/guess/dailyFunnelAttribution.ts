@@ -16,10 +16,16 @@ export const DAILY_FUNNEL_STEPS = [
   "landing",
   "card_1_tap",
   "card_1",
+  "card_2",
+  "card_3",
+  "card_4",
   "card_5",
+  "five_card_result",
+  "five_card_share",
   "card_10",
   "card_15_finish",
   "board_posted",
+  "share",
 ] as const;
 
 export type DailyFunnelStep = (typeof DAILY_FUNNEL_STEPS)[number];

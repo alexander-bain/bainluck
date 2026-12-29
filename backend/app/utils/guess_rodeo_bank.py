@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import re
 import time
@@ -41,6 +42,7 @@ from app.models.models import (
 )
 from app.services.llm_request import complete_chat_detailed
 from app.utils.daily_label_set import is_placeholder_card_text
+from app.utils.derived_cu_review import rodeo_draft_id
 from app.utils.label_batch_mixing import fold_great_answer
 from app.utils.discover_llm_view import get_discover_llm_view
 from app.utils.entity_verified_facts import make_outcome_fact_resolver
@@ -2897,6 +2899,30 @@ _DERIVED_SINGLE_MARKET_KINDS: frozenset[str] = frozenset(
     }
 )
 DERIVED_CU_TAG_SOURCE: str = "derived_cu"
+# A private grade never releases a card. Only add IDs after an explicit
+# owner handoff for the exact reviewed wording and formula (#16813).
+OWNER_RELEASED_DERIVED_IDS: frozenset[str] = frozenset()
+
+
+def _passes_derived_release(card: GuessRodeoCard, released_ids: frozenset[str]) -> bool:
+    """Apply the release requirement even on the public all-cards view."""
+    kind = getattr(card, "card_kind", None) or "single_outcome"
+    if kind == "single_outcome":
+        tags = getattr(card, "tags", None) or {}
+        return isinstance(tags, Mapping) and tags.get("source") != DERIVED_CU_TAG_SOURCE
+    if not released_ids or kind not in _DERIVED_SINGLE_MARKET_KINDS:
+        return False
+    try:
+        draft_id = rodeo_draft_id(
+            card_kind=kind,
+            market_id=card.market_id,
+            formula=card.formula,
+            prompt=card.prompt,
+            sub=card.sub,
+        )
+    except (TypeError, ValueError):
+        return False
+    return draft_id in released_ids
 
 
 def _derived_rodeo_card_key(
@@ -3257,6 +3283,8 @@ async def load_served_rodeo_cards(
 ) -> dict[str, Any]:
     """Load active Rodeo cards paired with market-route whole percents and live status."""
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
+    enabled = os.getenv("RODEO_DERIVED_CU_LIVE_ENABLED", "").strip().lower() in {"1", "true"}
+    released_ids = OWNER_RELEASED_DERIVED_IDS if enabled else frozenset()
 
     stmt = (
         select(GuessRodeoCard, FuturesMarket)
@@ -3266,13 +3294,19 @@ async def load_served_rodeo_cards(
             GuessRodeoCard.active.is_(True),
             FuturesMarket.status.in_(("open",)),
         )
-        .order_by(
-            FuturesMarket.volume_24h.desc().nullslast(),
-            GuessRodeoCard.id.asc(),
-        )
-        .limit(max(limit * 5, 500))
     )
-    rows = (await db.execute(stmt)).all()
+    # With releases off, reserve the limited scan for ordinary cards.
+    if not released_ids:
+        stmt = stmt.where(GuessRodeoCard.card_kind == "single_outcome")
+    stmt = stmt.order_by(
+        FuturesMarket.volume_24h.desc().nullslast(),
+        GuessRodeoCard.id.asc(),
+    ).limit(max(limit * 5, 500))
+    rows = [
+        (card, market)
+        for card, market in (await db.execute(stmt)).all()
+        if _passes_derived_release(card, released_ids)
+    ]
     if not rows:
         raise RodeoBankUnavailableError("no_live_rodeo_cards")
 
