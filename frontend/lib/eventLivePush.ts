@@ -32,7 +32,7 @@ import { isQuoteStreamStatus } from "./eventQuoteStream";
 import { compareFoldRevision, frameFoldOrder, parseFoldRevision } from "./foldRevision";
 import { readSourceSnapshot } from "./sourceSnapshot";
 import { PROBABILITY_SOURCE_KEYS } from "./confidence";
-import { syncStoryWithLivePrice } from "./storyComposerModules";
+import { shouldSyncStoryOnLiveFrame, syncStoryWithLivePrice } from "./storyComposerModules";
 
 /**
  * How often an open event page revalidates, given what the stream is doing.
@@ -487,11 +487,12 @@ export function adoptFoldedQuote<T>(
   // rail. Never derive away, invent an observation stamp, or retain a removed
   // source from the previous snapshot.
   void target;
-  const priceChanged =
-    typeof held.hero_probability !== "number" ||
-    !Number.isFinite(held.hero_probability) ||
-    Math.abs(quote.hero_probability - held.hero_probability) > 1e-9;
-  const storySync = priceChanged
+  const shouldSync = shouldSyncStoryOnLiveFrame(
+    prev as Record<string, unknown>,
+    quote.hero_probability,
+    quote.hero_probability_observed_at ?? "",
+  );
+  const storySync = shouldSync
     ? syncStoryWithLivePrice(
         prev as Record<string, unknown>,
         quote.hero_probability,
@@ -577,11 +578,12 @@ export function applyLiveFrameRail<T>(
   // never orders a raw frame as newer, and a refused snapshot is legacy.
   const snapshotRail = snapshot.state === "valid" && foldOrder === "newer" &&
     (prev as { id?: unknown }).id === frame.event_id;
-  const priceChanged =
-    typeof current.hero_probability !== "number" ||
-    !Number.isFinite(current.hero_probability) ||
-    Math.abs(frame.p - current.hero_probability) > 1e-9;
-  const storySync = priceChanged
+  const shouldSync = shouldSyncStoryOnLiveFrame(
+    prev as Record<string, unknown>,
+    frame.p,
+    frame.updated_at,
+  );
+  const storySync = shouldSync
     ? syncStoryWithLivePrice(prev as Record<string, unknown>, frame.p, frame.updated_at)
     : {};
   const next = {

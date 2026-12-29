@@ -4,7 +4,7 @@ import path from "path";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import StoryModuleStack from "@/components/events/StoryModuleStack";
-import { applyLiveFrameRail } from "@/lib/eventLivePush";
+import { adoptFoldedQuote, applyLiveFrameRail } from "@/lib/eventLivePush";
 import {
   WITHHELD_COPY,
   rankHeroModules,
@@ -262,9 +262,10 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
     expect(closeIdx).toBeGreaterThan(mountIdx);
   });
 
-  it("never contains banned 'stale' jargon in WITHHELD_COPY", () => {
+  it("never contains banned 'stale' or 'price' jargon in WITHHELD_COPY", () => {
     for (const text of Object.values(WITHHELD_COPY)) {
       expect(text.toLowerCase()).not.toContain("stale");
+      expect(text.toLowerCase()).not.toMatch(/\bprice[ds]?\b/);
     }
   });
 
@@ -384,6 +385,210 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
     );
     expect(mismatchHtml).toContain("78%");
     expect(mismatchHtml).not.toContain("55%");
-    expect(mismatchHtml).toContain("live price updated");
+    expect(mismatchHtml).toContain("live probability updated");
+  });
+
+  it("clears recoverable warnings and adds newly eligible modules on fresh live updates (Checker #8170011578)", () => {
+    const agedTs = "2026-12-28T13:56:00Z";
+    const freshTs = "2026-12-28T16:56:05Z";
+    const phases = ["in_play", "intermission", "delayed"] as const;
+    const modes = ["unversioned", "versioned", "folded"] as const;
+
+    const runUpdate = (
+      prev: Record<string, unknown>,
+      mode: (typeof modes)[number],
+      nextProb: number,
+      ts: string,
+    ): Record<string, unknown> => {
+      if (mode === "folded") {
+        const out = adoptFoldedQuote(
+          prev,
+          {
+            event_id: 1,
+            status: "live",
+            folded_quote: {
+              event_id: 1,
+              hero_probability: nextProb,
+              hero_probability_away: 1 - nextProb,
+              hero_probability_source: "blend",
+              hero_probability_observed_at: ts,
+              blend_fold_revision: { "1": 2 },
+              hero_sportsbook_count: null,
+              win_probability_sources: {
+                kalshi: {
+                  value: nextProb,
+                  updated_at: ts,
+                  display_name: "Kalshi",
+                  type: "prediction_market",
+                  color: "#006747",
+                },
+              },
+              status: "live",
+              sport: "football",
+              hero_settled_result: null,
+            },
+          },
+          1,
+        );
+        expect(out.handled).toBe(true);
+        return out.next as Record<string, unknown>;
+      }
+      const res = applyLiveFrameRail(prev, {
+        event_id: 1,
+        source: "kalshi",
+        p: nextProb,
+        source_value: nextProb,
+        updated_at: ts,
+        ...(mode === "versioned" ? { rev: { "1": 2 } } : {}),
+      });
+      return res.next as Record<string, unknown>;
+    };
+
+    for (const phase of phases) {
+      for (const mode of modes) {
+        const base = (overrides: Record<string, unknown>) => ({
+          id: 1,
+          home_team: "Buffalo Bills",
+          away_team: "Miami Dolphins",
+          status: "live",
+          sport: "football",
+          hero_probability_source: "blend",
+          opening_odds: { home_probability: 0.45 },
+          win_probability_sources: { kalshi: { value: 0.55, updated_at: agedTs } },
+          ...(mode !== "unversioned" ? { blend_fold_revision: { "1": 1 } } : {}),
+          ...overrides,
+        });
+
+        // 1. Recover from stale_quote (aged 3h) on fresh 58%
+        const fromStale = runUpdate(
+          base({
+            hero_probability: 0.55,
+            hero_probability_observed_at: agedTs,
+            story_ranked_modules: rankHeroModules(phase, [
+              { kind: "pre_game_outlook", title: "Matchup Preview", item_count: 1, is_fresh: false },
+              { kind: "live_swing", title: "Biggest Swing", item_count: 1, is_fresh: false },
+              { kind: "threshold_sweat", title: "Close Finish Watch", item_count: 1, is_fresh: false },
+            ]),
+            story_commentary: {
+              schema_version: 1,
+              phase,
+              phase_label: phase === "in_play" ? "Live" : phase === "intermission" ? "Intermission" : "Delayed",
+              status: "withheld",
+              withheld_reason: "stale_quote",
+              as_of: agedTs,
+              source_label: "Blended market",
+              lines: [],
+            },
+          }),
+          mode,
+          0.58,
+          freshTs,
+        );
+        const staleComm = fromStale.story_commentary as GroundedCommentaryPayload;
+        expect(staleComm.status).toBe("ready");
+        expect(staleComm.withheld_reason).toBeNull();
+        expect(staleComm.lines[0].text).toContain("58%");
+        expect(staleComm.lines[0].text.toLowerCase()).not.toMatch(/\bprice[ds]?\b/);
+        expect((fromStale.story_ranked_modules as ReturnType<typeof rankHeroModules>).modules.map((m) => m.kind)).toEqual(
+          expect.arrayContaining(["live_swing", "threshold_sweat"])
+        );
+
+        // 2. Recover from missing_timestamp on fresh 58%
+        const fromMissing = runUpdate(
+          base({
+            hero_probability: 0.55,
+            hero_probability_observed_at: null,
+            story_ranked_modules: rankHeroModules(phase, []),
+            story_commentary: {
+              schema_version: 1,
+              phase,
+              phase_label: phase === "in_play" ? "Live" : phase === "intermission" ? "Intermission" : "Delayed",
+              status: "withheld",
+              withheld_reason: "missing_timestamp",
+              as_of: null,
+              source_label: "Blended market",
+              lines: [],
+            },
+          }),
+          mode,
+          0.58,
+          freshTs,
+        );
+        expect((fromMissing.story_commentary as GroundedCommentaryPayload).status).toBe("ready");
+
+        // 3. Pinned blend stays withheld
+        const fromPinned = runUpdate(
+          base({
+            hero_probability: 0.55,
+            hero_probability_observed_at: agedTs,
+            live_probability_pinned: { pinned: true },
+            story_ranked_modules: rankHeroModules(phase, []),
+            story_commentary: {
+              schema_version: 1,
+              phase,
+              phase_label: phase === "in_play" ? "Live" : phase === "intermission" ? "Intermission" : "Delayed",
+              status: "withheld",
+              withheld_reason: "pinned_quote",
+              as_of: agedTs,
+              source_label: "Blended market",
+              lines: [],
+            },
+          }),
+          mode,
+          0.58,
+          freshTs,
+        );
+        expect((fromPinned.story_commentary as GroundedCommentaryPayload).status).toBe("withheld");
+        expect((fromPinned.story_commentary as GroundedCommentaryPayload).withheld_reason).toBe("pinned_quote");
+
+        // 4. Move 78% -> 58%: Close Finish Watch (threshold_sweat) newly appears
+        const from78 = runUpdate(
+          base({
+            hero_probability: 0.78,
+            hero_probability_observed_at: freshTs,
+            win_probability_sources: { kalshi: { value: 0.78, updated_at: freshTs } },
+            story_ranked_modules: rankHeroModules(phase, [
+              { kind: "pre_game_outlook", title: "Matchup Preview", item_count: 1 },
+              { kind: "live_swing", title: "Biggest Swing", item_count: 1, signal_boost: 16.5 },
+            ]),
+            story_commentary: {
+              ...READY_COMMENTARY,
+              phase,
+              as_of: freshTs,
+            },
+          }),
+          mode,
+          0.58,
+          "2026-12-28T16:56:10Z",
+        );
+        expect((from78.story_ranked_modules as ReturnType<typeof rankHeroModules>).modules.map((m) => m.kind)).toContain(
+          "threshold_sweat"
+        );
+
+        // 5. Move 45% -> 58%: Biggest Swing (live_swing) newly appears
+        const from45 = runUpdate(
+          base({
+            hero_probability: 0.45,
+            hero_probability_observed_at: freshTs,
+            win_probability_sources: { kalshi: { value: 0.45, updated_at: freshTs } },
+            story_ranked_modules: rankHeroModules(phase, [
+              { kind: "pre_game_outlook", title: "Matchup Preview", item_count: 1 },
+              { kind: "threshold_sweat", title: "Close Finish Watch", item_count: 1 },
+            ]),
+            story_commentary: {
+              ...READY_COMMENTARY,
+              phase,
+              as_of: freshTs,
+            },
+          }),
+          mode,
+          0.58,
+          "2026-12-28T16:56:10Z",
+        );
+        expect((from45.story_ranked_modules as ReturnType<typeof rankHeroModules>).modules.map((m) => m.kind)).toContain(
+          "live_swing"
+        );
+      }
+    }
   });
 });

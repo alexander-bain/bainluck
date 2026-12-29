@@ -64,9 +64,9 @@ export const PHASE_BADGE_LABELS: Record<StoryPhase, string> = {
 
 export const WITHHELD_COPY: Record<string, string> = {
   stale_quote: "Commentary withheld — latest verified quote is out of date.",
-  pinned_quote: "Commentary withheld — live price has not moved recently.",
+  pinned_quote: "Commentary withheld — live probability has not moved recently.",
   unverified_result: "Commentary withheld — final result is not yet verified.",
-  live_price_updated: "Commentary withheld — live price updated; refreshing summary.",
+  live_price_updated: "Commentary withheld — live probability updated; refreshing summary.",
   missing_timestamp: "Commentary withheld — quote timestamp unavailable.",
   missing_probability: "Commentary withheld — no current probability reading.",
   missing_subject: "Commentary withheld — subject unavailable.",
@@ -251,13 +251,49 @@ function isValidUnitProb(val: unknown): val is number {
   return typeof val === "number" && Number.isFinite(val) && val >= 0 && val <= 1;
 }
 
+const RECOVERABLE_WITHHELD_REASONS = new Set<string>([
+  "stale_quote",
+  "missing_timestamp",
+  "missing_probability",
+  "live_price_updated",
+]);
+
+function isValidIsoTimestamp(value: string | null | undefined): boolean {
+  return typeof value === "string" && value.trim().length > 0 && Number.isFinite(Date.parse(value));
+}
+
+export function shouldSyncStoryOnLiveFrame(
+  prev: Record<string, unknown>,
+  nextProb: number,
+  updatedAt: string,
+): boolean {
+  const prevProb = prev.hero_probability;
+  const priceChanged =
+    typeof prevProb !== "number" ||
+    !Number.isFinite(prevProb) ||
+    Math.abs(nextProb - prevProb) > 1e-9;
+  if (priceChanged) return true;
+  const prevComm = prev.story_commentary as GroundedCommentaryPayload | null | undefined;
+  if (
+    prevComm &&
+    prevComm.status === "withheld" &&
+    prevComm.withheld_reason !== null &&
+    RECOVERABLE_WITHHELD_REASONS.has(prevComm.withheld_reason) &&
+    isValidIsoTimestamp(updatedAt)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Keep `story_commentary` and `story_ranked_modules` synchronized when a live
- * price frame replaces `hero_probability` (#16814 Slice 3).
+ * probability frame replaces `hero_probability` or refreshes an aged/missing
+ * observation (#16814 Slice 3).
  *
- * Rewrites price-sensitive commentary lines and module eligibility (e.g.
- * `threshold_sweat` outside `[0.35, 0.65]`, `live_swing` vs opening) against
- * `nextProb`, or explicitly withholds when subject/phase cannot be confirmed.
+ * Recomputes headline/opening lines and module eligibility (including newly
+ * eligible `threshold_sweat` and `live_swing`) so an updated open event matches
+ * a fresh open of the same event, while preserving pin and verification rules.
  */
 export function syncStoryWithLivePrice(
   prev: Record<string, unknown>,
@@ -279,35 +315,59 @@ export function syncStoryWithLivePrice(
   const baseP = isValidUnitProb(opening?.home_probability) ? opening.home_probability : null;
   const subject = typeof prev.home_team === "string" ? prev.home_team.trim() : "";
   const opponent = typeof prev.away_team === "string" ? prev.away_team.trim() : "";
+  const pinnedBlock = prev.live_probability_pinned as { pinned?: unknown } | null | undefined;
+  const isPinned = typeof pinnedBlock === "object" && pinnedBlock !== null && Boolean(pinnedBlock.pinned);
+  const hasValidTs = isValidIsoTimestamp(updatedAt);
+  const prevAsOfMs = prevComm && isValidIsoTimestamp(prevComm.as_of) ? Date.parse(prevComm.as_of!) : NaN;
+  const nextAsOfMs = hasValidTs ? Date.parse(updatedAt) : NaN;
+  const isNewerTs = hasValidTs && (!Number.isFinite(prevAsOfMs) || nextAsOfMs > prevAsOfMs);
+
+  const effectivePhase: StoryPhase | null = prevComm?.phase ?? prevRanked?.phase ?? null;
 
   if (prevComm) {
-    if (prevComm.status !== "ready") {
+    const canRecover =
+      prevComm.status === "withheld" &&
+      prevComm.withheld_reason !== null &&
+      RECOVERABLE_WITHHELD_REASONS.has(prevComm.withheld_reason) &&
+      !isPinned &&
+      hasValidTs &&
+      (prevComm.withheld_reason !== "stale_quote" || isNewerTs);
+
+    if (prevComm.status === "withheld" && !canRecover) {
       out.story_commentary = prevComm;
-    } else if (!prevComm.phase || prevComm.phase === "settled" || !subject || !isValidUnitProb(nextProb)) {
+    } else if (isPinned && effectivePhase && ACTIVE_STORY_PHASES.has(effectivePhase)) {
       out.story_commentary = {
         ...prevComm,
         status: "withheld",
-        withheld_reason: "live_price_updated",
-        as_of: updatedAt,
+        withheld_reason: "pinned_quote",
+        as_of: hasValidTs ? updatedAt : prevComm.as_of,
+        lines: [],
+      };
+    } else if (!effectivePhase || effectivePhase === "settled" || !subject || !isValidUnitProb(nextProb) || !hasValidTs) {
+      out.story_commentary = {
+        ...prevComm,
+        status: "withheld",
+        withheld_reason: !hasValidTs ? "missing_timestamp" : "live_price_updated",
+        as_of: hasValidTs ? updatedAt : prevComm.as_of,
         lines: [],
       };
     } else {
       const curStr = formatProbabilityPercent(nextProb);
       const nextLines: GroundedCommentaryLine[] = [];
-      if (prevComm.phase === "pre_event") {
+      if (effectivePhase === "pre_event") {
         const matchup = opponent ? `${subject} vs. ${opponent}` : subject;
         nextLines.push({
           kind: "headline_prob",
           text: `Pre-game: ${matchup} stands at ${curStr} for ${subject}.`,
           metrics: { current_prob: Math.round(nextProb * 10000) / 10000, current_pct: curStr },
         });
-      } else if (prevComm.phase === "in_play") {
+      } else if (effectivePhase === "in_play") {
         nextLines.push({
           kind: "headline_prob",
-          text: `Live: ${subject} is priced at ${curStr}.`,
+          text: `Live: ${subject} stands at ${curStr}.`,
           metrics: { current_prob: Math.round(nextProb * 10000) / 10000, current_pct: curStr },
         });
-      } else if (prevComm.phase === "intermission") {
+      } else if (effectivePhase === "intermission") {
         nextLines.push({
           kind: "headline_prob",
           text: `Intermission: ${subject} holds at ${curStr}.`,
@@ -342,6 +402,8 @@ export function syncStoryWithLivePrice(
 
       out.story_commentary = {
         ...prevComm,
+        phase: effectivePhase,
+        phase_label: PHASE_BADGE_LABELS[effectivePhase],
         status: "ready",
         withheld_reason: null,
         as_of: updatedAt,
@@ -355,9 +417,18 @@ export function syncStoryWithLivePrice(
     if (!phase || !ACTIVE_STORY_PHASES.has(phase)) {
       out.story_ranked_modules = prevRanked;
     } else {
-      const existingByKind = new Map<string, StoryModuleInput>();
+      const hadFreshCommentary = out.story_commentary
+        ? out.story_commentary.status === "ready"
+        : prevComm?.status === "ready";
+      const nextInputs: StoryModuleInput[] = [];
+      const extraWithheld: WithheldStoryModule[] = [];
+
+      // Keep any non-price modules that were previously active (never resurrect stale/empty ones).
       for (const m of prevRanked.modules) {
-        existingByKind.set(m.kind, {
+        if (m.kind === "pre_game_outlook" || m.kind === "live_swing" || m.kind === "threshold_sweat" || m.kind === "final_recap") {
+          continue;
+        }
+        nextInputs.push({
           kind: m.kind,
           title: m.title,
           item_count: m.item_count,
@@ -367,65 +438,60 @@ export function syncStoryWithLivePrice(
           grounded: true,
         });
       }
-      // Preserve previously withheld candidates that might become eligible at the new price.
-      for (const w of prevRanked.withheld_modules) {
-        if (!existingByKind.has(w.kind)) {
-          existingByKind.set(w.kind, {
-            kind: w.kind,
-            title: w.title,
-            item_count: 1,
-            reason: w.reason,
-            is_fresh: true,
-            grounded: true,
-          });
-        }
+
+      // Always re-evaluate price-derived modules from `(phase, nextProb, baseP)` so
+      // newly eligible modules appear and match a fresh open of the same event.
+      if (isValidUnitProb(nextProb) || baseP !== null) {
+        nextInputs.push({
+          kind: "pre_game_outlook",
+          title: "Matchup Preview",
+          item_count: 1,
+          is_fresh: hadFreshCommentary,
+          grounded: true,
+          reason: "opening_and_pregame_line",
+        });
       }
 
-      const nextInputs: StoryModuleInput[] = [];
-      const extraWithheld: WithheldStoryModule[] = [];
-      const hadFreshCommentary = out.story_commentary
-        ? out.story_commentary.status === "ready"
-        : prevComm?.status === "ready";
-
-      for (const item of existingByKind.values()) {
-        if (item.kind === "threshold_sweat") {
-          const inRange =
-            isValidUnitProb(nextProb) && nextProb >= CLOSE_FINISH_MIN && nextProb <= CLOSE_FINISH_MAX;
-          if (!hadFreshCommentary) {
-            nextInputs.push({ ...item, is_fresh: false });
-          } else if (inRange) {
-            nextInputs.push({ ...item, is_fresh: true, grounded: true, reason: "competitive_win_range" });
-          } else {
-            extraWithheld.push({ kind: item.kind, title: item.title, reason: "outside_range" });
-          }
-        } else if (item.kind === "live_swing") {
-          if (!hadFreshCommentary) {
-            nextInputs.push({ ...item, is_fresh: false });
-          } else if (baseP !== null && isValidUnitProb(nextProb)) {
-            const deltaPts = Math.abs((nextProb - baseP) * 100);
-            if (deltaPts >= MIN_MEANINGFUL_DELTA_PTS) {
-              nextInputs.push({
-                ...item,
-                is_fresh: true,
-                grounded: true,
-                signal_boost: Math.min(20, deltaPts / 2),
-                reason: "delta_from_opening",
-              });
-            } else {
-              extraWithheld.push({ kind: item.kind, title: item.title, reason: "below_threshold" });
-            }
-          } else {
-            extraWithheld.push({ kind: item.kind, title: item.title, reason: "live_price_updated" });
-          }
-        } else if (item.kind === "pre_game_outlook") {
-          nextInputs.push({ ...item, is_fresh: hadFreshCommentary });
-        } else if (item.kind === "final_recap") {
-          nextInputs.push(item);
-        } else {
-          // Only keep non-price modules that were previously active (never resurrect stale/empty ones).
-          const wasActive = prevRanked.modules.some((m) => m.kind === item.kind);
-          if (wasActive) nextInputs.push(item);
+      const hadLiveSwing =
+        prevRanked.modules.some((m) => m.kind === "live_swing") ||
+        prevRanked.withheld_modules.some((w) => w.kind === "live_swing");
+      if (baseP !== null && isValidUnitProb(nextProb)) {
+        const deltaPts = Math.abs((nextProb - baseP) * 100);
+        if (deltaPts >= MIN_MEANINGFUL_DELTA_PTS) {
+          nextInputs.push({
+            kind: "live_swing",
+            title: "Biggest Swing",
+            item_count: 1,
+            signal_boost: Math.min(20, deltaPts / 2),
+            is_fresh: hadFreshCommentary,
+            grounded: true,
+            reason: "delta_from_opening",
+          });
+        } else if (hadLiveSwing) {
+          extraWithheld.push({ kind: "live_swing", title: "Biggest Swing", reason: "below_threshold" });
         }
+      } else if (hadLiveSwing) {
+        extraWithheld.push({ kind: "live_swing", title: "Biggest Swing", reason: "live_price_updated" });
+      }
+
+      const hadCloseFinish =
+        prevRanked.modules.some((m) => m.kind === "threshold_sweat") ||
+        prevRanked.withheld_modules.some((w) => w.kind === "threshold_sweat");
+      if (isValidUnitProb(nextProb) && nextProb >= CLOSE_FINISH_MIN && nextProb <= CLOSE_FINISH_MAX) {
+        nextInputs.push({
+          kind: "threshold_sweat",
+          title: "Close Finish Watch",
+          item_count: 1,
+          is_fresh: hadFreshCommentary,
+          grounded: true,
+          reason: "competitive_win_range",
+        });
+      } else if (hadCloseFinish) {
+        extraWithheld.push({
+          kind: "threshold_sweat",
+          title: "Close Finish Watch",
+          reason: "outside_range",
+        });
       }
 
       const recomputed = rankHeroModules(phase, nextInputs);
