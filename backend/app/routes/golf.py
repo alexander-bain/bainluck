@@ -6536,16 +6536,6 @@ async def _load_golf_expectation_context(
                 return None
         return None
 
-    commence_dt = _resolve_golf_timeline_commence_dt(
-        tournament,
-        now=datetime.now(timezone.utc),
-        is_completed=(live_state == "settled"),
-    )
-    # Checker #8188802635 / Coordinator #8192160724: keep the documented Pregame
-    # midnight-UTC date fallback separate from evidence that play had started.
-    # Lowest Live Win % only admits readings from an established play-start instant
-    # (recorded first-play store timestamp, or same-day non-midnight commence_time);
-    # with only a date-only cutoff, withhold Lowest Live Win % (None).
     def _is_non_midnight(dt: datetime | None) -> bool:
         return dt is not None and (
             dt.hour != 0 or dt.minute != 0 or dt.second != 0 or dt.microsecond != 0
@@ -6555,15 +6545,33 @@ async def _load_golf_expectation_context(
     pregame_basis = str(tournament.get("pregame_cutoff_basis") or "").strip().lower() or None
     raw_comm_dt = _parse_dt(tournament.get("commence_time"))
     raw_start_dt = _parse_dt(tournament.get("start_date"))
-    live_start_dt: datetime | None = None
-    if (
+    has_recorded_first_play = (
         pregame_dt is not None
         and pregame_basis != "start_date"
         and (pregame_basis is not None or _is_non_midnight(pregame_dt))
-    ):
+    )
+    # Checker #8188802635 / Coordinator #8192160724 / Checker #8198598144:
+    # - Keep the documented Pregame midnight-UTC date fallback separate from
+    #   evidence that play had started.
+    # - When neither a recorded first-play instant nor a matching schedule
+    #   start_date exists, raw market commence_time may be a listing or closing
+    #   time: withhold snapshot-based Pregame (falling back to opening_probability)
+    #   and withhold Lowest Live Win % (None).
+    if has_recorded_first_play or raw_start_dt is not None:
+        commence_dt = _resolve_golf_timeline_commence_dt(
+            tournament,
+            now=datetime.now(timezone.utc),
+            is_completed=(live_state == "settled"),
+        )
+    else:
+        commence_dt = None
+    live_start_dt: datetime | None = None
+    if has_recorded_first_play:
         live_start_dt = pregame_dt
-    elif _is_non_midnight(raw_comm_dt) and (
-        raw_start_dt is None or raw_comm_dt.date() == raw_start_dt.date()
+    elif (
+        raw_start_dt is not None
+        and _is_non_midnight(raw_comm_dt)
+        and raw_comm_dt.date() == raw_start_dt.date()
     ):
         live_start_dt = raw_comm_dt
     actual_end_dt = _parse_dt(tournament.get("actual_resolution_date"))

@@ -621,6 +621,7 @@ async def test_a_spelling_two_ids_share_is_no_baseline_key(monkeypatch):
         async def load(champion):
             tournament = {
                 "champion": champion,
+                "start_date": (FIXED_NOW - timedelta(days=3)).date().isoformat(),
                 "commence_time": (FIXED_NOW - timedelta(days=3)).isoformat(),
                 "resolution_date": (FIXED_NOW - timedelta(hours=1)).isoformat(),
             }
@@ -874,6 +875,7 @@ async def test_expectation_context_sqlite_no_2000_cap_and_final_day_bounds():
 
         tourn_actual = {
             "champion": "Champ One",
+            "start_date": start.date().isoformat(),
             "commence_time": start.isoformat(),
             "resolution_date": "2026-07-19T00:00:00+00:00",
             "actual_resolution_date": actual_close.isoformat(),
@@ -890,6 +892,7 @@ async def test_expectation_context_sqlite_no_2000_cap_and_final_day_bounds():
         # Without actual_resolution_date, midnight UTC extends to 23:59:59.999999 UTC.
         tourn_sched = {
             "champion": "Champ One",
+            "start_date": start.date().isoformat(),
             "commence_time": start.isoformat(),
             "resolution_date": "2026-07-19T00:00:00+00:00",
         }
@@ -1263,7 +1266,11 @@ async def test_verified_settled_at_bounds_post_settlement_readings_before_schedu
                 db=adb,
             )
 
-            if has_settled_at:
+            if sched_end is None:
+                # Missing schedule and no recorded first-play instant: withhold Lowest Live Win %.
+                assert listed_low is None
+                assert reopened_low is None
+            elif has_settled_at:
                 assert listed_low == pytest.approx(0.03)
                 assert reopened_low == pytest.approx(0.03)
             else:
@@ -1901,4 +1908,142 @@ async def test_absent_first_play_store_keeps_pregame_fallback_separate_from_live
                         assert reopened_low is None
                     else:
                         assert reopened_low == pytest.approx(expect_low)
+                    session.close()
+
+
+@pytest.mark.asyncio
+async def test_no_schedule_or_next_season_only_withholds_snapshot_pregame_and_live_low(monkeypatch):
+    """Checker #8198598144:
+    When a completed tournament is reopened with NO matching schedule (empty or only
+    the 2027 edition) and no recorded first-play instant, raw market commence_time
+    (listing time July 12 5 AM PT or close time July 19 7 PM PT) must NOT be treated
+    as play start: snapshot Pregame is withheld (falling back to opening_probability
+    8%) and Lowest Live Win % is withheld (None).
+    """
+    from types import SimpleNamespace
+
+    pre_early = _REAL_DATETIME(2026, 7, 13, 12, 0, 0, tzinfo=timezone.utc)    # July 13 5 AM PT -> 0.5%
+    pre_9am = _REAL_DATETIME(2026, 7, 15, 16, 0, 0, tzinfo=timezone.utc)      # July 15 9 AM PT -> 12%
+    pre_7pm = _REAL_DATETIME(2026, 7, 16, 2, 0, 0, tzinfo=timezone.utc)       # July 15 7 PM PT -> 1%
+    pre_9pm = _REAL_DATETIME(2026, 7, 16, 4, 0, 0, tzinfo=timezone.utc)       # July 15 9 PM PT -> 14%
+    live_10am = _REAL_DATETIME(2026, 7, 19, 17, 0, 0, tzinfo=timezone.utc)    # July 19 10 AM PT -> 3%
+    live_2pm = _REAL_DATETIME(2026, 7, 19, 21, 0, 0, tzinfo=timezone.utc)     # July 19 2 PM PT -> 95%
+    settled_ts = _REAL_DATETIME(2026, 7, 19, 22, 0, 0, tzinfo=timezone.utc)   # July 19 3 PM PT -> 100%
+    sched_close = _REAL_DATETIME(2026, 7, 20, 2, 0, 0, tzinfo=timezone.utc)   # July 19 7 PM PT
+    listing_dt = _REAL_DATETIME(2026, 7, 12, 12, 0, 0, tzinfo=timezone.utc)   # July 12 5 AM PT
+
+    def _no_first_play(_tourn, _markets, _redis):
+        return None, None
+
+    monkeypatch.setattr(golf_route, "_pregame_cutoff", _no_first_play)
+
+    schedules = [
+        [],
+        [
+            {
+                "name": "Test Open",
+                "key": "test_open",
+                "start_date": "2027-07-15",
+                "end_date": "2027-07-18",
+                "status": "upcoming",
+            }
+        ],
+    ]
+
+    for pga_schedule in schedules:
+        for comm_dt in (listing_dt, sched_close):
+            for min_first in (True, False):
+                for recover_settled in (False, True):
+                    _engine, session = _create_sqlite_session()
+                    session.execute(
+                        text(
+                            "INSERT INTO futures_markets (id, source, external_id, name, market_type, mutually_exclusive, status, commence_time, resolution_date, settled_at) "
+                            "VALUES (10, 'kalshi', 'KXPGATOUR-TESTOPEN26', 'Test Open Winner', 'field', 1, 'resolved', :ct, :rd, :sa)"
+                        ),
+                        {"ct": comm_dt, "rd": sched_close, "sa": settled_ts},
+                    )
+                    session.add_all(
+                        [
+                            FuturesOutcome(
+                                id=1, market_id=10, external_id="dg:1", name="Champ One",
+                                opening_probability=0.08, current_probability=1.0,
+                                is_winner=True, resolution_source="api_settlement",
+                            ),
+                            FuturesOutcome(
+                                id=2, market_id=10, external_id="dg:2", name="Runner Up",
+                                opening_probability=0.18, current_probability=0.0,
+                                is_winner=False, resolution_source="api_settlement",
+                            ),
+                        ]
+                    )
+                    snaps = [
+                        FuturesOddsSnapshot(outcome_id=1, bookmaker="b", probability=0.005, captured_at=pre_early),
+                        FuturesOddsSnapshot(outcome_id=1, bookmaker="b", probability=0.12, captured_at=pre_9am),
+                        FuturesOddsSnapshot(outcome_id=1, bookmaker="b", probability=0.01, captured_at=pre_7pm),
+                        FuturesOddsSnapshot(outcome_id=1, bookmaker="b", probability=0.14, captured_at=pre_9pm),
+                        FuturesOddsSnapshot(outcome_id=1, bookmaker="b", probability=0.03, captured_at=live_10am),
+                        FuturesOddsSnapshot(outcome_id=1, bookmaker="b", probability=0.95, captured_at=live_2pm),
+                        FuturesOddsSnapshot(outcome_id=1, bookmaker="b", probability=1.0, captured_at=settled_ts),
+                    ]
+                    if not min_first:
+                        snaps = list(reversed(snaps))
+                    session.add_all(snaps)
+                    session.commit()
+                    adb = _AsyncSessionShim(session)
+
+                    market_row = SimpleNamespace(
+                        id=10, source="kalshi", external_id="KXPGATOUR-TESTOPEN26",
+                        name="Test Open Winner", market_type="field", mutually_exclusive=True,
+                        status="resolved", commence_time=comm_dt, resolution_date=sched_close,
+                        settled_at=settled_ts, market_metadata={},
+                        outcomes=[
+                            SimpleNamespace(
+                                id=1, name="Champ One", external_id="dg:1", current_probability=1.0,
+                                opening_probability=0.08, is_winner=True,
+                                resolution_source="api_settlement", current_american_odds=None,
+                            ),
+                            SimpleNamespace(
+                                id=2, name="Runner Up", external_id="dg:2", current_probability=0.0,
+                                opening_probability=0.18, is_winner=False,
+                                resolution_source="api_settlement", current_american_odds=None,
+                            ),
+                        ],
+                    )
+
+                    class _CompletedDbShim:
+                        def __init__(self, real_adb):
+                            self._real = real_adb
+                            self._call = 0
+
+                        async def execute(self, stmt, *args, **kwargs):
+                            self._call += 1
+                            if self._call == 1:
+                                return _AsyncResultWrapper(SimpleNamespace(all=lambda: [market_row]))
+                            if self._call == 2:
+                                return _AsyncResultWrapper(
+                                    SimpleNamespace(
+                                        scalars=lambda: SimpleNamespace(
+                                            unique=lambda: SimpleNamespace(all=lambda: [market_row])
+                                        )
+                                    )
+                                )
+                            return await self._real.execute(stmt, *args, **kwargs)
+
+                    reopened = await golf_route._build_completed_tournament(
+                        "test-open",
+                        _CompletedDbShim(adb),
+                        golf_data={"pga_schedule": pga_schedule},
+                    )
+                    assert reopened is not None
+                    assert reopened.get("start_date") is None
+                    assert reopened.get("pregame_as_of") is None
+                    reopened["champion"] = reopened.get("champion") or "Champ One"
+                    if recover_settled:
+                        reopened.pop("settled_at", None)
+                    base, low = await golf_route._load_golf_expectation_context(
+                        tournament=reopened, live_state="settled", live_meta={},
+                        winner_market_ids=[10], db=adb,
+                    )
+                    assert base["champ one"] == pytest.approx(0.08)
+                    assert low is None
                     session.close()
