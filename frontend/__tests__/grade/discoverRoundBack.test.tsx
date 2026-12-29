@@ -700,3 +700,133 @@ test.each([2, 3] as const)(
     expect(labels()).toEqual([...expectedPrior, `${targetCard} great`]);
   },
 );
+
+test.each([
+  ["Great", "Keep"],
+  ["Keep", "Dull"],
+  ["Fix", "Keep"],
+  ["Dull", "Keep"],
+  ["Drop", "Keep"],
+] as const)(
+  "ignores repeat taps under 300 ms on the next saved card after advancing via %s, then accepts at 300+ ms",
+  async (btn, card2Label) => {
+    // Save card 1 (btn) and card 2 (card2Label); hold card 3 ("Fix").
+    await press(btn);
+    await press(card2Label);
+    await press("Fix");
+    // Step back to card 1 (saved).
+    await press("← Back");
+    await press("← Back");
+    await press("← Back");
+    expect(text()).toContain("1 of 3");
+    // Re-tap card 1's selected button to advance to saved card 2.
+    await press(btn);
+    expect(text()).toContain("2 of 3");
+    const sentBefore = sent.length;
+
+    // 50, 150, 299 ms after advancing must all be ignored.
+    for (const delta of [50, 100, 149]) {
+      clock += delta;
+      await act(async () => button(btn).click());
+      expect(sent).toHaveLength(sentBefore);
+      expect(stored.get(2)).toBe(card2Label.toLowerCase());
+      expect(text()).toContain("2 of 3");
+    }
+
+    // At 300 ms (1 ms after 299 ms), the deliberate tap is accepted.
+    clock += 1;
+    await act(async () => button(btn).click());
+    expect(sentMeta.at(-1)).toEqual({
+      market_id: 2,
+      label: btn.toLowerCase(),
+      revise: true,
+    });
+    expect(stored.get(2)).toBe(btn.toLowerCase());
+    expect(earlierAnswers.get(2)).toEqual([card2Label.toLowerCase()]);
+  },
+);
+
+test("accepts a deliberate saved-card revision tap at 350 ms after advancing", async () => {
+  await press("Keep");
+  await press("Dull");
+  await press("Fix");
+  await press("← Back");
+  await press("← Back");
+  await press("← Back");
+  await press("Keep");
+  expect(text()).toContain("2 of 3");
+
+  clock += 350;
+  await act(async () => button("Keep").click());
+  expect(sentMeta.at(-1)).toEqual({
+    market_id: 2,
+    label: "keep",
+    revise: true,
+  });
+  expect(stored.get(2)).toBe("keep");
+  expect(earlierAnswers.get(2)).toEqual(["dull"]);
+});
+
+test.each([
+  ["Great", "Keep"],
+  ["Keep", "Dull"],
+  ["Fix", "Keep"],
+  ["Dull", "Keep"],
+  ["Drop", "Keep"],
+] as const)(
+  "hiding while a card 1 revision to %s is in flight flushes held card 2 once when the revision resolves",
+  async (reviseTo, initialCard1) => {
+    await press(initialCard1);
+    await press("Dull");
+    // Step back twice to saved card 1.
+    await press("← Back");
+    await press("← Back");
+    expect(text()).toContain("1 of 3");
+
+    hold = () => {};
+    await press(reviseTo);
+    expect(sent).toEqual([`1 ${initialCard1.toLowerCase()}`, `1 ${reviseTo.toLowerCase()}`]);
+
+    await putAway(true);
+    const go = hold as () => void;
+    hold = null;
+    await act(async () => go());
+
+    const expectedSent = [
+      `1 ${initialCard1.toLowerCase()}`,
+      `1 ${reviseTo.toLowerCase()}`,
+      "2 dull",
+    ];
+    expect(alert()).toBeNull();
+    expect(sent).toEqual(expectedSent);
+    expect(labels()).toEqual([`1 ${reviseTo.toLowerCase()}`, "2 dull"]);
+    expect(earlierAnswers.get(1)).toEqual([initialCard1.toLowerCase()]);
+
+    // Returning and hiding again sends zero duplicates.
+    await putAway(false);
+    await putAway(true);
+    expect(sent).toEqual(expectedSent);
+  },
+);
+
+test("returning to visible before an in-flight revision resolves keeps held card 2 editable", async () => {
+  await press("Keep");
+  await press("Dull");
+  await press("← Back");
+  await press("← Back");
+  hold = () => {};
+  await press("Great");
+  await putAway(true);
+  await putAway(false);
+  const go = hold as () => void;
+  hold = null;
+  await act(async () => go());
+
+  expect(sent).toEqual(["1 keep", "1 great"]);
+  expect(labels()).toEqual(["1 great"]);
+  expect(text()).toContain("2 of 3");
+  expect(line()).toBe("You chose Dull. Tap another to change it.");
+  await press("Fix");
+  await press("Finish now");
+  expect(labels()).toEqual(["1 great", "2 fix"]);
+});

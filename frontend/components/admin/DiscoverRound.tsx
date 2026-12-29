@@ -262,9 +262,30 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     });
   }
 
+  /** Flush any held choice at the end if the page was hidden while work was in flight. */
+  async function flushHeldIfHidden(): Promise<{ flushed: boolean; sure: boolean }> {
+    const currentRound = roundRef.current;
+    const currentPast = pastRef.current;
+    const currentLast = currentPast.at(-1);
+    const shouldFlush =
+      Boolean(currentRound) &&
+      currentLast?.is === "held" &&
+      hideWhileWorking.current &&
+      document.visibilityState === "hidden" &&
+      !unmounted.current;
+    hideWhileWorking.current = false;
+    if (!shouldFlush || !currentRound || !currentLast) {
+      return { flushed: false, sure: true };
+    }
+    const hiddenSend = await sendLast(currentLast, currentPast, currentRound);
+    commitPast(hiddenSend.past);
+    return { flushed: true, sure: hiddenSend.sure };
+  }
+
   /** Revise an earlier card (held, skipped, unsure, unknown, or already saved). */
   function answer(label: Verdict) {
     if (again === null || !looking) return goOn(label);
+    if (Date.now() < quietUntil.current) return;
     const currentRound = roundRef.current;
     const targetCard = currentRound?.items[again];
     if (working.current || !currentRound || !targetCard || looking.is === "refused") return;
@@ -303,43 +324,47 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
       // Send saved revision / retry / earlier-skip grade immediately with opt-in `revise`.
       const revise = looking.is === "saved" || looking.is === "unsure" || looking.is === "unknown";
       try {
-        const receipt = await judge(secret, new AbortController().signal, targetCard, label, revise);
-        if (receipt !== "stale") {
-          anySaved.current = true;
-          setCounts(receipt);
-          const updated = pastRef.current.map((old, i) =>
-            i === index ? { label, is: "saved" as const } : old,
-          );
-          commitPast(updated);
-          skips.current.delete(targetCard.market_id);
-          if (label !== looking.label) setNotice(`Changed to ${named(label)}.`);
-          advanceAfter();
-          quietUntil.current = Date.now() + DOUBLE_TAP_MS;
-          return;
-        }
-        // 409 refusal: preserve any previously saved answer intact!
-        if (looking.is === "saved") {
-          setError(`No new answer saved. ${REFUSED}`);
-        } else {
-          setError(
-            looking.is === "skipped"
-              ? `Your last grade was not saved. ${REFUSED}`
-              : "Could not confirm your last grade. It may be saved.",
-          );
-          const nextState: Past["is"] = looking.is === "skipped" ? "refused" : "unknown";
+        try {
+          const receipt = await judge(secret, new AbortController().signal, targetCard, label, revise);
+          if (receipt !== "stale") {
+            anySaved.current = true;
+            setCounts(receipt);
+            const updated = pastRef.current.map((old, i) =>
+              i === index ? { label, is: "saved" as const } : old,
+            );
+            commitPast(updated);
+            skips.current.delete(targetCard.market_id);
+            if (label !== looking.label) setNotice(`Changed to ${named(label)}.`);
+            advanceAfter();
+            quietUntil.current = Date.now() + DOUBLE_TAP_MS;
+            return;
+          }
+          // 409 refusal: preserve any previously saved answer intact!
+          if (looking.is === "saved") {
+            setError(`No new answer saved. ${REFUSED}`);
+          } else {
+            setError(
+              looking.is === "skipped"
+                ? `Your last grade was not saved. ${REFUSED}`
+                : "Could not confirm your last grade. It may be saved.",
+            );
+            const nextState: Past["is"] = looking.is === "skipped" ? "refused" : "unknown";
+            commitPast(
+              pastRef.current.map((old, i) =>
+                i === index ? { ...old, is: nextState } : old,
+              ),
+            );
+          }
+        } catch {
+          setError("Could not confirm your last grade. Try again.");
           commitPast(
             pastRef.current.map((old, i) =>
-              i === index ? { ...old, is: nextState } : old,
+              i === index ? { label, is: "unsure" as const } : old,
             ),
           );
         }
-      } catch {
-        setError("Could not confirm your last grade. Try again.");
-        commitPast(
-          pastRef.current.map((old, i) =>
-            i === index ? { label, is: "unsure" as const } : old,
-          ),
-        );
+      } finally {
+        await flushHeldIfHidden();
       }
     });
   }
