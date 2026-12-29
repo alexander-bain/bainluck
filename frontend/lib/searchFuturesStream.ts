@@ -195,10 +195,19 @@ function lowestOfTopList(rows: FeedFuturesData['top_outcomes'] | undefined): num
 
 type Rows = FuturesMarket['outcomes'];
 
-/** Rows without the whole numbers the server rounded from prices since replaced. */
+/**
+ * Rows without the whole numbers the server rounded from prices since replaced.
+ * The field goes, it is not left empty: beside an empty one a two-answer row rounds
+ * the side it names first, a point off the market's own card (#14071).
+ */
 function withoutServedPercents(rows: Rows): Rows {
   if (!rows || !rows.some((row) => row.rendered_percent != null)) return rows;
-  return rows.map((row) => (row.rendered_percent != null ? { ...row, rendered_percent: null } : row));
+  return rows.map((row) => {
+    if (row.rendered_percent == null) return row;
+    const bare = { ...row };
+    delete bare.rendered_percent;
+    return bare;
+  });
 }
 
 /**
