@@ -66,6 +66,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
   const drawing = useRef<AbortController | null>(null);
   const working = useRef(false);
   const hideWhileWorking = useRef(false);
+  const pendingUnmountFlush = useRef(false);
   const unmounted = useRef(false);
   const anySaved = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -119,7 +120,11 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     const currentRound = roundRef.current;
     const currentPast = pastRef.current;
     const currentLast = currentPast.at(-1);
-    if (!currentRound || currentLast?.is !== "held" || working.current) return;
+    if (!currentRound || currentLast?.is !== "held") return;
+    if (working.current) {
+      pendingUnmountFlush.current = true;
+      return;
+    }
     const targetCard = currentRound.items[currentPast.length - 1];
     if (!targetCard) return;
     commitPast([...currentPast.slice(0, -1), { ...currentLast, is: "saved" }]);
@@ -128,6 +133,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
 
   useEffect(() => {
     unmounted.current = false;
+    pendingUnmountFlush.current = false;
     const node = dialog.current!;
     node.showModal();
     // A phone may drop a page once it is put away, and says nothing more.
@@ -163,6 +169,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
       await task();
     } finally {
       hideWhileWorking.current = false;
+      pendingUnmountFlush.current = false;
       working.current = false;
       setBusy(false);
     }
@@ -262,24 +269,24 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     });
   }
 
-  /** Flush any held choice at the end if the page was hidden while work was in flight. */
-  async function flushHeldIfHidden(): Promise<{ flushed: boolean; sure: boolean }> {
+  /** Flush any held choice at the end if the page hid or unmounted while work was in flight. */
+  async function flushHeldAfterWork(): Promise<{ flushed: boolean; sure: boolean }> {
     const currentRound = roundRef.current;
     const currentPast = pastRef.current;
     const currentLast = currentPast.at(-1);
-    const shouldFlush =
-      Boolean(currentRound) &&
-      currentLast?.is === "held" &&
+    const hiddenExit =
       hideWhileWorking.current &&
       document.visibilityState === "hidden" &&
       !unmounted.current;
+    const unmountExit = unmounted.current && pendingUnmountFlush.current;
     hideWhileWorking.current = false;
-    if (!shouldFlush || !currentRound || !currentLast) {
+    pendingUnmountFlush.current = false;
+    if ((!hiddenExit && !unmountExit) || !currentRound || currentLast?.is !== "held") {
       return { flushed: false, sure: true };
     }
-    const hiddenSend = await sendLast(currentLast, currentPast, currentRound);
-    commitPast(hiddenSend.past);
-    return { flushed: true, sure: hiddenSend.sure };
+    const exitSend = await sendLast(currentLast, currentPast, currentRound);
+    commitPast(exitSend.past);
+    return { flushed: true, sure: exitSend.sure };
   }
 
   /** Revise an earlier card (held, skipped, unsure, unknown, or already saved). */
@@ -364,7 +371,7 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
           );
         }
       } finally {
-        await flushHeldIfHidden();
+        await flushHeldAfterWork();
       }
     });
   }

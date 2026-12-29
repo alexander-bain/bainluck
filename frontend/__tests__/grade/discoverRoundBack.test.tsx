@@ -830,3 +830,69 @@ test("returning to visible before an in-flight revision resolves keeps held card
   await press("Finish now");
   expect(labels()).toEqual(["1 great", "2 fix"]);
 });
+
+test.each([
+  ["direct navigation during revision", "unmount"],
+  ["hide followed by navigation during revision", "hide-then-unmount"],
+  ["staying to finish (control)", "stay"],
+  ["hiding alone (control)", "hide"],
+] as const)("flushes held card 2 once without duplicating card 1 revision on %s (#16314)", async (_label, mode) => {
+  await press("Keep");
+  await press("Fix");
+  expect(labels()).toEqual(["1 keep"]);
+
+  await press("← Back");
+  await press("← Back");
+  expect(chosen()).toEqual(["Keep"]);
+
+  hold = () => {};
+  await press("Great");
+  expect(sentMeta).toEqual([
+    { market_id: 1, label: "keep", revise: false },
+    { market_id: 1, label: "great", revise: true },
+  ]);
+
+  if (mode === "hide-then-unmount" || mode === "hide") {
+    await putAway(true);
+  }
+  if (mode === "unmount" || mode === "hide-then-unmount") {
+    await act(async () => {
+      root.unmount();
+    });
+  }
+
+  // Release the in-flight card 1 revision reply and settle the follow-up flush.
+  const go = hold as () => void;
+  hold = null;
+  await act(async () => {
+    go();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  if (mode === "stay") {
+    // Staying mounted keeps card 2 held until Finish now is tapped.
+    expect(labels()).toEqual(["1 great"]);
+    expect(sentMeta).toEqual([
+      { market_id: 1, label: "keep", revise: false },
+      { market_id: 1, label: "great", revise: true },
+    ]);
+    await press("Finish now");
+  }
+
+  expect(labels()).toEqual(["1 great", "2 fix"]);
+  expect(earlierAnswers.get(1)).toEqual(["keep"]);
+  expect(sentMeta).toEqual([
+    { market_id: 1, label: "keep", revise: false },
+    { market_id: 1, label: "great", revise: true },
+    { market_id: 2, label: "fix", revise: false },
+  ]);
+
+  if (mode === "hide") {
+    // Returning visible and hiding again after the hidden flush must not send duplicates.
+    await putAway(false);
+    await putAway(true);
+    expect(sentMeta).toHaveLength(3);
+  }
+});
