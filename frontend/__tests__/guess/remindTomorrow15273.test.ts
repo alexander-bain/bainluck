@@ -17,7 +17,14 @@ const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebK
 const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15";
 const ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36";
 
-const HOUR = 60;
+/** A place's minutes ahead of UTC at a moment, clock changes included. */
+const offsetIn = (zone: string) => (at: Date) => {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric",
+  }).formatToParts(at);
+  const n = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  return Math.round((Date.UTC(n("year"), n("month") - 1, n("day"), n("hour"), n("minute")) - at.getTime()) / 60_000);
+};
 /** The file with its folded lines put back together, as a calendar reads it. */
 const unfold = (file: string) => file.replace(/\r\n /g, "").split("\r\n");
 
@@ -39,29 +46,37 @@ describe("#15273: who is offered the calendar note", () => {
 });
 
 describe("#15273: the day and the words of the calendar note", () => {
-  test.each<[string, string, number, string, string | null]>([
-    // where, now (UTC), hours ahead of UTC, the game played, the reminder's day
-    ["Los Angeles, noon", "2025-12-29T20:00:00Z", -8, "2025-12-29", "2025-12-30"],
-    ["Los Angeles, just before the game changes", "2025-12-30T07:59:00Z", -8, "2025-12-29", "2025-12-30"],
-    ["New York, 8 AM: not the 9 AM an hour away", "2025-12-29T13:00:00Z", -5, "2025-12-29", "2025-12-30"],
-    ["New York, 1 AM, still the game of the day before", "2025-12-30T06:00:00Z", -5, "2025-12-29", "2025-12-30"],
-    ["Honolulu, noon", "2025-12-29T22:00:00Z", -10, "2025-12-29", "2025-12-30"],
+  test.each<[string, string, string, string, string | null]>([
+    // where, now (UTC), time zone, the game played, the reminder's day
+    ["Los Angeles, noon", "2025-12-29T20:00:00Z", "America/Los_Angeles", "2025-12-29", "2025-12-30"],
+    ["Los Angeles, just before the game changes", "2025-12-30T07:59:00Z", "America/Los_Angeles", "2025-12-29", "2025-12-30"],
+    ["New York, 8 AM: not the 9 AM an hour away", "2025-12-29T13:00:00Z", "America/New_York", "2025-12-29", "2025-12-30"],
+    ["New York, 1 AM, still the game of the day before", "2025-12-30T06:00:00Z", "America/New_York", "2025-12-29", "2025-12-30"],
+    ["Honolulu, noon", "2025-12-29T22:00:00Z", "Pacific/Honolulu", "2025-12-29", "2025-12-30"],
     // The next game came out there an hour ago, so tomorrow at 9 AM is still that one.
-    ["Honolulu, 11 PM", "2025-12-30T09:00:00Z", -10, "2025-12-30", null],
-    ["London, evening", "2025-12-29T20:00:00Z", 0, "2025-12-29", "2025-12-30"],
-    ["Berlin: the game changes at exactly 9 AM", "2025-12-29T20:00:00Z", 1, "2025-12-29", "2025-12-30"],
+    ["Honolulu, 11 PM", "2025-12-30T09:00:00Z", "Pacific/Honolulu", "2025-12-30", null],
+    ["London, evening", "2025-12-29T20:00:00Z", "Europe/London", "2025-12-29", "2025-12-30"],
+    ["Berlin: the game changes at exactly 9 AM", "2025-12-29T20:00:00Z", "Europe/Berlin", "2025-12-29", "2025-12-30"],
     // 9 AM tomorrow is 11 PM Pacific today: the game they just finished.
-    ["Athens, evening", "2025-12-29T20:00:00Z", 2, "2025-12-29", null],
-    ["Athens, 11 AM, on the new game", "2025-12-30T09:00:00Z", 2, "2025-12-30", null],
-    ["Sydney, 7 AM: not the 9 AM two hours away", "2025-12-29T20:00:00Z", 11, "2025-12-29", "2025-12-31"],
-    ["Sydney, 3 PM: tomorrow's 9 AM has the next one", "2025-12-30T04:00:00Z", 11, "2025-12-29", "2025-12-31"],
-    ["New York, a set not named by its day", "2025-12-29T20:00:00Z", -5, "made-up", "2025-12-30"],
-  ])("%s", (_where, now, hours, played, day) => {
-    const got = remindDay(played, new Date(now), hours * HOUR);
+    ["Athens, evening", "2025-12-29T20:00:00Z", "Europe/Athens", "2025-12-29", null],
+    ["Athens, 11 AM, on the new game", "2025-12-30T09:00:00Z", "Europe/Athens", "2025-12-30", null],
+    ["Sydney, 7 AM: not the 9 AM two hours away", "2025-12-29T20:00:00Z", "Australia/Sydney", "2025-12-29", "2025-12-31"],
+    ["Sydney, 3 PM: tomorrow's 9 AM has the next one", "2025-12-30T04:00:00Z", "Australia/Sydney", "2025-12-29", "2025-12-31"],
+    // The clocks go forward overnight, so 9 AM comes an hour sooner than today's clock says.
+    ["Athens, the night of the spring change", "2027-03-27T18:00:00Z", "Europe/Athens", "2027-03-27", null],
+    ["New York, the night of the spring change", "2027-03-13T20:00:00Z", "America/New_York", "2027-03-13", "2027-03-14"],
+    // Pacific time changes two weeks before Europe. In between, the next game is out in Athens at exactly 9 AM.
+    ["Athens, between the two spring changes", "2027-03-20T19:00:00Z", "Europe/Athens", "2027-03-20", "2027-03-21"],
+    ["New York, a set not named by its day", "2025-12-29T20:00:00Z", "America/New_York", "made-up", "2025-12-30"],
+  ])("%s", (_where, now, zone, played, day) => {
+    const offsetAt = offsetIn(zone);
+    const got = remindDay(played, new Date(now), offsetAt);
     expect(got).toBe(day);
     if (got === null) return;
     // At the time in the note, the game that is out is a later one, and it is still to come.
-    const rings = new Date(Date.parse(`${got}T09:00:00Z`) - hours * HOUR * 60_000);
+    const nine = Date.parse(`${got}T09:00:00Z`);
+    const rings = new Date(nine - offsetAt(new Date(nine)) * 60_000);
+    expect(rings.getTime() + offsetAt(rings) * 60_000).toBe(nine);
     expect(pacificTodayPackId(rings)).not.toBe(played);
     expect(rings.getTime() > Date.parse(now)).toBe(true);
     // Both links carry that same time.
