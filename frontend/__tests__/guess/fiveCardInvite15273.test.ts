@@ -18,6 +18,10 @@ describe("#15273: three ways to offer one card to a friend", () => {
     expect(invite("a", 3, 4).line).toMatch(/^Card 5: /);
     expect(all[1].extra).toBe("Who do you know who'd get it wrong?");
     expect(all[2].line).toBe("You got 3 of 5. Can a friend beat that?");
+    // `extra` is hidden on a short phone, so a card the player chose has to be named in `line`.
+    for (const version of INVITE_VERSIONS) {
+      expect(invite(version, 3, 4).line).toContain(CARDS[4].short.trim().replace(/[.?!]+$/, ""));
+    }
   });
 
   it("asks about the chosen card in every version, with no number that gives it away", () => {

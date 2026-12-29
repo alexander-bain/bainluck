@@ -71,9 +71,11 @@ export function fiveCardInvite({
     return { line: `${named(card)}.`, extra: "Who do you know who'd get it wrong?", button: "Send it to them", message, tag };
   }
   if (version === "c" && scoreKeepsTheSecret(right, cards)) {
+    const start = `They start with: ${named(card)}.`;
     return {
-      line: `You got ${right} of ${cards}. Can a friend beat that?`,
-      extra: `They start with: ${named(card)}.`,
+      // A card they chose themselves is named on every phone, so the change shows.
+      line: isOffered ? `You got ${right} of ${cards}. Can a friend beat that?` : start,
+      extra: isOffered ? start : `Can they beat your ${right} of ${cards}?`,
       button: "Send my score and one card",
       message: `I got ${right} of ${cards} on Oddly Fun ${scoreSquares(right, cards)} Can you beat me? Start with this one. ${questionInWords(card)}`,
       tag,
