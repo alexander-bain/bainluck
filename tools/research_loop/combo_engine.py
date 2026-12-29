@@ -31,6 +31,7 @@ from .gemini_adapter import has_number_literal
 from .schema import ComboCandidate, sha256_text
 from .split_guard import (
     excluded_stories,
+    primary_subjects,
     story_components,
     subject_components,
     subject_key,
@@ -915,7 +916,8 @@ def _excluded_json(conn):
 def _load_valid_atoms(
     conn: sqlite3.Connection, *, require_semantics: bool = False
 ) -> list[dict[str, Any]]:
-    excluded, components = story_components(conn)
+    excluded = excluded_stories(conn)
+    components = primary_subjects(conn, excluded)
     rows = conn.execute(
         """
         SELECT
@@ -1506,12 +1508,7 @@ def _bind_subjects(atoms, components=None):
             a["atom_id"],
             a.get("alias_subject_id"),
             a.get("primary_entity"),
-            components[a["story_cluster_id"]] if components is not None else (
-                _bound_subject(a)
-                or a.get("split_component_id")
-                or a.get("exposure_component")
-                or a.get("story_cluster_id")
-            ),
+            components.get(a["atom_id"]) if components is not None else _bound_subject(a),
         )
         for a in atoms
     )
@@ -2146,7 +2143,8 @@ def _semantic_atoms(conn, development_panel=0):
     from .semantics import development_rows
 
     rows = development_rows(conn, size=development_panel)
-    excluded, components = story_components(conn)
+    excluded = excluded_stories(conn)
+    components = primary_subjects(conn, excluded)
     eligible = (
         row for row in rows
         if row["model_version"].startswith("tier1:development-")

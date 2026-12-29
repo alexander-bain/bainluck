@@ -45,9 +45,9 @@ def subject_components(
 ) -> dict[str, str]:
     """Close subject aliases over the whole pool before any rank or price cut.
 
-    A warehouse split root can carry a bridge absent from this pool. For
-    detached frames also close the supplied aliases transitively. Roots are
-    exclusions only, never a positive entity match or a new known subject.
+    A primary-name root can carry an alias bridge absent from this pool.
+    Never use a split root here: a shared opponent or event is exposure,
+    not evidence that the primary subjects are the same club.
     """
     parent: dict[str, str] = {}
     named: dict[str, str] = {}
@@ -64,13 +64,29 @@ def subject_components(
         if not keys:
             continue
         if component:
-            keys.add(":" + component)  # Disjoint from alphanumeric names and sorts first.
+            keys.add(component)  # Already a normalized primary or alias key.
         roots = {root(key) for key in keys}
         representative = min(roots)
         for key in roots:
             parent[key] = representative
         named[atom_id] = representative
     return {atom: root(key) for atom, key in named.items()}
+
+
+def primary_subjects(conn: sqlite3.Connection, blocked: frozenset[str]) -> dict[str, str]:
+    """Bind primary names before book filtering without admitting excluded stories.
+
+    A row without a price can join a nickname to its full name. It cannot
+    contribute a candidate, a grade, or a common opponent to this map.
+    """
+    rows = conn.execute(
+        """SELECT m.atom_id, m.alias_subject_id, s.primary_entity
+           FROM market_atoms m LEFT JOIN atom_semantics s USING (atom_id)
+           WHERE m.is_sealed_eval = 0
+             AND m.story_cluster_id NOT IN (SELECT value FROM json_each(?))""",
+        (json.dumps(sorted(blocked - {None})),),
+    )
+    return subject_components((aid, alias, primary, None) for aid, alias, primary in rows)
 
 
 def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str, str]]:

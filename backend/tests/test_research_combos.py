@@ -766,3 +766,80 @@ def test_missing_book_bridge_can_only_exclude_never_supply_a_candidate(db):
         assert len(selected) == 2 and "3" in {s.atom_id for s in selected}
     cards = _frame_candidates(frames, None, None)
     assert cards and all("3" in c.atom_ids and len(c.atom_ids) == 2 for c in cards)
+
+
+@pytest.mark.parametrize("book_valid", [True, False])
+def test_shared_opponent_blocks_exposure_without_merging_the_primary_clubs(
+    db, book_valid
+):
+    """The opponent occurs on the eligible fixtures or only on unpriced siblings."""
+    from itertools import product
+
+    from tools.research_loop.atomize import _make_alias_subject_id
+    from tools.research_loop.combo_engine import subject_tokens
+    from tools.research_loop.eval_harness import _compute_slice_metrics
+    from tools.research_loop.single_engine import (
+        B1_Discover_Incumbent,
+        fetch_atoms_by_ids,
+        fetch_catalog_atoms,
+        ranking_subjects,
+        select_diverse_topk,
+    )
+    from tools.research_loop.split_guard import story_components
+
+    clubs = ("Maple Harbor Falcons", "Valley Owls")
+    opponent = "River Foxes"
+    for club in clubs:
+        atom(
+            db,
+            f"Will {club} win the cup?",
+            club,
+            secondary=opponent if book_valid else None,
+        )
+    for i in range(23):
+        atom(db, f"Exhibit {i} opens", f"Exhibit {i}", pred="general")
+    if not book_valid:
+        for club in clubs:
+            atom(db, f"Will {club} win the shield?", club, secondary=opponent)
+    with closing(init_warehouse(db)) as conn, conn:
+        for aid, title in conn.execute(
+            "SELECT atom_id,raw_title FROM market_atoms"
+        ).fetchall():
+            conn.execute(
+                "UPDATE market_atoms SET market_id=?, alias_subject_id=?,book_valid=? WHERE atom_id=?",
+                (
+                    int(aid) + 1,
+                    _make_alias_subject_id(title) if int(aid) < 2 else None,
+                    int(aid) < 25,
+                    aid,
+                ),
+            )
+        items = fetch_catalog_atoms(conn)
+        assert len(items) == 25
+        by_id = fetch_atoms_by_ids(conn, ["0", "1"])
+        assert by_id["0"].split_component_id == by_id["1"].split_component_id
+        frames = _load_valid_atoms(conn, require_semantics=True)
+        # Quarantine still propagates via the shared opponent, including unpriced rows.
+        conn.execute("UPDATE market_atoms SET is_sealed_eval=1 WHERE atom_id='1'")
+        assert {"0", "1"} <= story_components(conn)[0]
+        assert not fetch_atoms_by_ids(conn, ["0", "1"])
+
+    catalog = {it.atom_id: it for it in items}
+    for item in items:
+        item.canonical_grade, item.ordinal_target = "keep", 1
+    for rank, reverse in product(range(1, 20), (False, True)):
+        order = ["0", *(str(i) for i in range(2, 25))]
+        order.insert(rank, "1")
+        for pos, aid in enumerate(order):
+            catalog[aid].discover_incumbent_score = 25 - pos
+        pool = items[::-1] if reverse else items
+        scores = B1_Discover_Incumbent().predict(pool)
+        selected = select_diverse_topk(scores, domain_penalty=0)
+        metrics = _compute_slice_metrics(pool, scores)
+        assert metrics["raw_known_subject_slots"] == metrics["diverse_known_subject_slots"] == 20
+        assert metrics["unique_subjects_at_20"] == 20
+        assert metrics["diverse_unique_subjects_at_20"] == 20
+        assert {"0", "1"} <= {s.atom_id for s in selected}
+    assert len(set(ranking_subjects(list(by_id.values())).values())) == 2
+    first, second = [a for a in frames if a["atom_id"] in ("0", "1")]
+    assert subject_tokens(first).isdisjoint(subject_tokens(second))

@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from .split_guard import story_components, subject_components, subject_keys
+from .split_guard import primary_subjects, story_components, subject_components, subject_keys
 
 try:
     import numpy as np  # type: ignore
@@ -440,6 +440,7 @@ class MarketItem:
     sampling_propensity: float | None = None
 
     split_component_id: str = ""
+    primary_component_id: str = ""
     snapshot_id: str = ""
     market_id: int | None = None
     snapshot_exported_at: str = ""
@@ -588,6 +589,7 @@ class ScoreOutput:
     discover_rank_pct: float = 0.0
     old_1450_eligible: int = 0
     split_component_id: str = ""
+    primary_component_id: str = ""
 
 
 def _compute_blind_spot_score(p_great: float, item: MarketItem) -> float:
@@ -645,6 +647,7 @@ def fetch_atoms_by_ids(conn: sqlite3.Connection, atom_ids: Sequence[str]) -> dic
     if not unique_ids:
         return {}
     blocked, roots = story_components(conn)
+    subjects = primary_subjects(conn, blocked)
     out: dict[str, MarketItem] = {}
     chunk_size = 800
     for i in range(0, len(unique_ids), chunk_size):
@@ -663,6 +666,7 @@ def fetch_atoms_by_ids(conn: sqlite3.Connection, atom_ids: Sequence[str]) -> dic
                 continue
             item = MarketItem.from_mapping(d)
             item.split_component_id = roots[item.story_cluster_id]
+            item.primary_component_id = subjects.get(item.atom_id, "")
             out[item.atom_id] = item
     return out
 
@@ -684,6 +688,7 @@ def fetch_catalog_atoms(
         raise ValueError("Development ranking cannot read the sealed vault")
     clauses.append("ma.is_sealed_eval = 0")
     blocked, roots = story_components(conn)
+    subjects = primary_subjects(conn, blocked)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = (
         f"SELECT {_ATOM_SELECT_COLS} FROM market_atoms ma "
@@ -698,6 +703,7 @@ def fetch_catalog_atoms(
         if d["story_cluster_id"] not in blocked:
             item = MarketItem.from_mapping(d)
             item.split_component_id = roots[item.story_cluster_id]
+            item.primary_component_id = subjects.get(item.atom_id, "")
             items.append(item)
     total_ranked_row = conn.execute(
         "SELECT MAX(discover_rank) FROM market_atoms WHERE is_sealed_eval=0 AND discover_rank IS NOT NULL"
@@ -917,6 +923,7 @@ class B0_Random(BaseRanker):
                     model_id=self.model_id,
                     story_cluster_id=it.story_cluster_id,
                     split_component_id=it.split_component_id,
+                    primary_component_id=it.primary_component_id,
                     entailment_group_id=it.entailment_group_id,
                     alias_subject_id=it.alias_subject_id,
                     macro_domain=it.macro_domain,
@@ -994,6 +1001,7 @@ class B1_Discover_Incumbent(BaseRanker):
                     model_id=self.model_id,
                     story_cluster_id=it.story_cluster_id,
                     split_component_id=it.split_component_id,
+                    primary_component_id=it.primary_component_id,
                     entailment_group_id=it.entailment_group_id,
                     alias_subject_id=it.alias_subject_id,
                     macro_domain=it.macro_domain,
@@ -1146,6 +1154,7 @@ class B2_FunRank_Hashed(BaseRanker):
                     model_id=self.model_id,
                     story_cluster_id=it.story_cluster_id,
                     split_component_id=it.split_component_id,
+                    primary_component_id=it.primary_component_id,
                     entailment_group_id=it.entailment_group_id,
                     alias_subject_id=it.alias_subject_id,
                     macro_domain=it.macro_domain,
@@ -2296,6 +2305,7 @@ class E1_SingleStack(BaseRanker):
                     model_id=self.model_id,
                     story_cluster_id=it.story_cluster_id,
                     split_component_id=it.split_component_id,
+                    primary_component_id=it.primary_component_id,
                     entailment_group_id=it.entailment_group_id,
                     alias_subject_id=it.alias_subject_id,
                     macro_domain=it.macro_domain,
@@ -2316,7 +2326,7 @@ class E1_SingleStack(BaseRanker):
 
 def ranking_subjects(items: Sequence[MarketItem | ScoreOutput]) -> dict[str, str]:
     return subject_components(
-        (it.atom_id, it.alias_subject_id, it.primary_entity, it.split_component_id)
+        (it.atom_id, it.alias_subject_id, it.primary_entity, it.primary_component_id)
         for it in items
     )
 
