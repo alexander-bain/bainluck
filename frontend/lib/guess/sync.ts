@@ -111,6 +111,7 @@ export interface CarryInResponse {
 const CARRY_IN_PREFIX = "bainluck_guess_carry_in_v1:";
 const PENDING_SYNC_PREFIX = "bainluck_guess_pending_sync_v1:";
 const PENDING_GROUP_LINK_PREFIX = "bainluck_guess_pending_group_link_v1:";
+const FIVE_CARD_DAY_KEY = "bainluck_guess_five_card_day_v1";
 
 export interface PendingDailyGroupLink {
   day: string;
@@ -736,6 +737,38 @@ export async function carryInMyGuessGames(
     return null;
   }
   return (await resp.json()) as CarryInResponse;
+}
+
+/**
+ * Counts the first five Daily cards as playing `dayPt`, and answers the account's streak with
+ * that day in it (570: A, #15273). Null when nothing was kept.
+ *
+ * The first account to have the day on this browser keeps it, so signing in as somebody else
+ * does not give them a day they did not play.
+ */
+export async function saveFiveCardDay(
+  userId: string,
+  dayPt: string,
+  options?: { getToken?: () => Promise<string | null> },
+): Promise<number | null> {
+  const mine = `${dayPt}:${userId}`;
+  try {
+    const kept = window.localStorage.getItem(FIVE_CARD_DAY_KEY);
+    if (kept?.startsWith(`${dayPt}:`) && kept !== mine) return null;
+    const headers = await resolveSignedInHeaders(options?.getToken);
+    if (!headers) return null;
+    const resp = await fetch(`${API_URL}/api/guess/me/five-card-day`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ day_pt: dayPt }),
+    });
+    if (!resp.ok) return null;
+    const { streak } = (await resp.json()) as { streak?: unknown };
+    window.localStorage.setItem(FIVE_CARD_DAY_KEY, mine);
+    return typeof streak === "number" ? streak : null;
+  } catch {
+    return null;
+  }
 }
 
 function pendingSyncKey(userId: string): string {

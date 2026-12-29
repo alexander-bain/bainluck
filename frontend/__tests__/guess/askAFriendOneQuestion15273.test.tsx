@@ -162,9 +162,10 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
 
     // Only the lead question is sent on its own.
     await click(find("next-button"));
+    jest.setSystemTime(Date.now() + 1000);
     await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
-    await click(find("lock-button"));
     expect(find("reveal")).not.toBeNull();
+    expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
     expect(find("ask-a-friend")).toBeNull();
   });
 
@@ -207,6 +208,23 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     expect(find("friend-compare")).toBeNull();
     expect(steps()).toEqual(["landing", "card_1_tap", "card_1", "card_2"]);
     for (const event of counted()) expect(event).toMatchObject({ utm_source: "share", utm_content: "one_question" });
+  });
+
+  it("gives a friend the ordinary game after the question, not the five-card game for ad visitors", async () => {
+    await open(FRIEND_LINK);
+    await click(find("tap-0"));
+    for (let i = 1; i < PACK.perRound; i++) {
+      jest.setSystemTime(Date.now() + 1000);
+      await click(find("next-button"));
+      expect(find("prompt")?.textContent).toBe(PACK.cards[i].prompt);
+      await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
+      await click(find("lock-button"));
+    }
+    jest.setSystemTime(Date.now() + 1000);
+    await click(find("next-button"));
+    expect(find("step-end-screen")).not.toBeNull();
+    expect(find("five-card-result")).toBeNull();
+    expect(steps()).toEqual(["landing", "card_1_tap", "card_1", "card_2", "card_3", "card_4", "card_5"]);
   });
 
   it("answers a question from an earlier day, then goes on to today's game", async () => {
@@ -269,8 +287,8 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
 
     await click(find("carry-on"));
     expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
+    jest.setSystemTime(Date.now() + 1000);
     await click(host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]'));
-    await click(find("lock-button"));
     expect(steps()).toEqual(["landing", "card_2"]);
     for (const event of counted()) expect(event).toMatchObject({ utm_source: "share", utm_content: "one_question_back" });
   });

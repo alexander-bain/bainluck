@@ -301,6 +301,20 @@ from app.config.team_aliases import (
     team_nickname_search_expansions,
     team_nickname_team_rows,
 )
+from app.utils.search_side_markets import (
+    SIDE_MARKET_ALIASES,
+    WHOLE_WORD_TERMS as SIDE_MARKET_WHOLE_WORD_TERMS,
+    lead_rows_first as side_market_lead_rows_first,
+    lead_wordings as side_market_lead_wordings,
+)
+from app.utils.search_winner_first import (
+    WINNER_BOARD_SQL,
+    CHAMPION_BOARD_WORDINGS,
+    event_wordings,
+    names_every_word,
+    phrase_alternatives,
+    winner_boards_first,
+)
 from app.utils.search_headline_contender import (
     HEADLINE_MARKET_TIER,
     MIN_CONTENDER_PROBABILITY,
@@ -2330,6 +2344,10 @@ _QUERY_PHRASE_ALIASES: dict[tuple[str, ...], tuple[tuple[str, ...], ...]] = {
     # (`_build_round_word_ilike`), so no alternative reaches Byron Don(alds).
     ("division", "series"): (("alds",), ("nlds",)),
     ("championship", "series"): (("alcs",), ("nlcs",)),
+    # #14073: the Super Bowl's ad and halftime markets, as the venues title them
+    # ("super bowl ads" -> "... run an Ad during Super Bowl LXI?", "... advertise during
+    # the Big Game?"). The table and its two rules: `app.utils.search_side_markets`.
+    **SIDE_MARKET_ALIASES,
     # LAT-P036: `nba finals` has been carried as a sibling of #1761's stemmer bug
     # for six cycles. It is NOT the same defect and no stemmer or synonym fix can
     # reach it. Kalshi names the market **"2026 Pro Basketball Champion"**
@@ -4813,8 +4831,33 @@ def _rerank_search_futures(
     from app.utils.search_instant_page import prioritize_window
 
     ordered = prioritize_window(ordered, expanded)
+    # #14073: a winner question opens with the winner board. Before the exact-title
+    # rule, so a market searched by its own whole name still leads.
+    ordered = _winner_boards_first(ordered, expanded, raw_query)
+    # #14073: "super bowl ads" and "super bowl halftime" open with the board of the
+    # whole question. The statement fetched it first; this keeps it there past the
+    # split above, which hands the lead to the titles that hold the typed words
+    # ("super bowl ad" is in every "... run an Ad during Super Bowl LXV?").
+    ordered = _side_market_board_first(ordered, expanded)
     ordered = _exact_name_matches_first(ordered, raw_query)
     return _live_twin_first(ordered)
+
+
+def _side_market_board_first(markets: list, expanded: list[tuple[str, str | None]]) -> list:
+    """`markets` with the board of a side-market search first (`search_side_markets`):
+    the market whose stored title holds the board's wording, which is the venue's own.
+    Every other market keeps its place. The same list for any other search."""
+    wordings = side_market_lead_wordings([term for term, _e in expanded])
+    if not wordings or len(markets) < 2:
+        return markets
+    rows = [{"market": market} for market in markets]
+    led = side_market_lead_rows_first(
+        rows,
+        wordings,
+        is_market=lambda _row: True,
+        title_of=lambda row: getattr(row["market"], "name", None),
+    )
+    return markets if led is rows else [row["market"] for row in led]
 
 
 _SEARCH_TOPIC_CATEGORY_QUERIES: dict[str, str] = {
@@ -4896,6 +4939,91 @@ def _topic_core_matches_first(
     if not core_open:
         return markets
     return core_open + rest
+
+
+def _winner_event_wordings(
+    expanded: list[tuple[str, str | None]], raw_query: str | None
+) -> list[list[tuple[str, str | None]]]:
+    """The ways the event of a winner question can be worded, or [] when the search does
+    not ask for the winner (#14073). The bare name of a marquee championship asks for
+    it too ("super bowl", "the masters": `search_winner_first.MARQUEE_CHAMPIONSHIPS`).
+
+    The winner words are set aside ("super bowl winner" is about the Super Bowl), then
+    the event's own words come first and any other wording of a nickname after them
+    ("pro football champion").
+    """
+    return event_wordings(
+        expanded,
+        raw_query,
+        synonyms=_SEARCH_TERM_SYNONYMS,
+        other_wordings=lambda words: phrase_alternatives(
+            words, _QUERY_PHRASE_ALIASES, CHAMPION_BOARD_WORDINGS
+        ),
+    )
+
+
+def _winner_question_futures_arms(
+    expanded: list[tuple[str, str | None]], raw_query: str | None
+) -> list:
+    """The winner boards of the event a winner question names, as futures NAME arms
+    (#14073). [] for any other search, so its SQL is what it always was.
+
+    One arm per wording of the event: every word of the wording in the title, and the
+    title a winner board. The winner words themselves are not asked of the title, which
+    is the point: "who will win march madness" reaches "... College Basketball
+    Champion", a title that holds neither "win" nor "march madness". Name-only, like the
+    alias arms, and for the same reason.
+    """
+    arms = []
+    for index, wording in enumerate(_winner_event_wordings(expanded, raw_query)):
+        if index:  # another wording of a nickname: plain words, expanded like any alias
+            wording = _apply_search_synonyms(
+                expand_search_terms([t for t, _e in wording])
+            )
+        arms.append(
+            and_(
+                *[_winner_event_word_in_name(t, e) for t, e in wording],
+                FuturesMarket.name.op("~*")(WINNER_BOARD_SQL),
+            )
+        )
+    return arms
+
+
+def _winner_event_word_in_name(term: str, expansion: str | None):
+    """The word (or its other spelling) as a WHOLE word of the title. The ILIKE is what
+    the trigram index serves; the pattern is what makes it a word, so `champions` is not
+    inside "Championship" and `pro football champion` is not "... Championship MVP"."""
+
+    def _one(word: str):
+        return and_(
+            FuturesMarket.name.ilike(f"%{word}%"),
+            FuturesMarket.name.op("~*")(
+                f"(^|[^[:alnum:]]){_regex_escape(word)}([^[:alnum:]]|$)"
+            ),
+        )
+
+    return or_(_one(term), _one(expansion)) if expansion else _one(term)
+
+
+def _winner_boards_first(
+    markets: list, expanded: list[tuple[str, str | None]], raw_query: str | None
+) -> list:
+    """#14073: "who will win the super bowl", "super bowl winner", "super bowl champion"
+    and the bare name of a marquee championship ("super bowl") open with the market that
+    says who wins, ahead of the ad, halftime and attendance markets that merely hold the
+    event's name. The same list when the search does not ask for the winner or reaches
+    no such board. Rules: `search_winner_first`."""
+    wordings = _winner_event_wordings(expanded, raw_query)
+    if not wordings:
+        return markets
+    return winner_boards_first(
+        markets,
+        titles_of=lambda m: (getattr(m, "name", None), futures_reader_name(m)),
+        # Each word with its other spelling ("super" or "süper"): one of the two.
+        wordings=[[(t, e) for t, e in wording] for wording in wordings],
+        names_it=names_every_word,
+        is_decided=_search_board_is_decided,
+    )
 
 
 def _query_topic_match(market, expanded: list[tuple[str, str | None]]) -> bool:
@@ -7119,16 +7247,44 @@ def _alias_futures_arms(terms: list[str]) -> list:
 
     Compiled through `_build_round_word_ilike` (#9340): an alternative can be a
     round abbreviation (`division series` -> `alds`), and `%alds%` is inside
-    Byron Don(alds). Every other term compiles exactly as before.
+    Byron Don(alds). A word of `search_side_markets.WHOLE_WORD_TERMS` is a whole
+    word too (#14073): `%ad%` is inside "Bad". Every other term compiles exactly
+    as before.
     """
 
     arms = []
     for alternative in _phrase_alias_alternatives(terms):
         expanded = _apply_search_synonyms(expand_search_terms(alternative))
-        arms.append(
-            and_(*[_build_round_word_ilike(FuturesMarket.name, t, e) for t, e in expanded])
-        )
+        arms.append(and_(*[_alias_word_in_name(t, e) for t, e in expanded]))
     return arms + _postseason_round_futures_arms(terms)
+
+
+def _alias_lead_futures_arms(terms: list[str]) -> list:
+    """#14073: the board of the whole question, for a search about the Super Bowl's ads
+    or halftime (`search_side_markets`), as futures NAME arms. Each is one of the arms
+    `_alias_futures_arms` already recalls, so this adds no row: it says which of them
+    lead. [] for every other search, so its SQL is what it always was."""
+    return [
+        and_(
+            *[
+                _alias_word_in_name(t, e)
+                for t, e in _apply_search_synonyms(expand_search_terms(lead))
+            ]
+        )
+        for lead in side_market_lead_wordings(terms)
+    ]
+
+
+def _alias_word_in_name(term: str, expansion: str | None):
+    """One word of an alias wording, asked of a market's title."""
+    if term.lower() not in SIDE_MARKET_WHOLE_WORD_TERMS:
+        return _build_round_word_ilike(FuturesMarket.name, term, expansion)
+    return and_(
+        FuturesMarket.name.ilike(f"%{term}%"),
+        FuturesMarket.name.op("~*")(
+            f"(^|[^[:alnum:]]){_regex_escape(term)}([^[:alnum:]]|$)"
+        ),
+    )
 
 
 def _person_alias_literal_futures_arms(q: str, person_alias) -> list:
@@ -37960,6 +38116,59 @@ def _search_card_asks_the_registry(market, query_terms) -> bool:
     )
 
 
+def _option_name_is_the_terms(name: str | None, remainder: list) -> int:
+    """How wholly the option's name is the terms: 2 word for word, 1 in part, 0 not.
+
+    #16865. Each word of the name has to answer a term of its own, and no word may be
+    left over. "Marlow" is `marlow` (2); "Marlow State", "North Marlow" and
+    "Marlow (W)" hold it and are other options (0). A term also answers a word it is
+    part of, the test `_text_names_every_term` applies to the whole name, so `marl`
+    still names "Marlow" (1), and so does `marlow` name "Marlowe" (1), behind an
+    option it spells out. "Kansas City Chiefs" is not `chiefs`, and no option there
+    is: the caller then takes the board's order, as it always has.
+
+    The name is read into words twice, and word for word under either reading is 2:
+
+    * as the search's own terms are made (`_clean_search_terms`): split at spaces, edge
+      punctuation dropped, what stands INSIDE a word kept. A name typed in full with
+      its hyphen, apostrophe, period or accent ("marlow-reed", "o'marlow", "j.marlow")
+      is one term, and has to meet the name as one word.
+    * at every letter-or-digit run, so `marlow reed` names "Marlow-Reed" too. Only
+      this reading counts a term that is part of a word: under the first, "Marlow-Reed"
+      would hold `marlow` as part of its one word and pass for a whole name.
+    """
+    text = unicodedata.normalize("NFC", name or "").lower()
+    terms = [
+        [
+            unicodedata.normalize("NFC", form).lower().strip(_SEARCH_EDGE_PUNCTUATION)
+            for form in (term, expansion)
+            if form
+        ]
+        for term, expansion in remainder
+    ]
+    as_typed = [word.strip(_SEARCH_EDGE_PUNCTUATION) for word in text.split()]
+    by_run = re.findall(r"[^\W_]+", text)
+    best = 0
+    for words, parts_count in (([w for w in as_typed if w], False), (by_run, True)):
+        left = list(words)
+        if not left or len(left) != len(terms):
+            continue
+        rank = 2
+        for forms in terms:
+            at = next((i for i, word in enumerate(left) if word in forms), None)
+            if at is None and parts_count:
+                rank = 1
+                at = next(
+                    (i for i, word in enumerate(left) if any(f and f in word for f in forms)), None
+                )
+            if at is None:
+                rank = 0
+                break
+            del left[at]
+        best = max(best, rank)
+    return best
+
+
 def _search_query_matched_leg(
     market, board: list, top: list, query_terms, withheld: set, named_entities=()
 ):
@@ -38005,12 +38214,32 @@ def _search_query_matched_leg(
       the page's options (#13903), each with its names. A leg printed under one of
       them is the leg meant, though it does not spell the words typed. Asked only
       after the words found none, and only of this market's own tied things.
+
+    #16865: one option's name can hold another's. `marlow march madness` on a board
+    that lists "Marlow" and "Marlow State" pinned whichever was priced higher,
+    because both names carry `marlow`. Of several matches, an option whose WHOLE
+    name is the words left to an option comes first (`_option_name_is_the_terms`);
+    only when there is none does the board's own order decide, as before. When
+    that option cannot print a number, nothing is pinned: its namesake is not what
+    was searched for.
     """
     remainder = _search_terms_left_to_an_option(market, query_terms)
     if not remainder:
         return None
     priced = [o for o in board if o.id not in withheld and _outcome_prints_a_price(o)]
-    matched = next((o for o in priced if _text_names_every_term(o.name, remainder)), None)
+    # #16865: an option whose whole name is the words typed is the one meant.
+    # Asked of every option the market has: the board the card draws has already
+    # dropped the ones with no price, and one of those may be the option meant.
+    drawn = {id(o) for o in board}
+    held = [*board, *(o for o in getattr(market, "outcomes", None) or () if id(o) not in drawn)]
+    wholly = {id(o): _option_name_is_the_terms(o.name, remainder) for o in held}
+    best = max(wholly.values(), default=0)
+    if best:
+        matched = next((o for o in priced if wholly[id(o)] == best), None)
+        if matched is None:
+            return None  # the option meant prints no number: no namesake is pinned for it
+    else:
+        matched = next((o for o in priced if _text_names_every_term(o.name, remainder)), None)
     if matched is None and named_entities:
         matched = search_matched_outcome.option_of_entity(
             market, priced, named_entities, unanswered=[t for t, _e in remainder]

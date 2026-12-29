@@ -4067,6 +4067,9 @@ class GuessGroupEntry(Base):
 class GuessUserGame(Base):
     """Signed-in player's finished or uploaded game summary across Daily, Rodeo, and Showdown (#15024, Building on #14590).
 
+    `game_kind` "daily_five" is not a finished game. It marks a day someone played the
+    first five Daily cards, which counts for the streak (570: A, #15273).
+
     Separated from `guess_group_entries` (optional `board_entry_id` SET NULL)
     so group/public board rows remain strictly zero-PII and zero guest rows are
     stored here.

@@ -652,12 +652,6 @@ async def test_build_related_futures_route_ripple_baseline_flat_reversed_and_rea
         def _fk_off(conn, _rec):
             conn.execute("PRAGMA foreign_keys=OFF")
 
-        @sa_event.listens_for(Session, "loaded_as_persistent")
-        def _attach_utc(_sess, target):
-            for attr, val in list(target.__dict__.items()):
-                if isinstance(val, datetime) and val.tzinfo is None:
-                    target.__dict__[attr] = val.replace(tzinfo=timezone.utc)
-
         tables = [
             Sport.__table__,
             Team.__table__,
@@ -670,6 +664,12 @@ async def test_build_related_futures_route_ripple_baseline_flat_reversed_and_rea
         t_snap = FIXED_NOW - timedelta(hours=1, minutes=20)
         fresh_dt = datetime.fromisoformat(FRESH_GAME)
         with Session(engine) as s:
+            @sa_event.listens_for(s, "loaded_as_persistent")
+            def _attach_utc(_sess, target):
+                for attr, val in list(target.__dict__.items()):
+                    if isinstance(val, datetime) and val.tzinfo is None:
+                        target.__dict__[attr] = val.replace(tzinfo=timezone.utc)
+
             s.add(Sport(id=1, key="americanfootball_nfl", name="NFL", active=True))
             s.add_all([
                 Team(
@@ -1069,12 +1069,6 @@ async def test_coverage_loss_8_8_7_and_recovery_8_7_8_stay_quiet_through_route(
         def _fk_off(conn, _rec):
             conn.execute("PRAGMA foreign_keys=OFF")
 
-        @sa_event.listens_for(Session, "loaded_as_persistent")
-        def _attach_utc(_sess, target):
-            for attr, val in list(target.__dict__.items()):
-                if isinstance(val, datetime) and val.tzinfo is None:
-                    target.__dict__[attr] = val.replace(tzinfo=timezone.utc)
-
         tables = [
             Sport.__table__,
             Team.__table__,
@@ -1103,6 +1097,12 @@ async def test_coverage_loss_8_8_7_and_recovery_8_7_8_stay_quiet_through_route(
         final_consensus = devig_consensus(_poll_cols(pattern[-1]), method="mean")
 
         with Session(engine) as s:
+            @sa_event.listens_for(s, "loaded_as_persistent")
+            def _attach_utc(_sess, target):
+                for attr, val in list(target.__dict__.items()):
+                    if isinstance(val, datetime) and val.tzinfo is None:
+                        target.__dict__[attr] = val.replace(tzinfo=timezone.utc)
+
             s.add(Sport(id=1, key="americanfootball_nfl", name="NFL", active=True))
             s.add_all([
                 Team(
