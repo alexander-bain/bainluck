@@ -53,8 +53,7 @@ export function FriendCard({
     recordDailyFunnelStep("card_1_tap", { roundKey: pack.id });
     recordDailyFunnelStep("card_1", { roundKey: pack.id });
     // Kept from here on: the next screen gives the answer away.
-    saveFriendAnswer(pack, { index: asked.index, pick: value });
-    setMine(value);
+    setMine(saveFriendAnswer(pack, { index: asked.index, pick: value }));
     window.scrollTo(0, 0);
   };
 

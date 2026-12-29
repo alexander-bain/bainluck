@@ -11,6 +11,7 @@ jest.mock("@/hooks", () => ({
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
+import { saveFriendAnswer } from "@/lib/guess/friendAnswers";
 import { friendQuestionFrom, pickInWords, questionInWords } from "@/lib/guess/oneQuestion";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { buildGuessShareMetadata } from "@/lib/guess/sharePreview";
@@ -276,6 +277,31 @@ describe("#15273: sending it, and the friend who opens it", () => {
     await answer(0);
     expect(find("reveal")).not.toBeNull();
     expect(loadGame(PACK)?.here.map((player) => player.guesses[1])).toEqual([1, 0]);
+  });
+
+  test.each([
+    ["before the game gets to it", 1],
+    ["while it is up", 2],
+  ])("honors an answer given in another tab %s", async (_when, cardsPlayed) => {
+    saveBetCheckAnswer("no");
+    await open("/guess?from=start");
+    for (let i = 0; i < cardsPlayed; i++) {
+      await answer(0);
+      await click(find("next-button"));
+    }
+    // Another tab of this browser opens the link to card 3 and misses it.
+    expect(saveFriendAnswer(PACK, { index: 2, pick: 0 })).toBe(0);
+    expect(saveFriendAnswer(PACK, { index: 2, pick: 1 })).toBe(0);
+    if (cardsPlayed === 1) {
+      await answer(0);
+      await click(find("next-button"));
+    } else {
+      await answer(1);
+    }
+    expect(find("reveal")).not.toBeNull();
+    expect(find("prompt")?.textContent).toBe(PACK.cards[2].prompt);
+    expect(find("kept-answer-note")).not.toBeNull();
+    expect(loadGame(PACK)?.here[0].guesses[2]).toBe(0);
   });
 
   it("keeps two friends' cards at once", async () => {

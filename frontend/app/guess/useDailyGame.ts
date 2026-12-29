@@ -68,7 +68,7 @@ import {
   type PublicBoardResponse,
 } from "@/lib/guess/api";
 import { decodeGroup, encodeGroup, mergeFromLink, uniqueName } from "@/lib/guess/link";
-import { clearFriendAnswers, loadFriendAnswers } from "@/lib/guess/friendAnswers";
+import { clearFriendAnswers, loadFriendAnswers, withStoredAnswers } from "@/lib/guess/friendAnswers";
 import type { FriendQuestion } from "@/lib/guess/oneQuestion";
 import { clearFailedCardRating, enqueueFailedCardRating, flushPendingCardRatings } from "@/lib/guess/ratingRetry";
 import { askAboutDay, chanceOnCard, type ShownChance } from "@/lib/guess/playChances";
@@ -2352,8 +2352,13 @@ export function useDailyGame({
     window.scrollTo(0, 0);
   }, [isToday, isLegacyPack, boardNickname, boardEntryId, game.here, rememberOwnEntryIds, rememberOwnedGroupReceipt, pack.id, packVersion, restartAfterPackChange]);
 
-  const answerCard = useCallback((guess: number | null) => {
-    if (guess === null || !isValidGuess(card, guess)) return;
+  const answerCard = useCallback((tapped: number | null) => {
+    if (tapped === null || !isValidGuess(card, tapped)) return;
+    // The first answer to a friend's card stands, also when it was given in another tab while this
+    // card was up. Its result has been on screen since.
+    const known = game.turn === 0 ? withStoredAnswers(pack, kept) : kept;
+    if (known !== kept) setKept(known);
+    const guess = (game.turn === 0 ? known.find((k) => k.index === game.index)?.pick : undefined) ?? tapped;
     localInteractionGenRef.current += 1;
     const waited = shownAt.current.at === draftAt ? (Date.now() - shownAt.current.time) / 1000 : 0;
     const seconds = Math.max(0, Math.min(MAX_CARD_SECONDS, Math.round(waited * 10) / 10));
@@ -2402,7 +2407,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack, isToday, friendPick]);
+  }, [card, draftAt, pack, kept, game.turn, game.here.length, game.index, isLegacyPack, isToday, friendPick]);
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
@@ -2418,6 +2423,11 @@ export function useDailyGame({
     oneTapAnsweredAt.current = Date.now();
     answerCard(value);
   }, [answerCard, draftAt, game.index, setDraft]);
+
+  // One may have been answered in another tab since this game was opened.
+  useEffect(() => {
+    if (game.phase === "play") setKept((now) => withStoredAnswers(pack, now));
+  }, [game.phase, game.index, pack]);
 
   // The card a friend sent, already answered: its result comes up without asking again. With more
   // people on the phone the answer is the first one's, and the others still take their turns.

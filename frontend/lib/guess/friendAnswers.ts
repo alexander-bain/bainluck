@@ -24,16 +24,24 @@ export function loadFriendAnswers(pack: GamePack): FriendQuestion[] {
   }
 }
 
-/** Keeps an answer, unless that card already has one. */
-export function saveFriendAnswer(pack: GamePack, answer: FriendQuestion): void {
+/** `known` with any answer added that this phone has stored since, perhaps from another tab. */
+export function withStoredAnswers(pack: GamePack, known: FriendQuestion[]): FriendQuestion[] {
+  const added = loadFriendAnswers(pack).filter((stored) => !known.some((old) => old.index === stored.index));
+  return added.length > 0 ? [...known, ...added] : known;
+}
+
+/** Keeps an answer, unless that card already has one. Returns the pick that stands. */
+export function saveFriendAnswer(pack: GamePack, answer: FriendQuestion): number {
   const kept = loadFriendAnswers(pack);
-  if (kept.some((old) => old.index === answer.index)) return;
+  const first = kept.find((old) => old.index === answer.index);
+  if (first) return first.pick;
   try {
     const entries = [...kept, answer].map((entry) => ({ ...entry, cardId: pack.cards[entry.index].id }));
     window.localStorage.setItem(slotFor(pack.id), JSON.stringify(entries));
   } catch {
     // A browser that refuses storage still plays. The page hands the answer to the game itself.
   }
+  return answer.pick;
 }
 
 export function clearFriendAnswers(packId: string): void {
