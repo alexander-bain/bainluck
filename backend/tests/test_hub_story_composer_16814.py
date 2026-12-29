@@ -689,3 +689,75 @@ def test_published_market_top_outcomes_and_mixed_live_suspended_counts():
     assert d_ranked["phase"] == "delayed"
     assert d_comm["status"] == "ready"
     assert d_comm["lines"][0]["text"] == "Delayed: 1 delayed event in Sunday Slate."
+
+
+def test_withholds_when_any_contributing_probability_source_is_undated():
+    """Checker #8185504119:
+    When `kalshi` is 0.68 (1 min ago) and `espn` is undated (either formatted dict
+    without `updated_at` or raw legacy number 0.58), the card blends to 58% but
+    `_card_observed_at` must return None so the hub withholds as `missing_timestamp`
+    rather than reporting `ready` with 1 close game (matching `require_complete=True`).
+    """
+    from app.utils.container_presentation import present_sections
+
+    one_min_ago = (FIXED_NOW - timedelta(minutes=1)).isoformat()
+
+    def _run(sources: dict):
+        sections, _ = present_sections(
+            [{"type": "event", "id": 77, "container_id": 1, "class": "games"}],
+            event_cards={
+                77: {
+                    "id": 77,
+                    "status": "scheduled",
+                    "hero_probability": 0.58,
+                    "win_probability_sources": sources,
+                }
+            },
+            market_cards={},
+            market_event_ids={},
+            failed={},
+            order_classes=lambda present: sorted(present),
+            unclassified="unclassified",
+        )
+        return build_hub_story_stack(_hub("Mixed Source Hub", sections), now=FIXED_NOW)
+
+    # Mixed: kalshi fresh (0.68) + espn undated dict (0.58)
+    m_ranked, m_comm = _run(
+        {
+            "kalshi": {"value": 0.68, "updated_at": one_min_ago},
+            "espn": {"value": 0.58},
+        }
+    )
+    assert m_ranked["phase"] == "pre_event"
+    assert m_comm["status"] == "withheld"
+    assert m_comm["withheld_reason"] == "missing_timestamp"
+    assert m_comm["as_of"] is None
+    assert m_ranked["modules"] == []
+
+    # Mixed: kalshi fresh (0.68) + espn raw legacy number (0.58)
+    l_ranked, l_comm = _run({"kalshi": {"value": 0.68, "updated_at": one_min_ago}, "espn": 0.58})
+    assert l_ranked["phase"] == "pre_event"
+    assert l_comm["status"] == "withheld"
+    assert l_comm["withheld_reason"] == "missing_timestamp"
+    assert l_comm["as_of"] is None
+    assert l_ranked["modules"] == []
+
+    # Control: both undated -> withheld
+    u_ranked, u_comm = _run({"kalshi": {"value": 0.68}, "espn": {"value": 0.58}})
+    assert u_comm["status"] == "withheld"
+    assert u_comm["withheld_reason"] == "missing_timestamp"
+    assert u_ranked["modules"] == []
+
+    # Control: both fresh -> ready, counts 1 close entry
+    f_ranked, f_comm = _run(
+        {
+            "kalshi": {"value": 0.68, "updated_at": one_min_ago},
+            "espn": {"value": 0.58, "updated_at": one_min_ago},
+        }
+    )
+    assert f_comm["status"] == "ready"
+    assert f_comm["as_of"] == one_min_ago
+    assert "1 entry currently between 35% and 65% probability." in " ".join(
+        ln["text"] for ln in f_comm["lines"]
+    )
+    assert [m["kind"] for m in f_ranked["modules"]] == ["pre_game_outlook"]

@@ -285,16 +285,17 @@ def _card_observed_at(
         if ts is not None:
             return ts
     wp_sources = card.get("win_probability_sources")
-    if isinstance(wp_sources, Mapping):
-        src_times = [
-            ts
-            for entry in wp_sources.values()
-            if isinstance(entry, Mapping)
-            and (ts := _parse_utc(entry.get("updated_at") or entry.get("observed_at"))) is not None
-        ]
-        if src_times:
-            # Conservative oldest-contributor clock so one stale source cannot hide behind a fresh one.
-            return min(src_times)
+    if isinstance(wp_sources, Mapping) and wp_sources:
+        src_times: list[datetime] = []
+        for entry in wp_sources.values():
+            if not isinstance(entry, Mapping):
+                return None
+            ts = _parse_utc(entry.get("updated_at") or entry.get("observed_at"))
+            if ts is None:
+                return None
+            src_times.append(ts)
+        # Conservative oldest-contributor clock so one stale or undated source cannot hide behind a fresh one.
+        return min(src_times)
     return None
 
 
