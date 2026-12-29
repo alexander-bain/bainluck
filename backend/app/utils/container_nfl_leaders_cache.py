@@ -177,7 +177,9 @@ def decode_week_leader_card(raw: str | bytes | None, now: float) -> dict | None:
     return card
 
 
-def filter_week_leader_cards(payload: dict, now: float) -> dict:
+def filter_week_leader_cards(
+    payload: dict, now: float, *, sports_mode: bool = False
+) -> dict:
     """Last public feed check, after projection and before trade refresh.
 
     Check the actual opening after any expiry, including cache hits. Internal
@@ -187,12 +189,12 @@ def filter_week_leader_cards(payload: dict, now: float) -> dict:
     if "offset" not in available or not isinstance(available.get("items"), list):
         return available
 
-    # Cold and cached signed-in Sports responses both carry the personalized
-    # flag. Their items are already a slice of the reader's ranked edition.
+    # Sports pages, including guest cache hits, are already slices of a
+    # ranked edition. A projected caption can change, a card's seat cannot.
     items = explain_feed_opening(
         available["items"],
         offset=available["offset"],
-        preserve_order=available.get("personalized") is True,
+        preserve_order=sports_mode or available.get("personalized") is True,
     )
     return available if items is available["items"] else {**available, "items": items}
 

@@ -649,7 +649,7 @@ def feed_sports_pers_base_cache_key(page_base_key: str) -> str:
 
 
 def render_feed_page_from_base(
-    base: Any, *, limit: int, offset: int
+    base: Any, *, limit: int, offset: int, guest_sports: bool = False
 ) -> Optional[dict]:
     """Slice a stored page base into the payload ``get_feed`` would have built.
 
@@ -687,6 +687,13 @@ def render_feed_page_from_base(
     if not isinstance(total, int) or total != len(items):
         return None
     out = dict(base)
+    if guest_sports and items:
+        # The shared input stays in base order. The edition names the full
+        # guest list that actually supplies this page, including on cache hits.
+        from app.utils.feed_opening_explanations import order_guest_sports_opening
+
+        items = order_guest_sports_opening(items)
+        out[FEED_EDITION_FIELD] = feed_edition_token(items)
     out["items"] = items[offset : offset + limit]
     out["total"] = total
     out["limit"] = limit

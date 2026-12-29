@@ -157,6 +157,32 @@ def test_mixed_page_and_first_twenty_standalone_futures_are_different_windows():
     assert served[0]["reason"] == bundles[0]["data"]["shared_question"]
 
 
+def test_guest_sports_slices_one_order_without_editing_the_shared_deck():
+    from app.utils.feed_cache import feed_edition_token, render_feed_page_from_base
+    from app.utils.feed_opening_explanations import order_guest_sports_opening
+
+    rows = [
+        future(i) if i == 4 else {
+            "type": "event",
+            "context_summary": "Harbor leads by four points." if i % 2 else "",
+            "data": {"id": i, "status": "live", "home_team": "Harbor"},
+        }
+        for i in range(6)
+    ]
+    base = {"items": rows, "total": len(rows), "edition": feed_edition_token(rows)}
+    before = deepcopy(base)
+    ordered = order_guest_sports_opening(rows)
+    assert [row["data"]["id"] for row in ordered] == [1, 3, 4, 5, 0, 2]
+    assert all(row is rows[row["data"]["id"]] for row in ordered)
+    page = render_feed_page_from_base(base, limit=2, offset=2, guest_sports=True)
+    assert page["edition"] == feed_edition_token(ordered)
+    served = filter_week_leader_cards(page, 0, sports_mode=True)
+    assert [row["data"]["id"] for row in served["items"]] == [4, 5]
+    assert served["items"][1]["reason"] == rows[5]["context_summary"]
+    assert render_feed_page_from_base(base, limit=2, offset=2)["items"] == rows[2:4]
+    assert base == before
+
+
 def test_personalized_repairs_preserve_rank_and_cached_rows_across_both_windows():
     silent = {**future(1), "reason": ""}
     context = "The hearing moved to Friday."
