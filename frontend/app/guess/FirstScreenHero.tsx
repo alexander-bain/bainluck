@@ -89,10 +89,11 @@ function TickMark({ className }: { className: string }) {
 
 /**
  * The first screen's message, short enough to stand above an ad visitor's first card (#15273).
- * They land on the card and never see the hero below. A short phone drops the last line, so
- * both answers still show.
+ * They land on the card and never see the hero below. Where a score comes after the first few
+ * cards, it says how short that is, in place of the two lines on what the game is. Otherwise a
+ * short phone drops the last line, so both answers still show.
  */
-export function AdVisitorIdentity() {
+export function AdVisitorIdentity({ scoreAfter }: { scoreAfter: number | null }) {
   return (
     <div className="text-center" data-testid="ad-visitor-identity">
       <ul className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
@@ -109,16 +110,18 @@ export function AdVisitorIdentity() {
         <li className="flex basis-full items-center justify-center gap-2" data-testid="identity-row-guessing-game">
           <TickMark className="text-base" />
           <span data-testid="identity-word" className="text-lg font-black leading-tight text-text-primary">
-            A free daily guessing game
+            {scoreAfter === null ? "A free daily guessing game" : `${scoreAfter} quick guesses, then your score`}
           </span>
         </li>
       </ul>
-      <p
-        className="mt-0.5 text-sm leading-tight text-text-primary [@media(max-height:599px)]:hidden"
-        data-testid="ad-visitor-tagline"
-      >
-        Guess what the world thinks will happen.
-      </p>
+      {scoreAfter === null && (
+        <p
+          className="mt-0.5 text-sm leading-tight text-text-primary [@media(max-height:599px)]:hidden"
+          data-testid="ad-visitor-tagline"
+        >
+          Guess what the world thinks will happen.
+        </p>
+      )}
     </div>
   );
 }

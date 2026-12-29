@@ -97,7 +97,7 @@ export function withoutClosingMarket(text: string): string {
 export function dailyCard(daily: Daily) {
   const {
     pack, isLegacyPack, isToday, betCheckYesPct, isDesktop, game, canShare, groupCode, boardError,
-    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, adFiveCards, betCheckAnswer,
+    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, betCheckAnswer,
     boardGraphsOpen, setBoardGraphsOpen, handleBetCheck, browserSaved, liveReturnForecast,
     effectiveReturnStage, chooseReturnSelfForecast, retryReturnForecastSync, loadBoard, leaveFailedGroup,
     card, step, ownEntryIdSet, visiblePeople, coinOn, board, done, dotOf, boardSkills, rows, line, draft,
@@ -262,7 +262,7 @@ export function dailyCard(daily: Daily) {
           {askedPick !== null ? (
             <FriendAsk card={card} pick={askedPick} />
           ) : answersFirst ? (
-            <AdVisitorIdentity />
+            <AdVisitorIdentity scoreAfter={adScoreAfterFive ? pack.perRound : null} />
           ) : (
             aroundCard
           )}
