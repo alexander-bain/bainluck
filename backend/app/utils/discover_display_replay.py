@@ -765,6 +765,7 @@ FEED_CACHE_REASONS = frozenset(
         "leader_unavailable",
         "page_base",
         "redis_unavailable",
+        "sports_pers_base",
     }
 )
 _RECORDER_STATES = frozenset({"armed", "recording", "complete", "refused", "abandoned"})

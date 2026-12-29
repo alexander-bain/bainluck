@@ -9,10 +9,11 @@ jest.mock("@/hooks", () => ({
 }));
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
+import { withoutMarketWord } from "@/app/guess/DailyCard";
 import { GAME_STICKY_CTA_CLASS } from "@/app/guess/playStyles";
 import { isPaidAdLink } from "@/lib/guess/adLink";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
-import { emptyEntry } from "@/lib/guess/engine";
+import { emptyEntry, isTap } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { hasAnsweredBetCheck, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
@@ -30,7 +31,14 @@ function reply(status: number, body: unknown): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => body } as unknown as Response;
 }
 
-const FREE_GAME_LINE = "Free guessing game, nothing to bet";
+const BACK_TOMORROW_RULES = {
+  base_pct: 24,
+  base_basis: "Made up.",
+  deltas: {},
+  observed_bases: {
+    plain: { key: "plain", n: 200, returned: 75, pct: 38, margin_pct: null, sentence: "Of 200 players on their first day, 75 came back the next day." },
+  },
+};
 const NO_BETTING_NOTE = "There's no betting here: nothing to bet, nothing to buy. You just guess.";
 const AD_PURE_LUCK_LINE = "Pure Luck is a pretend player that picks at random. Try to beat its score.";
 
@@ -73,8 +81,14 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
   const firstTap = () => host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]');
 
   /** An ad visitor's one tap, and the moment it takes to read the result. */
-  async function answerCardOne(): Promise<void> {
+  async function answerInOneTap(): Promise<void> {
     await click(firstTap());
+    jest.setSystemTime(Date.now() + 1000);
+  }
+
+  /** On to the next card, and the moment it takes to read it. */
+  async function nextCard(): Promise<void> {
+    await click(find("next-button"));
     jest.setSystemTime(Date.now() + 1000);
   }
 
@@ -143,7 +157,7 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     expect(find("guess-home-container")).toBeNull();
     expect(find("bet-check-gate")).toBeNull();
 
-    await answerCardOne();
+    await answerInOneTap();
     expect(find("reveal")).not.toBeNull();
     expect(find("bet-check-gate")).toBeNull();
 
@@ -157,33 +171,80 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     expect(hasAnsweredBetCheck()).toBe(false);
     expect(countedSteps().filter((step) => step.startsWith("bet_check"))).toEqual([]);
 
-    // The button must not sit on the answers the note pushed down, until there is one to lock in.
-    expect(find("lock-button-sticky")?.className).toBe("mt-3");
-    await click(firstTap());
-    expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
-    await click(find("lock-button"));
-    await click(find("next-button"));
+    // Nothing is pinned over the answers the note pushed down.
+    expect(find("lock-button-sticky")).toBeNull();
+    jest.setSystemTime(Date.now() + 1000);
+    await answerInOneTap();
+    await nextCard();
     expect(find("prompt")?.textContent).toBe(PACK.cards[2].prompt);
     expect(find("no-betting-note")).toBeNull();
-    expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
   });
 
   it("says what the game is above an ad visitor's first card, and only there", async () => {
     await open(`/guess${META_AD}`);
-    expect(find("free-game-line")?.textContent).toBe(FREE_GAME_LINE);
-    expect(comesBefore(find("free-game-line"), find("card"))).toBe(true);
+    const identity = find("ad-visitor-identity");
+    expect(comesBefore(identity, find("card"))).toBe(true);
+    expect(identity?.querySelector('[data-testid="identity-row-not-gambling"] .sr-only')?.textContent).toBe("Not gambling");
+    expect(identity?.querySelector('[data-testid="identity-row-not-market"] .sr-only')?.textContent).toBe(
+      "Not a prediction market",
+    );
+    // One line through each crossed-out word, and none through what the game is.
+    expect(identity?.querySelectorAll('[data-testid="identity-strike-line"]')).toHaveLength(4);
+    const isGame = identity?.querySelector('[data-testid="identity-row-guessing-game"]');
+    expect(isGame?.textContent).toBe("A free daily guessing game");
+    expect(isGame?.querySelector('[data-testid="identity-strike-line"]')).toBeNull();
+    expect(find("ad-visitor-tagline")?.textContent).toBe("Guess what the world thinks will happen.");
+    // On a short phone these two give way to the answers.
+    expect(find("ad-visitor-tagline")?.className).toContain("[@media(max-height:599px)]:hidden");
+    expect(find("card-head-row")?.className).toContain("[@media(max-height:599px)]:hidden");
 
-    await answerCardOne();
-    expect(find("free-game-line")).toBeNull();
+    await answerInOneTap();
+    expect(find("ad-visitor-identity")).toBeNull();
     await click(find("next-button"));
-    expect(find("free-game-line")).toBeNull();
+    expect(find("ad-visitor-identity")).toBeNull();
+    expect(find("card-head-row")?.className).not.toContain("hidden");
+  });
+
+  it("shows the chance of coming back from card 2 on for an ad visitor, and on card 1 for everyone else", async () => {
+    const otherReplies = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes("/api/guess/return-forecast")
+        ? reply(200, { mode: "session", stage: "first_session", day: DAY, base_pct: 38, basis: "Made up.", rules: BACK_TOMORROW_RULES, yesterday: null })
+        : otherReplies(input, init),
+    ) as typeof fetch;
+
+    await open(`/guess${META_AD}`);
+    await settle(() => false);
+    expect(find("return-forecast-card")).toBeNull();
+    await answerInOneTap();
+    await click(find("next-button"));
+    expect(find("return-forecast-pct")?.textContent).toBe("38%");
+    await close();
+    window.localStorage.clear();
+
+    await open("/guess?from=start");
+    await settle(() => false);
+    await click(find("bet-check-no"));
+    expect(find("return-forecast-pct")?.textContent).toBe("38%");
+  });
+
+  test.each([
+    ["The Mets are also in this market, which runs through November 1.", "The Mets are also in this group, which runs through November 1."],
+    ["Both markets close on March 1.", "Both close on March 1."],
+    ["This market closes on March 1.", "This card closes on March 1."],
+    ["Each market needs an official result.", "Each one needs an official result."],
+    ["The stock market has to close higher.", "The stock market has to close higher."],
+    ["This market cap has to pass $5 trillion.", "This market cap has to pass $5 trillion."],
+    ["", ""],
+  ])("card 1 reads %s as %s", (written, shown) => {
+    expect(withoutMarketWord(written)).toBe(shown);
   });
 
   it("explains Pure Luck to an ad visitor under card 1 and beside its first score", async () => {
     await open(`/guess${META_AD}`);
     expect(find("pure-luck-intro")?.textContent).toBe(AD_PURE_LUCK_LINE);
 
-    await answerCardOne();
+    await answerInOneTap();
     expect(find("pure-luck-intro")?.textContent).toBe(AD_PURE_LUCK_LINE);
     expect(comesBefore(board(), find("pure-luck-intro"))).toBe(true);
     expect(comesBefore(find("pure-luck-intro"), find("reveal"))).toBe(true);
@@ -197,17 +258,43 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     expect(find("one-tap-hint")?.textContent).toBe("Tap your answer");
     expect(find("lock-button")).toBeNull();
 
-    await answerCardOne();
+    await answerInOneTap();
     expect(find("reveal")).not.toBeNull();
 
-    // Card 2 is laid out as it is for everyone, and waits for Lock in.
-    await click(find("next-button"));
+    // Card 2 is laid out as it is for everyone.
+    await nextCard();
     expect(comesBefore(board(), find("card"))).toBe(true);
+  });
+
+  it("takes one tap on every card with choices, and Lock in on a slider", async () => {
+    await open(`/guess${META_AD}`);
+    const slider = PACK.cards.findIndex((card) => !isTap(card));
+    expect(slider).toBeGreaterThan(4);
+    for (let i = 0; i < slider; i++) {
+      expect(find("prompt")?.textContent).toBe(PACK.cards[i].prompt);
+      expect(find("one-tap-hint")?.textContent).toBe("Tap your answer");
+      expect(find("lock-button")).toBeNull();
+      await answerInOneTap();
+      expect(find("reveal")).not.toBeNull();
+      await nextCard();
+      if (find("round-button")) await click(find("round-button"));
+      jest.setSystemTime(Date.now() + 1000);
+    }
+    expect(find("prompt")?.textContent).toBe(PACK.cards[slider].prompt);
     expect(find("one-tap-hint")).toBeNull();
+    expect(find("lock-button")).not.toBeNull();
+  });
+
+  it("does not answer the next card when an ad visitor double taps Next card", async () => {
+    await open(`/guess${META_AD}`);
+    await answerInOneTap();
+    await click(find("next-button"));
     await click(firstTap());
     expect(find("reveal")).toBeNull();
-    expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
-    await click(find("lock-button"));
+    expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
+
+    jest.setSystemTime(Date.now() + 1000);
+    await click(firstTap());
     expect(find("reveal")).not.toBeNull();
   });
 
@@ -229,7 +316,8 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     expect(comesBefore(board(), find("card"))).toBe(true);
     expect(comesBefore(find("pure-luck-intro"), find("card"))).toBe(true);
     expect(find("pure-luck-intro")?.textContent).toBe("You're up against Pure Luck, which picks at random. Beat it.");
-    expect(find("free-game-line")).toBeNull();
+    expect(find("ad-visitor-identity")).toBeNull();
+    expect(find("card-head-row")?.className).not.toContain("hidden");
     expect(find("one-tap-hint")).toBeNull();
     expect(find("lock-button-sticky")?.className).toBe(GAME_STICKY_CTA_CLASS);
     await click(firstTap());
@@ -257,15 +345,27 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     expect(countedSteps()).toEqual(["landing", "card_1_tap", "card_1"]);
   });
 
-  it("counts an ad visitor's one tap as both steps, and nothing on card 2", async () => {
+  it("counts an ad visitor's one tap as both steps on card 1, and as the answer on card 2", async () => {
     await open(`/guess${META_AD}`);
     expect(countedSteps()).toEqual(["landing"]);
-    await answerCardOne();
+    await answerInOneTap();
     expect(countedSteps()).toEqual(["landing", "card_1_tap", "card_1"]);
 
-    await click(find("next-button"));
+    await nextCard();
     await click(firstTap());
-    expect(countedSteps()).toEqual(["landing", "card_1_tap", "card_1"]);
+    expect(countedSteps()).toEqual(["landing", "card_1_tap", "card_1", "card_2"]);
+  });
+
+  it("counts each of the first five answers once", async () => {
+    await open(`/guess${META_AD}`);
+    for (let i = 0; i < 5; i++) {
+      if (i > 0) await click(find("next-button"));
+      jest.setSystemTime(Date.now() + 1000);
+      await click(firstTap());
+      if (find("lock-button")) await click(find("lock-button"));
+      jest.setSystemTime(Date.now() + 1000);
+    }
+    expect(countedSteps()).toEqual(["landing", "card_1_tap", "card_1", "card_2", "card_3", "card_4", "card_5"]);
   });
 
   // Whether a game is an ad visitor's belongs to the game, not to the link it is reopened from.
@@ -276,7 +376,7 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     ["card 2", "a plain link", "/guess"],
   ])("still tells an ad visitor who left at %s and came back by %s", async (leftAt, _by, address) => {
     await open(`/guess${META_AD}`);
-    await answerCardOne();
+    await answerInOneTap();
     if (leftAt === "card 2") await click(find("next-button"));
     await close();
 
@@ -296,7 +396,7 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     "asks on an earlier day started from Play, and still tells on the ad's game reopened by %s",
     async (address) => {
       await open(`/guess${META_AD}`);
-      await answerCardOne();
+      await answerInOneTap();
       await close();
 
       await open(`/guess?day=${EARLIER_DAY}`);

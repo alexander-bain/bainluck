@@ -5206,6 +5206,10 @@ jobs:
         id: db_840d_search_completions_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label completions840d --junit /tmp/completions840d-junit.xml --log /tmp/completions840d.txt --expected 2 -- tests/integration/test_search_completions_pg_840d.py -v -rs -p no:cacheprovider
+      - name: "#13903 joining a catalog copy into the older registry row, and its undo (real Postgres)"
+        id: db_13903_entity_catalog_join_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-pg-junit-gate.sh --label catalogjoin13903 --junit /tmp/catalogjoin13903-junit.xml --log /tmp/catalogjoin13903.txt --expected 41 -- tests/integration/test_entity_catalog_join_pg_13903.py -v -rs -p no:cacheprovider
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.
