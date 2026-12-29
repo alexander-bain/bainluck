@@ -69,7 +69,7 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     window.history.replaceState(null, "", address);
     root = createRoot(host);
     await act(async () => root?.render(<GuessPageClient />));
-    await settle(() => ["card", "bet-check-gate", "guess-home-container"].some((id) => find(id) !== null));
+    await settle(() => ["card", "bet-check-gate", "guess-home-container", "reveal"].some((id) => find(id) !== null));
   }
 
   /** True when the first part comes before the second on the page. */
@@ -381,7 +381,9 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     await close();
 
     await open(address);
-    await click(find("carry-on"));
+    // The ad's own link goes straight back to the game; any other way back offers Carry on.
+    if (address === "/guess") await click(find("carry-on"));
+    else expect(find("carry-on")).toBeNull();
     if (leftAt === "the first answer") {
       expect(find("reveal")).not.toBeNull();
       await click(find("next-button"));
@@ -405,7 +407,8 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
       await close();
 
       await open(address);
-      await click(find("carry-on"));
+      if (address === "/guess") await click(find("carry-on"));
+      else expect(find("carry-on")).toBeNull();
       await click(find("next-button"));
       expect(find("bet-check-gate")).toBeNull();
       expect(find("no-betting-note")).not.toBeNull();

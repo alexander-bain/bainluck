@@ -64,6 +64,9 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
 
   async function click(el: HTMLElement | null): Promise<void> {
     if (!el) throw new Error("Nothing to click");
+    // A person's taps are apart. The five-card score takes no tap in its first half second,
+    // so that a double tap on "See your score" presses nothing on it (`FirstMomentShield`).
+    jest.setSystemTime(Date.now() + 1000);
     await act(async () => el.click());
   }
 

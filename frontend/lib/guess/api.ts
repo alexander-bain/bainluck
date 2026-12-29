@@ -4,6 +4,7 @@
 
 import { API_URL } from "../api";
 import { describeLoadFailure } from "../loadFailure";
+import { earlyTodayPackResponse } from "./earlyTodayPack";
 import type { GamePack, PlayerEntry } from "./types";
 
 export const GROUP_CODE_RE = /^[a-z0-9]{8,24}$/;
@@ -331,7 +332,9 @@ export async function readErrorInfo(res: Response, fallback: string): Promise<{ 
 
 export async function fetchTodayPack(day?: string | null, signal?: AbortSignal): Promise<DailyEditionResponse> {
   const qs = day ? `?day=${encodeURIComponent(day)}` : "";
-  const res = await fetch(`${API_URL}/api/guess/today${qs}`, { cache: "no-store", signal });
+  // A paid ad's link asks for today's cards before this code has loaded (#15273): use that answer.
+  const early = day ? null : await earlyTodayPackResponse(signal);
+  const res = early ?? (await fetch(`${API_URL}/api/guess/today${qs}`, { cache: "no-store", signal }));
   if (!res.ok) {
     const info = await readErrorInfo(res, "Today's cards are not ready right now.");
     throw new GuessApiError(res.status, info.detail, info.reason);

@@ -10,6 +10,7 @@ import { recordFunnelStep } from "@/lib/funnelCount";
 
 import { cardMarkOutcome } from "./CardProgressMarks";
 import { Header } from "./DailyHeader";
+import { FirstMomentShield } from "./FirstMomentShield";
 import { PANEL, PRIMARY } from "./playStyles";
 import { SharePanel } from "./SharePanel";
 import type { Daily } from "./useDailyGame";
@@ -84,6 +85,8 @@ export function fiveCardResult(daily: Daily) {
           <p data-testid="five-card-stop-note">You can stop here.</p>
         </div>
 
+        {/* A double tap on "See your score" must not press either of these. */}
+        <FirstMomentShield className="space-y-3">
         <div>
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
             Play {total - cards} more to rank
@@ -119,6 +122,7 @@ export function fiveCardResult(daily: Daily) {
             </p>
           )}
         </div>
+        </FirstMomentShield>
       </div>
     </div>
   );
