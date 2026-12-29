@@ -264,11 +264,43 @@ def _matched_rates_for_days(
 # rates are measured from the landing. To compare ads the owner's rule is narrower: each step
 # against the step before it, over only the Pacific days that measured both.
 #
-# ``PAID_FLOW_SINCE`` is the first whole Pacific day on the paid flow as it is now. On Mon
-# Dec 28, 2026 PT two changes to what a paid visitor sees merged and deployed: both answers
-# clear on card 2 (#16866, 1:05 PM) and the result after five cards (#16872, 6:10 PM). A window
-# that reaches back before this day mixes the old flow with the new one, and the page says so.
-PAID_FLOW_SINCE = date(2026, 12, 29)
+# ``PAID_FLOW_SINCE`` is the first whole Pacific day on the paid flow as it is now. What a paid
+# visitor sees changed on Mon Dec 28, 2026 PT (both answers clear on card 2, #16866, and the
+# result after five cards, #16872) and again early on Tue Dec 29 PT (answers kept in reach on
+# short phones and a reload going back to the card, #16895, merged 12:39 AM). A window that
+# reaches back before this day mixes an older flow with the present one, and the page says so.
+# Move this day, and the page's copy of it, when the paid flow next changes.
+PAID_FLOW_SINCE = date(2026, 12, 30)
+
+#: A paid ad's link, by the same test the page uses to open on card 1
+#: (``frontend/lib/guess/adLink.ts``): ``utm_medium`` is ``paid`` or starts ``paid_`` / ``paid-``.
+#: Tags are stored trimmed and in lower case. Only these rows are "ads" below: a direct visit,
+#: a friend's link or a social post with the same campaign or ad tag is other traffic, and it
+#: never sees the score after five cards.
+_PAID_MEDIUM_RE = re.compile(r"^paid(?:[_-]|$)")
+
+
+def is_paid_medium(utm_medium: str) -> bool:
+    return bool(_PAID_MEDIUM_RE.match((utm_medium or "").strip().lower()))
+
+
+#: Pairs that are shown with their counts but given no share and never named as a drop,
+#: because not everyone counted at the first step can take the second, and nothing stored
+#: says how many could.
+#:
+#: - ``landing`` to ``card_1_tap``: a landing is counted every time the ad's link opens,
+#:   also on a reload and on a return to a game already begun (an ordinary save or a paid
+#:   one, carried on at card 2, 3, 4 or 5). Those visits have no first tap left to make.
+#: - ``card_5`` to ``five_card_result``: the score after five cards is offered only to a
+#:   game that began from a paid link and is on today's cards. ``card_5`` under an ad's tags
+#:   also counts a game begun another way and carried on through the ad's link.
+#:
+#: Between cards the step before is always one whose players can all take the next, so
+#: those shares stay. A game carried on joins at the card it had reached, which can make a
+#: share between cards read high, never low.
+PAIRS_WITHOUT_A_KNOWN_SHARE: frozenset = frozenset(
+    {("landing", "card_1_tap"), ("card_5", "five_card_result")}
+)
 
 #: A paid visitor's steps in the order they happen. Counts are stored for every one of them.
 PAID_AD_SEQUENCE: Tuple[str, ...] = (
@@ -292,21 +324,25 @@ def _adjacent_transitions(
 
     A day on which either step was not yet counted is left out of that pair on both sides,
     so a step that started being counted later is never read as a drop. A pair that no day
-    measured is ``available: False`` with no numbers. These are event counts, not people.
+    measured is ``available: False`` with no numbers. A pair in
+    ``PAIRS_WITHOUT_A_KNOWN_SHARE`` keeps its counts and is ``comparable: False`` with no
+    share. These are event counts, not people.
     """
     out: List[Dict[str, Any]] = []
     for from_step, to_step in zip(sequence, sequence[1:]):
+        comparable = (from_step, to_step) not in PAIRS_WITHOUT_A_KNOWN_SHARE
         active = [
-            rec
-            for rec in day_records
+            i
+            for i, rec in enumerate(day_records)
             if rec["counts"].get(from_step, 0) > 0 or rec["counts"].get(to_step, 0) > 0
         ]
-        both = [
-            rec
-            for rec in day_records
+        both_at = {
+            i
+            for i, rec in enumerate(day_records)
             if from_step in rec["tracked_steps"] and to_step in rec["tracked_steps"]
-        ]
-        measured = [rec for rec in active if rec in both]
+        }
+        both = [day_records[i] for i in sorted(both_at)]
+        measured = [i for i in active if i in both_at]
         excluded_days = len(active) - len(measured)
         if not both:
             out.append(
@@ -317,6 +353,7 @@ def _adjacent_transitions(
                     "to_count": 0,
                     "retain_pct": None,
                     "available": False,
+                    "comparable": comparable,
                     "measured_days": 0,
                     "excluded_days": excluded_days,
                 }
@@ -330,8 +367,9 @@ def _adjacent_transitions(
                 "to_step": to_step,
                 "from_count": from_count,
                 "to_count": to_count,
-                "retain_pct": _pct(to_count, from_count),
+                "retain_pct": _pct(to_count, from_count) if comparable else None,
                 "available": True,
+                "comparable": comparable,
                 "measured_days": len(measured),
                 "excluded_days": excluded_days,
             }
@@ -952,9 +990,11 @@ async def get_daily_funnel_summary(
                 if camp != DEFAULT_TAG:
                     available_campaigns.add(camp)
                 available_devices.add(dev)
-                # The ads to choose from are the ones of the source and campaign chosen.
+                # The ads to choose from are the paid ads of the source and campaign chosen.
+                paid_link = is_paid_medium(med)
                 if (
                     content != DEFAULT_TAG
+                    and paid_link
                     and (not src_filter or src == src_filter)
                     and (not camp_filter or camp == camp_filter)
                 ):
@@ -964,7 +1004,9 @@ async def get_daily_funnel_summary(
                     continue
                 if camp_filter and camp != camp_filter:
                     continue
-                if content_filter and content != content_filter:
+                # Choosing an ad narrows the whole read to that paid ad. The same tag on a
+                # friend's link or a social post is not the ad.
+                if content_filter and (content != content_filter or not paid_link):
                     continue
                 if dev_filter and dev != dev_filter:
                     continue
@@ -999,6 +1041,8 @@ async def get_daily_funnel_summary(
                 )
                 # The same ad on another device that day is the same ad: add the counts, and
                 # call a step measured only where every one of its rows measured it.
+                if not paid_link:
+                    continue
                 ad_day = creative_days[(src, med, camp, content)].get(day.isoformat())
                 if ad_day is None:
                     creative_days[(src, med, camp, content)][day.isoformat()] = {
@@ -1063,6 +1107,8 @@ async def get_daily_funnel_summary(
         ),
         "rows": rows_payload,
         "creatives": _creative_rows(creative_days),
+        "creatives_scope": "paid_links",
+        "pairs_without_a_known_share": [list(pair) for pair in sorted(PAIRS_WITHOUT_A_KNOWN_SHARE)],
         "paid_sequence": list(PAID_AD_SEQUENCE),
         "paid_flow_since": PAID_FLOW_SINCE.isoformat(),
         "days_before_paid_flow": sum(1 for day in ordered_days if day < PAID_FLOW_SINCE),

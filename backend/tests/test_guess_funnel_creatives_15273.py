@@ -152,12 +152,12 @@ def test_an_ad_is_one_row_across_devices_and_ads_stay_apart():
     )
     body = client.get(URL, params={"days": 1}).json()
     ads = body["creatives"]
-    # Most landings first; the visit with no tags is a row of its own, and so is each ad.
+    # Most landings first. The visit with no tags is not an ad: it is in the rows below only.
     assert [(a["utm_source"], a["utm_campaign"], a["utm_content"]) for a in ads] == [
         ("meta", "winter_made_up", "ad_b"),
         ("meta", "winter_made_up", "ad_a"),
-        ("direct", "none", "none"),
     ]
+    assert body["creatives_scope"] == "paid_links"
     ad_a = ads[1]
     assert ad_a["utm_medium"] == "paid"
     assert ad_a["counts"]["landing"] == 50 and ad_a["counts"]["card_5"] == 25
@@ -200,8 +200,9 @@ def test_each_step_is_set_against_the_one_before_it():
         "to_step": "card_1_tap",
         "from_count": 50,
         "to_count": 40,
-        "retain_pct": 80.0,
+        "retain_pct": None,
         "available": True,
+        "comparable": False,
         "measured_days": 1,
         "excluded_days": 0,
     }
@@ -209,7 +210,10 @@ def test_each_step_is_set_against_the_one_before_it():
     assert pairs[("card_1", "card_2")]["retain_pct"] == 75.0
     assert pairs[("card_2", "card_3")]["retain_pct"] == 100.0
     assert pairs[("card_3", "card_4")]["retain_pct"] == 66.7
-    assert pairs[("card_5", "five_card_result")]["retain_pct"] == 50.0
+    # The score keeps its counts and is given no share (see the test of it below).
+    score = pairs[("card_5", "five_card_result")]
+    assert (score["from_count"], score["to_count"]) == (18, 9)
+    assert score["retain_pct"] is None and score["comparable"] is False
     assert pairs[("five_card_result", "five_card_share")]["retain_pct"] == 33.3
 
 
@@ -275,6 +279,7 @@ def test_a_pair_that_no_day_measured_has_no_numbers():
         "to_count": 0,
         "retain_pct": None,
         "available": False,
+        "comparable": False,
         "measured_days": 0,
         "excluded_days": 1,
     }
@@ -283,14 +288,19 @@ def test_a_pair_that_no_day_measured_has_no_numbers():
 
 
 def test_a_measured_nothing_is_a_zero_and_nothing_before_it_is_no_rate():
-    client = _client({TODAY: {_key("ad_a"): _steps(landing=12, card_1_tap=0)}})
+    client = _client(
+        {TODAY: {_key("ad_a"): _steps(landing=12, card_1_tap=6, card_1=0)}}
+    )
     pairs = _pairs(client.get(URL, params={"days": 1}).json()["creatives"][0])
-    assert pairs[("landing", "card_1_tap")]["retain_pct"] == 0.0
-    assert pairs[("landing", "card_1_tap")]["available"] is True
+    # Six tapped card 1 and none locked it in: that is a measured nothing, not a gap.
+    assert pairs[("card_1_tap", "card_1")]["retain_pct"] == 0.0
+    assert pairs[("card_1_tap", "card_1")]["available"] is True
     # Nothing reached card 1, so there is no share of it that reached card 2.
     assert pairs[("card_1", "card_2")]["retain_pct"] is None
     assert pairs[("card_1", "card_2")]["available"] is True
     assert pairs[("card_1", "card_2")]["measured_days"] == 0
+    # (The first tap has no share at all: see the test of it below.)
+    assert pairs[("landing", "card_1_tap")]["retain_pct"] is None
 
 
 def test_a_step_counts_as_measured_for_an_ad_only_where_all_its_rows_that_day_measured_it():
@@ -421,16 +431,16 @@ def test_the_ads_to_choose_from_are_those_of_the_source_and_campaign_chosen():
 
 
 def test_the_read_says_since_when_the_paid_flow_is_as_it_is_and_how_much_of_the_window_is_older():
-    assert guess_funnel.PAID_FLOW_SINCE == date(2026, 12, 29)
+    assert guess_funnel.PAID_FLOW_SINCE == date(2026, 12, 30)
     client = _client({})
-    for days, older in ((1, 0), (3, 0), (4, 1), (7, 4), (14, 11)):
+    for days, older in ((1, 0), (2, 0), (3, 1), (7, 5), (14, 12)):
         body = client.get(URL, params={"days": days}).json()
-        assert body["paid_flow_since"] == "2026-12-29"
+        assert body["paid_flow_since"] == "2026-12-30"
         assert body["days_before_paid_flow"] == older, days
         assert body["creatives"] == []
     # A window that ended before the change is all older.
     assert (
-        client.get(URL, params={"days": 3, "end_day": "2026-12-28"}).json()[
+        client.get(URL, params={"days": 3, "end_day": "2026-12-29"}).json()[
             "days_before_paid_flow"
         ]
         == 3
@@ -447,6 +457,10 @@ def test_an_ad_row_says_how_many_of_its_days_are_from_the_older_flow():
             },
             date(2026, 12, 29): {
                 _key("ad_a"): _steps(landing=9),
+                _key("ad_b"): _steps(),
+            },
+            date(2026, 12, 30): {
+                _key("ad_a"): _steps(landing=9),
                 _key("ad_b"): _steps(landing=4),
             },
             TODAY: {_key("ad_b"): _steps(landing=4)},
@@ -456,14 +470,14 @@ def test_an_ad_row_says_how_many_of_its_days_are_from_the_older_flow():
         a["utm_content"]: a
         for a in client.get(URL, params={"days": 7}).json()["creatives"]
     }
-    assert (ads["ad_a"]["active_days"], ads["ad_a"]["days_before_paid_flow"]) == (3, 2)
+    assert (ads["ad_a"]["active_days"], ads["ad_a"]["days_before_paid_flow"]) == (4, 3)
     assert (ads["ad_a"]["first_day"], ads["ad_a"]["last_day"]) == (
         "2026-12-27",
-        "2026-12-29",
+        "2026-12-30",
     )
     # A day stored with nothing counted is not a day the ad ran.
     assert (ads["ad_b"]["active_days"], ads["ad_b"]["days_before_paid_flow"]) == (2, 0)
-    assert ads["ad_b"]["first_day"] == "2026-12-29"
+    assert ads["ad_b"]["first_day"] == "2026-12-30"
 
 
 def test_the_steps_of_a_paid_visit_are_all_stored_steps_in_the_order_they_happen():
@@ -510,8 +524,201 @@ def test_adjacent_pairs_alone():
             "to_count": 0,
             "retain_pct": None,
             "available": False,
+            "comparable": True,
             "measured_days": 0,
             "excluded_days": 0,
         }
         for a, b in zip(seq, seq[1:])
     ]
+
+
+# --- paid links only, and what has no known share (review of #16897) ---------------------------
+
+
+@pytest.mark.parametrize(
+    "medium, paid",
+    [
+        ("paid", True),
+        ("paid_social", True),
+        ("paid-social", True),
+        (" PAID ", True),
+        ("Paid_Search", True),
+        ("paidish", False),
+        ("unpaid", False),
+        ("social", False),
+        ("none", False),
+        ("", False),
+    ],
+)
+def test_a_paid_link_is_told_the_way_the_page_tells_it(medium, paid):
+    assert guess_funnel.is_paid_medium(medium) is paid
+
+
+def test_traffic_that_is_not_from_a_paid_link_is_never_an_ad():
+    """A direct visit and two social groups all reach card 5. None is shown the score."""
+    through_five = dict(
+        landing=30, card_1_tap=28, card_1=28, card_2=27, card_3=26, card_4=25, card_5=25
+    )
+    client = _client(
+        {
+            TODAY: {
+                "direct|none|none|none|mobile": _steps(**through_five),
+                "friend|social|none|none|mobile": _steps(**through_five),
+                "meta|social|winter_made_up|post_made_up|mobile": _steps(
+                    **through_five
+                ),
+                "meta|paid|winter_made_up|ad_a|mobile": _steps(
+                    **through_five, five_card_result=25
+                ),
+                "meta|paid_social|winter_made_up|ad_s|mobile": _steps(
+                    **through_five, five_card_result=24
+                ),
+            }
+        }
+    )
+    body = client.get(URL, params={"days": 1}).json()
+    assert sorted((a["utm_medium"], a["utm_content"]) for a in body["creatives"]) == [
+        ("paid", "ad_a"),
+        ("paid_social", "ad_s"),
+    ]
+    # Only paid ads can be chosen: a social post's tag is not one of them.
+    assert body["filters"]["utm_contents"] == ["ad_a", "ad_s"]
+    # The view of all traffic is as it was: every row, and every landing in the total.
+    assert len(body["rows"]) == 5
+    assert body["summary_totals"]["landing"] == 150
+
+
+def test_the_same_tag_on_a_paid_link_and_a_social_post_is_two_things():
+    """Ten paid landings and five social ones under one source, campaign and ad tag."""
+    client = _client(
+        {
+            TODAY: {
+                "meta|paid|winter_made_up|ad_a|mobile": _steps(landing=6, card_1=4),
+                "meta|paid|winter_made_up|ad_a|desktop": _steps(landing=4, card_1=2),
+                "meta|social|winter_made_up|ad_a|mobile": _steps(landing=5, card_1=5),
+                "friend|social|none|friend_tag|mobile": _steps(landing=3, card_1=3),
+            }
+        }
+    )
+    everything = client.get(URL, params={"days": 1}).json()
+    assert everything["summary_totals"]["landing"] == 18
+    assert [
+        (a["utm_medium"], a["counts"]["landing"]) for a in everything["creatives"]
+    ] == [("paid", 10)]
+    assert everything["filters"]["utm_contents"] == ["ad_a"]
+
+    # The ad chosen is the paid ad: ten landings on two devices, not fifteen.
+    chosen = client.get(
+        URL,
+        params={
+            "days": 1,
+            "utm_source": "meta",
+            "utm_campaign": "winter_made_up",
+            "utm_content": "ad_a",
+        },
+    ).json()
+    assert chosen["summary_totals"]["landing"] == 10
+    assert sorted((r["utm_medium"], r["device_class"]) for r in chosen["rows"]) == [
+        ("paid", "desktop"),
+        ("paid", "mobile"),
+    ]
+    assert chosen["creatives"][0]["counts"]["landing"] == 10
+
+    # A tag that only a friend's link carries is no ad: choosing it shows nothing.
+    friend = client.get(URL, params={"days": 1, "utm_content": "friend_tag"}).json()
+    assert friend["summary_totals"]["landing"] == 0
+    assert friend["rows"] == [] and friend["creatives"] == []
+
+    # One device of the two-device ad.
+    phone = client.get(
+        URL, params={"days": 1, "utm_content": "ad_a", "device_class": "mobile"}
+    ).json()
+    assert phone["creatives"][0]["counts"]["landing"] == 6
+
+
+def test_the_score_has_counts_and_no_share():
+    """Card 5 under an ad also counts a game carried on that is never offered the score."""
+    client = _client(
+        {
+            TODAY: {
+                # Two games finished card 5 under this ad; one of them began from Play.
+                _key("ad_a"): _steps(
+                    landing=2,
+                    card_1_tap=1,
+                    card_1=1,
+                    card_2=1,
+                    card_3=1,
+                    card_4=1,
+                    card_5=2,
+                    five_card_result=1,
+                    five_card_share=1,
+                )
+            }
+        }
+    )
+    body = client.get(URL, params={"days": 1}).json()
+    pairs = _pairs(body["creatives"][0])
+    score = pairs[("card_5", "five_card_result")]
+    assert score["available"] is True and score["comparable"] is False
+    assert (score["from_count"], score["to_count"]) == (2, 1)
+    assert score["retain_pct"] is None
+    assert score["measured_days"] == 1
+    # Everyone who saw the score could send the friend link: that share is known.
+    share = pairs[("five_card_result", "five_card_share")]
+    assert share["comparable"] is True and share["retain_pct"] == 100.0
+    # Between cards every pair is compared; the first tap and the score are not.
+    assert [k for k, t in pairs.items() if not t["comparable"]] == [
+        ("landing", "card_1_tap"),
+        ("card_5", "five_card_result"),
+    ]
+    assert body["pairs_without_a_known_share"] == [
+        ["card_5", "five_card_result"],
+        ["landing", "card_1_tap"],
+    ]
+
+
+def test_the_first_tap_has_counts_and_no_share():
+    """A landing is also counted when a saved game is carried on, with no first tap left."""
+    client = _client(
+        {
+            TODAY: {
+                # Eight games carried on through this ad after one to four answers: each is
+                # a landing, none has a first tap to make, and all go on through card 5.
+                _key("ad_a"): _steps(landing=8, card_2=2, card_3=4, card_4=6, card_5=8),
+                # A fresh visit to another ad, for comparison.
+                _key("ad_b"): _steps(
+                    landing=1,
+                    card_1_tap=1,
+                    card_1=1,
+                    card_2=1,
+                    card_3=1,
+                    card_4=1,
+                    card_5=1,
+                    five_card_result=1,
+                ),
+            }
+        }
+    )
+    ads = {
+        a["utm_content"]: a
+        for a in client.get(URL, params={"days": 1}).json()["creatives"]
+    }
+    for ad in ads.values():
+        first = _pairs(ad)[("landing", "card_1_tap")]
+        assert first["available"] is True and first["comparable"] is False
+        assert first["retain_pct"] is None
+    carried = _pairs(ads["ad_a"])
+    # The raw counts are all there.
+    assert (
+        carried[("landing", "card_1_tap")]["from_count"],
+        carried[("landing", "card_1_tap")]["to_count"],
+    ) == (8, 0)
+    assert (
+        ads["ad_a"]["counts"]["landing"] == 8 and ads["ad_a"]["counts"]["card_5"] == 8
+    )
+    # Nobody was counted at the first tap or card 1, so no share of them is claimed either.
+    assert carried[("card_1_tap", "card_1")]["retain_pct"] is None
+    assert carried[("card_1", "card_2")]["retain_pct"] is None
+    # Between cards a game carried on can only make a share read high, never as a loss.
+    assert carried[("card_2", "card_3")]["retain_pct"] == 200.0
+    assert carried[("card_4", "card_5")]["retain_pct"] == 133.3

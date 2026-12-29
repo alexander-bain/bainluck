@@ -29,13 +29,17 @@ function ad(content: string, at: (number | null)[], more: Partial<DailyFunnelCre
     const from = at[i];
     const reached = at[i + 1];
     const available = from !== null && reached !== null;
+    // As the server answers: the first tap and the score have counts and no share.
+    const comparable = to !== "card_1_tap" && to !== "five_card_result";
     return {
       from_step: SEQUENCE[i],
       to_step: to,
       from_count: available ? (from as number) : 0,
       to_count: available ? (reached as number) : 0,
-      retain_pct: available && (from as number) > 0 ? Math.round(((reached as number) / (from as number)) * 1000) / 10 : null,
+      retain_pct:
+        comparable && available && (from as number) > 0 ? Math.round(((reached as number) / (from as number)) * 1000) / 10 : null,
       available,
+      comparable,
       measured_days: available ? 1 : 0,
       excluded_days: 0,
     };
@@ -152,24 +156,33 @@ describe("#15273: the Daily funnel, ad by ad", () => {
     expect(first.textContent).toContain("meta · paid");
     expect(first.textContent).toContain("2 days, Dec 29 to Dec 30");
     const step = (block: HTMLElement, to: string) => block.querySelector<HTMLElement>(`[data-testid="daily-funnel-creative-step-${to}"]`);
-    expect(step(first, "card_1_tap")?.textContent).toBe("Card 1 tap40.0%480 of 1,200");
+    expect(step(first, "card_1")?.textContent).toBe("Card 197.9%470 of 480");
+    expect(step(first, "card_1")?.title).toBe("Card 1, out of Card 1 tap");
     expect(step(first, "card_2")?.textContent).toBe("Card 250.0%235 of 470");
-    expect(step(first, "five_card_result")?.textContent).toBe("Score95.2%200 of 210");
+    // The first tap and the score have their counts and no share: a landing also counts a
+    // return to a game already begun, and card 5 also counts games never shown the score.
+    expect(step(first, "card_1_tap")?.textContent).toBe("Card 1 tap—480 counted");
+    expect(step(first, "card_1_tap")?.title).toBe("Card 1 tap: a count with no share");
+    expect(step(first, "five_card_result")?.textContent).toBe("Score—200 counted");
+    expect(step(first, "five_card_result")?.title).toBe("Score: a count with no share");
+    const note = find("daily-funnel-creatives-no-share-note")?.textContent ?? "";
+    expect(note).toContain("Card 1 tap and Score have counts and no share");
+    expect(note).toContain("can read high, never low");
     expect(step(first, "five_card_share")?.textContent).toBe("Friend link5.0%10 of 200");
-    expect(step(first, "card_1_tap")?.title).toBe("Card 1 tap, out of Landing");
     // Eight steps after the landing, for every ad.
     expect(first.querySelectorAll('[data-testid^="daily-funnel-creative-step-"]')).toHaveLength(8);
-    expect(step(blocks[1], "card_1_tap")?.textContent).toBe("Card 1 tap80.0%160 of 200");
+    expect(step(blocks[1], "card_1_tap")?.textContent).toBe("Card 1 tap—160 counted");
   });
 
   it("marks the step that kept the least, and never the friend link", async () => {
     await card();
     const [adB, adA] = all("daily-funnel-creative");
-    // Ad B loses most at the first tap (40.0% kept); its friend link at 5.0% is a choice, not a drop.
-    expect(adB.querySelector('[data-biggest-drop="true"]')?.getAttribute("data-testid")).toBe("daily-funnel-creative-step-card_1_tap");
+    // Ad B loses most between card 1 and card 2 (50.0% kept). Its first tap (480 for 1,200 landings) has no
+    // share, so it is never the drop; its friend link at 5.0% is a choice, not a drop.
+    expect(adB.querySelector('[data-biggest-drop="true"]')?.getAttribute("data-testid")).toBe("daily-funnel-creative-step-card_2");
     expect(adB.querySelectorAll('[data-biggest-drop="true"]')).toHaveLength(1);
     expect(adB.querySelector('[data-testid="daily-funnel-creative-biggest-drop"]')?.textContent).toBe(
-      "Biggest drop: Landing → Card 1 tap, 40.0% kept",
+      "Biggest drop: Card 1 → Card 2, 50.0% kept",
     );
     // Ad A loses most between card 1 and card 2 (75.0% kept).
     expect(adA.querySelector('[data-biggest-drop="true"]')?.getAttribute("data-testid")).toBe("daily-funnel-creative-step-card_2");
@@ -185,14 +198,20 @@ describe("#15273: the Daily funnel, ad by ad", () => {
     // A step no day counted is skipped, not read as everyone lost.
     expect(biggestAdjacentDrop(ad("part", [100, null, 90, 45, 45, 45, 45, 45, 0]))?.to_step).toBe("card_2");
     // Two steps that kept the same share: the one that lost more counts.
-    expect(biggestAdjacentDrop(ad("tie", [100, 50, 50, 25, 25, 25, 25, 25, 0]))?.to_step).toBe("card_1_tap");
-    expect(biggestAdjacentDrop(ad("tie2", [100, 100, 50, 50, 25, 25, 25, 25, 0]))?.to_step).toBe("card_1");
+    expect(biggestAdjacentDrop(ad("tie", [100, 100, 50, 50, 25, 25, 25, 25, 0]))?.to_step).toBe("card_1");
+    expect(biggestAdjacentDrop(ad("tie2", [100, 100, 100, 50, 50, 25, 25, 25, 0]))?.to_step).toBe("card_2");
+    // The first tap is never the drop: a landing also counts a return with no first tap left.
+    expect(biggestAdjacentDrop(ad("returns", [100, 0, 0, 40, 40, 40, 40, 40, 0]))).toBeNull();
+    expect(biggestAdjacentDrop(ad("returns2", [100, 10, 10, 10, 9, 9, 9, 9, 0]))?.to_step).toBe("card_3");
     // More reached a step than the one before it (a reload can count twice): not a drop.
     expect(biggestAdjacentDrop(ad("more", [10, 12, 12, 12, 12, 12, 12, 12, 0]))).toBeNull();
     // A step marked as not counted is never the drop, whatever numbers came with it.
     const marked = ad("marked", [100, 90, 90, 90, 90, 90, 90, 90, 0]);
     marked.transitions[2] = { ...marked.transitions[2], available: false, from_count: 90, to_count: 9, retain_pct: 10 };
-    expect(biggestAdjacentDrop(marked)?.to_step).toBe("card_1_tap");
+    expect(biggestAdjacentDrop(marked)).toBeNull();
+    const markedWithADrop = ad("marked2", [100, 90, 90, 90, 80, 80, 80, 80, 0]);
+    markedWithADrop.transitions[2] = { ...markedWithADrop.transitions[2], available: false, from_count: 90, to_count: 9, retain_pct: 10 };
+    expect(biggestAdjacentDrop(markedWithADrop)?.to_step).toBe("card_3");
   });
 
   it("says a step is not counted yet instead of showing a nought", async () => {
@@ -205,8 +224,8 @@ describe("#15273: the Daily funnel, ad by ad", () => {
     expect(step("five_card_result")?.textContent).toBe("Score—Not counted yet");
     // Counted, with nothing before it: no share to show, but it is not "not counted".
     await card({ data: data({ creatives: [ad("ad_none", [0, 0, 0, 0, 0, 0, 0, 0, 0])] }) });
-    expect(all("daily-funnel-creative")[0].querySelector('[data-testid="daily-funnel-creative-step-card_1_tap"]')?.textContent).toBe(
-      "Card 1 tap—0 of 0",
+    expect(all("daily-funnel-creative")[0].querySelector('[data-testid="daily-funnel-creative-step-card_1"]')?.textContent).toBe(
+      "Card 1—0 of 0",
     );
   });
 
@@ -240,7 +259,8 @@ describe("#15273: the Daily funnel, ad by ad", () => {
 
   it("says so when nothing was counted, and draws nothing for a server that sends no ads", async () => {
     await card({ data: data({ creatives: [] }) });
-    expect(find("daily-funnel-creatives")?.textContent).toContain("No visits counted for this choice yet.");
+    expect(find("daily-funnel-creatives-empty")?.textContent).toBe("No paid visits counted for this choice yet.");
+    expect(find("daily-funnel-creatives-no-share-note")).toBeNull();
     expect(all("daily-funnel-creative")).toHaveLength(0);
     await card({ data: data({ creatives: undefined }) });
     expect(find("daily-funnel-creatives")).toBeNull();
@@ -272,6 +292,90 @@ describe("#15273: the Daily funnel, ad by ad", () => {
   it("is drawn standing alone too", async () => {
     await act(async () => root.render(<DailyFunnelCreativeTable creatives={[AD_A]} paidFlowSince="2026-12-29" />));
     expect(all("daily-funnel-creative")).toHaveLength(1);
+  });
+
+  // --- review of #16897: paid links only, exact comparison, choices that always show --------------
+
+  it("names the drop by the counts, not by the rounded percentages shown", () => {
+    // 29 of 42 is 69.048% and 20 of 29 is 68.966%: both read 69.0%, and card 2 to 3 kept less.
+    const close = ad("close", [42, 42, 42, 29, 20, 20, 20, 20, 0]);
+    expect(close.transitions[2].retain_pct).toBe(69);
+    expect(close.transitions[3].retain_pct).toBe(69);
+    expect(biggestAdjacentDrop(close)?.to_step).toBe("card_3");
+    // One either side of it: still the smaller share.
+    expect(biggestAdjacentDrop(ad("nineteen", [42, 42, 42, 29, 19, 19, 19, 19, 0]))?.to_step).toBe("card_3");
+    expect(biggestAdjacentDrop(ad("twenty-one", [42, 42, 42, 29, 21, 21, 21, 21, 0]))?.to_step).toBe("card_2");
+    // The same share exactly: the larger loss.
+    expect(biggestAdjacentDrop(ad("same", [100, 100, 100, 50, 25, 25, 25, 25, 0]))?.to_step).toBe("card_2");
+  });
+
+  it("never names the score as the drop, whatever its counts", () => {
+    // Every card kept; nobody under this ad was shown the score.
+    const carried = ad("carried", [10, 10, 10, 10, 10, 10, 10, 0, 0]);
+    expect(carried.transitions[6]).toMatchObject({ to_step: "five_card_result", comparable: false, to_count: 0, from_count: 10 });
+    expect(biggestAdjacentDrop(carried)).toBeNull();
+    // Half were shown it: still no drop there, and the real one elsewhere is found.
+    expect(biggestAdjacentDrop(ad("half", [10, 10, 10, 8, 8, 8, 8, 4, 0]))?.to_step).toBe("card_2");
+    // A server from before the field: the score is compared as before.
+    const older = ad("older", [10, 10, 10, 10, 10, 10, 10, 5, 0]);
+    older.transitions[6] = { ...older.transitions[6], comparable: undefined, retain_pct: 50 };
+    expect(biggestAdjacentDrop(older)?.to_step).toBe("five_card_result");
+  });
+
+  it("says that the block is paid links only, and which device it is narrowed to", async () => {
+    await act(async () => root.render(<DailyFunnelCreativeTable creatives={[AD_A]} paidFlowSince="2026-12-29" />));
+    expect(find("daily-funnel-creatives")?.textContent).toContain("Ad by ad · paid links only");
+    expect(find("daily-funnel-creatives-scope")?.textContent).toContain("all devices together");
+    expect(find("daily-funnel-creatives-scope")?.textContent).toContain("Other traffic is in the tables below");
+
+    await act(async () => root.render(<DailyFunnelCreativeTable creatives={[AD_A]} paidFlowSince="2026-12-29" deviceClass="mobile" />));
+    expect(find("daily-funnel-creatives-scope")?.textContent).toContain("mobile only");
+    expect(find("daily-funnel-creatives-scope")?.textContent).not.toContain("all devices together");
+  });
+
+  it("a choice with nothing in the window still shows, and the empty block says what was chosen", async () => {
+    // Yesterday's campaign, today's window: the server's lists no longer hold what is chosen.
+    const empty = data({
+      creatives: [],
+      rows: [],
+      filters: { utm_sources: ["meta"], utm_campaigns: ["today_made_up"], utm_contents: [], device_classes: ["mobile"] },
+    });
+    await card({
+      data: empty,
+      days: 1,
+      utmSource: "old_source",
+      utmCampaign: "yesterday_made_up",
+      utmContent: "",
+      onUtmContentChange: jest.fn(),
+      deviceClass: "mobile",
+    });
+    expect(select("Filter by utm_campaign")?.value).toBe("yesterday_made_up");
+    expect(options("Filter by utm_campaign").map(([value]) => value)).toEqual(["", "yesterday_made_up", "today_made_up"]);
+    expect(select("Filter by utm_source")?.value).toBe("old_source");
+    expect(options("Filter by utm_source").map(([value]) => value)).toEqual(["", "old_source", "meta"]);
+    expect(find("daily-funnel-creatives-empty")?.textContent).toBe(
+      "No paid visits counted for this choice yet: source old_source · campaign yesterday_made_up · mobile only.",
+    );
+    expect(find("daily-funnel-creatives-scope")?.textContent).toContain("mobile only");
+
+    // An ad chosen is part of what is said back.
+    await card({ data: empty, days: 1, utmCampaign: "yesterday_made_up", utmContent: "ad_z", onUtmContentChange: jest.fn() });
+    expect(find("daily-funnel-creatives-empty")?.textContent).toBe(
+      "No paid visits counted for this choice yet: campaign yesterday_made_up · ad ad_z.",
+    );
+
+    // A choice that is in the list is not listed twice.
+    await card({ data: empty, utmSource: "meta", utmCampaign: "today_made_up", onUtmContentChange: jest.fn() });
+    expect(options("Filter by utm_campaign").map(([value]) => value)).toEqual(["", "today_made_up"]);
+    expect(options("Filter by utm_source").map(([value]) => value)).toEqual(["", "meta"]);
+  });
+
+  it("calls the choice of ad what it is: paid links, or all traffic", async () => {
+    await card({ onUtmContentChange: jest.fn(), utmContent: "ad_a" });
+    const label = select("Filter by utm_content")?.closest("label");
+    expect(label?.textContent).toContain("Ad (paid links)");
+    expect(options("Filter by utm_content")[0]).toEqual(["", "All traffic"]);
+    expect(find("daily-funnel-creatives")?.textContent).not.toContain("No paid visits");
   });
 
   // --- the windows -----------------------------------------------------------------------------
@@ -330,7 +434,7 @@ describe("#15273: the Daily funnel, ad by ad", () => {
     expect(daysSince("2026-12-29", "2027-01-27")).toBe(DAILY_FUNNEL_MAX_DAYS);
     expect(daysSince("2026-12-29", "2027-01-28")).toBeNull();
     expect(daysSince("not a day", "2027-01-01")).toBeNull();
-    expect(PAID_FLOW_SINCE).toBe("2026-12-29");
+    expect(PAID_FLOW_SINCE).toBe("2026-12-30");
   });
 
   it("reads today in Pacific Time", () => {
@@ -345,7 +449,7 @@ describe("#15273: the Daily funnel, ad by ad", () => {
   it("says when the window reaches back before the paid flow changed", async () => {
     await card({ data: data({ days_before_paid_flow: 4 }), todayPt: "2026-12-31" });
     expect(find("daily-funnel-older-flow-note")?.textContent).toBe(
-      "4 days of this window are from before Dec 29 PT, when what a paid visitor sees last changed (both answers clear on card 2, a score after five cards). Ads compared across that day are not on the same flow. Choose a window of 3 days or fewer to leave those days out.",
+      "4 days of this window are from before Dec 29 PT, when what a paid visitor sees last changed. Ads compared across that day are not on the same flow. Choose a window of 3 days or fewer to leave those days out.",
     );
     await card({ data: data({ days_before_paid_flow: 1 }), todayPt: "2026-12-29" });
     expect(find("daily-funnel-older-flow-note")?.textContent).toContain("1 day of this window is from before Dec 29 PT");
@@ -368,7 +472,7 @@ describe("#15273: the Daily funnel, ad by ad", () => {
     const onAd = jest.fn();
     await card({ utmContent: "", onUtmContentChange: onAd });
     expect(options("Filter by utm_content")).toEqual([
-      ["", "All ads"],
+      ["", "All traffic"],
       ["ad_a", "ad_a"],
       ["ad_b", "ad_b"],
     ]);
@@ -386,8 +490,8 @@ describe("#15273: the Daily funnel, ad by ad", () => {
     await card({ utmContent: "ad_z", onUtmContentChange: jest.fn() });
     expect(select("Filter by utm_content")?.value).toBe("ad_z");
     expect(options("Filter by utm_content").map(([value]) => value)).toEqual(["", "ad_z", "ad_a", "ad_b"]);
-    // A server from before the list: only "All ads" and what is chosen.
+    // A server from before the list: only "All traffic" and what is chosen.
     await card({ utmContent: "", onUtmContentChange: jest.fn(), data: data({ filters: { utm_sources: [], utm_campaigns: [], device_classes: [] } }) });
-    expect(options("Filter by utm_content")).toEqual([["", "All ads"]]);
+    expect(options("Filter by utm_content")).toEqual([["", "All traffic"]]);
   });
 });

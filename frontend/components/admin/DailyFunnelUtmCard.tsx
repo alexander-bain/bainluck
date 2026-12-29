@@ -94,7 +94,7 @@ export interface DailyFunnelUtmData {
   filters: {
     utm_sources: string[];
     utm_campaigns: string[];
-    /** The ads (`utm_content`) of the source and campaign chosen. */
+    /** The paid ads (`utm_content`) of the source and campaign chosen. */
     utm_contents?: string[];
     device_classes: string[];
   };
@@ -102,8 +102,11 @@ export interface DailyFunnelUtmData {
   max_distinct_keys_per_day: number;
 }
 
-/** The first whole Pacific day on the paid flow as it is now; the server says the same (#16866, #16872). */
-export const PAID_FLOW_SINCE = "2026-12-29";
+/**
+ * The first whole Pacific day on the paid flow as it is now; the server says the same
+ * (#16866 and #16872 on Dec 28, #16895 early on Dec 29).
+ */
+export const PAID_FLOW_SINCE = "2026-12-30";
 
 /** The server reads at most this many days. */
 export const DAILY_FUNNEL_MAX_DAYS = 30;
@@ -474,6 +477,13 @@ export default function DailyFunnelUtmCard({
   const windowIsListed = WINDOW_PRESETS.some((preset) => preset.days === days) || (sinceIsItsOwnChoice && days === sinceDays);
   const olderDays = data?.days_before_paid_flow ?? 0;
   const contents = data?.filters.utm_contents ?? [];
+  // The choices in force, in the card's own words: said back where they match nothing.
+  const scope = [
+    utmSource && `source ${utmSource}`,
+    utmCampaign && `campaign ${utmCampaign}`,
+    utmContent && `ad ${utmContent}`,
+    deviceClass && `${deviceClass} only`,
+  ].filter((part): part is string => Boolean(part));
   const totals: DailyFunnelStepCounts = data?.summary_totals ?? {
     landing: 0,
     card_1: 0,
@@ -564,6 +574,8 @@ export default function DailyFunnelUtmCard({
             className="min-h-[40px] w-full min-w-0 rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
           >
             <option value="">All sources</option>
+            {/* A choice with nothing in this window still shows, so it cannot narrow the card unseen. */}
+            {utmSource && !sources.includes(utmSource) && <option value={utmSource}>{utmSource}</option>}
             {sources.map((src) => (
               <option key={src} value={src}>
                 {src}
@@ -580,6 +592,7 @@ export default function DailyFunnelUtmCard({
             className="min-h-[40px] w-full min-w-0 rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
           >
             <option value="">All campaigns</option>
+            {utmCampaign && !campaigns.includes(utmCampaign) && <option value={utmCampaign}>{utmCampaign}</option>}
             {campaigns.map((camp) => (
               <option key={camp} value={camp}>
                 {camp}
@@ -589,14 +602,14 @@ export default function DailyFunnelUtmCard({
         </label>
         {onUtmContentChange && (
           <label className="flex min-w-0 flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
-            Ad
+            Ad (paid links)
             <select
               aria-label="Filter by utm_content"
               value={utmContent}
               onChange={(e) => onUtmContentChange(e.target.value)}
               className="min-h-[40px] w-full min-w-0 rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
             >
-              <option value="">All ads</option>
+              <option value="">All traffic</option>
               {utmContent && !contents.includes(utmContent) && <option value={utmContent}>{utmContent}</option>}
               {contents.map((content) => (
                 <option key={content} value={content}>
@@ -646,8 +659,8 @@ export default function DailyFunnelUtmCard({
           className="rounded-lg border border-kit-warn/40 bg-surface-elevated px-2.5 py-1.5 text-[11px] text-text-secondary-strong"
         >
           {olderDays === 1 ? "1 day" : `${olderDays} days`} of this window {olderDays === 1 ? "is" : "are"} from before{" "}
-          {monthDay(paidFlowSince)} PT, when what a paid visitor sees last changed (both answers clear on card 2, a score
-          after five cards). Ads compared across that day are not on the same flow.
+          {monthDay(paidFlowSince)} PT, when what a paid visitor sees last changed. Ads compared across that day are
+          not on the same flow.
           {sinceDays !== null && ` Choose a window of ${sinceDays} ${sinceDays === 1 ? "day" : "days"} or fewer to leave those days out.`}
         </p>
       )}
@@ -779,7 +792,12 @@ export default function DailyFunnelUtmCard({
             )}
           </div>
 
-          <DailyFunnelCreativeTable creatives={data.creatives} paidFlowSince={paidFlowSince} />
+          <DailyFunnelCreativeTable
+            creatives={data.creatives}
+            paidFlowSince={paidFlowSince}
+            deviceClass={deviceClass}
+            scope={scope}
+          />
 
           {/* Summary step funnel strip */}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
