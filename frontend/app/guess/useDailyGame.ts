@@ -10,8 +10,8 @@ import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
-import { drawVersion } from "@/lib/guess/versions";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
+import { drawVersion, resumeVersions } from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
@@ -762,6 +762,9 @@ export function useDailyGame({
   const betCheckUp = betCheckStage === "ask" && game.phase === "play" && game.index === 0;
   // This game was started from an ad. It stays an ad visitor's game when it is reopened another way.
   const [adGame, setAdGame] = useState(false);
+  useEffect(() => {
+    if (adGame) resumeVersions();
+  }, [adGame]);
   // The same for a game started from one question a friend sent. It is never counted as a paid visit.
   const [friendGame, setFriendGame] = useState(false);
   // Answers they gave to a friend's card before the game got to it. The game uses each one there.

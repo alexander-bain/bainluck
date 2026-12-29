@@ -27,7 +27,7 @@ import type { GamePack } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
-import { CARD_ONE_TEST, CARD_ONE_VERSIONS, drawVersion } from "@/lib/guess/versions";
+import { CARD_ONE_TEST, CARD_ONE_VERSIONS, drawVersion, resumeVersions } from "@/lib/guess/versions";
 
 import DailyGame from "./DailyGame";
 import { FriendCard } from "./FriendCard";
@@ -156,6 +156,8 @@ export default function GuessPage({
         !loadGame(resp.pack) && !loadPendingGroup(resp.pack.id)
       ) {
         drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, resp.pack.id);
+      } else if (fromPaidAd) {
+        resumeVersions();
       }
       if (isToday || asked !== null) {
         recordDailyFunnelStep("landing", {
