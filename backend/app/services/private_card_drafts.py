@@ -50,7 +50,10 @@ class Line(_Input):
 
     @model_validator(mode="after")
     def one_value(self):
-        if self.percent is not None and self.display_value is not None:
+        # An open market can round to 100 without being over (#12288). Its row says so in
+        # words, and keeps the number that ranks it and fills its bar.
+        nearly_certain = (self.percent, self.display_value) == (100, ">99%")
+        if None not in (self.percent, self.display_value) and not nearly_certain:
             raise ValueError("Choose one representation.")
         return self
 

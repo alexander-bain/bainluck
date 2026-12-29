@@ -23,13 +23,21 @@ import { dailyCard } from "./DailyCard";
 import { dailyHome } from "./DailyHome";
 import { dailyResults } from "./DailyResults";
 import { dailyStepEnd } from "./DailyStepEnd";
+import { useAdAnswersInView, useAdReloadCarryOn } from "./useAdVisitorFit";
 import { type DailyGameProps, useDailyGame } from "./useDailyGame";
 
 export default function DailyGame(props: DailyGameProps) {
   const daily = useDailyGame(props);
   const { phase } = daily.game;
+  // For a visitor from a paid ad only (#15273): see `useAdVisitorFit.ts`.
+  const carryingOn = useAdReloadCarryOn(daily, props.startedFromAd === true);
+  useAdAnswersInView(daily);
 
   if (daily.autoStartFromDoor && !daily.hydrated) {
+    return null;
+  }
+  // A reloaded ad link goes back to its card, not to a screen with a Carry on button.
+  if (carryingOn) {
     return null;
   }
 

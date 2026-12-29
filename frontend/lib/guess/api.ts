@@ -4,6 +4,7 @@
 
 import { API_URL } from "../api";
 import { describeLoadFailure } from "../loadFailure";
+import { earlyTodayPackAnswer } from "./earlyTodayPack";
 import type { GamePack, PlayerEntry } from "./types";
 
 export const GROUP_CODE_RE = /^[a-z0-9]{8,24}$/;
@@ -331,16 +332,26 @@ export async function readErrorInfo(res: Response, fallback: string): Promise<{ 
 
 export async function fetchTodayPack(day?: string | null, signal?: AbortSignal): Promise<DailyEditionResponse> {
   const qs = day ? `?day=${encodeURIComponent(day)}` : "";
+  // A paid ad's link asks for today's cards before this code has loaded (#15273): use that answer
+  // when it is whole. Anything less and the cards are asked for in the usual way.
+  const early = day ? null : await earlyTodayPackAnswer(signal);
+  if (isWholeEdition(early)) return early;
   const res = await fetch(`${API_URL}/api/guess/today${qs}`, { cache: "no-store", signal });
   if (!res.ok) {
     const info = await readErrorInfo(res, "Today's cards are not ready right now.");
     throw new GuessApiError(res.status, info.detail, info.reason);
   }
   const data = (await res.json()) as DailyEditionResponse;
-  if (!data?.pack || !Array.isArray(data.pack.cards) || data.pack.cards.length === 0) {
+  if (!isWholeEdition(data)) {
     throw new GuessApiError(502, "Today's cards came back incomplete.");
   }
   return data;
+}
+
+/** An answer with a set of at least one card in it. */
+function isWholeEdition(data: unknown): data is DailyEditionResponse {
+  const pack = (data as DailyEditionResponse | null | undefined)?.pack;
+  return Boolean(pack && Array.isArray(pack.cards) && pack.cards.length > 0);
 }
 
 export async function fetchGroupBoard(groupCode: string, day?: string | null): Promise<GroupBoardResponse> {
