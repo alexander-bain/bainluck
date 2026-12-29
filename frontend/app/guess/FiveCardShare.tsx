@@ -7,9 +7,10 @@ import { useState } from "react";
 
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
-import { fiveCardInvite, type InviteVersion } from "@/lib/guess/fiveCardInvite";
+import { fiveCardInvite, INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { cardToSend } from "@/lib/guess/surprise";
 import type { GamePack } from "@/lib/guess/types";
+import { versionOf } from "@/lib/guess/versions";
 import { recordFunnelStep } from "@/lib/funnelCount";
 
 import { AskAFriend, questionShareUrl } from "./OneQuestion";
@@ -19,7 +20,6 @@ export function FiveCardShare({
   pack,
   guesses,
   right,
-  version,
   isToday,
   isLegacyPack,
 }: {
@@ -27,7 +27,6 @@ export function FiveCardShare({
   guesses: readonly (number | null)[];
   /** How many of the five they got. */
   right: number;
-  version: InviteVersion;
   isToday: boolean;
   isLegacyPack: boolean;
 }) {
@@ -40,6 +39,8 @@ export function FiveCardShare({
   const card = pack.cards[index];
   const pick = guesses[index] ?? null;
   if (pick === null) return null;
+  // Three ways to ask run at the same time.
+  const version = versionOf(INVITE_TEST, INVITE_VERSIONS, pack.id);
   const invite = fiveCardInvite({ version, card, pick, index, offered, right, cards: pack.perRound });
 
   return (

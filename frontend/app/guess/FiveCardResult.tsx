@@ -92,7 +92,7 @@ export function fiveCardResult(daily: Daily) {
           </p>
         </div>
 
-        <FiveCardShare pack={pack} guesses={me.guesses} isToday={isToday} isLegacyPack={isLegacyPack} />
+        <FiveCardShare pack={pack} guesses={me.guesses} right={right} isToday={isToday} isLegacyPack={isLegacyPack} />
         </FirstMomentShield>
       </div>
     </div>

@@ -1,0 +1,190 @@
+/**
+ * Shows ad visitors different versions of a screen at the same time, and counts each version apart
+ * (#15273). A visit draws one version at random and keeps it until its tab closes.
+ *
+ * What is kept is in `sessionStorage`, so the browser drops it with the tab: the round, the version
+ * and which steps were counted. The server only adds to totals for a version and the ad's own tags.
+ * Nothing sent says who or which device this is, or what was answered.
+ *
+ * A test is `card_one_N`, `after_five_N` or `share_N`; the server refuses any other name. To start a new
+ * one, take the next number, so its counts never mix with an earlier one's.
+ * To end one, take its draw out of `GuessPageClient.tsx` and keep the winner's look.
+ */
+
+import { isPaidAdLink } from "./adLink";
+
+/** Card 1. a: as it was. b: no small text, bigger answers. c: the ad's own split screen. */
+export const CARD_ONE_TEST = "card_one_1";
+export const CARD_ONE_VERSIONS = ["a", "b", "c"] as const;
+export type CardOneVersion = (typeof CARD_ONE_VERSIONS)[number];
+
+export const VERSIONS_STORE = "bl_guess_versions";
+
+/** The steps a version is compared on. The server refuses any other. */
+const COUNTED = new Set([
+  "landing",
+  "card_1",
+  "card_2",
+  "card_3",
+  "card_4",
+  "card_5",
+  "five_card_result",
+  "five_card_share",
+  "card_6",
+  "card_10",
+  "card_15_finish",
+]);
+
+interface AdTags {
+  utm_source: string;
+  utm_content: string;
+}
+
+interface Drawn {
+  round: string;
+  version: string;
+  /** Reached, and not sent or refused. */
+  owed: string[];
+  /** Sent. A step whose answer never came stays here, so a reload can't count it twice. */
+  told: string[];
+  /** The ad the visit's first step came from. Every later step goes to the same ad. */
+  tags?: AdTags;
+  /** This tab was shown a version by `look`, so nothing more of it counts. */
+  out?: boolean;
+}
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+let drawn: Record<string, Drawn> | null = null;
+const busy = new Set<string>();
+
+/** Forget everything, as a new tab does. */
+export function resetVersionsForTests(): void {
+  drawn = null;
+  busy.clear();
+}
+
+function all(): Record<string, Drawn> {
+  if (drawn) return drawn;
+  drawn = {};
+  try {
+    const kept = JSON.parse(window.sessionStorage.getItem(VERSIONS_STORE) ?? "null") as Record<string, Drawn> | null;
+    for (const [test, one] of Object.entries(kept ?? {})) {
+      if (typeof one?.round === "string" && typeof one.version === "string" && Array.isArray(one.owed) && Array.isArray(one.told)) {
+        drawn[test] = one;
+      }
+    }
+  } catch {
+    // Nothing readable: this page load keeps its own.
+  }
+  return drawn;
+}
+
+function keep(): void {
+  try {
+    window.sessionStorage.setItem(VERSIONS_STORE, JSON.stringify(drawn));
+  } catch {
+    // A browser that keeps nothing still holds its version until the page is reloaded.
+  }
+}
+
+/** `?look=b` on an ad's link shows one version, for a picture or a check. */
+function lookAsked(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  return isPaidAdLink(params) ? params.get("look") : null;
+}
+
+/** A tab that has used `look` stops counting for good, also for a version it drew before. */
+function isLooking(): boolean {
+  const rows = Object.values(all());
+  if (lookAsked() !== null && rows.some((one) => !one.out)) {
+    for (const one of rows) one.out = true;
+    keep();
+  }
+  return lookAsked() !== null || rows.some((one) => one.out);
+}
+
+/** Draws this visit's version of a test, once. Call it before the visit's landing is counted. */
+export function drawVersion(test: string, versions: readonly string[], round: string): void {
+  if (typeof window === "undefined") return;
+  const looking = isLooking();
+  const mine = all();
+  if (mine[test]?.round === round) return;
+  mine[test] = { round, version: versions[Math.floor(Math.random() * versions.length)], owed: [], told: [] };
+  if (looking) mine[test].out = true;
+  keep();
+}
+
+/** The version to show. Anyone who isn't in the test sees `a`, the screen as it was. */
+export function versionOf<V extends string>(test: string, versions: readonly V[], round: string): V | "a" {
+  if (typeof window === "undefined") return "a";
+  const mine = all()[test];
+  const version = lookAsked() ?? (mine?.round === round ? mine.version : "a");
+  return versions.find((one) => one === version) ?? "a";
+}
+
+export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
+
+/**
+ * Counts a step for every test this visit is in, once a visit, reloads included. The visit keeps the
+ * version and the ad it began with, whatever link this tab opens next, so that every answer has its
+ * own landing in the same row.
+ */
+export function countVersionStep(step: string, round: string, tags: AdTags): void {
+  if (typeof window === "undefined" || !COUNTED.has(step) || isLooking()) return;
+  const rows = Object.entries(all()).filter(([, one]) => one.round === round);
+  const first = rows.find(([, one]) => one.tags)?.[1].tags ?? {
+    utm_source: tags.utm_source,
+    utm_content: tags.utm_content,
+  };
+  for (const [test, one] of rows) {
+    if (one.owed.includes(step) || one.told.includes(step)) continue;
+    one.tags ??= first;
+    one.owed.push(step);
+    keep();
+    tell(test, one);
+  }
+}
+
+function tell(test: string, one: Drawn): void {
+  if (busy.has(test) || one.owed.length === 0 || typeof fetch !== "function") return;
+  const steps = one.owed;
+  busy.add(test);
+  // Written down as sent before the answer comes, in case the page is reloaded in between.
+  one.owed = [];
+  one.told.push(...steps);
+  keep();
+  const settle = (nothingStored: boolean) => {
+    busy.delete(test);
+    if (nothingStored) {
+      // A refused step goes out again with the next one. After any other failure it may have been
+      // stored, so it isn't sent twice. Both happen to every version alike.
+      one.told = one.told.filter((step) => !steps.includes(step));
+      one.owed = [...steps, ...one.owed];
+      keep();
+      return;
+    }
+    tell(test, one);
+  };
+  try {
+    Promise.resolve(
+      fetch(`${API_URL}/api/guess/versions/step`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          test,
+          version: one.version,
+          steps,
+          ...one.tags,
+        }),
+        keepalive: true,
+        credentials: "omit",
+      }),
+    ).then(
+      (response) => settle(response?.status >= 400 && response.status < 500),
+      () => settle(false),
+    );
+  } catch {
+    settle(true);
+  }
+}

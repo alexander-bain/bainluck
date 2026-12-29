@@ -11,9 +11,10 @@ import { FIVE_CARD_SURPRISE_TAG, questionInWords, questionShareText } from "./on
 import type { CardToSend } from "./surprise";
 import type { PackCard } from "./types";
 
-export type InviteVersion = "a" | "b" | "c";
-
-export const INVITE_VERSIONS: readonly InviteVersion[] = ["a", "b", "c"];
+/** The name these versions are counted under (`versions.ts`). A new set of words takes the next number. */
+export const INVITE_TEST = "share_1";
+export const INVITE_VERSIONS = ["a", "b", "c"] as const;
+export type InviteVersion = (typeof INVITE_VERSIONS)[number];
 
 export interface Invite {
   /** Above the button. `extra` is left off on a short phone. */

@@ -26,9 +26,11 @@ import { adGameToCarryOn, adScreenToFit } from "@/app/guess/useAdVisitorFit";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { emptyEntry } from "@/lib/guess/engine";
 import { VIEW_MARGIN_PX } from "@/lib/guess/keepInView";
+import { INVITE_TEST } from "@/lib/guess/fiveCardInvite";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
+import { resetVersionsForTests, VERSIONS_STORE } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -120,6 +122,12 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     window.localStorage.clear();
     window.sessionStorage.clear();
     resetDailyFunnelAttributionForTests();
+    // This file is about version a of the invitation. `fiveCardInviteVersions15273` has the other two.
+    resetVersionsForTests();
+    window.sessionStorage.setItem(
+      VERSIONS_STORE,
+      JSON.stringify({ [INVITE_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
+    );
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
     scrollBy = jest.fn();

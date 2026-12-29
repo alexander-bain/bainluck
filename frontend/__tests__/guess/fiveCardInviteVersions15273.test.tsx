@@ -1,0 +1,150 @@
+/** @jest-environment jsdom */
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+import GuessPageClient from "@/app/guess/GuessPageClient";
+import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
+import { fullGuess } from "@/lib/guess/engine";
+import { INVITE_TEST } from "@/lib/guess/fiveCardInvite";
+import { friendQuestionFrom, questionInWords, questionShareText } from "@/lib/guess/oneQuestion";
+import { GUESS_PACK } from "@/lib/guess/pack";
+import { saveBetCheckAnswer } from "@/lib/guess/storage";
+import type { GamePack } from "@/lib/guess/types";
+import { resetVersionsForTests } from "@/lib/guess/versions";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const DAY = "2025-11-18";
+const PACK: GamePack = { ...GUESS_PACK, id: DAY, code: "p15273inv" };
+const AD = "/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=ad_a";
+const RIGHT = PACK.cards.slice(0, 5).map(fullGuess);
+/** Cards 1, 3 and 4 right. Card 2 is the biggest miss. */
+const PICKS = RIGHT.map((guess, i) => (i === 1 || i === 4 ? 1 - guess : guess));
+
+describe("#15273: three invitations on an ad visitor's five-card score, shown at once", () => {
+  const realFetch = globalThis.fetch;
+  const realScrollTo = window.scrollTo;
+  const realShare = (navigator as { share?: unknown }).share;
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot> | null = null;
+  let share: jest.Mock;
+  const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+
+  async function settle(done: () => boolean): Promise<void> {
+    for (let i = 0; i < 35 && !done(); i++) {
+      await act(async () => {
+        for (let turn = 0; turn < 4; turn++) await Promise.resolve();
+      });
+    }
+  }
+
+  async function click(testId: string): Promise<void> {
+    const el = find(testId);
+    if (!el) throw new Error(`Nothing to click: ${testId}`);
+    jest.setSystemTime(Date.now() + 1000);
+    await act(async () => el.click());
+    jest.setSystemTime(Date.now() + 1000);
+  }
+
+  async function open(address: string): Promise<void> {
+    window.history.replaceState(null, "", address);
+    root = createRoot(host);
+    await act(async () => root?.render(<GuessPageClient />));
+    await settle(() => ["card", "guess-home-container"].some((id) => find(id) !== null));
+  }
+
+  async function playToScore(): Promise<void> {
+    for (const pick of PICKS) {
+      await click(`tap-${pick}`);
+      if (find("lock-button")) await click("lock-button");
+      await click("next-button");
+    }
+  }
+
+  /** What was counted for this test: version, then steps. */
+  function counted(): string[][] {
+    return jest
+      .mocked(globalThis.fetch)
+      .mock.calls.filter(([input]) => String(input).includes("/api/guess/versions/step"))
+      .map(([, init]) => JSON.parse(String(init?.body)))
+      .filter((message) => message.test === INVITE_TEST)
+      .map((message) => [message.version, ...message.steps]);
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers({
+      doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setTimeout", "clearTimeout", "queueMicrotask"],
+      now: new Date(`${DAY}T19:00:00Z`),
+    });
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    resetVersionsForTests();
+    resetDailyFunnelAttributionForTests();
+    saveBetCheckAnswer("no");
+    window.scrollTo = jest.fn();
+    share = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "share", { configurable: true, value: share });
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const body = String(input).includes("/api/guess/today")
+        ? { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack: PACK }
+        : { entries: [] };
+      return { ok: true, status: 200, json: async () => body } as unknown as Response;
+    }) as typeof fetch;
+    host = document.body.appendChild(document.createElement("div"));
+  });
+
+  afterEach(async () => {
+    if (root) await act(async () => root?.unmount());
+    root = null;
+    host.remove();
+    globalThis.fetch = realFetch;
+    window.scrollTo = realScrollTo;
+    Object.defineProperty(navigator, "share", { configurable: true, value: realShare });
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", "/");
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
+
+  test.each([
+    [0, "a", "Ask a friend that one", "five_card_surprise"],
+    [0.4, "b", "Send it to them", "five_card_surprise_b"],
+    [0.9, "c", "Send my score and one card", "five_card_surprise_c"],
+  ])("a roll of %s shows version %s, counts it apart and tags its link", async (roll, version, button, tag) => {
+    jest.spyOn(Math, "random").mockReturnValue(roll);
+    await open(AD);
+    await playToScore();
+    expect(find("five-card-score")?.textContent).toBe("You got 3 of 5");
+    expect(find("ask-a-friend-send")?.textContent).toBe(button);
+    expect(counted()).toEqual([[version, "five_card_result"]]);
+
+    await click("ask-a-friend-send");
+    await settle(() => counted().length > 1);
+    expect(counted()).toEqual([[version, "five_card_result"], [version, "five_card_share"]]);
+    const { text, url } = share.mock.calls[0][0];
+    const link = new URL(url).searchParams;
+    expect(link.get("utm_content")).toBe(tag);
+    // Every version sends the same one card, with the same pick for the friend to answer.
+    expect(friendQuestionFrom(link, PACK)).toEqual({ index: 1, pick: PICKS[1] });
+    if (version === "c") {
+      expect(text).toContain("I got 3 of 5");
+      expect(text).toContain(questionInWords(PACK.cards[1]));
+    } else {
+      expect(text).toBe(questionShareText(PACK.cards[1], PICKS[1]));
+    }
+  });
+
+  it("draws nothing for an ordinary visitor", async () => {
+    await open("/guess?from=start");
+    await playToScore();
+    expect(find("five-card-ask")).toBeNull();
+    expect(counted()).toEqual([]);
+  });
+});

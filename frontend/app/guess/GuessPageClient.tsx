@@ -26,6 +26,7 @@ import type { GamePack } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
+import { CARD_ONE_TEST, CARD_ONE_VERSIONS, drawVersion } from "@/lib/guess/versions";
 
 import DailyGame from "./DailyGame";
 import { FriendCard } from "./FriendCard";
@@ -142,6 +143,13 @@ export default function GuessPage({
       const savedGame = asked === null ? null : loadGame(resp.pack);
       const kept = asked === null ? null : loadFriendAnswers(resp.pack).find((old) => old.index === asked.index)?.pick ?? null;
       const earlierPick = asked === null ? null : savedGame?.here[0]?.guesses[asked.index] ?? kept;
+      // An ad visitor on a new game draws a version of card 1. One already on their way isn't in the test.
+      if (
+        fromPaidAd && isToday && asked === null && resp.pack.cards[0]?.kind === "versus" &&
+        !loadGame(resp.pack) && !loadPendingGroup(resp.pack.id)
+      ) {
+        drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, resp.pack.id);
+      }
       if (isToday || asked !== null) {
         recordDailyFunnelStep("landing", {
           roundKey: resp.pack.id,

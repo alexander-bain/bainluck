@@ -19,10 +19,12 @@ import GuessPageClient from "@/app/guess/GuessPageClient";
 import { PRIMARY } from "@/app/guess/playStyles";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { coinEntry, emptyEntry, stepScore } from "@/lib/guess/engine";
+import { INVITE_TEST } from "@/lib/guess/fiveCardInvite";
 import { friendQuestionFrom, pickInWords, questionShareText } from "@/lib/guess/oneQuestion";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
+import { resetVersionsForTests, VERSIONS_STORE } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -140,6 +142,12 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     window.localStorage.clear();
     window.sessionStorage.clear();
     resetDailyFunnelAttributionForTests();
+    // This file is about version a of the invitation. `fiveCardInviteVersions15273` has the other two.
+    resetVersionsForTests();
+    window.sessionStorage.setItem(
+      VERSIONS_STORE,
+      JSON.stringify({ [INVITE_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
+    );
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
     mockAuth = null;
