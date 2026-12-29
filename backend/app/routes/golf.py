@@ -5359,16 +5359,35 @@ async def _build_completed_tournament(
             graded_end = _as_utc_date(latest_m.resolution_date or latest_m.settled_at)
 
     completed_live_meta = extract_live_metadata_from_markets(tournament_markets)
+    edition_markets = _one_edition(tournament_markets, start_date)
+    edition_winner_res_dates = [
+        m.resolution_date
+        for m in edition_markets
+        if _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+        and getattr(m, "resolution_date", None) is not None
+    ]
+    edition_all_res_dates = [
+        m.resolution_date
+        for m in edition_markets
+        if getattr(m, "resolution_date", None) is not None
+    ]
+    fallback_actual_res = (
+        max(edition_winner_res_dates).isoformat()
+        if edition_winner_res_dates
+        else (max(edition_all_res_dates).isoformat() if edition_all_res_dates else None)
+    )
     graded = _build_graded_tournament(
         key, tournament_markets, {"start_date": graded_start, "end_date": graded_end}
     )
     if graded:
+        actual_res = graded.get("resolution_date") or fallback_actual_res
         return {
             **graded,
             "slug": slug,
             "start_date": start_date or graded.get("start_date"),
             "end_date": end_date or graded.get("end_date"),
             "venue": venue,
+            **({"actual_resolution_date": actual_res} if actual_res else {}),
             "resolution_date": end_date or graded.get("resolution_date"),
             **({"_live_metadata": completed_live_meta} if completed_live_meta else {}),
         }
@@ -5387,7 +5406,8 @@ async def _build_completed_tournament(
         "location": None,
         "schedule_status": schedule_status,
         "commence_time": start_date,
-        "resolution_date": end_date,
+        **({"actual_resolution_date": fallback_actual_res} if fallback_actual_res else {}),
+        "resolution_date": end_date or fallback_actual_res,
         "golfers": golfers,
         "market_ids": market_ids,
         "market_names": market_names,

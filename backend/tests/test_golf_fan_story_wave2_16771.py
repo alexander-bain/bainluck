@@ -902,3 +902,174 @@ async def test_expectation_context_sqlite_no_2000_cap_and_final_day_bounds():
         )
         assert champ_low_full_day == pytest.approx(0.0001)
         session.close()
+
+
+@pytest.mark.asyncio
+async def test_completed_fallback_preserves_actual_resolution_date_listed_vs_reopened():
+    """Listed vs reopened (_build_completed_tournament) parity across both schedule
+    date formats ('YYYY-MM-DD' and 'YYYY-MM-DDT00:00:00+00:00') and both insertion
+    orders: a 4 PM PT (23:00 UTC) post-close reading after a 3 PM PT (22:00 UTC)
+    close must never change Lowest Live Win % after leaving the active listing.
+    """
+    from types import SimpleNamespace
+
+    start = _REAL_DATETIME(2026, 7, 16, 12, 0, 0, tzinfo=timezone.utc)
+    actual_close = _REAL_DATETIME(2026, 7, 19, 22, 0, 0, tzinfo=timezone.utc)  # 3 PM PT
+    in_play_low = _REAL_DATETIME(2026, 7, 19, 17, 0, 0, tzinfo=timezone.utc)   # 10 AM PT
+    post_close = _REAL_DATETIME(2026, 7, 19, 23, 0, 0, tzinfo=timezone.utc)    # 4 PM PT
+
+    for sched_end in ("2026-07-19", "2026-07-19T00:00:00+00:00"):
+        for min_first in (True, False):
+            _engine, session = _create_sqlite_session()
+            market_row = SimpleNamespace(
+                id=10,
+                source="kalshi",
+                external_id="KXPGATOUR-TESTOPEN26",
+                name="Test Open Winner",
+                market_type="field",
+                mutually_exclusive=True,
+                status="resolved",
+                commence_time=start,
+                resolution_date=actual_close,
+                settled_at=actual_close,
+                market_metadata={},
+                outcomes=[
+                    SimpleNamespace(
+                        id=1,
+                        name="Champ One",
+                        external_id="dg:1",
+                        current_probability=1.0,
+                        opening_probability=0.12,
+                        is_winner=True,
+                        resolution_source="kalshi",
+                        current_american_odds=None,
+                    ),
+                    SimpleNamespace(
+                        id=2,
+                        name="Runner Up",
+                        external_id="dg:2",
+                        current_probability=0.0,
+                        opening_probability=0.18,
+                        is_winner=False,
+                        resolution_source="kalshi",
+                        current_american_odds=None,
+                    ),
+                ],
+            )
+            session.add_all(
+                [
+                    FuturesOutcome(
+                        id=1,
+                        market_id=10,
+                        external_id="dg:1",
+                        name="Champ One",
+                        opening_probability=0.12,
+                        current_probability=1.0,
+                        is_winner=True,
+                    ),
+                    FuturesOutcome(
+                        id=2,
+                        market_id=10,
+                        external_id="dg:2",
+                        name="Runner Up",
+                        opening_probability=0.18,
+                        current_probability=0.0,
+                        is_winner=False,
+                    ),
+                ]
+            )
+            snaps = (
+                [
+                    FuturesOddsSnapshot(outcome_id=1, bookmaker="b", probability=0.0003, captured_at=in_play_low),
+                    FuturesOddsSnapshot(outcome_id=1, bookmaker="b", probability=0.0001, captured_at=post_close),
+                ]
+                if min_first
+                else [
+                    FuturesOddsSnapshot(outcome_id=1, bookmaker="b", probability=0.0001, captured_at=post_close),
+                    FuturesOddsSnapshot(outcome_id=1, bookmaker="b", probability=0.0003, captured_at=in_play_low),
+                ]
+            )
+            session.add_all(snaps)
+            session.commit()
+            adb = _AsyncSessionShim(session)
+
+            # Listed path (enriched by _enrich_with_schedule)
+            listed = {
+                "key": "test_open",
+                "name": "Test Open",
+                "champion": "Champ One",
+                "commence_time": start.isoformat(),
+                "resolution_date": actual_close.isoformat(),
+            }
+            golf_route._enrich_with_schedule(
+                [listed],
+                {
+                    "test_open": {
+                        "start_date": "2026-07-16",
+                        "end_date": sched_end,
+                        "status": "completed",
+                        "champion": "Champ One",
+                    }
+                },
+            )
+            listed["champion"] = "Champ One"
+            _, listed_low = await golf_route._load_golf_expectation_context(
+                tournament=listed,
+                live_state="settled",
+                live_meta={},
+                winner_market_ids=[10],
+                db=adb,
+            )
+
+            # Reopened completed-tournament fallback path (uses _build_completed_tournament)
+            class _CompletedDbShim:
+                def __init__(self, real_adb):
+                    self._real = real_adb
+                    self._call = 0
+
+                async def execute(self, stmt, *args, **kwargs):
+                    self._call += 1
+                    if self._call == 1:
+                        return _AsyncResultWrapper(
+                            SimpleNamespace(all=lambda: [market_row])
+                        )
+                    if self._call == 2:
+                        return _AsyncResultWrapper(
+                            SimpleNamespace(
+                                scalars=lambda: SimpleNamespace(
+                                    unique=lambda: SimpleNamespace(all=lambda: [market_row])
+                                )
+                            )
+                        )
+                    return await self._real.execute(stmt, *args, **kwargs)
+
+            reopened = await golf_route._build_completed_tournament(
+                "test-open",
+                _CompletedDbShim(adb),
+                golf_data={
+                    "pga_schedule": [
+                        {
+                            "name": "Test Open",
+                            "key": "test_open",
+                            "start_date": "2026-07-16",
+                            "end_date": sched_end,
+                            "status": "completed",
+                        }
+                    ]
+                },
+            )
+            assert reopened is not None
+            assert reopened["resolution_date"] == sched_end
+            assert reopened["actual_resolution_date"] == actual_close.isoformat()
+            reopened["champion"] = reopened.get("champion") or "Champ One"
+            _, reopened_low = await golf_route._load_golf_expectation_context(
+                tournament=reopened,
+                live_state="settled",
+                live_meta={},
+                winner_market_ids=[10],
+                db=adb,
+            )
+            assert listed_low == pytest.approx(0.0003)
+            assert reopened_low == pytest.approx(0.0003)
+            assert listed_low == reopened_low
+            session.close()
