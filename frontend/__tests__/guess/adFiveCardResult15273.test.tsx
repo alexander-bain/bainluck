@@ -188,7 +188,7 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(find("five-card-ask-line")?.textContent).toBe(
       `On card 1 you said ${pickInWords(PACK.cards[0], 0)} Would a friend agree?`,
     );
-    expect(find("ask-a-friend-send")?.textContent).toBe("Ask a friend that question");
+    expect(find("ask-a-friend-send")?.textContent).toBe("Ask a friend that one");
     expect(find("ask-a-friend-send")?.className).not.toContain(PRIMARY);
     expect(
       find("round-button")!.compareDocumentPosition(find("ask-a-friend-send")!) & Node.DOCUMENT_POSITION_FOLLOWING,

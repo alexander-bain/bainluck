@@ -101,7 +101,7 @@ export function fiveCardResult(daily: Daily) {
               On card 1 you said {pickInWords(lead, leadPick)} Would a friend agree?
             </p>
             <AskAFriend
-              label="Ask a friend that question"
+              label="Ask a friend that one"
               text={questionShareText(lead, leadPick)}
               url={questionShareUrl(pack, leadPick, FIVE_CARD_QUESTION_TAG)}
               onSent={(method) => {
