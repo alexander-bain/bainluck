@@ -166,6 +166,11 @@ const TOWNS: Answer[] = [
   { id: 73, name: "Lakeside", probability: 0.145, rendered_percent: 14 },
   { id: 74, name: "Hillside", probability: 0.095, rendered_percent: 10 },
 ];
+/** The towns at these prices, each with the percent the server sent. */
+const field = (prices: number[], sent: number[]): Answer[] =>
+  prices.map((probability, i) => ({ ...[...TOWNS, { id: 75, name: "Riverton" }][i], probability, rendered_percent: sent[i] }));
+/** The same from prices in cents that add up to 101, before the server shares one hundred out over them. */
+const four = (cents: number[], sent: number[]) => field(cents.map((cent) => Math.round((cent / 101) * 1e8) / 1e8), sent);
 const teams = (first: number, sentFirst?: number | null, sentSecond?: number | null): Answer[] => [
   { id: 81, name: "Ashfern", probability: first, ...(sentFirst === undefined ? {} : { rendered_percent: sentFirst }) },
   { id: 82, name: "Pinecrest", probability: Math.round((1 - first) * 1000) / 1000, ...(sentSecond === undefined ? {} : { rendered_percent: sentSecond }) },
@@ -255,19 +260,19 @@ describe("a live price on a league page", () => {
   };
   const committed = (one: LeagueMarket, prices: number[]) =>
     after(one, one.top_outcomes.map(({ id, name }, i) => ({ id, name, probability: prices[i] })));
-  const previewed = (one: LeagueMarket, prices: number[]) =>
+  const previewed = (one: LeagueMarket, prices: number[], expiresAt = NOW + 60_000) =>
     overlayLeagueMarketPreview(
       one,
       {
         [one.id]: {
           source: one.source,
-          legs: Object.fromEntries(one.top_outcomes.map((o, i) => [String(o.id), { p: prices[i], observedAt: at, expiresAt: NOW + 60_000 }])),
+          legs: Object.fromEntries(prices.map((p, i) => [String(one.top_outcomes[i].id), { p, observedAt: at, expiresAt }])),
         },
       } as never,
       NOW,
     );
 
-  describe.each([["committed", committed], ["previewed", previewed]])("%s", (_how, move) => {
+  describe.each([["committed", committed], ["previewed", (one: LeagueMarket, prices: number[]) => previewed(one, prices)]])("%s", (_how, move) => {
     test("replaces the percents sent with the old prices on every row of the card", () => {
       const live = move(market(TOWNS), [0.62, 0.2, 0.145, 0.035]);
       expect(said(onALeaguePage(live), TOWNS)).toEqual({ Ashfern: "62%", Pinecrest: "20%", Lakeside: "15%", Hillside: "4%" });
@@ -313,7 +318,6 @@ describe("a live price on a league page", () => {
   });
 
   test("brings them for a field too, shared out of the new prices", () => {
-    const field = (prices: number[], sent: number[]) => prices.map((probability, i) => ({ ...TOWNS[i], probability, rendered_percent: sent[i] }));
     const now = field([0.505, 0.255, 0.24], [51, 25, 24]);
     const live = said(onALeaguePage(after(market(field([0.5, 0.26, 0.24], [50, 26, 24])), now)), now);
     expect(live).toEqual(onItsPage(now));
@@ -321,9 +325,6 @@ describe("a live price on a league page", () => {
   });
 
   test("changes a percent whose price stayed, when another answer's price moved the shares", () => {
-    const names = ["Ashfern", "Pinecrest", "Lakeside", "Hillside", "Riverton"];
-    const field = (prices: number[], sent: number[]): Answer[] =>
-      prices.map((probability, i) => ({ id: 101 + i, name: names[i], probability, rendered_percent: sent[i] }));
     const before = field([0.305, 0.25, 0.2, 0.125, 0.12], [30, 25, 20, 13, 12]);
     const now = field([0.305, 0.25, 0.2, 0.13, 0.115], [31, 25, 20, 13, 11]);
     // A live answer prices the three likeliest. The other two keep what they had.
@@ -334,11 +335,61 @@ describe("a live price on a league page", () => {
     expect(said(onALeaguePage(after(market(before), before.slice(0, 3), now.slice(0, 3))), now)).toEqual(expected);
   });
 
+  test("shares one hundred on the whole card: the one answer it leaves out has the rest", () => {
+    const before = four([39.5, 27.5, 25.5, 8.5], [39, 27, 25, 9]);
+    const now = four([40, 27, 25.5, 8.5], [40, 27, 25, 8]);
+    const page = onItsPage(now);
+    expect(page).toEqual({ Ashfern: "40%", Pinecrest: "27%", Lakeside: "25%", Hillside: "8%" });
+    const first = after(market(before), now.slice(0, 3));
+    // The first answer after the page opens, one after another, and after a previewed price has run out.
+    for (const live of [first, after(market(before), before.slice(0, 3), now.slice(0, 3)), previewed(first, [0.42], NOW - 1)]) {
+      expect(said(onALeaguePage(live), now)).toEqual(page);
+    }
+    // While a price is only previewed there is nothing to share out, and every row is rounded.
+    expect(said(onALeaguePage(previewed(first, [0.42])), now)).toEqual({ ...page, Ashfern: "42%" });
+    // Hillside at 8.5% has 8% of these, where its price alone would round to 9%.
+    const spare = field([0.406, 0.276, 0.233, 0.085], [41, 28, 23, 8]);
+    const live = onALeaguePage(after(market(field([0.4, 0.28, 0.235, 0.085], [40, 28, 24, 8])), spare.slice(0, 3)));
+    expect(said(live, spare)).toEqual({ Ashfern: "41%", Pinecrest: "28%", Lakeside: "23%", Hillside: "8%" });
+    expect(said(live, spare)).toEqual(onItsPage(spare));
+  });
+
+  test("gives no rest unless the prices on the card add up to one", () => {
+    const before = four([39.5, 27.5, 25.5, 8.5], [39, 27, 25, 9]);
+    const now = four([44, 30, 22, 5], [44, 30, 22, 4]);
+    // Hillside's own price fell too, but no answer has said so: its row goes on as it would without percents.
+    expect(said(onALeaguePage(after(market(before), now.slice(0, 3))), now).Hillside).toBe("8%");
+    const half = four([39.5, 27.5, 24.5, 9.5], [39, 27, 24, 10]);
+    expect(said(onALeaguePage(after(market(half), now.slice(0, 3))), now).Hillside).toBe("9%");
+    // Two are left out here, on the card or off it. The 9% that is left is not Hillside's alone.
+    const five = field([0.39, 0.28, 0.24, 0.084, 0.006], [39, 28, 24, 8, 1]);
+    for (const shown of [five, five.slice(0, 4)]) {
+      const live = after({ ...market(shown), outcome_count: 5 }, field([0.4, 0.27, 0.24], [40, 27, 24]));
+      expect(said(onALeaguePage(live), shown).Hillside).toBe("8%");
+    }
+    // Nobody bids on Hillside here, so the server gives it no share: the other three have 98 between them.
+    const open = field([0.54162487, 0.34603811, 0.1003009, 0.01203611], [54, 35, 10, 1]);
+    const live = onALeaguePage(after(market(open), field([0.53, 0.355, 0.1], [53, 35, 10])));
+    const { rendered_percent: _none, ...unbid } = { ...open[3], probability: 0.012 };
+    expect(said(live, open)).toEqual({ Ashfern: "53%", Pinecrest: "35%", Lakeside: "10%", Hillside: "1%" });
+    expect(said(live, open)).toEqual(onItsPage([...field([0.53, 0.355, 0.1], [53, 35, 10]), unbid]));
+  });
+
+  test("leaves no percent of an earlier answer beside those of the newest", () => {
+    const before = field([0.3, 0.25, 0.165, 0.155, 0.13], [30, 25, 16, 16, 13]);
+    const second = field([0.3, 0.25, 0.165, 0.175, 0.11], [30, 25, 16, 18, 11]);
+    // The second answer prices Hillside in place of Lakeside, whose price has not changed since the first.
+    const live = after(market(before), before.slice(0, 3), [second[0], second[1], second[3]]);
+    expect(said(onALeaguePage(live), before)).toEqual({ Ashfern: "30%", Pinecrest: "25%", Hillside: "18%", Lakeside: "17%", Riverton: "13%" });
+  });
+
   test("that changes nothing leaves the market as it came, and so does one that brings percents to a market sent none", () => {
     const one = market(TOWNS);
     expect(committed(one, TOWNS.map((answer) => answer.probability as number))).toBe(one);
     expect(after(one, TOWNS.slice(0, 3))).toBe(one);
     const none = market(teams(0.515));
     expect(after(none, teams(0.515, 52, 48))).toBe(none);
+    const lone = (probability: number): Answer[] => [{ id: 81, name: "Ashfern", probability }];
+    expect(said(onALeaguePage(after(market(lone(0.97)), lone(0.991))), lone(0.991))).toEqual(onItsPage(lone(0.991)));
   });
 });
