@@ -269,11 +269,11 @@ describe("#14073 — the strip on the page", () => {
 // ── The strip and a GROUP's row print one number (#14073) ─────────────────────
 //
 // The page draws a market one of two ways: on a card of its own (`FuturesCard`),
-// or as a row of a group (`SearchFamilyCard`). The two round a two-sided market
-// differently: the card decides the pair favourite first, the group's row decides
-// it from the side it leads with. Checker's replay: a board and two yes-or-no
-// markets, the first heading a group; Yes 51 / No 49 re-priced to No 51.5 /
-// Yes 48.5. The group's row printed Yes 49%, the strip above it Yes 48%.
+// or as a row of a group (`SearchFamilyCard`). Both decide a two-sided market
+// favourite first, as its own page does (#14071). Before that, the group's row
+// decided it from the side it leads with. Checker's replay: a board and two
+// yes-or-no markets, the first heading a group; Yes 51 / No 49 re-priced to
+// No 51.5 / Yes 48.5. The group's row printed Yes 49%, the strip above it Yes 48%.
 //
 // Every case goes through the page's own path: adopt, the hook's
 // `liveSearchMarket`, `marketResults`, `drawnSearchMarkets`, then the components.
@@ -483,6 +483,24 @@ describe("#14073 — the strip and a group's row print one number for one outcom
           expect([yes, shown.strip(905)]).toEqual([yes, printed]);
         }
       });
+
+      test("a card of its own, a group's row and the strip say one number: every half point, both sides (#14071)", () => {
+        for (let half = 1; half < 200; half += 1) {
+          const yes = half / 200;
+          const no = Math.round((1 - yes) * 1000) / 1000;
+          const { head, member, board: champion } = cards();
+          const priced = (card: FuturesMarket) => reply(card, [{ id: card.id * 10, p: yes }, { id: card.id * 10 + 1, p: no }]);
+          const alone = drawnPage(stripOf([905]), [champion, head], [], [priced(head)]);
+          const said = [alone.onCard("Yes"), alone.onCard("No")];
+          if (said.includes(undefined)) throw new Error(`no card rows at ${yes}`);
+          expect([yes, alone.strip(905)]).toEqual([yes, said[0]]);
+          const grouped = drawnPage(stripOf([905, 906]), [champion], [group(head, [member])], [priced(head), priced(member)]);
+          for (const id of [905, 906]) {
+            expect([yes, id, grouped.inGroup(id, "Yes"), grouped.inGroup(id, "No")]).toEqual([yes, id, ...said]);
+            expect([yes, id, grouped.strip(id)]).toEqual([yes, id, said[0]]);
+          }
+        }
+      });
     });
   });
 
@@ -518,16 +536,21 @@ describe("#14073 — the strip and a group's row print one number for one outcom
     const apart = drawnSearchMarkets(marketResults([champion], [group(head, [closed])], NOW));
     expect(apart.grouped).toEqual([]);
     expect(apart.flat.map((m) => m.id).sort()).toEqual([900, 905, 906]);
-    // And the strip follows: the group's rule in the group, the card's on a card.
-    expect(instantAnswerDisplay(stripOf([905]), [champion], [head])?.rows[1].percentText).toBe("49%");
+    // A pair reads the same in a group and on a card (#14071), and the strip with it.
+    expect(instantAnswerDisplay(stripOf([905]), [champion], [head])?.rows[1].percentText).toBe("48%");
     expect(instantAnswerDisplay(stripOf([905]), [champion, head], [])?.rows[1].percentText).toBe("48%");
-    expect(groupedRowPercentText(head, 9050)).toBe("49%");
-    expect(groupedRowPercentText(head, 9051)).toBe("51%");
+    expect(groupedRowPercentText(head, 9050)).toBe("48%");
+    expect(groupedRowPercentText(head, 9051)).toBe("52%");
+    // Only the group's row reads whole percents served on both sides, so an odd
+    // served pair shows that the strip still follows the card that draws the market.
+    const odd = yesNo(905, MAKES, { p: 0.485, whole: 49 }, { p: 0.515, whole: 51 }, true);
+    expect(instantAnswerDisplay(stripOf([905]), [champion], [odd])?.rows[1].percentText).toBe("49%");
+    expect(instantAnswerDisplay(stripOf([905]), [champion, odd], [])?.rows[1].percentText).toBe("48%");
   });
 
   test("a two-rung ladder in a group leads with its answer rung, and the function reads the same pair", () => {
     // The group's row leads a threshold ladder with the rung nearest even (#8834),
-    // not its first row, and decides the pair from that side.
+    // not its first row, and prints that side first.
     const ladder = {
       id: 907,
       name: "Marlow wins by how many?",
