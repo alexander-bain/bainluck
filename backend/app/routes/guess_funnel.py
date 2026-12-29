@@ -38,11 +38,12 @@ Privacy & safety invariants:
   that link lands on their own row, ``utm_source=share``
   ``utm_content=five_card_question`` (``five_card`` while it sent the whole game).
   A row stored before these two steps existed never tracks them as a zero.
-- ``five_card_app_seen`` is the small "Get the app" line under that same result coming
-  on screen; ``five_card_app_tap`` is a tap on it. The line is drawn only where the App
-  Store link is reported to open (an Apple device, not inside Instagram's browser), so set
-  taps against ``five_card_app_seen`` and not against ``five_card_result``. A reload of
-  the result counts it as seen again. Neither says the app was installed: App Store
+- ``five_card_app_seen`` is the small "Get the app" line under that same result, the first
+  time it shows clear of the tab bar and the privacy banner; ``five_card_app_tap`` is a
+  tap on it. The line is drawn only where the App Store link is reported to open (an Apple
+  device, not inside Instagram's browser), so set taps against ``five_card_app_seen`` and
+  not against ``five_card_result``. A result brought back by a reload is not counted as
+  seen again, but a tap there still counts. Neither says the app was installed: App Store
   Connect counts that, under the campaign ``web-five-card-get-the-app``.
 """
 

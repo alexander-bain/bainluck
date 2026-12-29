@@ -13,7 +13,8 @@
 import { useEffect, useRef } from "react";
 
 import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
-import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { dailyFunnelStepCounted, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { isInClearView } from "@/lib/guess/keepInView";
 
 import { BACK_TOMORROW_CHECKLIST_COPY, canInstallAppleApp } from "./BackTomorrowChecklist";
 
@@ -24,28 +25,36 @@ export function appStoreLinkOpens(nav?: { userAgent?: string }): boolean {
 }
 
 export function FiveCardAppLink({ roundKey, isToday }: { roundKey: string; isToday: boolean }) {
-  const line = useRef<HTMLParagraphElement>(null);
+  const link = useRef<HTMLAnchorElement>(null);
   const shown = appStoreLinkOpens();
 
-  // Seen means on the screen: on a short phone this sits below the two buttons, off the bottom.
+  // Seen means clear of the bars at the bottom: on a short phone the link starts under the privacy
+  // banner or the tab bar. So look now, and again whenever the page or the banner moves, until it shows.
   useEffect(() => {
-    const el = line.current;
+    const el = link.current;
     if (!shown || !isToday || !el) return;
-    const seen = () => recordDailyFunnelStep("five_card_app_seen", { roundKey });
-    if (typeof IntersectionObserver === "undefined") {
-      seen();
-      return;
+    // A reload brings the score back without counting it again, so the line is not counted again either.
+    if (!dailyFunnelStepCounted("five_card_result", roundKey)) return;
+    let banner: MutationObserver | null = null;
+    const stop = () => {
+      window.removeEventListener("scroll", look);
+      window.removeEventListener("resize", look);
+      banner?.disconnect();
+    };
+    function look() {
+      if (!el || !isInClearView(el, window.innerHeight)) return;
+      stop();
+      recordDailyFunnelStep("five_card_app_seen", { roundKey });
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        observer.disconnect();
-        seen();
-      },
-      { threshold: 0.5 },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
+    window.addEventListener("scroll", look, { passive: true });
+    window.addEventListener("resize", look);
+    // The banner writes its height on the root element, and 0 when it goes.
+    if (typeof MutationObserver !== "undefined") {
+      banner = new MutationObserver(look);
+      banner.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+    }
+    look();
+    return stop;
   }, [shown, isToday, roundKey]);
 
   if (!shown) return null;
@@ -53,7 +62,7 @@ export function FiveCardAppLink({ roundKey, isToday }: { roundKey: string; isTod
   // No new tab: an app's own browser can drop one without a word. Where the App Store does not take
   // over, its page opens here, and Back brings the score back.
   return (
-    <p ref={line} className="text-center text-sm text-text-secondary" data-testid="five-card-app">
+    <p className="text-center text-sm text-text-secondary" data-testid="five-card-app">
       <a
         href={appStoreCampaignUrl(APP_STORE_CAMPAIGNS.fiveCardGetTheApp)}
         onClick={() => {

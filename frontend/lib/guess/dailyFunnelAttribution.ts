@@ -159,6 +159,11 @@ export function captureDailyFunnelAttribution(
   return inMemoryUtm;
 }
 
+/** Whether this page load has counted `step` for that day's cards. A reload starts over. */
+export function dailyFunnelStepCounted(step: DailyFunnelStep, roundKey: string): boolean {
+  return firedSteps.has(`${roundKey}:${step}`);
+}
+
 /**
  * Record one cookieless funnel step non-blockingly. Deduplicates strictly in
  * memory by `(roundKey, step)` within the current page load.

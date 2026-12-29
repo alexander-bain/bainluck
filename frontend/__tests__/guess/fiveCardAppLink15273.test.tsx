@@ -5,7 +5,11 @@ import { createRoot, type Root } from "react-dom/client";
 
 import { appStoreLinkOpens, FiveCardAppLink } from "@/app/guess/FiveCardAppLink";
 import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
-import { captureDailyFunnelAttribution, resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
+import {
+  captureDailyFunnelAttribution,
+  recordDailyFunnelStep,
+  resetDailyFunnelAttributionForTests,
+} from "@/lib/guess/dailyFunnelAttribution";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -18,13 +22,42 @@ const ROUND = "2025-11-18";
 
 describe("#15273: the way back tomorrow under the five-card score", () => {
   const realFetch = globalThis.fetch;
-  const realObserver = globalThis.IntersectionObserver;
+  const realRect = Element.prototype.getBoundingClientRect;
+  const realHeight = window.innerHeight;
   let host: HTMLDivElement;
   let root: Root | null = null;
   let agent: jest.SpyInstance;
+  /** Where things are on the screen, by bar or test id. Anything not listed has no size. */
+  let layout: Record<string, [number, number]>;
 
   const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
   const steps = () => jest.mocked(globalThis.fetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+
+  const seen = () => steps().filter((event) => event.step === "five_card_app_seen").length;
+
+  /** A 375 by 553 phone: the privacy banner from 446, the tab bar from 496. */
+  function shortPhone(): { banner: HTMLElement } {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 553 });
+    const bar = (tag: string, name: string) => {
+      const el = document.body.appendChild(document.createElement(tag));
+      el.setAttribute("data-bar", name);
+      el.style.position = "fixed";
+      return el;
+    };
+    bar("nav", "tabs").setAttribute("aria-label", "Mobile navigation");
+    const banner = bar("div", "banner");
+    banner.setAttribute("data-testid", "consent-banner");
+    layout = { ...layout, tabs: [496, 553], banner: [446, 496] };
+    return { banner };
+  }
+
+  const linkAt = (top: number) => {
+    layout = { ...layout, "five-card-app-link": [top, top + 44] };
+  };
+  const scroll = () => act(async () => void window.dispatchEvent(new Event("scroll")));
+  /** What the banner writes on the root element, as in `ConsentBanner.tsx`. */
+  const bannerHeight = (height: string) =>
+    act(async () => document.documentElement.style.setProperty("--consent-banner-height", height));
 
   async function show(userAgent: string, isToday = true): Promise<void> {
     agent.mockReturnValue(userAgent);
@@ -43,7 +76,17 @@ describe("#15273: the way back tomorrow under the five-card score", () => {
     agent = jest.spyOn(window.navigator, "userAgent", "get");
     resetDailyFunnelAttributionForTests();
     captureDailyFunnelAttribution("?utm_source=meta&utm_medium=paid&utm_campaign=made_up&utm_content=ad_a", 390);
+    // The score screen counts itself as the player reaches it, before this line is drawn.
     globalThis.fetch = jest.fn(async () => ({ ok: true, status: 202 }) as Response) as typeof fetch;
+    recordDailyFunnelStep("five_card_result", { roundKey: ROUND });
+    jest.mocked(globalThis.fetch).mockClear();
+    layout = {};
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const name = this.getAttribute("data-bar") ?? this.getAttribute("data-testid") ?? "";
+      const [top, bottom] = layout[name] ?? [0, 0];
+      const width = bottom > top ? 300 : 0;
+      return { top, bottom, left: 0, right: width, width, height: bottom - top, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+    };
     host = document.body.appendChild(document.createElement("div"));
   });
 
@@ -53,7 +96,10 @@ describe("#15273: the way back tomorrow under the five-card score", () => {
     host.remove();
     agent.mockRestore();
     globalThis.fetch = realFetch;
-    globalThis.IntersectionObserver = realObserver;
+    Element.prototype.getBoundingClientRect = realRect;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: realHeight });
+    document.querySelectorAll("[data-bar]").forEach((bar) => bar.remove());
+    document.documentElement.removeAttribute("style");
     resetDailyFunnelAttributionForTests();
   });
 
@@ -84,6 +130,7 @@ describe("#15273: the way back tomorrow under the five-card score", () => {
   });
 
   it("counts a tap once, on the ad's own row, and sends nothing about the browser", async () => {
+    linkAt(300);
     await show(IN_FACEBOOK);
     await tap();
     await tap();
@@ -99,25 +146,71 @@ describe("#15273: the way back tomorrow under the five-card score", () => {
     );
   });
 
-  it("counts it as seen only once it is on the screen", async () => {
-    let onChange: IntersectionObserverCallback = () => {};
-    const disconnect = jest.fn();
-    globalThis.IntersectionObserver = jest.fn((callback: IntersectionObserverCallback) => {
-      onChange = callback;
-      return { observe: jest.fn(), disconnect };
-    }) as unknown as typeof IntersectionObserver;
-    const report = (isIntersecting: boolean) =>
-      act(async () => onChange([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver));
+  it("is not seen while the privacy banner covers it, and counts once when the banner goes", async () => {
+    const { banner } = shortPhone();
+    linkAt(446);
+    await show(IN_FACEBOOK);
+    expect(seen()).toBe(0);
+    // The banner says it is still there, at another height: still covered.
+    await bannerHeight("49px");
+    expect(seen()).toBe(0);
 
+    banner.remove();
+    await bannerHeight("0px");
+    expect(seen()).toBe(1);
+  });
+
+  it("is not seen under the tab bar either, and counts once however often it comes back", async () => {
+    shortPhone().banner.remove();
+    linkAt(496);
+    await show(IN_FACEBOOK);
+    expect(seen()).toBe(0);
+    // 43 of its 44 pixels are not all of it.
+    linkAt(453);
+    await scroll();
+    expect(seen()).toBe(0);
+    linkAt(416);
+    await scroll();
+    expect(seen()).toBe(1);
+    for (const top of [520, 416]) {
+      linkAt(top);
+      await scroll();
+    }
+    await act(async () => root?.unmount());
+    await show(IN_FACEBOOK);
+    expect(seen()).toBe(1);
+  });
+
+  it("is seen straight away where it starts clear", async () => {
+    shortPhone();
+    linkAt(300);
     await show(IPHONE);
-    await report(false);
-    expect(steps()).toEqual([]);
-    await report(true);
-    expect(steps().map((event) => event.step)).toEqual(["five_card_app_seen"]);
-    expect(disconnect).toHaveBeenCalled();
+    expect(seen()).toBe(1);
+  });
+
+  it("stops looking once the score screen is gone", async () => {
+    shortPhone();
+    linkAt(446);
+    await show(IN_FACEBOOK);
+    await act(async () => root?.unmount());
+    linkAt(300);
+    await scroll();
+    expect(seen()).toBe(0);
+  });
+
+  it("is not seen again on a score that a reload brought back, and a tap there still counts", async () => {
+    // What a reload leaves behind: nothing counted yet in this page.
+    resetDailyFunnelAttributionForTests();
+    linkAt(300);
+    await show(IN_FACEBOOK);
+    await scroll();
+    expect(seen()).toBe(0);
+    await tap();
+    expect(steps().map((event) => event.step)).toEqual(["five_card_app_tap"]);
   });
 
   it("counts nothing on an earlier day's cards", async () => {
+    linkAt(300);
     await show(IPHONE, false);
     await tap();
     expect(steps()).toEqual([]);

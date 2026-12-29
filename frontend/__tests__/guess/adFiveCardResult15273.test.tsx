@@ -233,7 +233,8 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
         find("ask-a-friend-send")!.compareDocumentPosition(link!) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       expect(find("round-button")?.className).toBe(PRIMARY);
-      expect(steps().filter((step) => step === "five_card_app_seen")).toHaveLength(1);
+      // Nothing has a place on the screen here, so it is not seen (`adVisitorFit15273`, `fiveCardAppLink15273`).
+      expect(steps()).not.toContain("five_card_app_seen");
 
       // The App Store does not open in a test.
       link!.addEventListener("click", (event) => event.preventDefault());
