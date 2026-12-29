@@ -215,7 +215,13 @@ function sourceDisplayLabel(src?: string): string | null {
 
 function HowItWasWonPanel({ recap }: { recap: GolfChampionRecap }) {
   const hasPre = recap.pre_tournament_win_prob != null && Number.isFinite(recap.pre_tournament_win_prob);
-  const hasLow = recap.lowest_in_play_win_prob != null && Number.isFinite(recap.lowest_in_play_win_prob);
+  const rawLow =
+    recap.lowest_in_play_win_prob_raw != null && Number.isFinite(recap.lowest_in_play_win_prob_raw)
+      ? recap.lowest_in_play_win_prob_raw
+      : recap.lowest_in_play_win_prob != null && Number.isFinite(recap.lowest_in_play_win_prob)
+        ? recap.lowest_in_play_win_prob / 100
+        : null;
+  const hasLow = rawLow != null;
   const outperformers = recap.top_outperformers ?? [];
   if (!hasPre && !hasLow && outperformers.length === 0) return null;
 
@@ -254,7 +260,7 @@ function HowItWasWonPanel({ recap }: { recap: GolfChampionRecap }) {
                 Lowest Live Win %
               </div>
               <div className="font-mono font-semibold text-text-primary tabular-nums mt-0.5">
-                {formatProbability((recap.lowest_in_play_win_prob as number) / 100)}
+                {formatProbability(rawLow as number)}
               </div>
             </div>
           )}

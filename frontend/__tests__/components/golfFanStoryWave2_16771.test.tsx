@@ -486,4 +486,62 @@ describe("Golf 2027 Wave 2 (#16771)", () => {
     expect(ambiguousRecap).not.toContain("fav");
     expect(ambiguousRecap).toContain("Longshot Five");
   });
+
+  it("displays <1% and >99% for extreme unrounded champion lows in HowItWasWonPanel (Checker #8173561735)", () => {
+    for (const p of [0.0001, 0.0002, 0.0003, 0.0004]) {
+      const html = renderToStaticMarkup(
+        <GolfLiveLeaderboardView
+          data={makePayload({
+            tournament: {
+              ...makePayload().tournament,
+              schedule_status: "completed",
+              live_state: "settled",
+              champion: "Champ One",
+              current_round: 4,
+              champion_recap: {
+                champion: "Champ One",
+                pre_tournament_win_prob: null,
+                pre_tournament_rank: null,
+                lowest_in_play_win_prob: 0.0,
+                lowest_in_play_win_prob_raw: p,
+                top_outperformers: [],
+              },
+            },
+          })}
+          slug="test-open"
+          showChart={false}
+        />,
+      );
+      expect(html).toContain("&lt;1%");
+      expect(html).not.toContain(">0%<");
+    }
+
+    for (const p of [0.9996, 0.9997, 0.9998, 0.9999]) {
+      const html = renderToStaticMarkup(
+        <GolfLiveLeaderboardView
+          data={makePayload({
+            tournament: {
+              ...makePayload().tournament,
+              schedule_status: "completed",
+              live_state: "settled",
+              champion: "Champ One",
+              current_round: 4,
+              champion_recap: {
+                champion: "Champ One",
+                pre_tournament_win_prob: null,
+                pre_tournament_rank: null,
+                lowest_in_play_win_prob: 100.0,
+                lowest_in_play_win_prob_raw: p,
+                top_outperformers: [],
+              },
+            },
+          })}
+          slug="test-open"
+          showChart={false}
+        />,
+      );
+      expect(html).toContain("&gt;99%");
+      expect(html).not.toContain(">100%<");
+    }
+  });
 });

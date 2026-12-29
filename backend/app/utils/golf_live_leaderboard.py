@@ -693,7 +693,8 @@ def _build_champion_recap(
     pre_rank = champ_row.get("pre_tournament_rank") if champ_row else None
 
     low_prob = _safe_finite_prob(champion_lowest_in_play_prob)
-    low_pct = _prob_to_pct(low_prob) if low_prob is not None and 0.0 < low_prob < 1.0 else None
+    low_raw = low_prob if low_prob is not None and 0.0 < low_prob < 1.0 else None
+    low_pct = _prob_to_pct(low_raw) if low_raw is not None else None
 
     outperformers: list[dict[str, Any]] = []
     for g in golfers:
@@ -730,6 +731,7 @@ def _build_champion_recap(
         "pre_tournament_win_prob": pre_pct,
         "pre_tournament_rank": pre_rank,
         "lowest_in_play_win_prob": low_pct,
+        "lowest_in_play_win_prob_raw": low_raw,
         "top_outperformers": cleaned_outperformers,
     }
 

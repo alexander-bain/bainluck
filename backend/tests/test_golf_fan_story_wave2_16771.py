@@ -761,3 +761,144 @@ def test_related_futures_preserves_graded_zero_and_is_winner():
     assert ungraded[0]["probability"] == 1.0
     assert ungraded[1]["probability"] == 0.0
     assert all(m["is_winner"] is None for m in ungraded)
+
+
+def test_expectation_context_full_final_day_no_cap_and_raw_recap_low():
+    """Coordinator #8173462145 & Checker #8173561735:
+    1. _load_golf_expectation_context uses SQL min() with no limit(2000).
+    2. _enrich_with_schedule preserves actual_resolution_date so final-round
+       readings stay included while post-close readings stay excluded.
+    3. _build_champion_recap preserves lowest_in_play_win_prob_raw for 0.0001..0.0004
+       and 0.9996..0.9999 so HowItWasWonPanel renders <1% / >99%.
+    """
+    import inspect
+    from app.routes import golf as golf_route
+
+    loader_src = inspect.getsource(golf_route._load_golf_expectation_context)
+    assert ".limit(2000)" not in loader_src
+    assert "sqlfunc.min(FuturesOddsSnapshot.probability)" in loader_src
+    assert "actual_resolution_date" in loader_src
+
+    sched_src = inspect.getsource(golf_route._enrich_with_schedule)
+    assert 't.setdefault' in sched_src or 'actual_resolution_date' in sched_src
+
+    # Verify _enrich_with_schedule preserves a non-midnight actual close.
+    tourn = {
+        "key": "test_open",
+        "name": "Test Open",
+        "resolution_date": "2026-07-19T22:00:00+00:00",
+    }
+    golf_route._enrich_with_schedule(
+        [tourn],
+        {"test_open": {"end_date": "2026-07-19T00:00:00+00:00", "status": "completed"}},
+    )
+    assert tourn["resolution_date"] == "2026-07-19T00:00:00+00:00"
+    assert tourn["actual_resolution_date"] == "2026-07-19T22:00:00+00:00"
+
+    # Verify raw precision survives _build_champion_recap for all 8 boundary values.
+    for p in (0.0001, 0.0002, 0.0003, 0.0004, 0.9996, 0.9997, 0.9998, 0.9999):
+        recap = glb._build_champion_recap(
+            champion="Champ One",
+            golfers=[{"name": "Champ One", "position": "1", "is_winner": True}],
+            champion_lowest_in_play_prob=p,
+        )
+        assert recap is not None
+        assert recap["lowest_in_play_win_prob_raw"] == p
+
+
+@pytest.mark.asyncio
+async def test_expectation_context_sqlite_no_2000_cap_and_final_day_bounds():
+    """Real SQLite check for Checker #8173561735 & Coordinator #8173462145:
+    - >2,000 in-play snapshots find the true minimum in BOTH insertion orders.
+    - Non-midnight actual_resolution_date includes pre-close readings and excludes post-close readings.
+    - Midnight-UTC scheduled resolution_date extends through the end of that final day.
+    """
+    start = _REAL_DATETIME(2026, 7, 16, 12, 0, 0, tzinfo=timezone.utc)
+    actual_close = _REAL_DATETIME(2026, 7, 19, 22, 0, 0, tzinfo=timezone.utc)
+    post_close = _REAL_DATETIME(2026, 7, 19, 23, 0, 0, tzinfo=timezone.utc)
+    in_final_day = _REAL_DATETIME(2026, 7, 19, 17, 0, 0, tzinfo=timezone.utc)
+
+    for min_first in (True, False):
+        _engine, session = _create_sqlite_session()
+        session.add(
+            FuturesOutcome(
+                id=1,
+                market_id=10,
+                external_id="dg:1",
+                name="Champ One",
+                opening_probability=0.12,
+                current_probability=1.0,
+                is_winner=True,
+            )
+        )
+        rows = []
+        if min_first:
+            rows.append(
+                FuturesOddsSnapshot(
+                    outcome_id=1,
+                    bookmaker="b",
+                    probability=0.0003,
+                    captured_at=in_final_day,
+                )
+            )
+        for i in range(2100):
+            rows.append(
+                FuturesOddsSnapshot(
+                    outcome_id=1,
+                    bookmaker="b",
+                    probability=0.40,
+                    captured_at=start + timedelta(minutes=i + 1),
+                )
+            )
+        if not min_first:
+            rows.append(
+                FuturesOddsSnapshot(
+                    outcome_id=1,
+                    bookmaker="b",
+                    probability=0.0003,
+                    captured_at=in_final_day,
+                )
+            )
+        # Post-close reading must be excluded when actual_resolution_date is known.
+        rows.append(
+            FuturesOddsSnapshot(
+                outcome_id=1,
+                bookmaker="b",
+                probability=0.0001,
+                captured_at=post_close,
+            )
+        )
+        session.add_all(rows)
+        session.commit()
+        adb = _AsyncSessionShim(session)
+
+        tourn_actual = {
+            "champion": "Champ One",
+            "commence_time": start.isoformat(),
+            "resolution_date": "2026-07-19T00:00:00+00:00",
+            "actual_resolution_date": actual_close.isoformat(),
+        }
+        _baselines, champ_low = await golf_route._load_golf_expectation_context(
+            tournament=tourn_actual,
+            live_state="settled",
+            live_meta={},
+            winner_market_ids=[10],
+            db=adb,
+        )
+        assert champ_low == pytest.approx(0.0003)
+
+        # Without actual_resolution_date, midnight UTC extends to 23:59:59.999999 UTC.
+        tourn_sched = {
+            "champion": "Champ One",
+            "commence_time": start.isoformat(),
+            "resolution_date": "2026-07-19T00:00:00+00:00",
+        }
+        _baselines2, champ_low_full_day = await golf_route._load_golf_expectation_context(
+            tournament=tourn_sched,
+            live_state="settled",
+            live_meta={},
+            winner_market_ids=[10],
+            db=adb,
+        )
+        assert champ_low_full_day == pytest.approx(0.0001)
+        session.close()

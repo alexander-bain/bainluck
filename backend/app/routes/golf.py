@@ -3292,6 +3292,12 @@ def _enrich_with_schedule(
             if sched.get("start_date"):
                 t["start_date"] = sched["start_date"]
             if sched.get("end_date"):
+                # Preserve any non-midnight actual close timestamp before #1077
+                # normalizes `resolution_date` to the DataGolf schedule date, so
+                # `_load_golf_expectation_context` covers the full final round
+                # while still excluding post-close readings.
+                if t.get("resolution_date") and "actual_resolution_date" not in t:
+                    t["actual_resolution_date"] = t["resolution_date"]
                 t["end_date"] = sched["end_date"]
                 # #1077: normalize resolution_date to the DataGolf tournament
                 # end_date. As shipped, resolution_date carried the Kalshi
@@ -6468,9 +6474,26 @@ async def _load_golf_expectation_context(
     commence_dt = _parse_dt(tournament.get("commence_time"))
     if commence_dt is None and tournament.get("start_date"):
         commence_dt = _parse_dt(f"{str(tournament['start_date'])[:10]}T12:00:00+00:00")
+    actual_end_dt = _parse_dt(tournament.get("actual_resolution_date"))
     end_dt = _parse_dt(tournament.get("resolution_date"))
     if end_dt is None and tournament.get("end_date"):
-        end_dt = _parse_dt(f"{str(tournament['end_date'])[:10]}T23:59:59+00:00")
+        end_dt = _parse_dt(f"{str(tournament['end_date'])[:10]}T23:59:59.999999+00:00")
+    if actual_end_dt is not None and (
+        actual_end_dt.hour != 0
+        or actual_end_dt.minute != 0
+        or actual_end_dt.second != 0
+        or actual_end_dt.microsecond != 0
+    ):
+        end_dt = actual_end_dt
+    elif end_dt is not None and (
+        end_dt.hour == 0
+        and end_dt.minute == 0
+        and end_dt.second == 0
+        and end_dt.microsecond == 0
+    ):
+        # Scheduled end_date is stored as midnight UTC at the START of the final day;
+        # extend through the end of that day so final-round readings are included.
+        end_dt = end_dt.replace(hour=23, minute=59, second=59, microsecond=999999)
 
     try:
         outcome_rows = (
@@ -6584,18 +6607,13 @@ async def _load_golf_expectation_context(
                 ]
                 if end_dt is not None:
                     clauses.append(FuturesOddsSnapshot.captured_at <= end_dt)
-                in_play_rows = (
+                min_val = (
                     await db.execute(
-                        select(FuturesOddsSnapshot.probability).where(*clauses).limit(2000)
+                        select(sqlfunc.min(FuturesOddsSnapshot.probability)).where(*clauses)
                     )
-                ).all()
-                valid_probs = [
-                    float(r[0])
-                    for r in in_play_rows
-                    if r[0] is not None and 0.0 < float(r[0]) < 1.0
-                ]
-                if valid_probs:
-                    champ_low = round(min(valid_probs), 4)
+                ).scalar_one_or_none()
+                if min_val is not None and 0.0 < float(min_val) < 1.0:
+                    champ_low = float(min_val)
 
         return baselines, champ_low
     except Exception:

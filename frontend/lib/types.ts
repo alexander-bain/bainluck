@@ -2933,6 +2933,7 @@ export interface GolfChampionRecap {
   pre_tournament_win_prob?: number | null;
   pre_tournament_rank?: number | null;
   lowest_in_play_win_prob?: number | null;
+  lowest_in_play_win_prob_raw?: number | null;
   top_outperformers: GolfChampionOutperformer[];
 }
 
