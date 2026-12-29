@@ -1652,15 +1652,15 @@ export function useDailyGame({
   const card: PackCard = pack.cards[Math.min(game.index, total - 1)];
   const step = stepOf(pack, Math.min(game.index, total - 1));
   const isUnnamedSolo = !isLegacyPack && game.here.length === 1 && game.here[0]?.name === "You";
-  // One person who came from a paid ad, on the fifth card: these five are a whole game (#15273).
-  const adFiveCards =
+  // One person who came from a paid ad: the first five cards are a whole game, with a score (#15273).
+  const adScoreAfterFive =
     adGame &&
     !isLegacyPack &&
     !groupCode &&
     game.here.length === 1 &&
-    game.index + 1 === pack.perRound &&
     total > pack.perRound &&
     stepIsTaps(pack, 0);
+  const adFiveCards = adScoreAfterFive && game.index + 1 === pack.perRound;
   // From then on, today counts for the streak of whoever is signed in, now or later on (570: A).
   // All fifteen are saved as a finished game instead.
   const adFiveCardsDone =
@@ -5255,7 +5255,7 @@ export function useDailyGame({
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
     setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
-    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adFiveCards, fiveCardStreak, betCheckAnswer, boardGraphsOpen,
+    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, fiveCardStreak, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,
