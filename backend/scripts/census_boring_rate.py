@@ -53,8 +53,8 @@ from app.utils.agent_origin import tagged  # noqa: E402
 from app.utils.feed_quality_debug import (  # noqa: E402
     build_feed_quality_debug,
     load_default_ground_truth_items,
-    served_window_quality,
 )
+from app.utils.served_window_quality import served_window_quality  # noqa: E402
 
 TOP_N = 20
 BORING_CLASSES = ("low_quality", "suppress")

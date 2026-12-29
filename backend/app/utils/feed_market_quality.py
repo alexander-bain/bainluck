@@ -28,6 +28,7 @@ from app.utils.congress_control_story import (
     is_congress_control_story_key,
 )
 from app.utils.feed_reasons import RESOLVING_WITHIN_MONTH_HEADLINE
+from app.utils.feed_why_now import _card_why_now
 
 # #921: a market needs a real, showable price to earn a Discover card. Below
 # this floor the top outcome rounds to 0% in the UI — the "0% probability on
@@ -4748,11 +4749,6 @@ def _is_reasonless(item: dict) -> bool:
     has_a_door = any(door in item for door in _WHY_NOW_DOORS) or bool(data.get("items"))
     if not has_a_door:
         return False
-
-    # Deferred import: `feed_quality_debug` imports THIS module at module scope,
-    # so importing it at the top here would close the cycle (gotcha #3's
-    # neighbourhood). The call is a `sys.modules` lookup per card.
-    from app.utils.feed_quality_debug import _card_why_now
 
     return _card_why_now(item) is None
 
