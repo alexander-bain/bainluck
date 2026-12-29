@@ -10,7 +10,7 @@
 import { useRef } from "react";
 
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
-import { remindDay } from "@/lib/guess/remindDay";
+import { remindDay, remindLabel } from "@/lib/guess/remindDay";
 import { remindHref, remindWay } from "@/lib/guess/remindTomorrow";
 
 import { useSeenClear } from "./useSeenClear";
@@ -37,7 +37,7 @@ export function FiveCardRemindMe({ roundKey, isToday }: { roundKey: string; isTo
         className="inline-flex min-h-[44px] items-center px-1 font-semibold underline underline-offset-2"
         data-testid="five-card-remind-link"
       >
-        Remind me tomorrow
+        {remindLabel(day)}
       </a>
       . Puts a 9 AM note in your calendar.
     </p>

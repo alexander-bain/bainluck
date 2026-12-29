@@ -12,7 +12,6 @@ import {
   recordDailyFunnelStep,
   resetDailyFunnelAttributionForTests,
 } from "@/lib/guess/dailyFunnelAttribution";
-import { remindDay } from "@/lib/guess/remindDay";
 import { remindHref } from "@/lib/guess/remindTomorrow";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -228,6 +227,15 @@ describe("#15273: the way back tomorrow under the five-card score", () => {
   });
 
   describe("Remind me tomorrow", () => {
+    // Noon Pacific on the game's own day: only the clock is set, so React still runs by itself.
+    beforeEach(() => {
+      jest.useFakeTimers({
+        doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setTimeout", "clearTimeout", "queueMicrotask"],
+        now: new Date("2025-11-18T20:00:00Z"),
+      });
+    });
+    afterEach(() => jest.useRealTimers());
+
     async function showBoth(userAgent: string, isToday = true): Promise<void> {
       agent.mockReturnValue(userAgent);
       root = createRoot(host);
@@ -265,7 +273,7 @@ describe("#15273: the way back tomorrow under the five-card score", () => {
       await showBoth(ANDROID_IN_FACEBOOK);
       expect(find("five-card-remind")?.textContent).toBe("Remind me tomorrow. Puts a 9 AM note in your calendar.");
       const link = find("five-card-remind-link");
-      expect(link?.getAttribute("href")).toBe(remindHref("android", remindDay(ROUND)!));
+      expect(link?.getAttribute("href")).toBe(remindHref("android", "2025-11-19"));
       expect(link?.getAttribute("target")).toBeNull();
       expect(host.querySelector("button")).toBeNull();
     });

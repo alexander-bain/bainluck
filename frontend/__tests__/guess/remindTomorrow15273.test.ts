@@ -2,7 +2,7 @@
 import { GET } from "@/app/guess/reminder/route";
 import { captureDailyFunnelAttribution, resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { isPaidAdLink } from "@/lib/guess/adLink";
-import { remindDay } from "@/lib/guess/remindDay";
+import { remindDay, remindLabel } from "@/lib/guess/remindDay";
 import { pacificTodayPackId } from "@/lib/guess/storage";
 import {
   googleCalendarUrl,
@@ -82,6 +82,13 @@ describe("#15273: the day and the words of the calendar note", () => {
     // Both links carry that same time.
     expect(new URL(googleCalendarUrl(got)).searchParams.get("dates")).toMatch(/T090000\/.*T090500$/);
     expect(remindCalendarFile(got)).toMatch(new RegExp(`DTSTART:${got.replace(/-/g, "")}T090000\\r`));
+  });
+
+  it("says tomorrow only when it is", () => {
+    // 1 AM and 11 PM on this machine's clock, for the same 9 AM.
+    expect(remindLabel("2025-12-30", new Date(2025, 11, 30, 1))).toBe("Remind me at 9 AM");
+    expect(remindLabel("2025-12-30", new Date(2025, 11, 29, 23))).toBe("Remind me tomorrow");
+    expect(remindLabel("2026-01-01", new Date(2025, 11, 31, 12))).toBe("Remind me tomorrow");
   });
 
   it("fills in Google Calendar at 9 AM on the phone's own clock, with the game's link", () => {
