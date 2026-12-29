@@ -6248,8 +6248,11 @@ async def get_golf_tournament(
         for o in other_outcomes:
             outcomes_by_market[o.market_id].append({
                 "name": o.name,
-                "probability": round(float(o.current_probability), 4) if o.current_probability else None,
+                "probability": round(float(o.current_probability), 4) if o.current_probability is not None else None,
                 "american_odds": o.current_american_odds,
+                # #16771: carry explicit settlement proof so settled prop cards never
+                # mistake an ungraded 0.999/0.001 prediction for a final result.
+                "is_winner": o.is_winner if isinstance(getattr(o, "is_winner", None), bool) else None,
                 # #10248 D5 — `reader_change_24h`.
                 "probability_change_24h": (
                     round(float(chg), 4)

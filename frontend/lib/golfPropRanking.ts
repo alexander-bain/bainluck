@@ -178,22 +178,23 @@ function phaseScore(
 }
 
 function isExplicitlyResolvedProp(
+  market: GolfRelatedFutureMarket,
   priced: GolfRelatedFutureMarket["outcomes"],
 ): boolean {
   if (priced.length < 2) return false;
-  let winners = 0;
-  for (const o of priced) {
-    const p = o.probability as number;
-    if (p >= 0.999) {
-      winners += 1;
-    } else if (p > 0.001) {
-      return false;
-    }
+  const allOutcomes = market.outcomes ?? [];
+  if (allOutcomes.length < 2) return false;
+  // Require actual graded settlement flags on every outcome — prices alone
+  // (even 0.999/0.001 or 1.0/0.0) never prove a market is settled.
+  if (!allOutcomes.every((o) => typeof o.is_winner === "boolean")) {
+    return false;
   }
-  return winners === 1;
+  const winners = allOutcomes.filter((o) => o.is_winner === true);
+  return winners.length === 1;
 }
 
 function isExpiredOrInactiveProp(
+  market: GolfRelatedFutureMarket,
   marketName: string,
   priced: GolfRelatedFutureMarket["outcomes"],
   options: RankGolfPropsOptions,
@@ -201,9 +202,9 @@ function isExpiredOrInactiveProp(
   const { liveState, currentRound, cutLine } = options;
 
   // On a settled tournament, never display unresolved mid-tournament open props
-  // as active live percentages (only explicitly resolved 100%/0% outcomes pass).
+  // as active live percentages (only confirmed graded outcomes pass).
   if (liveState === "settled") {
-    return !isExplicitlyResolvedProp(priced);
+    return !isExplicitlyResolvedProp(market, priced);
   }
 
   if (liveState === "in_play" || liveState === "delayed") {
@@ -235,15 +236,19 @@ export function rankGolfProps(
   for (const market of markets) {
     const priced = (market.outcomes ?? []).filter((o) => validProb(o.probability));
     if (priced.length === 0) continue;
-    if (isExpiredOrInactiveProp(market.market_name || "", priced, options)) {
+    if (isExpiredOrInactiveProp(market, market.market_name || "", priced, options)) {
       continue;
     }
 
     const binary = isBinaryMarket(priced);
-    const resolved = isExplicitlyResolvedProp(priced);
+    const resolved = isExplicitlyResolvedProp(market, priced);
     const sorted = [...priced].sort((a, b) => (b.probability as number) - (a.probability as number));
-    const leadOutcome =
-      binary && !resolved
+    const winningOutcome = resolved
+      ? priced.find((o) => o.is_winner === true)
+      : undefined;
+    const leadOutcome = winningOutcome
+      ? winningOutcome
+      : binary
         ? (priced.find((o) => o.name.trim().toLowerCase() === "yes") ?? sorted[0])
         : sorted[0];
     const leadProb = leadOutcome.probability as number;

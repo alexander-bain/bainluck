@@ -711,3 +711,53 @@ async def test_champion_recap_omits_ambiguous_opening_and_rank(name_a, name_b, r
         assert recap is None or (
             recap["pre_tournament_win_prob"] is None and recap["pre_tournament_rank"] is None
         )
+
+
+def test_related_futures_preserves_graded_zero_and_is_winner():
+    """Checker #8169974376: golf.py settled schedule fallback must preserve graded 0.0
+    (never coerce 0 to None) and include explicit is_winner settlement proof."""
+    import inspect
+    from app.routes import golf as golf_route
+
+    src = inspect.getsource(golf_route)
+    assert 'round(float(o.current_probability), 4) if o.current_probability is not None else None' in src
+    assert 'round(float(o.current_probability), 4) if o.current_probability else None' not in src
+    assert '"is_winner": o.is_winner if isinstance(getattr(o, "is_winner", None), bool) else None' in src
+
+    # Behavioral check on the exact mapping expression for both outcome orders.
+    class _FakeOutcome:
+        def __init__(self, name, prob, is_winner):
+            self.name = name
+            self.current_probability = prob
+            self.current_american_odds = None
+            self.is_winner = is_winner
+
+    for pair in (
+        [_FakeOutcome("Yes", 1.0, True), _FakeOutcome("No", 0.0, False)],
+        [_FakeOutcome("No", 0.0, False), _FakeOutcome("Yes", 1.0, True)],
+        [_FakeOutcome("Yes", 0.0, False), _FakeOutcome("No", 1.0, True)],
+        [_FakeOutcome("No", 1.0, True), _FakeOutcome("Yes", 0.0, False)],
+    ):
+        mapped = [
+            {
+                "name": o.name,
+                "probability": round(float(o.current_probability), 4) if o.current_probability is not None else None,
+                "is_winner": o.is_winner if isinstance(getattr(o, "is_winner", None), bool) else None,
+            }
+            for o in pair
+        ]
+        assert {m["probability"] for m in mapped} == {0.0, 1.0}
+        assert all(isinstance(m["is_winner"], bool) for m in mapped)
+        assert sum(1 for m in mapped if m["is_winner"]) == 1
+
+    ungraded = [
+        {
+            "name": o.name,
+            "probability": round(float(o.current_probability), 4) if o.current_probability is not None else None,
+            "is_winner": o.is_winner if isinstance(getattr(o, "is_winner", None), bool) else None,
+        }
+        for o in [_FakeOutcome("Yes", 0.99996, None), _FakeOutcome("No", 0.00004, None)]
+    ]
+    assert ungraded[0]["probability"] == 1.0
+    assert ungraded[1]["probability"] == 0.0
+    assert all(m["is_winner"] is None for m in ungraded)

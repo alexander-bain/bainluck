@@ -153,8 +153,8 @@ describe("Golf 2027 Wave 2 (#16771)", () => {
     expect(settledOnlyOpen).toHaveLength(0);
 
     const resolvedPlayoff = makeProp(6, "Will the tournament go to a playoff?", [
-      { name: "Yes", probability: 0.0, american_odds: null, probability_change_24h: null },
-      { name: "No", probability: 1.0, american_odds: null, probability_change_24h: null },
+      { name: "Yes", probability: 0.0, american_odds: null, probability_change_24h: null, is_winner: false },
+      { name: "No", probability: 1.0, american_odds: null, probability_change_24h: null, is_winner: true },
     ]);
     const settledWithResolved = selectTopGolfProps(
       [...props, resolvedPlayoff],
@@ -164,6 +164,60 @@ describe("Golf 2027 Wave 2 (#16771)", () => {
     expect(settledWithResolved.map((p) => p.market.market_id)).toEqual([6]);
     expect(settledWithResolved[0].leadOutcomeName).toBe("No");
     expect(settledWithResolved[0].isResolved).toBe(true);
+
+    // Checker #8169974376: both outcome orders and leading sides; graded 1/0 stays
+    // visible as Final, while ungraded 0.999/0.001, 0.99996/0.00004, 1/0, and 0.98/0.02 stay hidden.
+    for (const [winnerName, loserName] of [
+      ["Yes", "No"],
+      ["No", "Yes"],
+    ] as const) {
+      for (const outcomes of [
+        [
+          { name: winnerName, probability: 1.0, american_odds: null, probability_change_24h: null, is_winner: true },
+          { name: loserName, probability: 0.0, american_odds: null, probability_change_24h: null, is_winner: false },
+        ],
+        [
+          { name: loserName, probability: 0.0, american_odds: null, probability_change_24h: null, is_winner: false },
+          { name: winnerName, probability: 1.0, american_odds: null, probability_change_24h: null, is_winner: true },
+        ],
+      ]) {
+        const picked = selectTopGolfProps(
+          [makeProp(70, "Will the tournament go to a playoff?", outcomes)],
+          { liveState: "settled", currentRound: 4, golfers },
+          4,
+        );
+        expect(picked).toHaveLength(1);
+        expect(picked[0].leadOutcomeName).toBe(winnerName);
+        expect(picked[0].isResolved).toBe(true);
+      }
+
+      for (const [hi, lo] of [
+        [0.999, 0.001],
+        [0.99996, 0.00004],
+        [1.0, 0.0],
+        [0.98, 0.02],
+      ] as const) {
+        for (const isWinnerVal of [null, undefined] as const) {
+          for (const ungradedOutcomes of [
+            [
+              { name: winnerName, probability: hi, american_odds: null, probability_change_24h: null, is_winner: isWinnerVal },
+              { name: loserName, probability: lo, american_odds: null, probability_change_24h: null, is_winner: isWinnerVal },
+            ],
+            [
+              { name: loserName, probability: lo, american_odds: null, probability_change_24h: null, is_winner: isWinnerVal },
+              { name: winnerName, probability: hi, american_odds: null, probability_change_24h: null, is_winner: isWinnerVal },
+            ],
+          ]) {
+            const picked = selectTopGolfProps(
+              [makeProp(71, "Will the tournament go to a playoff?", ungradedOutcomes)],
+              { liveState: "settled", currentRound: 4, golfers },
+              4,
+            );
+            expect(picked).toHaveLength(0);
+          }
+        }
+      }
+    }
 
     const r2Label = rankGolfProps(
       [makeProp(9, "Round 2 Leader", [{ name: "Alpha Leader", probability: 0.4, american_odds: null, probability_change_24h: 0.02 }])],

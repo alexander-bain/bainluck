@@ -2946,6 +2946,7 @@ export interface GolfRelatedFutureMarket {
     probability: number | null;
     american_odds: number | null;
     probability_change_24h: number | null;
+    is_winner?: boolean | null;
   }[];
 }
 
