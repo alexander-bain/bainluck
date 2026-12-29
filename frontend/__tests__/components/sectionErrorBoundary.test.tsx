@@ -181,6 +181,8 @@ describe("the event page actually wraps its sections", () => {
       // #16814: 1-hop cross-event playoff/division/conference ripple strip beneath the hero chart.
       "Season ripples",
       "The score differential chart",
+      // #16814 Slice 3: phase-aware ranked modules & grounded commentary beneath hero.
+      "Below the chart",
       // #10539: the projected final points replaces the differential on the page's one
       // decision. With a differential to hand back to, a plain ErrorBoundary falls back to
       // it; with none, this labelled boundary stands in its place.
