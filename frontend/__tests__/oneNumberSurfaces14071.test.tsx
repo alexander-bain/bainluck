@@ -7,6 +7,7 @@
  * so this file is what keeps its idea of the website true: the real card, page and title
  * are drawn from the same answers here.
  */
+import { JSDOM } from "jsdom";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -38,7 +39,8 @@ jest.mock("@/components/Analytics", () => ({
 import { generateMetadata } from "@/app/futures/[id]/layout";
 import FuturesDetailPage from "@/app/futures/[id]/page";
 import { EventCard } from "@/components/discover/EventCard";
-import { FuturesCard } from "@/components/discover/FuturesCard";
+import { FuturesCard, FuturesCompactRow } from "@/components/discover/FuturesCard";
+import { GroupCard } from "@/components/discover/GroupCard";
 import { RoundupCard } from "@/components/discover/roundup/RoundupCard";
 import { ThemeBundleCard } from "@/components/discover/ThemeBundleCard";
 import { heroPrintedPair } from "@/components/EventHeroProbabilityPair";
@@ -58,62 +60,60 @@ type Prints = Record<string, string>;
 
 const nothing = { liked: false, setLiked: () => {}, trending: false };
 
-function draw(item: FeedItem): string {
+/** The card a reader is given; `open` once a grouped card is tapped. */
+function card(item: FeedItem, open = false): React.ReactElement {
   if (item.type === "event") {
-    return renderToStaticMarkup(
-      <EventCard item={item} data={item.data as FeedEventData} {...nothing} />,
-    );
+    return <EventCard item={item} data={item.data as FeedEventData} {...nothing} />;
   }
   if (item.type === "futures") {
-    return renderToStaticMarkup(
-      <FuturesCard item={item} data={item.data as FeedFuturesData} {...nothing} />,
+    return <FuturesCard item={item} data={item.data as FeedFuturesData} {...nothing} />;
+  }
+  const { id, kind, title, items, story_key, roundup } = item.data as FeedBundleData;
+  if (kind === "roundup") {
+    return (
+      <RoundupCard bundleId={id} title={title} contract={roundup} collectionRef={null} items={[]} previewOnly />
     );
   }
-  const bundle = item.data as FeedBundleData;
-  if (bundle.kind === "roundup") {
-    return renderToStaticMarkup(
-      <RoundupCard
-        bundleId={bundle.id}
-        title={bundle.title}
-        contract={bundle.roundup}
-        collectionRef={null}
-        items={[]}
-        previewOnly
-      />,
-    );
-  }
-  return renderToStaticMarkup(
-    <ThemeBundleCard items={bundle.items} title={bundle.title} storyKey={bundle.story_key} />,
-  );
+  if (kind === "comparison") return <GroupCard items={items} title={title} startOpen={open} />;
+  return <ThemeBundleCard items={items} title={title} storyKey={story_key} startOpen={open} />;
 }
 
-/** What a reader sees, one piece of text per line. */
-function lines(html: string): string[] {
-  return html
-    .replace(/<(style|script|svg)[\s\S]*?<\/\1>/g, "")
-    .replace(/<[^>]+>/g, "\n")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&")
-    .replace(/&#x27;/g, "'")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
+/** What is on screen, one piece of text per line. */
+function lines(drawn: React.ReactElement): string[] {
+  const { window } = new JSDOM(renderToStaticMarkup(drawn));
+  window.document.querySelectorAll("style, script, svg").forEach((node) => node.remove());
+  const texts = window.document.createTreeWalker(window.document.body, window.NodeFilter.SHOW_TEXT);
+  const found: string[] = [];
+  while (texts.nextNode()) found.push(texts.currentNode.textContent?.trim() ?? "");
+  return found.filter(Boolean);
 }
 
 /** Every whole percent on screen, whole again where a card draws its mark, digits and sign apart. */
-function percents(html: string): string[] {
-  const found = lines(html).join("\n").match(/(?:[<>]\n?)?\b\d+\n?%/g) ?? [];
+function percents(drawn: React.ReactElement): string[] {
+  const found = lines(drawn).join("\n").match(/(?:[<>]\n?)?\b\d+\n?%/g) ?? [];
   return found.map((text) => text.replace(/\n/g, ""));
 }
 
+const setsAreOn = process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1;
+beforeAll(() => {
+  jest.useFakeTimers({ now: new Date("2097-03-01T10:01:00Z") });
+  process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1 = "true"; // as on the website: the feed it asks for has them
+});
+afterAll(() => {
+  jest.useRealTimers();
+  if (setsAreOn === undefined) delete process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1;
+  else process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1 = setsAreOn;
+});
+
 describe("the numbers a reader sees are the ones the collector reads", () => {
-  test.each(CONTRACT.cards.map((c) => [c.name, c] as const))("card: %s", (_name, c) => {
-    const prints = c.prints as unknown as Prints;
-    const seen = percents(draw(c.item as unknown as FeedItem));
-    expect(seen).toEqual(expect.arrayContaining(c.draws.map((answer) => prints[answer])));
-    // And none of its own: a second rounding would show here as a number nobody serves.
-    for (const text of seen) expect(Object.values(prints)).toContain(text);
+  describe.each([["closed", false], ["open", true]] as const)("%s", (_state, open) => {
+    test.each(CONTRACT.cards.map((c) => [c.name, c] as const))("card: %s", (_name, c) => {
+      const prints = c.prints as unknown as Prints;
+      const seen = percents(card(c.item as unknown as FeedItem, open));
+      expect(seen).toEqual(expect.arrayContaining(c.draws.map((answer) => prints[answer])));
+      // And none of its own: a second rounding would show here as a number nobody serves.
+      for (const text of seen) expect(Object.values(prints)).toContain(text);
+    });
   });
 
   test.each(CONTRACT.pages.map((c) => [c.name, c] as const))("title: %s", async (_name, c) => {
@@ -149,14 +149,13 @@ describe("the numbers a reader sees are the ones the collector reads", () => {
           ...row,
         })),
       };
-      const html = renderToStaticMarkup(
-        <FuturesDetailPage params={{ id: String(c.page.id) } as never} />,
-      );
-      const hero = html.match(/data-testid="hero-percent"[^>]*>(\d+)</)?.[1];
+      const page = <FuturesDetailPage params={{ id: String(c.page.id) } as never} />;
+      const drawn = JSDOM.fragment(renderToStaticMarkup(page));
+      const hero = drawn.querySelector('[data-testid="hero-percent"]')?.textContent;
       const prints = c.prints as unknown as Prints;
       expect(`${hero}%`).toBe(prints[c.page.outcomes[0].name]);
       const rows = ("ladder_prints" in c ? c.ladder_prints : prints) as Prints;
-      const text = lines(html).join(" ");
+      const text = lines(page).join(" ");
       for (const [answer, percent] of Object.entries(rows)) {
         expect([answer, text.includes(percent)]).toEqual([answer, true]);
       }
@@ -210,5 +209,55 @@ describe("the percent served with an answer", () => {
     expect(board([40, 30, 20, undefined], true)).toEqual([null, null, null, null]);
     expect(board([], true)).toEqual([null, null, null, null]);
     expect(board([], false)).toEqual([40, 30, 19, null]);
+  });
+});
+
+describe("a closed row on a grouped card", () => {
+  const { item } = CONTRACT.cards.find((c) => c.name.includes("closed and open"))!;
+  const member = item.data.items![0] as unknown as FeedItem;
+
+  test.each([
+    ["the first date still likely", "When will the Ashfern ferry return?"],
+    ["the date its title names", "Will the Ashfern ferry return by July 3, 2097?"],
+  ])("prints the percent served at the price of %s", (_which, name) => {
+    const data = { ...(member.data as FeedFuturesData), name };
+    const row = <FuturesCompactRow item={{ ...member, data }} data={data} />;
+    expect(lines(row)).toContain("July 3, 2097");
+    expect(percents(row)).toEqual(["79%"]);
+  });
+});
+
+describe("a grid of films", () => {
+  const film = (id: number, name: string, chances: number[], served: number[]): FeedItem =>
+    ({
+      type: "futures",
+      data: {
+        id,
+        name: `${name} · Rotten Tomatoes score`,
+        status: "open",
+        resolution_date: "2097-04-01T00:00:00Z",
+        price_observed_at: "2097-03-01T10:00:00Z",
+        top_outcomes: chances.map((probability, i) => ({
+          id: id * 10 + i, name: `Above ${60 + i * 10}`, probability, rendered_percent: served[i],
+        })),
+        discover_card: {
+          comparison_theme: "rotten_tomatoes_scores",
+          suggested_format: "threshold_heatmap",
+          threshold_points: chances.map((probability, i) => ({
+            source: "outcome", label: `Above ${60 + i * 10}`, value: 60 + i * 10,
+            direction: "above", unit: "", probability,
+          })),
+        },
+      },
+    }) as unknown as FeedItem;
+  const films = [
+    film(1, "Paper Kites", [0.885, 0.565, 0.21], [88, 56, 21]),
+    film(2, "Low Tide", [0.72, 0.485, 0.12], [72, 48, 12]),
+  ];
+
+  test("prints the percent served with each score", () => {
+    const grid = { type: "bundle", data: { id: "scores", kind: "comparison", title: "Scores", items: films } };
+    const seen = percents(card(grid as unknown as FeedItem));
+    expect(seen).toEqual(["88%", "56%", "21%", "72%", "48%", "12%"]);
   });
 });

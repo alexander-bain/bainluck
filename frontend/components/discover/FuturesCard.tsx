@@ -1592,7 +1592,7 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
   const topOutcomeKeys = new Set(
     data.top_outcomes.map((o) => o.name.trim().toLowerCase()),
   );
-  const extraDateLegs: Array<{ name: string; probability: number | null; movement?: number | null }> = [];
+  const extraDateLegs: Array<{ name: string; probability: number | null; rendered_percent: number | null; movement?: number | null }> = [];
   const discoverCardMeta = (
     data as FeedFuturesData & {
       discover_card?: {
@@ -1611,9 +1611,11 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
     const key = label.toLowerCase();
     if (topOutcomeKeys.has(key)) continue;
     topOutcomeKeys.add(key);
+    const probability = pt.probability ?? null;
     extraDateLegs.push({
       name: label,
-      probability: pt.probability ?? null,
+      probability,
+      rendered_percent: servedPercentFor(data, { label, probability }),
       movement: pt.movement ?? null,
     });
   }
@@ -1644,6 +1646,7 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
         ? data.top_outcomes.find((o) => o.name.trim().toLowerCase() === ladderRung.key) ?? {
             name: ladderRung.label,
             probability: ladderRung.probability,
+            rendered_percent: ladderRung.renderedPercent,
             movement: ladderRung.movement,
           }
         : hero;

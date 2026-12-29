@@ -5,7 +5,8 @@ own number · #14078 player lines graded right · #14081 the line covers the mar
 
 One number everywhere is judged on what is printed. Every answer that a card, a member
 of a grouped card, a collection's card, a chart or a browser title carries a number for
-is held against the page it opens, whichever of them the card highlights. A number that
+is held against the page it opens, whichever of them the card highlights. Where a set
+draws rows of its own, those are read in place of its markets' cards. A number that
 could not be compared is counted on its own, never passed over.
 
 Two steps, started by hand from `backend/`. Nothing here is scheduled, writes to
@@ -17,7 +18,8 @@ the site or asks a model.
 `collect` makes public reads only, about eight a minute, and saves every answer as
 it came. `judge` reads those files and prints the counts and the ids that failed,
 so a reading can be judged again without asking again. A market is three reads, so all
-of Discover takes an hour or more; `--cards N` stops after the pages of N markets.
+of Discover and the collections behind it take hours; `--cards N` stops after the pages
+of N markets and N games.
 
 A market's whole line is built in the background when somebody asks for it. Asking
 for a hundred of them fills that queue for everybody, so `collect` asks for ten.
@@ -327,8 +329,8 @@ class Shown(NamedTuple):
     """One answer's number, as one surface prints it."""
 
     surface: str
-    #: The page it should agree with: ("market", 21) or ("game", 9).
-    page: tuple[str, int]
+    #: The page it should agree with: ("market", 21) or ("game", 9). None for the id: it names none.
+    page: tuple[str, int | None]
     #: The answer's id there, or "away" and "home". None: the surface sends only words.
     answer: int | str | None
     name: str | None
@@ -337,7 +339,7 @@ class Shown(NamedTuple):
     text: str
     #: When the number was read from its source.
     seen: float | None
-    #: False for a round-up's row, whose words are its own and not the page's.
+    #: False for a round-up's or a set's row, whose words are its own and not the page's.
     sure: bool = True
 
 
@@ -471,22 +473,121 @@ def on_a_game_card(card: dict, surface: str, at: float) -> list[Shown]:
     ]
 
 
-def on_a_round_up(rows: list[dict], at: float) -> list[Shown]:
-    """A round-up's rows. The website draws no card that has a row without a page or a chance."""
+def _whole(row: dict, of: str = "") -> int | None:
+    """The whole percent served with a number: as it was before 0 was raised to 1, if both came."""
+    exact = row.get(f"{of}unfloored_percent")
+    return row.get(f"{of}rendered_percent") if exact is None else exact
+
+
+def _own(
+    surface: str,
+    of: tuple[str, int | None],
+    row: dict,
+    text: str,
+    at: float,
+    key: str = "",
+) -> Shown:
+    """A number whose row has words of its own. `key`: "secondary_" for its second bar."""
+    name, answer = row.get("name") or row.get("label"), row.get(f"{key}outcome_id")
+    chance, seen = row.get(f"{key}probability"), when(row.get("observed_at")) or at
+    return Shown(surface, of, answer, name, chance, text, seen, sure=False)
+
+
+def on_award_stages(stages: dict, surface: str, at: float) -> list[Shown]:
+    """Both bars of every name in an award: its chance to be nominated, and to win.
+
+    The first turns into a tick or a cross once it is known. A cross ends the second too.
+    """
+    numbers = []
+    for entry in stages.get("entries") or []:
+        known = entry.get("stage_1_settled_state")
+        for stage, drawn in (("stage_1", known is None), ("stage_2", known != "no")):
+            chance = entry.get(f"{stage}_probability")
+            if chance is None or not drawn:
+                continue
+            market = entry.get(f"{stage}_market_id") or (
+                stages.get(f"{stage}_market") or {}
+            ).get("id")
+            row = {
+                "name": entry.get(f"{stage}_outcome") or entry.get("subject"),
+                "outcome_id": entry.get(f"{stage}_outcome_id"),
+                "probability": chance,
+            }
+            text = printed(chance, _whole(entry, f"{stage}_"))
+            numbers.append(_own(surface, ("market", market), row, text, at))
+    return numbers
+
+
+def _in_a_sets_row(row: dict) -> str | None:
+    """What a set's row prints for its answer. None: words, such as "Eliminated"."""
+    chance, out = row.get("probability"), row.get("settled_out")
+    if chance is None:
+        whole = row.get("rendered_percent")
+        return None if whole is None else f"{whole}%"
+    if out or (out is False and chance <= 0):
+        return None
+    # Only a division race says whether a team is out, and it prints no "1%" for 0.6%.
+    return "<1%" if out is False and chance < 0.01 else printed(chance, _whole(row))
+
+
+def on_a_set(drawn: dict, surface: str, at: float) -> list[Shown]:
+    """What a set draws in place of its markets' cards, on Discover or on its own page.
+
+    Two stages of an award; or rows, each a game with both sides, a chart of up to three
+    answers, or one or more answers of a market. A row says by id which one it is about.
+    """
+    if stages := drawn.get("paired_metric_set"):
+        return on_award_stages(stages, surface, at)
+    rows = [*(drawn.get("rows") or drawn.get("items") or [])]
+    if drawn.get("mini_chart") and not drawn.get("image_url"):
+        rows.append(drawn["mini_chart"])
     numbers = []
     for row in rows:
+        market, game = ("market", row.get("market_id")), ("game", row.get("event_id"))
+        if "away_pct" in row or "home_pct" in row:
+            for side in ("away", "home"):
+                whole = row.get(f"{side}_pct")
+                one = {
+                    "name": row.get(f"{side}_team"),
+                    "outcome_id": side,
+                    "probability": row.get(f"{side}_prob"),
+                }
+                text = f"{50 if whole is None else whole}%"
+                numbers.append(_own(surface, game, one, text, at))
+        elif "series" in row:
+            for line in (row["series"] or [])[:3]:
+                numbers.append(
+                    _own(surface, market, line, f"{line['current_pct']}%", at)
+                )
+        else:
+            of = game if market[1] is None else market
+            for one in row.get("outcomes") or [row]:
+                if text := _in_a_sets_row(one):
+                    numbers.append(_own(surface, of, one, text, at))
+    return numbers
+
+
+def on_a_round_up(roundup: dict, at: float) -> list[Shown]:
+    """What a round-up draws: its set, or else its plain rows. A set's plain rows are not shown.
+
+    The website draws no card that has a plain row without a page or a chance.
+    """
+    card, stages = roundup.get("machinery_card"), roundup.get("paired_metric_set")
+    if card or stages:
+        drawn = {**(card or {}), "paired_metric_set": stages}
+        return on_a_set(drawn, "grouped card", at)
+    numbers = []
+    for row in roundup.get("rows") or []:
         market, chance = row.get("market_id"), row.get("probability")
         of = ("game", row.get("event_id")) if market is None else ("market", market)
         if of[1] is None or chance is None:
             continue
-        whole = row.get("unfloored_percent")
-        whole = row.get("rendered_percent") if whole is None else whole
-        name = row.get("opponent_label") or row.get("label")
-        seen, text = when(row.get("observed_at")) or at, printed(chance, whole)
-        answer = row.get("outcome_id")
-        numbers.append(
-            Shown("grouped card", of, answer, name, chance, text, seen, sure=False)
-        )
+        row = {**row, "name": row.get("opponent_label") or row.get("label")}
+        numbers.append(_own("grouped card", of, row, printed(chance, _whole(row)), at))
+        if (second := row.get("secondary_probability")) is not None:
+            of, key = ("market", row.get("secondary_market_id")), "secondary_"
+            text = printed(second, _whole(row, key))
+            numbers.append(_own("grouped card", of, row, text, at, key))
     return numbers
 
 
@@ -518,7 +619,7 @@ def on_a_feed_item(item: dict, at: float, surface: str = "card") -> list[Shown]:
         return []
     # A round-up and a deadline card draw their own rows instead of their members' cards.
     if data.get("kind") == "roundup":
-        return on_a_round_up((data.get("roundup") or {}).get("rows") or [], at)
+        return on_a_round_up(data.get("roundup") or {}, at)
     if data.get("deadline_family"):
         return on_a_deadline_card(data["deadline_family"].get("members") or [], at)
     return [
@@ -529,16 +630,28 @@ def on_a_feed_item(item: dict, at: float, surface: str = "card") -> list[Shown]:
 
 
 def in_a_collection(answer: dict, at: float) -> list[Shown]:
-    """Every number on the cards of a collection's page."""
-    numbers = []
-    for section in answer.get("sections") or []:
+    """Every number on a collection's page: its cards, or what a section draws in their place."""
+    surface, sections = "collection card", answer.get("sections") or []
+    is_a_set = (answer.get("container") or {}).get("kind") == "roundup"
+    forms = [(s.get("visual_block") or {}).get("form_id") for s in sections]
+    # An award's page shows its stages above the cards, and not those two markets again.
+    stages = answer.get("paired_metric_set") or {}
+    if is_a_set and any(forms):
+        stages = {}
+    numbers = on_award_stages(stages, surface, at)
+    markets = [stages.get(f"stage_{n}_market") or {} for n in (1, 2)]
+    above = {m.get(key) for m in markets for key in ("id", "companion_polymarket_id")}
+    for section, form in zip(sections, forms):
+        # A slate's section is drawn with its games' own cards.
+        if form == "leader_bars" or (is_a_set and form not in (None, "matchup_slate")):
+            numbers += on_a_set(section["visual_block"], surface, at)
+            continue
         for member in section.get("members") or []:
             card = member.get("card") or {}
-            numbers += (
-                on_a_game_card(card, "collection card", at)
-                if member.get("type") == "event"
-                else on_a_market_card(card, "collection card")
-            )
+            if member.get("type") == "event":
+                numbers += on_a_game_card(card, surface, at)
+            elif member.get("id") is None or member["id"] not in above:
+                numbers += on_a_market_card(card, surface)
     return numbers
 
 
@@ -601,17 +714,18 @@ def _find(number: Shown, page: list[There]) -> There | None:
     by_name = {_words(there.name): there for there in page}
     words = _words(number.name)
     there = by_id.get(number.answer) or by_name.get(words)
-    if there or number.sure:
+    if there or number.sure or number.answer is not None:
         return there
     if number.page[0] == "market":
         return by_name.get("yes")
-    # A team goes by its short name. "Lakers at Suns: Suns" is about the team named last,
-    # "vs Suns" about the other one.
-    last = words.split()[-1:]
-    named = [side for side in page if _words(side.name).split()[-1:] == last]
+    # A team goes by its short name. "Lakers at Suns: Suns" is about the team after the
+    # colon, "vs Suns" about the other one. "Lakers at Suns" does not say.
+    said = words.rsplit(": ", 1)[-1]
+    against = said.startswith(("vs ", "at "))
+    short = f" {said[3:] if against else said} "
+    named = [side for side in page if short in f" {_words(side.name)} "]
     if len(named) != 1 or len(page) != 2:
         return None
-    against = words.startswith(("vs ", "at "))
     return page[1 - page.index(named[0])] if against else named[0]
 
 
@@ -676,15 +790,16 @@ def count_numbers(shown: list[Shown], pages: dict[tuple, list[There]]) -> dict:
         together.setdefault((number.surface, number.page), []).append(number)
     off, not_checked = [], []
     for (surface, of), numbers in together.items():
-        count, page = surfaces[surface], pages.get(of)
-        count["members"] += 1
-        count["members_not_read"] += page is None
+        count, page, nowhere = surfaces[surface], pages.get(of), of[1] is None
+        count["members"] += not nowhere
+        count["members_not_read"] += page is None and not nowhere
         judged = (
             compare(numbers, page)
             if page
             else [(n, None, "not checked") for n in numbers]
         )
         why = "its page was not read" if page is None else "its page shows no chance"
+        why = "it names no page" if nowhere else why
         for number, there, verdict in judged:
             count["numbers"] += 1
             count[verdict] += 1
@@ -1003,12 +1118,15 @@ def collect(
     at = time.time()
     _save(folder, "shown_00_feed", {"at": at, "items": items})
     numbers = [number for item in items for number in on_a_feed_item(item, at)]
-    slugs = [item["data"].get("slug") for item in items if item["type"] == "collection"]
+    # A grouped card opens a collection as well.
+    behind = [item["data"].get("collection_ref") or item["data"] for item in items]
+    kinds = ("collection", "bundle")
+    slugs = [d.get("slug") for d, item in zip(behind, items) if item["type"] in kinds]
     for n, slug in enumerate(filter(None, dict.fromkeys(slugs)), 1):
         collection, at = read(f"{SITE}/api/containers/{slug}"), time.time()
         _save(folder, f"shown_{n:02d}", {"at": at, "collection": collection})
         numbers += in_a_collection(collection or {}, at)
-    wanted = dict.fromkeys(number.page for number in numbers)
+    wanted = dict.fromkeys(number.page for number in numbers if number.page[1])
     markets = [of for kind, of in wanted if kind == "market"]
     games = [of for kind, of in wanted if kind == "game"]
     card_of = {card["id"]: card for card in reversed(list(_cards_shown(items)))}

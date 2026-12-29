@@ -35,9 +35,18 @@ def named(cases):
 
 
 def said(numbers):
-    """{answer: printed text}, by name for a market and by side for a game."""
+    """{answer: printed text}: by side for a game, by name for a market.
+
+    A name that two markets share is told apart by its market, as in "Avery Stone in 2103".
+    """
+    names = Counter(n.name for n in numbers)
     return {
-        n.answer if n.page and n.page[0] == "game" else n.name: n.text for n in numbers
+        (
+            n.answer
+            if n.page[0] == "game"
+            else n.name if names[n.name] == 1 else f"{n.name} in {n.page[1]}"
+        ): n.text
+        for n in numbers
     }
 
 
@@ -665,15 +674,28 @@ def test_a_races_row_without_its_own_share_rounds_itself():
         ("at Foxes", "away"),
         ("Gulls at Foxes: Foxes", "home"),
         ("Gulls at Foxes: Gulls", "away"),
+        ("Harbor City Gulls", "away"),
+        ("vs Harbor City", "home"),
+        # Both teams, a team that is not playing, and a sentence name no side.
+        ("Gulls at Foxes", None),
         ("Otters", None),
+        ("Foxes win by ten", None),
     ],
 )
 def test_a_round_ups_game_row_names_its_side_in_words_of_its_own(words, side):
     page = sr.on_a_game_page(CONTRACT["games"][0]["page"])
     row = {"event_id": 3101, "label": words, "probability": 0.5}
-    [number] = sr.on_a_round_up([row], at=0.0)
+    [number] = sr.on_a_round_up({"rows": [row]}, at=0.0)
     there = sr._find(number, page)
     assert (there and there.answer) == side
+
+
+def test_a_team_is_not_found_inside_a_longer_word():
+    away = sr.There("away", "Bay Hornets", 0.4, "40%", None)
+    home = sr.There("home", "Vale Nets", 0.6, "60%", None)
+    row = {"event_id": 1, "label": "Hornets at Nets: Nets", "probability": 0.6}
+    [number] = sr.on_a_round_up({"rows": [row]}, at=0.0)
+    assert sr._find(number, [away, home]) is home
 
 
 def test_a_folder_from_before_grouped_cards_can_still_be_judged(tmp_path):

@@ -215,6 +215,45 @@
       "draws": ["June 30, 2097", "Yes"]
     },
     {
+      "name": "a grouped card reads the same closed and open: its date shares a half per cent with its third highest",
+      "item": {
+        "type": "bundle",
+        "data": {
+          "id": "theme:swings:2112-2104", "kind": "theme", "title": "Today's biggest swings", "shared_question": "What moved most today?", "story_key": "swings",
+          "items": [
+            {"type": "futures", "data": {
+              "id": 2112, "name": "When will the Ashfern ferry return?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+              "top_outcomes": [
+                {"id": 126, "name": "July 6, 2097", "probability": 0.92, "rendered_percent": 92},
+                {"id": 125, "name": "July 5, 2097", "probability": 0.83, "rendered_percent": 83},
+                {"id": 124, "name": "July 4, 2097", "probability": 0.795, "rendered_percent": 79}
+              ],
+              "outcome_count": 6,
+              "discover_card": {"suggested_format": "threshold_heatmap", "threshold_points": [
+              {"label": "July 1, 2097", "value": 20970701, "unit": "date", "direction": "before", "source": "date_bucket", "probability": 0.24},
+              {"label": "July 2, 2097", "value": 20970702, "unit": "date", "direction": "before", "source": "date_bucket", "probability": 0.36},
+              {"label": "July 3, 2097", "value": 20970703, "unit": "date", "direction": "before", "source": "date_bucket", "probability": 0.795},
+              {"label": "July 4, 2097", "value": 20970704, "unit": "date", "direction": "before", "source": "date_bucket", "probability": 0.795},
+              {"label": "July 5, 2097", "value": 20970705, "unit": "date", "direction": "before", "source": "date_bucket", "probability": 0.83},
+              {"label": "July 6, 2097", "value": 20970706, "unit": "date", "direction": "before", "source": "date_bucket", "probability": 0.92}
+              ]}
+            }},
+            {"type": "futures", "data": {
+              "id": 2104, "name": "Will the Ashfern bridge open in 2097?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+              "top_outcomes": [
+                {"id": 41, "name": "Yes", "probability": 0.795, "rendered_percent": 79},
+                {"id": 42, "name": "No", "probability": 0.205, "rendered_percent": 21}
+              ],
+              "outcome_count": 2,
+              "discover_card": {"suggested_format": "binary_probability"}
+            }}
+          ]
+        }
+      },
+      "prints": {"July 1, 2097": "24%", "July 2, 2097": "36%", "July 3, 2097": "79%", "July 4, 2097": "79%", "July 5, 2097": "83%", "July 6, 2097": "92%", "Yes": "79%", "No": "21%"},
+      "draws": ["July 3, 2097", "Yes"]
+    },
+    {
       "name": "a round-up: a long shot and a near certainty keep their marks",
       "item": {
         "type": "bundle",
@@ -233,6 +272,74 @@
       },
       "prints": {"Ferry service resumes": ">99%", "Ashfern bridge opens": "79%", "Harbor freezes over": "<1%"},
       "draws": ["Ferry service resumes", "Ashfern bridge opens", "Harbor freezes over"]
+    },
+    {
+      "name": "a round-up of games prints both sides of each, and not the row it was summed up in",
+      "item": {
+        "type": "bundle",
+        "data": {
+          "id": "roundup:tonight", "kind": "roundup", "title": "Tonight's closest games", "story_key": "roundup:tonight", "items": [],
+          "roundup": {
+            "kicker": "TONIGHT", "footer": "",
+            "rows": [{"event_id": 3101, "label": "Gulls at Foxes", "probability": 0.6, "rendered_percent": 60}],
+            "machinery_card": {
+              "slug": "tonight", "form_id": "matchup_slate", "kicker": "TONIGHT", "title": "Tonight's closest games", "subtitle": "", "footer": "", "section_count": 1, "destination_href": "/collections/tonight",
+              "rows": [{"event_id": 3101, "away_short": "Gulls", "home_short": "Foxes", "away_team": "Bay Gulls", "home_team": "Vale Foxes", "away_prob": 0.6, "home_prob": 0.4, "away_pct": 60, "home_pct": 40}]
+            }
+          }
+        }
+      },
+      "prints": {"away": "60%", "home": "40%"},
+      "draws": ["away", "home"]
+    },
+    {
+      "name": "an award round-up prints two stages for each name, a tick or a cross once the first is over",
+      "item": {
+        "type": "bundle",
+        "data": {
+          "id": "roundup:best-lantern", "kind": "roundup", "title": "Best Lantern", "story_key": "roundup:best-lantern", "items": [],
+          "roundup": {
+            "kicker": "AWARDS", "footer": "",
+            "rows": [{"market_id": 2103, "outcome_id": 210301, "label": "Avery Stone", "probability": 0.505, "rendered_percent": 50, "secondary_probability": 0.885, "secondary_rendered_percent": 88}],
+            "paired_metric_set": {
+              "set_id": "best-lantern", "category": "entertainment", "kicker": "AWARDS", "title": "Best Lantern", "subtitle": "", "as_of": "2097-03-01T10:00:00+00:00", "never_blend": true,
+              "stage_1_label": "Nominated", "stage_2_label": "Wins", "stage_1_settled_yes_label": "Nominated", "stage_1_settled_no_label": "Not nominated",
+              "stage_1_market": {"id": 2115, "source": "kalshi", "name": "Best Lantern nominations"},
+              "stage_2_market": {"id": 2103, "source": "kalshi", "name": "Best Lantern"},
+              "entries": [
+                {"subject_key": "a", "subject": "Avery Stone", "detail": "", "stage_1_market_id": 2115, "stage_1_outcome": "Avery Stone", "stage_1_probability": 0.885, "stage_1_rendered_percent": 88, "stage_1_settled_state": null, "stage_2_market_id": 2103, "stage_2_outcome": "Avery Stone", "stage_2_probability": 0.505, "stage_2_rendered_percent": 50, "art": null},
+                {"subject_key": "b", "subject": "Blake Rivers", "detail": "", "stage_1_market_id": 2115, "stage_1_outcome": "Blake Rivers", "stage_1_probability": 0.99, "stage_1_rendered_percent": 99, "stage_1_settled_state": "yes", "stage_2_market_id": 2103, "stage_2_outcome": "Blake Rivers", "stage_2_probability": 0.247, "stage_2_rendered_percent": 25, "art": null},
+                {"subject_key": "c", "subject": "Casey Moor", "detail": "", "stage_1_market_id": 2115, "stage_1_outcome": "Casey Moor", "stage_1_probability": null, "stage_1_settled_state": "no", "stage_2_market_id": 2103, "stage_2_outcome": "Casey Moor", "stage_2_probability": 0.148, "stage_2_rendered_percent": 15, "art": null}
+              ]
+            }
+          }
+        }
+      },
+      "prints": {"Avery Stone in 2115": "88%", "Avery Stone in 2103": "50%", "Blake Rivers": "25%"},
+      "draws": ["Avery Stone in 2115", "Avery Stone in 2103", "Blake Rivers"]
+    },
+    {
+      "name": "a round-up that draws rows of its own: one answer of each market, words for one that is out",
+      "item": {
+        "type": "bundle",
+        "data": {
+          "id": "roundup:festival", "kind": "roundup", "title": "The Ashfern festival", "story_key": "roundup:festival", "items": [],
+          "roundup": {
+            "kicker": "FESTIVAL", "footer": "",
+            "rows": [{"market_id": 2103, "outcome_id": 101, "label": "Who opens it? · Avery Stone", "probability": 0.505, "rendered_percent": 50}],
+            "machinery_card": {
+              "slug": "festival", "form_id": "sibling_fields_grid", "look": "bars", "kicker": "FESTIVAL", "title": "The Ashfern festival", "subtitle": "", "footer": "", "section_count": 1, "destination_href": "/collections/festival",
+              "rows": [
+                {"market_id": 2103, "outcome_id": 101, "name": "Who opens it? · Avery Stone", "probability": 0.505, "rendered_percent": 50, "unfloored_percent": 50, "art": {}},
+                {"market_id": 2107, "outcome_id": 71, "name": "Ferry service resumes", "probability": 0.996, "rendered_percent": 99, "unfloored_percent": 100, "art": {}},
+                {"market_id": 2116, "outcome_id": 161, "name": "The lantern race · Dana Hill", "probability": 0.31, "rendered_percent": 31, "settled_out": true, "art": {}}
+              ]
+            }
+          }
+        }
+      },
+      "prints": {"Who opens it? · Avery Stone": "50%", "Ferry service resumes": ">99%"},
+      "draws": ["Who opens it? · Avery Stone", "Ferry service resumes"]
     },
     {
       "name": "a game card",

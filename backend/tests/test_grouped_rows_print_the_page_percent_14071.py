@@ -3,14 +3,16 @@
 Each of these cards rounded the chance for itself. A yes-or-no page shares 100 between
 its two answers and gives the spare point to No, so a Yes at 79.5% read 80% on the card
 and 79% on the page it opens. The middle of a one-cent spread is a half per cent, so
-that was an everyday price.
+that was an everyday price. A page with a price for Yes alone has nothing to share, and
+rounds as usual: 80%.
 """
 
 from datetime import timedelta
 
 import pytest
 
-from app.utils.graded_card import rendered_duel_percents
+from app.utils.awards_category_roundup import golden_globes_best_picture
+from app.utils.graded_card import rendered_duel_percents, rendered_percent
 from app.utils.outcome_display import normalize_display_probs
 from app.utils.roundup_containers import RoundupMembers
 from app.utils.same_deadline_board import select_same_deadline_board
@@ -29,32 +31,44 @@ from tests import test_yardstick_pair as yardstick
 HALVES = [0.355, 0.385, 0.425, 0.505, 0.565, 0.645, 0.795]
 
 
-def on_the_page(yes: float, no: float) -> tuple[int, int]:
-    """The two whole percents of a yes-or-no page, from the page's own function."""
-    rows = [
-        {"id": 1, "name": "Yes", "probability": yes},
-        {"id": 2, "name": "No", "probability": no},
-    ]
+#: What a market can hold for its No: a price, a row without one, or no row at all.
+UNPRICED, ABSENT = "a No without a price", "no row for No"
+
+
+def on_the_page(yes: float, no: float | str) -> tuple[int, ...]:
+    """The whole percents of a yes-or-no page, from the page's own functions."""
+    rows = [{"id": 1, "name": "Yes", "probability": yes}]
+    if no != ABSENT:
+        no = None if no == UNPRICED else no
+        rows.append({"id": 2, "name": "No", "probability": no})
     normalize_display_probs(rows, mutually_exclusive=True, field_complete=True)
-    return rows[0]["rendered_percent"], rows[1]["rendered_percent"]
+    # An answer without a served percent rounds its own chance on the website.
+    return tuple(
+        row.get("rendered_percent") or rendered_percent(row["probability"])
+        for row in rows
+        if row["probability"] is not None
+    )
 
 
-def price(market: dict, yes: float, no: float | None = None) -> None:
+def price(market: dict, yes: float, no: float | str | None = None) -> None:
     no = round(1 - yes, 6) if no is None else no
+    if no == ABSENT:
+        market["outcomes"] = [o for o in market["outcomes"] if o["name"] == "Yes"]
     for outcome in market["outcomes"]:
-        outcome["probability"] = yes if outcome["name"] == "Yes" else no
+        chance = None if no == UNPRICED else no
+        outcome["probability"] = yes if outcome["name"] == "Yes" else chance
 
 
-def by_a_date(yes: float) -> RoundupMembers:
+def by_a_date(yes: float, no: float | str | None = None) -> RoundupMembers:
     markets = by_date._live_december_31_markets()
     for market in markets[:4]:
-        price(market, yes)
+        price(market, yes, no)
     return select_same_deadline_board(
         markets, deadline=markets[1]["resolution_date"][:10], now=by_date.FIXED_NOW
     )
 
 
-async def siblings(yes: float) -> RoundupMembers:
+async def siblings(yes: float, no: float | str | None = None) -> RoundupMembers:
     pool = family._live_snow_pool()
     for market in pool:
         if market["id"] in (
@@ -63,11 +77,11 @@ async def siblings(yes: float) -> RoundupMembers:
             60087426,
             60087435,
         ):  # the first cities shown
-            price(market, yes)
+            price(market, yes, no)
     return await snow_first_flakes_2026(pool, now=family.NOW_NOV_3)
 
 
-async def for_scale(yes: float, no: float | None = None) -> RoundupMembers:
+async def for_scale(yes: float, no: float | str | None = None) -> RoundupMembers:
     make = yardstick._make_binary_market
     pool = [
         make(60104328, "Will it snow in Washington, DC?", yes, category="weather"),
@@ -101,6 +115,28 @@ async def test_a_yes_on_a_half_per_cent_reads_as_on_its_page(card, yes):
     assert behind
     for outcomes in behind:
         assert tuple(outcome["rendered_percent"] for outcome in outcomes) == page
+
+
+@pytest.mark.parametrize("no", [UNPRICED, ABSENT])
+@pytest.mark.parametrize("yes", HALVES)
+@pytest.mark.parametrize("card", [by_a_date, siblings, for_scale])
+async def test_a_yes_that_has_the_only_price_rounds_as_usual(card, yes, no):
+    """Its page has no second price to share 100 with, so 79.5% reads 80% there."""
+    made = card(yes, no)
+    members = made if isinstance(made, RoundupMembers) else await made
+    assert isinstance(members, RoundupMembers), members
+
+    [page] = on_the_page(yes, no)
+    assert page == rendered_percent(yes) != on_the_page(yes, round(1 - yes, 6))[0]
+    rows = [row for row in members.rows if row["probability"] == yes]
+    assert rows and {row["rendered_percent"] for row in rows} == {page}
+    shown = {row["market_id"] for row in rows}
+    behind = [
+        member["card"]["top_outcomes"][0]["rendered_percent"]
+        for member in members.members
+        if member["id"] in shown
+    ]
+    assert behind and set(behind) == {page}
 
 
 async def test_a_stored_no_that_does_not_leave_100_scales_the_yes_as_on_its_page():
@@ -156,6 +192,53 @@ def test_a_row_that_rounds_as_usual_needs_no_note():
     rows = [row for row in by_a_date(0.794).rows if row["probability"] == 0.794]
     assert rows and {row["rendered_percent"] for row in rows} == {79}
     assert all("method" not in row["source_mark"] for row in rows)
+
+
+def best_picture(nominated: float, no: float | str | None = None) -> list[dict]:
+    """Three films in one race, and a yes-or-no market on each being nominated."""
+    seen = "2026-11-05T17:00:00Z"
+    of = "Best Motion Picture - Drama"
+    films = {"Harbor Lights": 0.42, "Paper Kites": 0.31, "Low Tide": 0.27}
+    shared = {
+        "status": "open",
+        "source": "kalshi",
+        "category": "entertainment",
+        "prices_updated_at": seen,
+    }
+    race = shared | {
+        "id": 900,
+        "name": f"Golden Globes: {of} Winner",
+        "mutually_exclusive": True,
+        "outcomes": [
+            {"id": 9000 + n, "name": film, "probability": chance}
+            for n, (film, chance) in enumerate(films.items(), 1)
+        ],
+    }
+    nominations = [
+        shared
+        | {
+            "id": 900 + n,
+            "name": f"Will {film} be nominated for {of} at the Golden Globes?",
+            "outcomes": [{"id": 0, "name": "Yes"}, {"id": 1, "name": "No"}],
+        }
+        for n, film in enumerate(films, 1)
+    ]
+    for market in nominations:
+        price(market, nominated, no)
+    return [race, *nominations]
+
+
+@pytest.mark.parametrize("no", [None, UNPRICED, ABSENT])
+@pytest.mark.parametrize("yes", [0.505, 0.565, 0.645, 0.795])
+async def test_the_second_bar_of_an_award_row_reads_as_on_its_own_page(yes, no):
+    """ "Nominated" is a yes-or-no market of its own, and the row says which."""
+    members = await golden_globes_best_picture(best_picture(yes, no))
+    assert isinstance(members, RoundupMembers), members
+    page = on_the_page(yes, round(1 - yes, 6) if no is None else no)[0]
+    assert [
+        (row["secondary_market_id"], row["secondary_rendered_percent"])
+        for row in members.rows
+    ] == [(901, page), (902, page), (903, page)]
 
 
 @pytest.mark.parametrize("team", [0.425, 0.355, 0.575, 0.505, 0.495])
