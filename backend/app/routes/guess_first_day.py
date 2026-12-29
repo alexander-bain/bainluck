@@ -5,9 +5,12 @@ far it got on that first day. Whoever is in a group has the group's rate as thei
 odds of coming back.
 
 - The browser keeps its own first day, that link's tags and how far it got, and works
-  out by itself whether it came back the next day (569: A). It sends one count for each
-  stage it reaches and one if it returns. It forgets all three on its first visit after
-  that day.
+  out by itself whether it came back the next day (569: A). It forgets them on its first
+  visit after that day, once its counts are stored.
+- One message carries every stage the browser has reached that was not confirmed yet, and
+  all of it is stored or none. A refused save can't leave a browser at card 5 but not at
+  card 1. A browser that got no answer asks again with ``unsure`` set, so ``unsure`` is
+  how many browsers may be counted twice.
 - The server keeps only totals, one row per first day and link, in the existing
   ``durable_snapshots`` table: no cookie, no person, device, session or address, and not
   even the coarse device class the Daily funnel has (608: A).
@@ -26,10 +29,10 @@ from __future__ import annotations
 
 from datetime import date
 import logging
-from typing import Any, Dict, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.routes import guess_funnel
@@ -47,26 +50,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/guess/funnel", tags=["Guess Funnel"])
 
-FIRST_DAY_EVENTS: Tuple[str, ...] = (
-    "visit",
-    "card_1",
-    "card_5",
-    "finish",
-    "back_visit",
-    "back_card_1",
-    "back_card_5",
-    "back_finish",
-)
-FirstDayEvent = Literal[
-    "visit",
-    "card_1",
-    "card_5",
-    "finish",
-    "back_visit",
-    "back_card_1",
-    "back_card_5",
-    "back_finish",
-]
+STAGES: Tuple[str, ...] = ("visit", "card_1", "card_5", "finish")
+Stage = Literal["visit", "card_1", "card_5", "finish"]
+COUNTS: Tuple[str, ...] = (*STAGES, *(f"back_{stage}" for stage in STAGES), "unsure")
 
 SNAPSHOT_PREFIX = "guess-first-day-group:"
 SCHEMA_VERSION = "1"
@@ -80,53 +66,72 @@ def snapshot_identity(first_day: date) -> str:
 
 
 class FirstDayEventIn(BaseModel):
-    """One aggregate increment. Any other field is refused."""
+    """What one browser adds to its first day's totals. Any other field is refused."""
 
     model_config = ConfigDict(extra="forbid")
 
-    event: FirstDayEvent
     first_day: date
     utm_source: Optional[str] = Field(default=None, max_length=120)
     utm_medium: Optional[str] = Field(default=None, max_length=120)
     utm_campaign: Optional[str] = Field(default=None, max_length=120)
     utm_content: Optional[str] = Field(default=None, max_length=120)
+    # The furthest stage already stored for this browser, and the furthest it has reached.
+    after: Optional[Stage] = None
+    reached: Stage
+    returned: bool = False
+    unsure: bool = False
 
     @field_validator("first_day")
     @classmethod
     def _near_today(cls, value: date) -> date:
-        # A return is sent on the day after the first day, so yesterday has to pass. One
-        # more day allows for a device clock on the other side of midnight.
+        # A return is sent on the day after the first day. One more day lets a refused one
+        # be sent again. Tomorrow allows for a device clock past midnight.
         if not -1 <= (guess_funnel._today_pt() - value).days <= 2:
-            raise ValueError("first_day must be today or yesterday (Pacific)")
+            raise ValueError("first_day must be today or the two days before (Pacific)")
         return value
 
+    @model_validator(mode="after")
+    def _adds_something(self) -> "FirstDayEventIn":
+        if not self.counts():
+            raise ValueError("nothing to count")
+        return self
 
-def add_count(
-    payload: Optional[Dict[str, Any]], *, key: str, event: str
+    def counts(self) -> List[str]:
+        done = STAGES.index(self.after) + 1 if self.after else 0
+        added = list(STAGES[done : STAGES.index(self.reached) + 1])
+        if self.returned:
+            added.append(f"back_{self.reached}")
+        if added and self.unsure:
+            added.append("unsure")
+        return added
+
+
+def add_counts(
+    payload: Optional[Dict[str, Any]], *, key: str, counts: List[str]
 ) -> Tuple[Dict[str, Any], str]:
-    """The day's rows with one more count, and the key of the row that took it."""
+    """The day's rows with one more of each count, and the key of the row that took it."""
     stored = payload.get("rows") if isinstance(payload, dict) else None
     rows = {k: dict(v) for k, v in (stored or {}).items() if isinstance(v, dict)}
     if key not in rows and len(rows) >= MAX_LINKS_PER_DAY:
         key = _OVERFLOW_KEY
     row = rows.setdefault(key, {})
-    row[event] = int(row.get(event, 0) or 0) + 1
+    for name in counts:
+        row[name] = int(row.get(name, 0) or 0) + 1
     return {"rows": rows}, key
 
 
-def _log_running_totals(*, first_day: date, key: str, event: str, row: Dict[str, int]) -> None:
+def _log_running_totals(*, first_day: date, key: str, row: Dict[str, int]) -> None:
     """Totals only rise, so a reader takes the highest value per row and never adds lines up."""
     source, medium, campaign, content = key.split("|")
     logger.info(
         "guess_first_day_group first_day=%s utm_source=%s utm_medium=%s utm_campaign=%s "
-        "utm_content=%s event=%s %s",
+        "utm_content=%s %s",
         first_day.isoformat(),
         log_safe(source),
         log_safe(medium),
         log_safe(campaign),
         log_safe(content),
-        log_safe(event),
-        " ".join(f"{name}={int(row.get(name, 0) or 0)}" for name in FIRST_DAY_EVENTS),
+        " ".join(f"{name}={int(row.get(name, 0) or 0)}" for name in COUNTS),
     )
 
 
@@ -135,7 +140,7 @@ async def record_first_day_event(
     body: FirstDayEventIn,
     db: AsyncSession = Depends(get_db_rw),
 ) -> Dict[str, Any]:
-    """Add one to a first day's totals for the link a browser first came from."""
+    """Add one browser's progress to the totals for its first day and first link."""
     key = "|".join(
         (
             sanitize_utm_tag(body.utm_source, DEFAULT_SOURCE),
@@ -144,6 +149,7 @@ async def record_first_day_event(
             sanitize_utm_tag(body.utm_content, DEFAULT_TAG),
         )
     )
+    counts = body.counts()
     identity = snapshot_identity(body.first_day)
     status = "error"
     for _ in range(MAX_CAS_RETRIES):
@@ -155,8 +161,8 @@ async def record_first_day_event(
             status = read.status
             break
         held = read.envelope
-        payload, stored_key = add_count(
-            held.payload if held is not None else None, key=key, event=body.event
+        payload, stored_key = add_counts(
+            held.payload if held is not None else None, key=key, counts=counts
         )
         expected = held.generation if held is not None else None
         now = guess_funnel._now_utc()
@@ -176,13 +182,12 @@ async def record_first_day_event(
         status = str(result.get("status") or "error")
         if status == "ok":
             _log_running_totals(
-                first_day=body.first_day,
-                key=stored_key,
-                event=body.event,
-                row=payload["rows"][stored_key],
+                first_day=body.first_day, key=stored_key, row=payload["rows"][stored_key]
             )
             return {"accepted": True}
         if status != STATUS_CAS_MISS:
             break
-    logger.warning("guess first-day count not stored for %s (status=%s)", identity, status)
+    logger.warning(
+        "guess_first_day_refused first_day=%s status=%s", body.first_day.isoformat(), status
+    )
     raise HTTPException(status_code=503, detail="Could not store this count right now.")

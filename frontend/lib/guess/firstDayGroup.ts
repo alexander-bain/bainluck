@@ -3,16 +3,20 @@
  * on that first day (#15273). The odds of one player coming back are the rate of their group.
  *
  * The browser does the remembering, as it already does for its first-open day (569: A). It keeps
- * three things on the device: the first day, that link's own tags, and how far this browser got.
- * It sends one count for each stage it reaches, and one more if it opens the game again the next
- * day. Then it forgets all three. The server only ever adds one to a total (608: A). Nothing sent
- * says who or which device this is, which cards came up or what was answered.
+ * the first day, that link's own tags and how far this browser got, and works out by itself whether
+ * it came back the next day. The server only ever adds to totals (608: A). Nothing sent says who or
+ * which device this is, which cards came up or what was answered.
+ *
+ * One message carries everything the server hasn't confirmed yet, and the server stores all of it
+ * or none. So a refused save can't leave a browser counted at card 5 but not at card 1: the next
+ * message brings both. If no answer came back, the browser asks again and says it is unsure, so
+ * the totals show how many may have been counted twice.
  *
  * Only a browser opening the game for the first time gets a group. One that played before this
  * shipped, or that can't keep anything, is in none, so it is left out of both halves of a rate.
  */
 
-import { diffPacificDays, FIRST_OPEN_PREFIX, pacificTodayString } from "../funnelCount";
+import { diffPacificDays, FIRST_OPEN_PREFIX, pacificTodayString, resolveWebFunnelCampaign } from "../funnelCount";
 import {
   captureDailyFunnelAttribution,
   getCurrentDailyFunnelAttribution,
@@ -29,9 +33,29 @@ interface FirstDayGroup {
   day: string;
   tags: DailyFunnelUtmTags;
   reached: FirstDayStage;
+  /** The furthest stage the server has confirmed. */
+  told: FirstDayStage | null;
+  /** It opened the game again the next day, and the server hasn't confirmed that yet. */
+  returned?: boolean;
+  /** A message went out and no answer has come. */
+  asking?: boolean;
+  /** An earlier message got no answer, so what is sent next may already be counted. */
+  unsure?: boolean;
 }
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+/** The server takes a first day until two days after it. */
+const LAST_DAY_ON = 2;
+const RETRY_MS = 5_000;
+
+let busy = false;
+let retried = false;
+
+/** Forget what this page load was doing, as a fresh page does. */
+export function resetFirstDayGroupForTests(): void {
+  busy = false;
+  retried = false;
+}
 
 function readGroup(): FirstDayGroup | null {
   const raw = window.localStorage.getItem(FIRST_DAY_GROUP_STORE);
@@ -45,17 +69,83 @@ function readGroup(): FirstDayGroup | null {
   }
 }
 
-function send(event: FirstDayStage | `back_${FirstDayStage}`, group: FirstDayGroup): void {
-  if (typeof fetch !== "function") return;
-  const { utm_source, utm_medium, utm_campaign, utm_content } = group.tags;
-  const request = fetch(`${API_URL}/api/guess/funnel/first-day`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ event, first_day: group.day, utm_source, utm_medium, utm_campaign, utm_content }),
-    keepalive: true,
-    credentials: "omit",
-  });
-  if (request && typeof request.catch === "function") void request.catch(() => {});
+function keep(group: FirstDayGroup): void {
+  window.localStorage.setItem(FIRST_DAY_GROUP_STORE, JSON.stringify(group));
+}
+
+function forget(): void {
+  window.localStorage.removeItem(FIRST_DAY_GROUP_STORE);
+}
+
+const owes = (group: FirstDayGroup) => Boolean(group.returned) || group.told !== group.reached;
+
+/** The first link's tags. A name on the closed campaign list (`?c=`) comes before `utm_campaign`, as in the counter beside this one. */
+function firstLinkTags(): DailyFunnelUtmTags {
+  const tags = getCurrentDailyFunnelAttribution() ?? captureDailyFunnelAttribution();
+  const named = resolveWebFunnelCampaign();
+  return named === "none" ? tags : { ...tags, utm_campaign: named };
+}
+
+/** Send what the server hasn't confirmed, one message at a time. */
+function tell(now: Date): void {
+  if (busy || typeof fetch !== "function") return;
+  const group = readGroup();
+  if (!group || !owes(group)) return;
+  const message: FirstDayGroup = { ...group, asking: true, unsure: Boolean(group.unsure || group.asking) };
+  keep(message);
+  const { utm_source, utm_medium, utm_campaign, utm_content } = message.tags;
+  busy = true;
+  Promise.resolve(
+    fetch(`${API_URL}/api/guess/funnel/first-day`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        first_day: message.day,
+        utm_source,
+        utm_medium,
+        utm_campaign,
+        utm_content,
+        after: message.told,
+        reached: message.reached,
+        returned: Boolean(message.returned),
+        unsure: message.unsure,
+      }),
+      keepalive: true,
+      credentials: "omit",
+    }),
+  ).then(
+    (response) => settle(message, response?.ok ? "stored" : "refused", now),
+    () => settle(message, "no answer", now),
+  );
+}
+
+function settle(message: FirstDayGroup, answer: "stored" | "refused" | "no answer", now: Date): void {
+  busy = false;
+  try {
+    const group = readGroup();
+    if (!group || group.day !== message.day) return;
+    if (answer === "stored") {
+      if (message.returned || (message.day !== pacificTodayString(now) && !group.returned)) {
+        forget();
+        return;
+      }
+      keep({ ...group, told: message.reached, asking: false, unsure: false });
+      tell(now);
+      return;
+    }
+    keep({ ...group, asking: false, unsure: message.unsure || answer === "no answer" });
+    if (retried) return;
+    retried = true;
+    setTimeout(() => {
+      try {
+        tell(new Date());
+      } catch {
+        // Storage is blocked now. The next opening tries again.
+      }
+    }, RETRY_MS);
+  } catch {
+    // Storage is blocked now. The next opening tries again.
+  }
 }
 
 /**
@@ -69,36 +159,30 @@ export function noteGameOpened(now: Date = new Date()): void {
     const group = readGroup();
     if (group) {
       const daysOn = diffPacificDays(group.day, today);
-      if (daysOn === 0) return;
-      // Forgotten before it is sent, so a return can't be counted twice.
-      window.localStorage.removeItem(FIRST_DAY_GROUP_STORE);
-      if (daysOn === 1) send(`back_${group.reached}`, group);
-      return;
+      const tooLate = daysOn === null || daysOn < 0 || daysOn > LAST_DAY_ON;
+      if (tooLate || (daysOn === LAST_DAY_ON && !owes(group))) {
+        forget();
+        return;
+      }
+      if (daysOn === 1 && !group.returned) keep({ ...group, returned: true });
+    } else {
+      if (window.localStorage.getItem(`${FIRST_OPEN_PREFIX}_G`)) return;
+      keep({ day: today, tags: firstLinkTags(), reached: "visit", told: null });
     }
-    if (window.localStorage.getItem(`${FIRST_OPEN_PREFIX}_G`)) return;
-    const started: FirstDayGroup = {
-      day: today,
-      tags: getCurrentDailyFunnelAttribution() ?? captureDailyFunnelAttribution(),
-      reached: "visit",
-    };
-    window.localStorage.setItem(FIRST_DAY_GROUP_STORE, JSON.stringify(started));
-    send("visit", started);
+    tell(now);
   } catch {
     // Storage is blocked: this browser is in no group.
   }
 }
 
-/** This browser got to a stage. Only its first day counts, and each stage once. */
+/** This browser got to a stage. Only its first day counts. */
 export function noteFirstDayStage(stage: FirstDayStage, now: Date = new Date()): void {
   if (typeof window === "undefined") return;
   try {
     const group = readGroup();
     if (!group || group.day !== pacificTodayString(now)) return;
-    const newly = STAGES.slice(STAGES.indexOf(group.reached) + 1, STAGES.indexOf(stage) + 1);
-    if (newly.length === 0) return;
-    const reached: FirstDayGroup = { ...group, reached: stage };
-    window.localStorage.setItem(FIRST_DAY_GROUP_STORE, JSON.stringify(reached));
-    for (const step of newly) send(step, reached);
+    if (STAGES.indexOf(stage) > STAGES.indexOf(group.reached)) keep({ ...group, reached: stage });
+    tell(now);
   } catch {
     // Storage is blocked: this browser is in no group.
   }

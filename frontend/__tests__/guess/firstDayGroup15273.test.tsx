@@ -11,7 +11,12 @@ jest.mock("@/hooks", () => ({
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import { checkAndRecordFunnelReturn } from "@/lib/funnelCount";
 import { captureDailyFunnelAttribution, resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
-import { FIRST_DAY_GROUP_STORE, noteFirstDayStage, noteGameOpened } from "@/lib/guess/firstDayGroup";
+import {
+  FIRST_DAY_GROUP_STORE,
+  noteFirstDayStage,
+  noteGameOpened,
+  resetFirstDayGroupForTests,
+} from "@/lib/guess/firstDayGroup";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import type { GamePack } from "@/lib/guess/types";
 
@@ -31,60 +36,125 @@ function sent(): Record<string, unknown>[] {
     .mock.calls.filter(([input]) => String(input).includes("/api/guess/funnel/first-day"))
     .map(([, init]) => JSON.parse(String(init?.body)));
 }
-const events = () => sent().map((body) => body.event);
+/** Each message as "stages it adds" in short: after>reached, "back" for a return, "?" when unsure. */
+const messages = () =>
+  sent().map((m) => `${m.after ?? ""}>${m.reached}${m.returned ? " back" : ""}${m.unsure ? " ?" : ""}`);
+const answers = async () => {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+};
 
 /** What the game does when it opens, on a fresh page load. */
-function open(search: string, now: Date): void {
+async function open(search: string, now: Date): Promise<void> {
+  window.history.replaceState(null, "", `/guess${search}`);
   resetDailyFunnelAttributionForTests();
+  resetFirstDayGroupForTests();
   captureDailyFunnelAttribution(search);
   noteGameOpened(now);
   checkAndRecordFunnelReturn("G", now);
+  await answers();
 }
+async function reach(stage: "card_1" | "card_5" | "finish", now: Date): Promise<void> {
+  noteFirstDayStage(stage, now);
+  await answers();
+}
+const kept = () => JSON.parse(window.localStorage.getItem(FIRST_DAY_GROUP_STORE) ?? "null");
+const reply = (status: number) => async () => ({ ok: status < 300, status, json: async () => ({}) }) as unknown as Response;
 
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   resetDailyFunnelAttributionForTests();
-  globalThis.fetch = jest.fn(async () => ({ ok: true, status: 202, json: async () => ({}) })) as unknown as typeof fetch;
+  resetFirstDayGroupForTests();
+  globalThis.fetch = jest.fn(reply(202)) as unknown as typeof fetch;
 });
 
 afterEach(() => {
   globalThis.fetch = realFetch;
   window.localStorage.clear();
+  window.sessionStorage.clear();
+  window.history.replaceState(null, "", "/");
   jest.restoreAllMocks();
 });
 
 describe("#15273: a new browser's first-day group", () => {
-  it("counts each stage once, and a next-day return under the first day and the first link", () => {
-    open(AD_LINK, DAY_ONE);
-    open(AD_LINK, DAY_ONE);
-    noteFirstDayStage("card_1", DAY_ONE);
-    noteFirstDayStage("card_1", DAY_ONE);
-    noteFirstDayStage("card_5", DAY_ONE);
-    expect(events()).toEqual(["visit", "card_1", "card_5"]);
+  it("counts each stage once, and a next-day return under the first day and the first link", async () => {
+    await open(AD_LINK, DAY_ONE);
+    await open(AD_LINK, DAY_ONE);
+    await reach("card_1", DAY_ONE);
+    await reach("card_1", DAY_ONE);
+    await reach("card_5", DAY_ONE);
+    expect(messages()).toEqual([">visit", "visit>card_1", "card_1>card_5"]);
 
     // The return comes by a friend's link. It still belongs to the ad.
-    open("?utm_source=share&utm_content=one_question", DAY_TWO);
-    open("", DAY_TWO);
-    noteFirstDayStage("finish", DAY_TWO);
-    expect(events()).toEqual(["visit", "card_1", "card_5", "back_card_5"]);
-    for (const body of sent()) expect(body).toEqual({ event: body.event, first_day: "2025-11-18", ...AD_TAGS });
-    expect(window.localStorage.getItem(FIRST_DAY_GROUP_STORE)).toBeNull();
+    await open("?utm_source=share&utm_content=one_question", DAY_TWO);
+    await open("", DAY_TWO);
+    await reach("finish", DAY_TWO);
+    expect(messages()).toEqual([">visit", "visit>card_1", "card_1>card_5", "card_5>card_5 back"]);
+    for (const body of sent()) expect(body).toMatchObject({ first_day: "2025-11-18", ...AD_TAGS });
+    expect(kept()).toBeNull();
   });
 
-  it("counts no return after a day away, and forgets the group", () => {
-    open(AD_LINK, DAY_ONE);
-    open(AD_LINK, DAY_THREE);
-    expect(events()).toEqual(["visit"]);
-    expect(window.localStorage.getItem(FIRST_DAY_GROUP_STORE)).toBeNull();
-    noteFirstDayStage("card_1", DAY_THREE);
-    expect(events()).toEqual(["visit"]);
+  it("brings a refused stage with the next one, and a refused return at the next opening", async () => {
+    await open(AD_LINK, DAY_ONE);
+    jest.mocked(globalThis.fetch).mockImplementation(reply(503));
+    await reach("card_1", DAY_ONE);
+    jest.mocked(globalThis.fetch).mockImplementation(reply(202));
+    await reach("card_5", DAY_ONE);
+    expect(messages()).toEqual([">visit", "visit>card_1", "visit>card_5"]);
+
+    jest.mocked(globalThis.fetch).mockImplementation(reply(503));
+    await open("", DAY_TWO);
+    jest.mocked(globalThis.fetch).mockImplementation(reply(202));
+    await open("", DAY_THREE);
+    expect(messages().slice(3)).toEqual(["card_5>card_5 back", "card_5>card_5 back"]);
+    expect(kept()).toBeNull();
   });
 
-  it("puts a browser that had played before in no group", () => {
+  it("sends one message at a time, and says it is unsure after one that got no answer", async () => {
+    let answer: (response: Response) => void = () => {};
+    jest.mocked(globalThis.fetch).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await open(AD_LINK, DAY_ONE);
+    await reach("card_1", DAY_ONE);
+    await reach("card_5", DAY_ONE);
+    expect(messages()).toEqual([">visit"]);
+    answer({ ok: true, status: 202 } as Response);
+    await answers();
+    expect(messages()).toEqual([">visit", "visit>card_5"]);
+
+    // The page closes before the next answer comes.
+    jest.mocked(globalThis.fetch).mockImplementationOnce(() => new Promise(() => {}));
+    await reach("finish", DAY_ONE);
+    await open("", DAY_ONE);
+    expect(messages().slice(2)).toEqual(["card_5>finish", "card_5>finish ?"]);
+
+    jest.mocked(globalThis.fetch).mockRejectedValueOnce(new TypeError("offline"));
+    await open("", DAY_TWO);
+    await open("", DAY_TWO);
+    expect(messages().slice(4)).toEqual(["finish>finish back", "finish>finish back ?"]);
+  });
+
+  it("keeps a named campaign, so test visits stay out of the players' groups", async () => {
+    await open("?c=test", DAY_ONE);
+    expect(sent()[0]).toMatchObject({ utm_source: "direct", utm_campaign: "test" });
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    await open(`${AD_LINK}&c=m01`, DAY_ONE);
+    expect(sent()[1]).toMatchObject({ ...AD_TAGS, utm_campaign: "m01" });
+  });
+
+  it("counts no return after a day away, and forgets the group", async () => {
+    await open(AD_LINK, DAY_ONE);
+    await open(AD_LINK, DAY_THREE);
+    expect(messages()).toEqual([">visit"]);
+    expect(kept()).toBeNull();
+    await reach("card_1", DAY_THREE);
+    expect(messages()).toEqual([">visit"]);
+  });
+
+  it("puts a browser that had played before in no group", async () => {
     checkAndRecordFunnelReturn("G", DAY_ONE);
-    open(AD_LINK, DAY_TWO);
-    noteFirstDayStage("card_1", DAY_TWO);
+    await open(AD_LINK, DAY_TWO);
+    await reach("card_1", DAY_TWO);
     expect(sent()).toEqual([]);
   });
 
@@ -109,6 +179,7 @@ describe("#15273: the game tells it what happened", () => {
 
   async function openPage(address: string): Promise<void> {
     resetDailyFunnelAttributionForTests();
+    resetFirstDayGroupForTests();
     window.history.replaceState(null, "", address);
     root = createRoot(host);
     await act(async () => root?.render(<GuessPageClient />));
@@ -147,14 +218,15 @@ describe("#15273: the game tells it what happened", () => {
 
   it("counts an ad visitor's opening and card 1, then their return", async () => {
     await openPage(`/guess${AD_LINK}`);
-    expect(events()).toEqual(["visit"]);
+    expect(messages()).toEqual([">visit"]);
     await act(async () => host.querySelector<HTMLElement>('[data-testid="card"] [data-testid^="tap-"]')?.click());
-    expect(events()).toEqual(["visit", "card_1"]);
+    await act(answers);
+    expect(messages()).toEqual([">visit", "visit>card_1"]);
 
     await act(async () => root?.unmount());
     jest.setSystemTime(DAY_TWO);
     await openPage("/guess");
-    expect(events()).toEqual(["visit", "card_1", "back_card_1"]);
-    expect(sent()[2]).toEqual({ event: "back_card_1", first_day: "2025-11-18", ...AD_TAGS });
+    expect(messages()).toEqual([">visit", "visit>card_1", "card_1>card_1 back"]);
+    expect(sent()[2]).toMatchObject({ first_day: "2025-11-18", ...AD_TAGS });
   });
 });

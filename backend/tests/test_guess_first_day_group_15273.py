@@ -67,11 +67,12 @@ def send(store):
     app.dependency_overrides[get_db_rw] = _db
     client = TestClient(app)
 
-    def _send(event, *, now=ON_FIRST_DAY, tags=AD, first_day=FIRST_DAY, **extra):
+    def _send(reached="visit", after=None, *, now=ON_FIRST_DAY, tags=AD, **extra):
+        body = {"first_day": FIRST_DAY, "reached": reached, "after": after, **tags, **extra}
         with patch.object(guess_funnel, "_now_utc", return_value=now), \
              patch.object(guess_first_day, "read_snapshot", side_effect=store.read), \
              patch.object(guess_first_day, "publish_cas_snapshot", side_effect=store.publish):
-            return client.post(URL, json={"event": event, "first_day": first_day, **tags, **extra})
+            return client.post(URL, json=body)
 
     return _send
 
@@ -80,11 +81,17 @@ def _rows(store):
     return {key: envelope.payload["rows"] for key, envelope in store.held.items()}
 
 
+def _row(store, key="meta|paid_social|made_up|ad_a"):
+    return _rows(store)["guess-first-day-group:2025-06-15"][key]
+
+
 def test_a_return_is_stored_with_the_first_day_and_first_link(store, send, caplog):
     with caplog.at_level("INFO", logger=guess_first_day.logger.name):
-        for event in ("visit", "visit", "card_1", "card_5"):
-            assert send(event).status_code == 202
-        assert send("back_card_5", now=NEXT_DAY).status_code == 202
+        assert send("visit").status_code == 202
+        assert send("visit").status_code == 202
+        assert send("card_1", "visit").status_code == 202
+        assert send("card_5", "card_1").status_code == 202
+        assert send("card_5", "card_5", returned=True, now=NEXT_DAY).status_code == 202
 
     assert _rows(store) == {
         "guess-first-day-group:2025-06-15": {
@@ -97,18 +104,45 @@ def test_a_return_is_stored_with_the_first_day_and_first_link(store, send, caplo
     assert len(lines) == 5
     assert lines[-1] == (
         "guess_first_day_group first_day=2025-06-15 utm_source=meta utm_medium=paid_social "
-        "utm_campaign=made_up utm_content=ad_a event=back_card_5 visit=2 card_1=1 card_5=1 "
-        "finish=0 back_visit=0 back_card_1=0 back_card_5=1 back_finish=0"
+        "utm_campaign=made_up utm_content=ad_a visit=2 card_1=1 card_5=1 finish=0 "
+        "back_visit=0 back_card_1=0 back_card_5=1 back_finish=0 unsure=0"
     )
+
+
+def test_a_refused_save_is_made_good_by_the_next_message(store, send, caplog):
+    """Three people: two stop after card 1 and one of those returns. The third gets to card 5."""
+    for _ in range(3):
+        send("visit")
+    send("card_1", "visit")
+    send("card_1", "visit")
+    store.read_status = "unavailable"
+    with caplog.at_level("WARNING", logger=guess_first_day.logger.name):
+        assert send("card_1", "visit").status_code == 503
+    assert "guess_first_day_refused first_day=2025-06-15 status=unavailable" in caplog.text
+    store.read_status = None
+    assert send("card_5", "visit").status_code == 202
+    assert send("card_1", "card_1", returned=True, now=NEXT_DAY).status_code == 202
+
+    row = _row(store)
+    assert row == {"visit": 3, "card_1": 3, "card_5": 1, "back_card_1": 1}
+    assert row["back_card_1"] / (row["card_1"] - row["card_5"]) == 0.5
+
+
+def test_a_browser_that_may_be_counted_twice_is_marked(store, send):
+    send("visit")
+    send("card_5", unsure=True)
+    assert _row(store) == {"visit": 2, "card_1": 1, "card_5": 1, "unsure": 1}
 
 
 def test_links_keep_their_own_rows_and_unsafe_tags_are_dropped(store, send):
     send("visit")
     send("visit", tags={"utm_source": "share", "utm_content": "one_question"})
+    send("visit", tags={"utm_campaign": "test"})
     send("visit", tags={"utm_source": "person@example.test", "utm_content": "<script>"})
     assert _rows(store)["guess-first-day-group:2025-06-15"] == {
         "meta|paid_social|made_up|ad_a": {"visit": 1},
         "share|none|none|one_question": {"visit": 1},
+        "direct|none|test|none": {"visit": 1},
         "direct|none|none|none": {"visit": 1},
     }
 
@@ -120,16 +154,15 @@ def test_links_keep_their_own_rows_and_unsafe_tags_are_dropped(store, send):
         {"device_id": "abc"},
         {"device_class": "mobile"},
         {"answer": 1},
-        {"event": "back"},
+        {"reached": "card_2"},
+        {"after": "visit"},
+        {"after": "card_5", "unsure": True},
         {"first_day": "2025-06-12"},
         {"first_day": "2025-06-17"},
     ],
 )
 def test_anything_else_is_refused(store, send, extra):
-    body = {"event": "visit", "first_day": FIRST_DAY, **extra}
-    event = body.pop("event")
-    first_day = body.pop("first_day")
-    assert send(event, first_day=first_day, **body).status_code == 422
+    assert send(**extra).status_code == 422
     assert store.held == {}
 
 
@@ -138,7 +171,7 @@ def test_a_lost_race_is_tried_again_and_an_unreadable_day_is_left_alone(store, s
     store.misses = 2
     assert send("visit").status_code == 202
     before = _rows(store)
-    assert before["guess-first-day-group:2025-06-15"]["meta|paid_social|made_up|ad_a"] == {"visit": 2}
+    assert _row(store) == {"visit": 2}
 
     for status in ("unavailable", "corrupt"):
         store.read_status = status
@@ -149,12 +182,14 @@ def test_a_lost_race_is_tried_again_and_an_unreadable_day_is_left_alone(store, s
 def test_made_up_links_cannot_grow_a_day_without_end():
     payload = None
     for i in range(guess_first_day.MAX_LINKS_PER_DAY + 5):
-        payload, key = guess_first_day.add_count(payload, key=f"x|none|none|spam_{i}", event="visit")
+        payload, key = guess_first_day.add_counts(payload, key=f"x|none|none|spam_{i}", counts=["visit"])
     assert key == "other|other|other|other"
     assert payload["rows"][key] == {"visit": 5}
     assert len(payload["rows"]) == guess_first_day.MAX_LINKS_PER_DAY + 1
     # A link that already has a row still counts on it.
-    payload, key = guess_first_day.add_count(payload, key="x|none|none|spam_0", event="back_visit")
+    payload, key = guess_first_day.add_counts(
+        payload, key="x|none|none|spam_0", counts=["back_visit"]
+    )
     assert payload["rows"][key] == {"visit": 1, "back_visit": 1}
 
 
