@@ -9,6 +9,11 @@
 // page's code takes that answer when it is ready for it, and asks in the usual way if there is
 // none or it failed. One request either way: the same address, no credentials, nothing stored.
 //
+// The page gives up on a request after eight seconds and offers a retry. That deadline holds for
+// the early answer through its last byte: an answer whose headers came but whose body stalls is
+// given up like any other, the request behind it is cancelled, and whatever arrives later changes
+// nothing.
+//
 // Easy to undo: take the script out of `app/guess/layout.tsx`.
 
 import { PAID_MEDIUM_SOURCE } from "./adLink";
@@ -22,6 +27,8 @@ export const EARLY_TODAY_PACK_MAX_AGE_MS = 10_000;
 interface EarlyTodayPack {
   at: number;
   response: Promise<Response>;
+  /** Cancels the request, body and all. A browser without `AbortController` leaves it out. */
+  abort?: () => void;
 }
 
 /**
@@ -37,15 +44,16 @@ export function earlyTodayPackScript(apiBase: string): string {
     "var q=new URLSearchParams(location.search);" +
     'if(q.get("group")||q.get("day"))return;' +
     `if(!new RegExp(${JSON.stringify(PAID_MEDIUM_SOURCE)},"i").test((q.get("utm_medium")||"").trim()))return;` +
-    `var p=fetch(${JSON.stringify(url)},{cache:"no-store"});` +
+    'var c=typeof AbortController==="function"?new AbortController():null;' +
+    `var p=fetch(${JSON.stringify(url)},c?{cache:"no-store",signal:c.signal}:{cache:"no-store"});` +
     "p.catch(function(){});" +
-    `window[${JSON.stringify(EARLY_TODAY_PACK_KEY)}]={at:Date.now(),response:p};` +
+    `window[${JSON.stringify(EARLY_TODAY_PACK_KEY)}]={at:Date.now(),response:p,abort:function(){if(c)c.abort();}};` +
     "}catch(e){}})();"
   );
 }
 
 /** The early request, once. Null when there is none, it was already taken, or it is too old. */
-export function takeEarlyTodayPack(now: number = Date.now()): Promise<Response> | null {
+export function takeEarlyTodayPack(now: number = Date.now()): EarlyTodayPack | null {
   if (typeof window === "undefined") return null;
   const holder = window as unknown as Record<string, EarlyTodayPack | undefined>;
   const early = holder[EARLY_TODAY_PACK_KEY];
@@ -54,7 +62,7 @@ export function takeEarlyTodayPack(now: number = Date.now()): Promise<Response> 
   if (typeof early.at !== "number" || !early.response || typeof early.response.then !== "function") return null;
   const age = now - early.at;
   if (age < 0 || age > EARLY_TODAY_PACK_MAX_AGE_MS) return null;
-  return early.response;
+  return early;
 }
 
 function abortError(): Error {
@@ -65,23 +73,43 @@ function abortError(): Error {
 }
 
 /**
- * The early answer if it is a good one, or null to ask in the usual way: none was started, it
- * failed, or the server said no. Stops waiting when `signal` does, the way `fetch` would.
+ * What the early request answered, read to the end, or null to ask in the usual way: none was
+ * started, it failed, the server said no, or what came was not JSON.
+ *
+ * Stops waiting when `signal` does, the way `fetch` would, whether the headers or the body are
+ * what is late, and cancels the request then. What arrives after that is read by nobody.
  */
-export async function earlyTodayPackResponse(signal?: AbortSignal, now: number = Date.now()): Promise<Response | null> {
+export async function earlyTodayPackAnswer(signal?: AbortSignal, now: number = Date.now()): Promise<unknown | null> {
   const early = takeEarlyTodayPack(now);
   if (!early) return null;
-  if (signal?.aborted) throw abortError();
+  const cancel = () => {
+    try {
+      early.abort?.();
+    } catch {
+      // Cancelling is a kindness to the phone's connection, never a reason to fail.
+    }
+  };
+  if (signal?.aborted) {
+    cancel();
+    throw abortError();
+  }
   let stop: (() => void) | null = null;
   const stopped = new Promise<never>((_, reject) => {
     stop = () => reject(abortError());
     signal?.addEventListener("abort", stop, { once: true });
   });
+  // Headers and body together: the wait below covers both.
+  const whole = early.response.then((res) => (res && res.ok ? (res.json() as Promise<unknown>) : null));
+  whole.catch(() => undefined);
   try {
-    const res = await Promise.race([early, stopped]);
-    return res && res.ok ? res : null;
-  } catch (err) {
-    if (signal?.aborted) throw err;
+    const answer = await Promise.race([whole, stopped]);
+    return answer ?? null;
+  } catch {
+    // Given up: stop the request too. Anything else that went wrong is a reason to ask again.
+    if (signal?.aborted) {
+      cancel();
+      throw abortError();
+    }
     return null;
   } finally {
     if (stop) signal?.removeEventListener("abort", stop);

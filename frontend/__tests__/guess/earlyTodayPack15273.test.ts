@@ -11,7 +11,7 @@ import { isPaidAdLink } from "@/lib/guess/adLink";
 import {
   EARLY_TODAY_PACK_KEY,
   EARLY_TODAY_PACK_MAX_AGE_MS,
-  earlyTodayPackResponse,
+  earlyTodayPackAnswer,
   earlyTodayPackScript,
   takeEarlyTodayPack,
 } from "@/lib/guess/earlyTodayPack";
@@ -27,7 +27,7 @@ function reply(status: number, body: unknown): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => body } as unknown as Response;
 }
 
-type Holder = Record<string, { at: number; response: Promise<Response> } | undefined>;
+type Holder = Record<string, { at: number; response: Promise<Response>; abort?: () => void } | undefined>;
 const holder = () => window as unknown as Holder;
 
 /** Run the page's few lines as the browser would, at an address, and say what they asked for. */
@@ -60,10 +60,35 @@ describe("#15273: a paid ad's link asks for today's cards before the page's code
     "/guess?utm_medium=%20paid%20",
   ])("asks at once for %s", (address) => {
     const { asked, window: w } = runScriptAt(address);
-    expect(asked).toEqual([[`${API}/api/guess/today`, { cache: "no-store" }]]);
-    const kept = w[EARLY_TODAY_PACK_KEY] as { at: number; response: Promise<Response> };
+    expect(asked).toHaveLength(1);
+    const [url, init] = asked[0] as [string, { cache: string; signal: AbortSignal }];
+    expect(url).toBe(`${API}/api/guess/today`);
+    expect(init.cache).toBe("no-store");
+    const kept = w[EARLY_TODAY_PACK_KEY] as { at: number; response: Promise<Response>; abort: () => void };
     expect(typeof kept.at).toBe("number");
     expect(typeof kept.response.then).toBe("function");
+    // The request can be cancelled, body and all, by the page that takes it.
+    expect(init.signal.aborted).toBe(false);
+    kept.abort();
+    expect(init.signal.aborted).toBe(true);
+  });
+
+  it("still asks in a browser that cannot cancel a request, and its cancel does nothing", () => {
+    const fetchSpy = jest.fn((...args: unknown[]) => {
+      void args;
+      return Promise.resolve(reply(200, BODY));
+    });
+    const fake: Record<string, unknown> = {};
+    // eslint-disable-next-line no-new-func
+    new Function("location", "window", "fetch", "URLSearchParams", "AbortController", earlyTodayPackScript(API))(
+      { pathname: "/guess", search: "?utm_medium=paid", hash: "" },
+      fake,
+      fetchSpy,
+      URLSearchParams,
+      undefined,
+    );
+    expect(fetchSpy.mock.calls).toEqual([[`${API}/api/guess/today`, { cache: "no-store" }]]);
+    expect(() => (fake[EARLY_TODAY_PACK_KEY] as { abort: () => void }).abort()).not.toThrow();
   });
 
   test.each([
@@ -135,11 +160,11 @@ describe("#15273: a paid ad's link asks for today's cards before the page's code
     const now = 1_000_000;
     const response = Promise.resolve(reply(200, BODY));
     holder()[EARLY_TODAY_PACK_KEY] = { at: now, response };
-    expect(takeEarlyTodayPack(now + 50)).toBe(response);
+    expect(takeEarlyTodayPack(now + 50)?.response).toBe(response);
     expect(takeEarlyTodayPack(now + 60)).toBeNull();
 
     holder()[EARLY_TODAY_PACK_KEY] = { at: now, response };
-    expect(takeEarlyTodayPack(now + EARLY_TODAY_PACK_MAX_AGE_MS)).toBe(response);
+    expect(takeEarlyTodayPack(now + EARLY_TODAY_PACK_MAX_AGE_MS)?.response).toBe(response);
     holder()[EARLY_TODAY_PACK_KEY] = { at: now, response };
     expect(takeEarlyTodayPack(now + EARLY_TODAY_PACK_MAX_AGE_MS + 1)).toBeNull();
     expect(holder()[EARLY_TODAY_PACK_KEY]).toBeUndefined();
@@ -194,16 +219,94 @@ describe("#15273: a paid ad's link asks for today's cards before the page's code
 
   it("stops waiting when the page gives up, the way a request would", async () => {
     const never = new Promise<Response>(() => {});
-    holder()[EARLY_TODAY_PACK_KEY] = { at: Date.now(), response: never };
+    const cancel = jest.fn();
+    holder()[EARLY_TODAY_PACK_KEY] = { at: Date.now(), response: never, abort: cancel };
     const gaveUp = new AbortController();
-    const waiting = earlyTodayPackResponse(gaveUp.signal);
+    const waiting = earlyTodayPackAnswer(gaveUp.signal);
+    expect(cancel).not.toHaveBeenCalled();
     gaveUp.abort();
     await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+    // The request behind it is cancelled too, once.
+    expect(cancel).toHaveBeenCalledTimes(1);
 
     // Already given up before it was asked.
-    holder()[EARLY_TODAY_PACK_KEY] = { at: Date.now(), response: never };
-    await expect(earlyTodayPackResponse(gaveUp.signal)).rejects.toMatchObject({ name: "AbortError" });
+    holder()[EARLY_TODAY_PACK_KEY] = { at: Date.now(), response: never, abort: cancel };
+    await expect(earlyTodayPackAnswer(gaveUp.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(cancel).toHaveBeenCalledTimes(2);
     // With nothing started there is nothing to wait for, given up or not.
-    await expect(earlyTodayPackResponse(gaveUp.signal)).resolves.toBeNull();
+    await expect(earlyTodayPackAnswer(gaveUp.signal)).resolves.toBeNull();
+    // A cancel that itself fails is no reason to fail differently.
+    holder()[EARLY_TODAY_PACK_KEY] = {
+      at: Date.now(),
+      response: never,
+      abort: () => {
+        throw new Error("cannot cancel");
+      },
+    };
+    await expect(earlyTodayPackAnswer(gaveUp.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("gives up on a body that stalls after its headers came, and a late body changes nothing", async () => {
+    let release: (body: unknown) => void = () => {};
+    const body = new Promise<unknown>((resolve) => {
+      release = resolve;
+    });
+    const stalled = { ok: true, status: 200, json: () => body } as unknown as Response;
+    const cancel = jest.fn();
+    const usual = jest.fn(async () => reply(200, BODY));
+    globalThis.fetch = usual as unknown as typeof fetch;
+    holder()[EARLY_TODAY_PACK_KEY] = { at: Date.now(), response: Promise.resolve(stalled), abort: cancel };
+
+    const gaveUp = new AbortController();
+    let outcome: unknown = "waiting";
+    const asking = fetchTodayPack(null, gaveUp.signal).then(
+      (resp) => {
+        outcome = resp;
+      },
+      (err: unknown) => {
+        outcome = err;
+      },
+    );
+    // Headers are in, the body is not: still waiting, and nothing else was asked.
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(outcome).toBe("waiting");
+    expect(usual).not.toHaveBeenCalled();
+
+    gaveUp.abort();
+    await asking;
+    expect(outcome).toMatchObject({ name: "AbortError" });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(usual).not.toHaveBeenCalled();
+
+    // The body arrives after all: nobody is listening.
+    release(BODY);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(outcome).toMatchObject({ name: "AbortError" });
+    expect(usual).not.toHaveBeenCalled();
+
+    // The retry asks in the usual way, once: the early answer is not kept for it.
+    const again = await fetchTodayPack(null, new AbortController().signal);
+    expect(again.pack.id).toBe(DAY);
+    expect(usual).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ["its body is not JSON", { ok: true, status: 200, json: () => Promise.reject(new SyntaxError("Unexpected token")) }],
+    ["it has no cards in it", { ok: true, status: 200, json: async () => ({ day: DAY, pack: { id: DAY, cards: [] } }) }],
+    ["it is empty", { ok: true, status: 200, json: async () => null }],
+  ])("the page asks in the usual way when the early answer came but %s", async (_name, early) => {
+    const usual = jest.fn(async () => reply(200, BODY));
+    globalThis.fetch = usual as unknown as typeof fetch;
+    holder()[EARLY_TODAY_PACK_KEY] = { at: Date.now(), response: Promise.resolve(early as unknown as Response) };
+    const resp = await fetchTodayPack(null);
+    expect(resp.pack.id).toBe(DAY);
+    expect(usual).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the early answer whole: the body, not only the headers", async () => {
+    holder()[EARLY_TODAY_PACK_KEY] = { at: Date.now(), response: Promise.resolve(reply(200, BODY)) };
+    await expect(earlyTodayPackAnswer()).resolves.toEqual(BODY);
+    holder()[EARLY_TODAY_PACK_KEY] = { at: Date.now(), response: Promise.resolve(reply(503, { detail: "busy" })) };
+    await expect(earlyTodayPackAnswer()).resolves.toBeNull();
   });
 });
