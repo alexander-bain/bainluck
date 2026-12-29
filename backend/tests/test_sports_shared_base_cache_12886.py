@@ -835,8 +835,80 @@ async def test_signed_in_sports_pages_match_all_48_ranked_cards_after_captions(m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [False, True], ids=["fresh", "cached"])
+async def test_guest_sports_all_keeps_uneven_live_game_ahead_of_scheduled_pages(
+    monkeypatch, cached
+):
+    # #13013 / #13887: a start-time caption must never outrank a live game.
+    # Exercise the real Sports ranker, including when the live game starts last
+    # in the scoring input and has neither a score nor a movement claim.
+    sports = ["basketball_nba"] * 6 + ["icehockey_nhl"] * 6 + ["basketball_ncaab"] * 8
+    events = []
+    for i, sport in enumerate([*sports, "basketball_nba"]):
+        live = i == len(sports)
+        game = _event_item(
+            1000 + i,
+            home_id=200 + 2 * i,
+            away_id=201 + 2 * i,
+            sport_key=sport,
+            status="live" if live else "scheduled",
+            hours_offset=(-25 if live else 32 + i) / 60,
+            home_name=f"Harbor {i}",
+            away_name=f"Valley {i}",
+            home_score=None,
+            away_score=None,
+        )
+        game["data"].update(
+            home_team=f"Harbor {i}",
+            away_team=f"Valley {i}",
+            current_odds={
+                "home_win_prob": 0.70 if live else 0.50,
+                "away_win_prob": 0.30 if live else 0.50,
+            },
+        )
+        events.append(game)
+
+    shared = _FakeRedis()
+
+    async def read(limit, offset, *, prewarm=False):
+        response, calls = await _drive_sports_request(
+            redis=shared if cached else _FakeRedis(),
+            monkeypatch=monkeypatch,
+            ctx=PersonalizationContext(),
+            query=f"/api/feed?mode=sports&include_futures=true&limit={limit}&offset={offset}",
+            world=(events, [], [], [], {}, {}, {}),
+            prewarm=prewarm,
+        )
+        assert response.status_code == 200
+        body = response.json()
+        if cached and not prewarm:
+            assert calls == []
+            assert body["cache"]["reason"] == "page_base"
+        else:
+            assert "score_events" in calls
+        assert body["total"] == 21
+        assert body["has_more"] == (offset + limit < 21)
+        return body
+
+    if cached:
+        await read(50, 0, prewarm=True)
+    before = dict(shared.contents)
+    full = await read(21, 0)
+    ids = [it["data"]["id"] for it in full["items"]]
+    assert ids.index(1020) == 0
+    assert sorted(ids) == list(range(1000, 1021))
+    assert full["items"][0]["data"]["status"] == "live"
+    first = await read(20, 0)
+    last = await read(20, 20)
+    assert first["items"] + last["items"] == full["items"]
+    assert first["edition"] == last["edition"] == full["edition"]
+    assert shared.contents == before
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("size", [6, 48])
-async def test_guest_sports_orders_the_whole_opening_before_slicing(monkeypatch, size):
+@pytest.mark.parametrize("status", ["live", "completed"])
+async def test_guest_sports_orders_the_whole_opening_before_slicing(monkeypatch, size, status):
     # Pin the incoming rank, leaving the real route, projection, pagination
     # and cache paths in charge of everything after Sports ranking (#16621).
     from app.utils import sports_all_order
@@ -866,12 +938,15 @@ async def test_guest_sports_orders_the_whole_opening_before_slicing(monkeypatch,
                 home_id=200 + 2 * i,
                 away_id=201 + 2 * i,
                 sport_key="basketball_nba",
+                status=status,
+                home_score=None,
+                away_score=None,
                 home_name=f"Harbor {i}",
                 away_name=f"Valley {i}",
             )
             game["data"].update(home_team=f"Harbor {i}", away_team=f"Valley {i}")
             if i % 2:
-                game["context_summary"] = f"Harbor {i} leads by four points."
+                game["context_summary"] = f"Harbor {i} led by four points at halftime."
             events.append(game)
     world = (events, [], [], futures, {}, {}, {})
 
@@ -899,7 +974,11 @@ async def test_guest_sports_orders_the_whole_opening_before_slicing(monkeypatch,
     full = await read(size, 0)
     ids = [it["data"]["id"] - 1000 for it in full["items"]]
     assert sorted(ids) == list(range(size))
-    assert ids[2:4] == [4, 5]
+    if status == "live":
+        assert ids == list(range(size))
+    else:
+        # Unexplained finals still move behind cards with a caption.
+        assert ids[2:4] == [4, 5]
     shared = _FakeRedis()
     await read(50, 0, shared, prewarm=True)
     before = dict(shared.contents)

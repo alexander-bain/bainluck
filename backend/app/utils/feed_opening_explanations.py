@@ -27,6 +27,7 @@ from app.utils.feed_reasons import (
     displayed_field_reason,
     pregame_records_caption,
 )
+from app.utils.sports_all_order import SPORTS_ALL_LIVE_STATUSES
 
 OPENING_SIZE = 20
 
@@ -232,7 +233,7 @@ def order_guest_sports_opening(items: list[dict]) -> list[dict]:
     Keep the original objects for venue settlement and the public-field scrub.
     Only the final, projected page can supply the caption we actually print.
     """
-    return list(_order_opening(items, offset=0, repair=False))
+    return list(_order_opening(items, offset=0, guest_sports=True))
 
 
 def explain_feed_opening(
@@ -241,11 +242,11 @@ def explain_feed_opening(
     """Repair captions, deferring unsupported cards only when ranking is allowed."""
     if preserve_order:
         return _repair_ranked_page(items, offset)
-    return _order_opening(items, offset=offset, repair=True)
+    return _order_opening(items, offset=offset, guest_sports=False)
 
 
 def _order_opening(
-    items: Sequence[dict], *, offset: int, repair: bool
+    items: Sequence[dict], *, offset: int, guest_sports: bool
 ) -> Sequence[dict]:
     # An edition manifest with only position/ID records has no displayed
     # subjects (#4695). Never exempt an individual blank in a real deck.
@@ -309,8 +310,19 @@ def _order_opening(
         if len(kept) >= seats and not standalone:
             _record_kept(item, count_future=False)
             continue
+        # Sports All already ranked the live block (#13013, #13887). A
+        # missing caption must not send a live game behind scheduled games.
+        # Count its seat here and leave any caption repair to the served page.
+        if guest_sports and isinstance(item, dict) and item.get("type") == "event":
+            data = item.get("data")
+            if (
+                isinstance(data, dict)
+                and _text(data.get("status")).lower() in SPORTS_ALL_LIVE_STATUSES
+            ):
+                _record_kept(item, count_future=False)
+                continue
         checked = _explained(item) if isinstance(item, dict) else None
-        if checked is not None and not repair:
+        if checked is not None and guest_sports:
             checked = item
         if checked is None:
             deferred.append(item)
