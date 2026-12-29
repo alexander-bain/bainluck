@@ -1080,3 +1080,83 @@ def test_same_group_post_upgrade_completion_through_share_keeps_day_partial():
         assert "share" in upgraded_again["row_tracked_steps"][desktop_key]
         assert "card_2" not in upgraded_again["row_tracked_steps"][paid_key]
         assert "share" not in upgraded_again["row_tracked_steps"][paid_key]
+
+
+def test_pinned_mobile_visit_shows_no_false_loss_while_new_tablet_and_real_stop_stay_accurate():
+    """#15273 / 916: pinned mobile visit shows 100% kept across Mobile and All devices.
+
+    - Completed paid mobile visit (rotated physically to 768/844 mid-game, so client
+      pins device_class="mobile") shows zero false drop-off in Mobile and All devices.
+    - Separate fresh tablet visit records under Tablet without polluting Mobile.
+    - Distinct ad tag stays separate.
+    - Real stop after card_1 still counts as a drop-off in both Mobile and All devices.
+    """
+    store, fake_read, fake_publish_cas, _ = _make_fake_store()
+    app = _build_app(admin_ok=True)
+    day = FIXED_PT_DAY
+    seq_five = ("landing", "card_1_tap", "card_1", "card_2", "card_3", "card_4", "card_5", "five_card_result")
+
+    with patch.object(guess_funnel, "_now_utc", return_value=FIXED_UTC), \
+         patch.object(guess_funnel, "read_snapshot", side_effect=fake_read), \
+         patch.object(guess_funnel, "publish_cas_snapshot", side_effect=fake_publish_cas), \
+         patch.object(guess_funnel, "_check_admin_secret", return_value=None):
+        client = TestClient(app)
+
+        def _send(step: str, source: str, content: str, device_class: str):
+            res = client.post(
+                "/api/guess/funnel/event",
+                json={
+                    "step": step,
+                    "utm_source": source,
+                    "utm_medium": "paid_social",
+                    "utm_campaign": "rotate_check",
+                    "utm_content": content,
+                    "device_class": device_class,
+                    "day_pt": day.isoformat(),
+                },
+            )
+            assert res.status_code == 202, res.text
+
+        # Visit 1: complete 5-card game pinned to mobile (ad_a).
+        for step in seq_five:
+            _send(step, "meta", "ad_a", "mobile")
+        # Visit 2: genuinely new tablet visit (ad_a) stops after card_2.
+        for step in ("landing", "card_1_tap", "card_1", "card_2"):
+            _send(step, "meta", "ad_a", "tablet")
+        # Visit 3: distinct ad tag (ad_b, mobile) stops after card_1 (real stop).
+        for step in ("landing", "card_1_tap", "card_1"):
+            _send(step, "reddit", "ad_b", "mobile")
+
+        ad_a_mobile = client.get(
+            f"/api/admin/analytics/daily-funnel?days=1&end_day={day.isoformat()}&utm_source=meta&utm_content=ad_a&device_class=mobile"
+        ).json()
+        assert ad_a_mobile["summary_totals"]["landing"] == 1
+        assert ad_a_mobile["summary_totals"]["card_1"] == 1
+        assert ad_a_mobile["summary_totals"]["card_2"] == 1
+        assert ad_a_mobile["summary_totals"]["card_5"] == 1
+        assert ad_a_mobile["conversion_rates"]["card_1_to_card_2"] == 100.0
+        assert ad_a_mobile["conversion_rates"]["card_2_to_card_5"] == 100.0
+
+        ad_a_tablet = client.get(
+            f"/api/admin/analytics/daily-funnel?days=1&end_day={day.isoformat()}&utm_source=meta&utm_content=ad_a&device_class=tablet"
+        ).json()
+        assert ad_a_tablet["summary_totals"]["landing"] == 1
+        assert ad_a_tablet["summary_totals"]["card_2"] == 1
+        assert ad_a_tablet["summary_totals"]["card_5"] == 0
+        assert ad_a_tablet["conversion_rates"]["card_2_to_card_5"] == 0.0
+
+        ad_a_all = client.get(
+            f"/api/admin/analytics/daily-funnel?days=1&end_day={day.isoformat()}&utm_source=meta&utm_content=ad_a"
+        ).json()
+        assert ad_a_all["summary_totals"]["landing"] == 2
+        assert ad_a_all["summary_totals"]["card_2"] == 2
+        assert ad_a_all["summary_totals"]["card_5"] == 1
+        assert ad_a_all["conversion_rates"]["card_1_to_card_2"] == 100.0
+        assert ad_a_all["conversion_rates"]["card_2_to_card_5"] == 50.0
+
+        ad_b_mobile = client.get(
+            f"/api/admin/analytics/daily-funnel?days=1&end_day={day.isoformat()}&utm_source=reddit&utm_content=ad_b&device_class=mobile"
+        ).json()
+        assert ad_b_mobile["summary_totals"]["card_1"] == 1
+        assert ad_b_mobile["summary_totals"]["card_2"] == 0
+        assert ad_b_mobile["conversion_rates"]["card_1_to_card_2"] == 0.0
