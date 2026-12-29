@@ -2756,4 +2756,154 @@ describe("TasteArenaPage never loses a pair it was dealt (#16313)", () => {
     expect(keysSent[2]).toBe(keysSent[0]);
     expect(container.textContent).toContain("Pair One Card A");
   });
+
+  it("retries only /state on Try again without re-dealing when /next-duel already succeeded", async () => {
+    staged = true;
+    failState = true;
+    await open();
+    expect(container.querySelector('[data-testid="arena-error-banner"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="initial-load-retry-btn"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Pair One Card A");
+    expect(dealt).toBe(1);
+    const dealCallsBefore = keysSent.length;
+
+    failState = false;
+    await click("initial-load-retry-btn");
+    expect(container.textContent).toContain("Pair One Card A");
+    expect(container.querySelector('[data-testid="initial-load-retry-btn"]')).toBeNull();
+    expect(keysSent).toHaveLength(dealCallsBefore);
+    expect(dealt).toBe(1);
+  });
+
+  it("retries only /next-duel with the same key on Try again when /state succeeded", async () => {
+    staged = true;
+    dropNextDuelReply = true;
+    await open();
+    expect(container.querySelector('[data-testid="arena-error-banner"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="initial-load-retry-btn"]')).not.toBeNull();
+    expect(dealt).toBe(1);
+    const stateCallsBefore = (global.fetch as jest.Mock).mock.calls.filter(([u]) =>
+      String(u).includes("/api/admin/taste-arena/state"),
+    ).length;
+
+    dropNextDuelReply = false;
+    await click("initial-load-retry-btn");
+    expect(container.textContent).toContain("Pair One Card A");
+    expect(keysSent).toEqual([keysSent[0], keysSent[0]]);
+    expect(dealt).toBe(1);
+    const stateCallsAfter = (global.fetch as jest.Mock).mock.calls.filter(([u]) =>
+      String(u).includes("/api/admin/taste-arena/state"),
+    ).length;
+    expect(stateCallsAfter).toBe(stateCallsBefore);
+  });
+
+  it("recovers the same pair on in-page Try again even when sessionStorage is blocked", async () => {
+    staged = true;
+    dropNextDuelReply = true;
+    jest.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Blocked", "SecurityError");
+    });
+    jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Blocked", "SecurityError");
+    });
+
+    await open();
+    expect(container.querySelector('[data-testid="initial-load-retry-btn"]')).not.toBeNull();
+    expect(dealt).toBe(1);
+
+    dropNextDuelReply = false;
+    await click("initial-load-retry-btn");
+    expect(container.textContent).toContain("Pair One Card A");
+    expect(keysSent[0]).toBeTruthy();
+    expect(keysSent).toEqual([keysSent[0], keysSent[0]]);
+    expect(dealt).toBe(1);
+  });
+
+  it("resolves /state before dealing when userId is null and keeps the active duel when userId hydrates", async () => {
+    staged = true;
+    mockUserId = null;
+    const callOrder: string[] = [];
+    const baseFetch = global.fetch as jest.Mock;
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        callOrder.push("state");
+        return Promise.resolve(
+          jsonRes({ user_id: 101, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        callOrder.push("next-duel");
+      }
+      return baseFetch(input, init);
+    }) as unknown as typeof fetch;
+
+    await open();
+    expect(callOrder).toEqual(["state", "next-duel"]);
+    expect(container.textContent).toContain("Pair One Card A");
+    expect(dealt).toBe(1);
+    const stored = JSON.parse(window.sessionStorage.getItem("taste_arena_pending_deal_keys") || "{}");
+    expect(stored["101:wave"]).toBe(keysSent[0]);
+    expect(stored["unknown:wave"]).toBeUndefined();
+
+    // Hydrating useAdminAuth().userId to the same 101 must NOT reset or re-deal.
+    mockUserId = 101;
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    expect(container.textContent).toContain("Pair One Card A");
+    expect(keysSent).toHaveLength(1);
+    expect(dealt).toBe(1);
+  });
+
+  it("reuses the resolved /state snapshot and key when userId hydrates after a failed /next-duel", async () => {
+    staged = true;
+    mockUserId = null;
+    dropNextDuelReply = true;
+    let stateCalls = 0;
+    const baseFetch = global.fetch as jest.Mock;
+    let serverUserId: number | null = 101;
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        stateCalls += 1;
+        return Promise.resolve(
+          jsonRes({ user_id: serverUserId, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        const savedMockUid = mockUserId;
+        mockUserId = serverUserId;
+        try {
+          return baseFetch(input, init);
+        } finally {
+          mockUserId = savedMockUid;
+        }
+      }
+      return baseFetch(input, init);
+    }) as unknown as typeof fetch;
+
+    await open();
+    expect(stateCalls).toBe(1);
+    expect(dealt).toBe(1);
+    expect(container.querySelector('[data-testid="initial-load-retry-btn"]')).not.toBeNull();
+
+    // Hydrate userId to 101 while the partial /state + key are held.
+    mockUserId = 101;
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    expect(stateCalls).toBe(1);
+    expect(keysSent).toHaveLength(1);
+
+    // Retry reuses /state and sends the exact same client_request_id.
+    dropNextDuelReply = false;
+    await click("initial-load-retry-btn");
+    expect(stateCalls).toBe(1);
+    expect(keysSent).toEqual([keysSent[0], keysSent[0]]);
+    expect(dealt).toBe(1);
+    expect(container.textContent).toContain("Pair One Card A");
+  });
 });
