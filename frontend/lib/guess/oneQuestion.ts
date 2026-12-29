@@ -17,6 +17,9 @@ export const ONE_QUESTION_NEXT_TAG = "one_question_next";
 /** The same, for a friend who had already answered that question here before they opened the link. */
 export const ONE_QUESTION_BACK_TAG = "one_question_back";
 
+/** The same, for someone sent the question by a friend who had been sent it too. */
+export const ONE_QUESTION_PASSED_ON_TAG = "one_question_passed_on";
+
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** The words with an end to them, unless they have one already. */
