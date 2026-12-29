@@ -15,7 +15,13 @@ import {
 import type { RoastFaceVote } from "@/lib/guess/api";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { shareMessage } from "@/lib/guess/link";
-import { comparePicks, questionShareText, todaysGameAfterQuestion } from "@/lib/guess/oneQuestion";
+import {
+  comparePicks,
+  ONE_QUESTION_PASSED_ON_TAG,
+  ONE_QUESTION_TAG,
+  questionShareText,
+  todaysGameAfterQuestion,
+} from "@/lib/guess/oneQuestion";
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { recordFunnelStep } from "@/lib/funnelCount";
 
@@ -25,6 +31,7 @@ import { cardMarkOutcome, CardProgressMarks } from "./CardProgressMarks";
 import CardRatingBar from "./CardRatingBar";
 import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
 import { DOTS, GameBoardWithGraphs, HOUSE_DOT } from "./DailyBoard";
+import { FirstMomentShield } from "./FirstMomentShield";
 import { AdVisitorIdentity } from "./FirstScreenHero";
 import { AskAFriend, FriendAsk, questionShareUrl } from "./OneQuestion";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
@@ -356,6 +363,27 @@ export function dailyCard(daily: Daily) {
         : selfVerdictMiss === 1
           ? "1 point away."
           : `${selfVerdictMiss} points away.`;
+    // The day's lead question is the one worth sending by itself. A friend who was sent it gets this
+    // beside how they compared, above the button for the next card, and can pass it on (#15273).
+    const sendCardOne = game.index === 0 &&
+      !isLegacyPack && !groupCode && game.here.length === 1 && isTap(card) && selfGuess !== null && (
+        <AskAFriend
+          label={askedPick === null ? undefined : "Ask another friend"}
+          text={questionShareText(card, selfGuess)}
+          url={questionShareUrl(pack, selfGuess, askedPick === null ? ONE_QUESTION_TAG : ONE_QUESTION_PASSED_ON_TAG)}
+          onSent={(method) => {
+            recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+            recordDailyFunnelStep("question_share", { roundKey: pack.id });
+            trackGuessLinkShare({
+              guess_day: pack.id,
+              share_method: method,
+              share_surface: "one_question",
+              has_group: false,
+              is_legacy_pack: false,
+            });
+          }}
+        />
+      );
     return (
       <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4">
         <div className="mx-auto max-w-md space-y-2">
@@ -389,18 +417,22 @@ export function dailyCard(daily: Daily) {
             stepLabel={`${game.index + 1} of ${total}`}
           />
           {/* An ad visitor's one tap skips past the line under card 1, so Pure Luck is explained beside its first score. */}
-          {adFirstCard && coinOn && (
+          {adFirstCard && coinOn && askedPick === null && (
             <div className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3">{pureLuckIntro}</div>
           )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
             <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={selfVerdictMissLabel} />
+            {askedPick !== null && selfGuess !== null && (
+              <div className="space-y-2" data-testid="friend-pass-on">
+                <p className="text-center text-base font-black text-text-primary" data-testid="friend-compare">
+                  {comparePicks(selfGuess, askedPick, fullGuess(card))}
+                </p>
+                {/* It comes up where an answer was just tapped, so a double tap must not press it. */}
+                <FirstMomentShield>{sendCardOne}</FirstMomentShield>
+              </div>
+            )}
             {cardHead(true)}
             <CardReveal card={card} slots={slots} />
-            {askedPick !== null && selfGuess !== null && (
-              <p className="text-center text-base font-black text-text-primary" data-testid="friend-compare">
-                {comparePicks(selfGuess, askedPick, fullGuess(card))}
-              </p>
-            )}
             {note && askedPick === null && (
               <p className="text-center text-base font-black text-text-primary" data-testid="tap-note">
                 {note}
@@ -433,24 +465,7 @@ export function dailyCard(daily: Daily) {
                 </button>
               )}
             </div>
-            {/* The day's lead question is the one worth sending by itself. */}
-            {game.index === 0 && !isLegacyPack && !groupCode && game.here.length === 1 && isTap(card) && selfGuess !== null && (
-              <AskAFriend
-                text={questionShareText(card, selfGuess)}
-                url={questionShareUrl(pack, selfGuess)}
-                onSent={(method) => {
-                  recordFunnelStep("G", "invite_sent", { flushImmediately: true });
-                  recordDailyFunnelStep("question_share", { roundKey: pack.id });
-                  trackGuessLinkShare({
-                    guess_day: pack.id,
-                    share_method: method,
-                    share_surface: "one_question",
-                    has_group: false,
-                    is_legacy_pack: false,
-                  });
-                }}
-              />
-            )}
+            {askedPick === null && sendCardOne}
             <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
             {!isLegacyPack && browserSaved && game.index === 0 && (
               <p className="text-center text-sm text-text-primary" data-testid="in-progress-browser-save-note">
@@ -501,6 +516,10 @@ export function dailyCard(daily: Daily) {
               }}
             />
           </section>
+          {/* For a friend their own comparison comes first, so Pure Luck is explained under the card. */}
+          {askedPick !== null && coinOn && (
+            <div className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3">{pureLuckIntro}</div>
+          )}
         </div>
       </div>
     );
