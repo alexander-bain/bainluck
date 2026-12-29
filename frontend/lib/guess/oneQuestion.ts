@@ -11,11 +11,16 @@ import type { GamePack, PackCard } from "./types";
 
 /** Goes on the link, so friends who arrive from it are counted on a row of their own. */
 export const ONE_QUESTION_TAG = "one_question";
+/** The same question, sent from an ad visitor's five-card score instead of from card 1's answer. */
+export const FIVE_CARD_QUESTION_TAG = "five_card_question";
 /** The same, for a friend who opened an earlier day's question and went on to today's game. */
 export const ONE_QUESTION_NEXT_TAG = "one_question_next";
 
 /** The same, for a friend who had already answered that question here before they opened the link. */
 export const ONE_QUESTION_BACK_TAG = "one_question_back";
+
+/** The same, for someone sent the question by a friend who had been sent it too. */
+export const ONE_QUESTION_PASSED_ON_TAG = "one_question_passed_on";
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
