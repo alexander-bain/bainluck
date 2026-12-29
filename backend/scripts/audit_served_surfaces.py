@@ -3,6 +3,12 @@
 #14071 one number everywhere · #14072 settled means settled · #14076 the source's
 own number · #14078 player lines graded right · #14081 the line covers the market.
 
+One number everywhere is judged on what is printed. Every answer that a card, a member
+of a grouped card, a collection's card, a chart or a browser title carries a number for
+is held against the page it opens, whichever of them the card highlights. Where a set
+draws rows of its own, those are read in place of its markets' cards. A number that
+could not be compared is counted on its own, never passed over.
+
 Two steps, started by hand from `backend/`. Nothing here is scheduled, writes to
 the site or asks a model.
 
@@ -11,7 +17,9 @@ the site or asks a model.
 
 `collect` makes public reads only, about eight a minute, and saves every answer as
 it came. `judge` reads those files and prints the counts and the ids that failed,
-so a reading can be judged again without asking again.
+so a reading can be judged again without asking again. A market is three reads, so all
+of Discover and the collections behind it take hours; `--cards N` stops after the pages
+of N markets and N games.
 
 A market's whole line is built in the background when somebody asks for it. Asking
 for a hundred of them fills that queue for everybody, so `collect` asks for ten.
@@ -21,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import html
 import json
 import math
 import re
@@ -30,17 +39,23 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.utils.agent_origin import tagged
+from app.utils.graded_card import rendered_duel_percents, rendered_percent
 
 SITE = "https://api.bainluck.com"
+WEB = "https://bainluck.com"
 KALSHI = "https://api.elections.kalshi.com/trade-api/v2"
-#: Two chances that differ by less than this print as one number.
+#: Discover as the website asks for it. Without `machinery=1` most round-ups are not sent.
+DISCOVER = f"{SITE}/api/feed?event_pct=0.15&machinery=1"
+#: Two chances this close are one price. What they print can still differ: 54.49 and 54.51.
 SAME = 0.0005
 DAY = 86400.0
 NEW_YORK = ZoneInfo("America/New_York")
@@ -83,30 +98,13 @@ def judge_card(card: dict, page: dict) -> str:
     """A Discover card against the page it opens: `same`, `moved` or `differs`.
 
     `moved`: every number that is off changed on the page after the card's numbers
-    were seen. Numbers that are all off by one factor are not a move: the card or
-    the page scaled its field and the other did not.
+    were seen. `compare` has the verdict on each number.
     """
-    by_id = {row["id"]: row for row in page["outcomes"]}
-    by_name = {row["name"]: row for row in page["outcomes"]}
-    seen = when(card.get("price_observed_at"))
-    off, factors = [], []
-    for row in card.get("top_outcomes") or []:
-        if row.get("probability") is None:
-            continue
-        twin = by_id.get(row["id"]) or by_name.get(row["name"]) or {}
-        theirs = twin.get("probability")
-        factors.append(row["probability"] / theirs if theirs else None)
-        if theirs is None or abs(row["probability"] - theirs) > SAME:
-            off.append(
-                when(twin.get("price_changed_at")) if theirs is not None else None
-            )
-    if not off:
-        return "same"
-    one_factor = (
-        len(factors) > 1 and None not in factors and max(factors) - min(factors) < 0.002
-    )
-    later = seen is not None and all(at is not None and at > seen for at in off)
-    return "moved" if later and not one_factor else "differs"
+    judged = compare(on_a_market_card(card, "card"), on_a_market_page(page))
+    verdicts = {verdict for _, _, verdict in judged}
+    if verdicts & {"differs", "printed differently"}:
+        return "differs"
+    return "moved" if "moved" in verdicts else "same"
 
 
 def judge_line(line: dict, venue_start: float | None) -> dict:
@@ -308,6 +306,519 @@ def middle_and_worst(values: list[float]) -> dict:
     )
 
 
+# ── one number everywhere: what each surface prints for one answer ───────────
+#
+# `contracts/one_number_surfaces.json` holds these readings and what the website draws
+# together: its own test draws the real card, page and title from the same answers.
+
+SURFACES = (
+    "card",
+    "grouped card",
+    "collection card",
+    "page ladder",
+    "chart",
+    "browser title",
+)
+#: All but the first are listed one by one.
+VERDICTS = ("same", "moved", "printed differently", "differs", "not checked")
+#: A game's page shows its result from here on, not a chance.
+RESULT = ("completed", "closed")
+
+
+class Shown(NamedTuple):
+    """One answer's number, as one surface prints it."""
+
+    surface: str
+    #: The page it should agree with: ("market", 21) or ("game", 9). None for the id: it names none.
+    page: tuple[str, int | None]
+    #: The answer's id there, or "away" and "home". None: the surface sends only words.
+    answer: int | str | None
+    name: str | None
+    #: None in a browser title, where only the printed text can be read.
+    chance: float | None
+    text: str
+    #: When the number was read from its source.
+    seen: float | None
+    #: False for a round-up's or a set's row, whose words are its own and not the page's.
+    sure: bool = True
+
+
+class There(NamedTuple):
+    """One answer on its own page: the number every other surface has to print."""
+
+    answer: int | str
+    name: str
+    chance: float
+    text: str
+    changed: float | None
+
+
+def printed(chance: float, whole: int | None = None) -> str:
+    """A chance as the website prints it; `whole` is the whole percent served with it.
+
+    The rule of `formatProbabilityPercent`: a number still in doubt never reads as
+    0% or 100%.
+    """
+    whole = rendered_percent(chance) if whole is None else whole
+    if whole <= 0 and chance > 0:
+        return "<1%"
+    if whole >= 100 and chance < 1:
+        return ">99%"
+    return f"{whole}%"
+
+
+def _words(text: str | None) -> str:
+    return " ".join((text or "").lower().split())
+
+
+def on_a_market_page(page: dict) -> list[There]:
+    """Every answer on a market's page. Two answers without a served percent share 100."""
+    rows, share = page["outcomes"], [None, None]
+    if len(rows) == 2:
+        share = rendered_duel_percents(*(row.get("probability") for row in rows))
+    answers = []
+    for n, row in enumerate(rows):
+        chance, whole = row.get("probability"), row.get("rendered_percent")
+        if chance is None:
+            continue
+        if whole is None and len(rows) == 2:
+            whole = share[n]
+        text, changed = printed(chance, whole), when(row.get("price_changed_at"))
+        answers.append(There(row["id"], row["name"], chance, text, changed))
+    return answers
+
+
+def _two_sides(
+    away: float | None, home: float | None, served: tuple = (None, None)
+) -> dict[str, tuple[float, str]]:
+    """{side: (chance, printed)}. A served pair is used whole or not at all."""
+    if away is None or home is None:
+        return {}
+    whole = rendered_duel_percents(away, home) if None in served else served
+    return {
+        "away": (away, printed(away, whole[0])),
+        "home": (home, printed(home, whole[1])),
+    }
+
+
+def _current_pair(holder: dict) -> dict[str, tuple[float, str]]:
+    odds = holder.get("current_odds") or {}
+    return _two_sides(
+        odds.get("away_probability"),
+        odds.get("home_probability"),
+        (odds.get("away_rendered_percent"), odds.get("home_rendered_percent")),
+    )
+
+
+def on_a_game_page(page: dict) -> list[There]:
+    """The two chances at the top of a game's page; none once it shows a result."""
+    if page.get("status") in RESULT:
+        return []
+    sides, home = _current_pair(page), page.get("hero_probability")
+    if page.get("hero_probability_source") in ("blend", "opening") and home is not None:
+        away = page.get("hero_probability_away")
+        sides = _two_sides(1 - home if away is None else away, home)
+    changed = when(page.get("hero_probability_observed_at"))
+    return [
+        There(side, page[f"{side}_team"], chance, text, changed)
+        for side, (chance, text) in sides.items()
+    ]
+
+
+def on_a_market_card(card: dict, surface: str) -> list[Shown]:
+    """Every answer that a market's card carries a number for.
+
+    Which of them it highlights is settled in the reader's browser, by today's date and
+    by what the title asks, so all of them are read. A ladder's rungs and a board's rows
+    arrive with words only. One that is also among the three highest answers is that
+    answer, and wears the whole percent served with it there. So does any other at the
+    same price, except on a race's board, where each row comes with its own share.
+    """
+    of, seen = ("market", card.get("id")), when(card.get("price_observed_at"))
+    top, drawn = card.get("top_outcomes") or [], card.get("discover_card") or {}
+    named = {_words(row["name"]): row for row in reversed(top)}
+    at_price = {row.get("probability"): row for row in reversed(top)}
+    rows = [*top, *(drawn.get("threshold_points") or [])]
+    if drawn.get("suggested_format") == "outcome_distribution":
+        rows += drawn.get("distribution_outcomes") or []
+    numbers = []
+    for row in rows:
+        chance, whole = row.get("probability"), row.get("rendered_percent")
+        if chance is None:
+            continue
+        answer = row if "name" in row else named.get(_words(row["label"]), {})
+        if whole is None and drawn.get("field_is_a_race") is not True:
+            same = (
+                answer
+                if answer.get("probability") == chance
+                else at_price.get(chance, {})
+            )
+            whole = same.get("rendered_percent")
+        name, text = answer.get("name") or row["label"], printed(chance, whole)
+        numbers.append(Shown(surface, of, answer.get("id"), name, chance, text, seen))
+    return list(dict.fromkeys(numbers))
+
+
+def on_a_game_card(card: dict, surface: str, at: float) -> list[Shown]:
+    """Both sides of a game's card. A finished game's card shows its result."""
+    if card.get("status") in RESULT:
+        return []
+    seen = when(card.get("hero_probability_observed_at")) or when(
+        (card.get("current_odds") or {}).get("captured_at")
+    )
+    of = ("game", card.get("id"))
+    return [
+        Shown(surface, of, side, card.get(f"{side}_team"), chance, text, seen or at)
+        for side, (chance, text) in _current_pair(card).items()
+    ]
+
+
+def _whole(row: dict, of: str = "") -> int | None:
+    """The whole percent served with a number: as it was before 0 was raised to 1, if both came."""
+    exact = row.get(f"{of}unfloored_percent")
+    return row.get(f"{of}rendered_percent") if exact is None else exact
+
+
+def _own(
+    surface: str,
+    of: tuple[str, int | None],
+    row: dict,
+    text: str,
+    at: float,
+    key: str = "",
+) -> Shown:
+    """A number whose row has words of its own. `key`: "secondary_" for its second bar."""
+    name, answer = row.get("name") or row.get("label"), row.get(f"{key}outcome_id")
+    chance, seen = row.get(f"{key}probability"), when(row.get("observed_at")) or at
+    return Shown(surface, of, answer, name, chance, text, seen, sure=False)
+
+
+def on_award_stages(stages: dict, surface: str, at: float) -> list[Shown]:
+    """Both bars of every name in an award: its chance to be nominated, and to win.
+
+    The first turns into a tick or a cross once it is known. A cross ends the second too.
+    """
+    numbers = []
+    for entry in stages.get("entries") or []:
+        known = entry.get("stage_1_settled_state")
+        for stage, drawn in (("stage_1", known is None), ("stage_2", known != "no")):
+            chance = entry.get(f"{stage}_probability")
+            if chance is None or not drawn:
+                continue
+            market = entry.get(f"{stage}_market_id") or (
+                stages.get(f"{stage}_market") or {}
+            ).get("id")
+            row = {
+                "name": entry.get(f"{stage}_outcome") or entry.get("subject"),
+                "outcome_id": entry.get(f"{stage}_outcome_id"),
+                "probability": chance,
+            }
+            text = printed(chance, _whole(entry, f"{stage}_"))
+            numbers.append(_own(surface, ("market", market), row, text, at))
+    return numbers
+
+
+def _in_a_sets_row(row: dict) -> str | None:
+    """What a set's row prints for its answer. None: words, such as "Eliminated"."""
+    chance, out = row.get("probability"), row.get("settled_out")
+    if chance is None:
+        whole = row.get("rendered_percent")
+        return None if whole is None else f"{whole}%"
+    if out or (out is False and chance <= 0):
+        return None
+    # Only a division race says whether a team is out, and it prints no "1%" for 0.6%.
+    return "<1%" if out is False and chance < 0.01 else printed(chance, _whole(row))
+
+
+def on_a_set(drawn: dict, surface: str, at: float) -> list[Shown]:
+    """What a set draws in place of its markets' cards, on Discover or on its own page.
+
+    Two stages of an award; or rows, each a game with both sides, a chart of up to three
+    answers, or one or more answers of a market. A row says by id which one it is about.
+    """
+    if stages := drawn.get("paired_metric_set"):
+        return on_award_stages(stages, surface, at)
+    rows = [*(drawn.get("rows") or drawn.get("items") or [])]
+    if drawn.get("mini_chart") and not drawn.get("image_url"):
+        rows.append(drawn["mini_chart"])
+    numbers = []
+    for row in rows:
+        market, game = ("market", row.get("market_id")), ("game", row.get("event_id"))
+        if "away_pct" in row or "home_pct" in row:
+            for side in ("away", "home"):
+                whole = row.get(f"{side}_pct")
+                one = {
+                    "name": row.get(f"{side}_team"),
+                    "outcome_id": side,
+                    "probability": row.get(f"{side}_prob"),
+                }
+                text = f"{50 if whole is None else whole}%"
+                numbers.append(_own(surface, game, one, text, at))
+        elif "series" in row:
+            for line in (row["series"] or [])[:3]:
+                numbers.append(
+                    _own(surface, market, line, f"{line['current_pct']}%", at)
+                )
+        else:
+            of = game if market[1] is None else market
+            for one in row.get("outcomes") or [row]:
+                if text := _in_a_sets_row(one):
+                    numbers.append(_own(surface, of, one, text, at))
+    return numbers
+
+
+def on_a_round_up(roundup: dict, at: float) -> list[Shown]:
+    """What a round-up draws: its set, or else its plain rows. A set's plain rows are not shown.
+
+    The website draws no card that has a plain row without a page or a chance.
+    """
+    card, stages = roundup.get("machinery_card"), roundup.get("paired_metric_set")
+    if card or stages:
+        drawn = {**(card or {}), "paired_metric_set": stages}
+        return on_a_set(drawn, "grouped card", at)
+    numbers = []
+    for row in roundup.get("rows") or []:
+        market, chance = row.get("market_id"), row.get("probability")
+        of = ("game", row.get("event_id")) if market is None else ("market", market)
+        if of[1] is None or chance is None:
+            continue
+        row = {**row, "name": row.get("opponent_label") or row.get("label")}
+        numbers.append(_own("grouped card", of, row, printed(chance, _whole(row)), at))
+        if (second := row.get("secondary_probability")) is not None:
+            of, key = ("market", row.get("secondary_market_id")), "secondary_"
+            text = printed(second, _whole(row, key))
+            numbers.append(_own("grouped card", of, row, text, at, key))
+    return numbers
+
+
+def on_a_deadline_card(members: list[dict], at: float) -> list[Shown]:
+    """A row for each date of "by when", each its own yes-or-no market."""
+    return [
+        Shown(
+            "grouped card",
+            ("market", member["market_id"]),
+            member.get("yes_outcome_id"),
+            "Yes",
+            member["yes_probability"],
+            printed(member["yes_probability"], member.get("yes_rendered_percent")),
+            when(member.get("price_observed_at")) or at,
+        )
+        for member in members
+        if member.get("yes_probability") is not None
+    ]
+
+
+def on_a_feed_item(item: dict, at: float, surface: str = "card") -> list[Shown]:
+    """Every number on one card of Discover, inside grouped cards too."""
+    kind, data = item.get("type"), item.get("data") or {}
+    if kind == "futures":
+        return on_a_market_card(data, surface)
+    if kind == "event":
+        return on_a_game_card(data, surface, at)
+    if kind != "bundle":
+        return []
+    # A round-up and a deadline card draw their own rows instead of their members' cards.
+    if data.get("kind") == "roundup":
+        return on_a_round_up(data.get("roundup") or {}, at)
+    if data.get("deadline_family"):
+        return on_a_deadline_card(data["deadline_family"].get("members") or [], at)
+    return [
+        number
+        for member in data.get("items") or []
+        for number in on_a_feed_item(member, at, "grouped card")
+    ]
+
+
+def in_a_collection(answer: dict, at: float) -> list[Shown]:
+    """Every number on a collection's page: its cards, or what a section draws in their place."""
+    surface, sections = "collection card", answer.get("sections") or []
+    is_a_set = (answer.get("container") or {}).get("kind") == "roundup"
+    forms = [(s.get("visual_block") or {}).get("form_id") for s in sections]
+    # An award's page shows its stages above the cards, and not those two markets again.
+    stages = answer.get("paired_metric_set") or {}
+    if is_a_set and any(forms):
+        stages = {}
+    numbers = on_award_stages(stages, surface, at)
+    markets = [stages.get(f"stage_{n}_market") or {} for n in (1, 2)]
+    above = {m.get(key) for m in markets for key in ("id", "companion_polymarket_id")}
+    for section, form in zip(sections, forms):
+        # A slate's section is drawn with its games' own cards.
+        if form == "leader_bars" or (is_a_set and form not in (None, "matchup_slate")):
+            numbers += on_a_set(section["visual_block"], surface, at)
+            continue
+        for member in section.get("members") or []:
+            card = member.get("card") or {}
+            if member.get("type") == "event":
+                numbers += on_a_game_card(card, surface, at)
+            elif member.get("id") is None or member["id"] not in above:
+                numbers += on_a_market_card(card, surface)
+    return numbers
+
+
+def on_the_pages_ladder(page: dict) -> list[Shown]:
+    """The rungs a ladder's own page draws. Each is rounded there, whatever was served with it."""
+    rungs = [row for row in page["outcomes"] if row.get("probability") is not None]
+    ladder = page.get("market_type") == "quantity" and page.get("status") == "open"
+    if not ladder or page.get("ladder_treatment_refused") or len(rungs) < 2:
+        return []
+    numbers = []
+    for row in rungs:
+        chance, of = row["probability"], ("market", page["id"])
+        numbers.append(
+            Shown(
+                "page ladder", of, row["id"], row["name"], chance, printed(chance), None
+            )
+        )
+    return numbers
+
+
+def at_the_end_of_the_chart(of: tuple[str, int], line: dict) -> list[Shown]:
+    """Where each drawn line ends."""
+    if of[0] == "game":
+        lines = [("home", line.get("aggregate_line"), "home_probability")]
+    else:
+        drawn = line.get("outcomes") or []
+        lines = [(o["outcome_id"], o.get("history"), "probability") for o in drawn]
+    numbers = []
+    for answer, points, key in lines:
+        if points and (chance := points[-1].get(key)) is not None:
+            seen, text = when(points[-1]["timestamp"]), printed(chance)
+            numbers.append(Shown("chart", of, answer, None, chance, text, seen))
+    return numbers
+
+
+def in_the_title(of: tuple[str, int], page: dict, title: str, at: float) -> list[Shown]:
+    """The chances a page's browser title states. A result or a bare name states none."""
+    title, percent = title.removesuffix(" | Bain Luck"), r"([<>]?\d+%)"
+    found: list[tuple[str | None, str | None, re.Match | None]]
+    if of[0] == "game":
+        found = [
+            (side, team, re.search(rf"[:,] {re.escape(team)} {percent}", title))
+            for side, team in (("away", page["away_team"]), ("home", page["home_team"]))
+        ]
+    elif yes := re.match(rf"{percent} chance: ", title):
+        found = [(None, "Yes", yes)]
+    else:
+        leader = re.match(rf"(?P<name>.+?) {percent} - ", title)
+        found = [(None, leader["name"] if leader else None, leader)]
+    return [
+        Shown("browser title", of, answer, name, None, match[match.lastindex], at)
+        for answer, name, match in found
+        if match
+    ]
+
+
+def _find(number: Shown, page: list[There]) -> There | None:
+    """The answer that a number is about: by its id, then by its words."""
+    by_id = {there.answer: there for there in page}
+    by_name = {_words(there.name): there for there in page}
+    words = _words(number.name)
+    there = by_id.get(number.answer) or by_name.get(words)
+    if there or number.sure or number.answer is not None:
+        return there
+    if number.page[0] == "market":
+        return by_name.get("yes")
+    # A team goes by its short name. "Lakers at Suns: Suns" is about the team after the
+    # colon, "vs Suns" about the other one. "Lakers at Suns" does not say.
+    said = words.rsplit(": ", 1)[-1]
+    against = said.startswith(("vs ", "at "))
+    short = f" {said[3:] if against else said} "
+    named = [side for side in page if short in f" {_words(side.name)} "]
+    if len(named) != 1 or len(page) != 2:
+        return None
+    return page[1 - page.index(named[0])] if against else named[0]
+
+
+def compare(
+    numbers: list[Shown], page: list[There]
+) -> list[tuple[Shown, There | None, str]]:
+    """Each of a surface's numbers beside the same answer on its page, with a verdict.
+
+    `same`: they print alike. `moved`: the page's price changed after the number was
+    seen. `printed differently`: one price, two printed numbers. `differs`: two prices
+    and no later change to explain them. `not checked`: the row does not say which
+    answer it means.
+    """
+    pairs = [(number, _find(number, page)) for number in numbers]
+    factors = [
+        number.chance / there.chance
+        for number, there in pairs
+        if there and there.chance and number.chance is not None
+    ]
+    # Every number off by one factor: one side scaled its field and the other did not.
+    # A number that stayed where it was rules that out.
+    scaled = (
+        len(factors) > 1
+        and max(factors) - min(factors) < 0.002
+        and min(abs(factor - 1) for factor in factors) > 0.002
+    )
+    return [(n, there, _verdict(n, there, scaled)) for n, there in pairs]
+
+
+def _verdict(number: Shown, there: There | None, scaled: bool) -> str:
+    if there is None:
+        return "differs" if number.sure else "not checked"
+    if number.text == there.text:
+        return "same"
+    if number.chance is None:
+        # A title states a whole percent only: within a point it can be the same price.
+        apart = abs(float(number.text.strip("<>%")) - there.chance * 100) / 100
+        one_price, changed = apart <= 0.01, True
+    else:
+        apart = abs(number.chance - there.chance)
+        one_price, changed = apart <= SAME, apart > 1e-9
+    if number.surface == "chart" and one_price:
+        return "same"  # the label at the line's end is the page's own number
+    late = None not in (number.seen, there.changed) and there.changed > number.seen
+    if late and changed and not scaled:
+        return "moved"
+    return "printed differently" if one_price else "differs"
+
+
+def count_numbers(shown: list[Shown], pages: dict[tuple, list[There]]) -> dict:
+    """The verdict on every number, by surface, and each one that is off.
+
+    `pages`: what each page that was read prints; nothing for one that shows a result.
+    """
+    surfaces = {
+        surface: {"members": 0, "members_not_read": 0, "numbers": 0}
+        | dict.fromkeys(VERDICTS, 0)
+        for surface in SURFACES
+    }
+    together: dict[tuple, list[Shown]] = {}
+    for number in dict.fromkeys(shown):
+        together.setdefault((number.surface, number.page), []).append(number)
+    off, not_checked = [], []
+    for (surface, of), numbers in together.items():
+        count, page, nowhere = surfaces[surface], pages.get(of), of[1] is None
+        count["members"] += not nowhere
+        count["members_not_read"] += page is None and not nowhere
+        judged = (
+            compare(numbers, page)
+            if page
+            else [(n, None, "not checked") for n in numbers]
+        )
+        why = "its page was not read" if page is None else "its page shows no chance"
+        why = "it names no page" if nowhere else why
+        for number, there, verdict in judged:
+            count["numbers"] += 1
+            count[verdict] += 1
+            name = number.name if there is None else there.name
+            row = {
+                "surface": surface,
+                of[0]: of[1],
+                "answer": there.answer if there and of[0] == "game" else name,
+                "says": number.text,
+            }
+            if verdict == "not checked":
+                row["why"] = "no such answer on its page" if page else why
+                not_checked.append(row)
+            elif verdict != "same":
+                row |= {"page_says": there and there.text, "verdict": verdict}
+                off.append(row)
+    return {"surfaces": surfaces, "off": off, "not_checked": not_checked}
+
+
 # ── the reading: every saved answer, counted ─────────────────────────────────
 
 
@@ -323,10 +834,33 @@ def judge(folder: Path) -> dict:
         "met_at_the_start": [],
     }
     read_at: list[float] = []
+    shown: list[Shown] = []
+    pages: dict[tuple, list[There]] = {}
+    others: dict[str, int] = {}
+    surfaces = _load(folder, "shown_")
+    for saved in surfaces:
+        read_at.append(saved["at"])
+        if saved.get("collection"):
+            shown += in_a_collection(saved["collection"], saved["at"])
+        elif "collection" in saved:
+            others["collection"] = others.get("collection", 0) + 1
+        for item in saved.get("items") or []:
+            shown += on_a_feed_item(item, saved["at"])
+            if item["type"] not in ("futures", "event", "bundle", "collection"):
+                others[item["type"]] = others.get(item["type"], 0) + 1
     for saved in _load(folder, "market_"):
         read_at.append(saved["at"])
         market = saved["page"]["id"]
-        cards[judge_card(saved["card"], saved["page"])].append(market)
+        of = ("market", market)
+        pages[of] = on_a_market_page(saved["page"])
+        shown += on_the_pages_ladder(saved["page"])
+        shown += at_the_end_of_the_chart(of, saved.get("week") or {})
+        if saved.get("title"):
+            shown += in_the_title(of, saved["page"], saved["title"], saved["title_at"])
+        if saved.get("card"):
+            cards[judge_card(saved["card"], saved["page"])].append(market)
+            if not surfaces:  # a folder from before grouped cards were read
+                shown += on_a_market_card(saved["card"], "card")
         if (
             saved.get("week")
             and (fits := line_ends_at_the_number(saved["week"], saved["page"]))
@@ -345,6 +879,17 @@ def judge(folder: Path) -> dict:
                     met = when(saved["page"].get("created_at"))
                     if met is not None and met - saved["venue_start"] <= DAY:
                         lines["met_at_the_start"].append(market)
+
+    for saved in _load(folder, "open_game_"):
+        read_at.append(saved["at"])
+        of = ("game", saved["page"]["id"])
+        pages[of] = on_a_game_page(saved["page"])
+        if pages[of]:
+            shown += at_the_end_of_the_chart(of, saved.get("line") or {})
+            if saved.get("title"):
+                shown += in_the_title(
+                    of, saved["page"], saved["title"], saved["title_at"]
+                )
 
     games, minutes, wrong_games, prop_games = 0, [], [], 0
     not_judged: list[int] = []
@@ -389,6 +934,7 @@ def judge(folder: Path) -> dict:
             "price_had_just_moved": sorted(cards["moved"]),
             "differs": sorted(cards["differs"]),
         },
+        "one_number": count_numbers(shown, pages) | {"cards_not_compared": others},
         "line_ends": {
             "read": len(ends[True]) + len(ends[False]),
             "at_the_number": len(ends[True]),
@@ -445,8 +991,10 @@ class Reader:
     def __init__(self, pause: float = 7.5) -> None:
         self.pause, self.free_at = pause, 0.0
 
-    def __call__(self, url: str, at_once: bool = False) -> dict | None:
-        """`at_once`: ask now and make up the wait before the next read."""
+    def __call__(
+        self, url: str, at_once: bool = False, text: bool = False
+    ) -> dict | str | None:
+        """`at_once`: ask now and make up the wait before the next read. `text`: a web page."""
         if not at_once:
             time.sleep(max(0.0, self.free_at - time.time()))
         self.free_at = max(time.time(), self.free_at) + self.pause
@@ -455,7 +1003,8 @@ class Reader:
         )
         try:
             with urllib.request.urlopen(request, timeout=60) as answer:
-                return json.loads(answer.read())
+                body = answer.read()
+                return body.decode("utf-8", "replace") if text else json.loads(body)
         except urllib.error.HTTPError as error:
             if error.code in (403, 429):
                 raise SystemExit(
@@ -515,13 +1064,27 @@ def live_check(game: dict, side: dict | None, asked: float) -> dict | None:
     }
 
 
+def _cards_shown(items: list[dict]) -> Iterator[dict]:
+    """Every market card a feed draws, on its own or as a member of a grouped card."""
+    for item in items:
+        data = item.get("data") or {}
+        if item.get("type") == "futures":
+            yield data
+        elif item.get("type") == "bundle" and not (
+            data.get("kind") == "roundup" or data.get("deadline_family")
+        ):
+            yield from _cards_shown(data.get("items") or [])
+
+
 def collect(
     folder: Path,
     read: Reader,
     cards: int | None = None,
     whole_lines: int = 10,
     live_rounds: int = 10,
+    titles: int | None = None,
 ) -> None:
+    """`cards`, `titles`: the pages, or the browser titles, of only that many markets and games."""
     folder.mkdir(parents=True, exist_ok=True)
 
     def venue(game: dict, at_once: bool = False) -> dict | None:
@@ -543,21 +1106,52 @@ def collect(
             folder, f"live_{n:02d}", {"at": asked, "checks": list(filter(None, checks))}
         )
 
-    feed = read(f"{SITE}/api/feed") or {"items": []}
-    shown = [item["data"] for item in feed["items"] if item["type"] == "futures"]
-    for n, card in enumerate(shown[:cards]):
-        address = f"{SITE}/api/futures/{card['id']}"
+    def title(path: str, n: int) -> dict:
+        """Asked before the page itself, so a price that changes in between reads as moved."""
+        if titles is not None and n >= titles:
+            return {}
+        page, at = read(f"{WEB}{path}", text=True), time.time()
+        said = re.search(r"<title[^>]*>([^<]*)</title>", page or "")
+        return {"title": said and html.unescape(said[1]), "title_at": at}
+
+    items = (read(DISCOVER) or {"items": []})["items"]
+    at = time.time()
+    _save(folder, "shown_00_feed", {"at": at, "items": items})
+    numbers = [number for item in items for number in on_a_feed_item(item, at)]
+    # A grouped card opens a collection as well.
+    behind = [item["data"].get("collection_ref") or item["data"] for item in items]
+    kinds = ("collection", "bundle")
+    slugs = [d.get("slug") for d, item in zip(behind, items) if item["type"] in kinds]
+    for n, slug in enumerate(filter(None, dict.fromkeys(slugs)), 1):
+        collection, at = read(f"{SITE}/api/containers/{slug}"), time.time()
+        _save(folder, f"shown_{n:02d}", {"at": at, "collection": collection})
+        numbers += in_a_collection(collection or {}, at)
+    wanted = dict.fromkeys(number.page for number in numbers if number.page[1])
+    markets = [of for kind, of in wanted if kind == "market"]
+    games = [of for kind, of in wanted if kind == "game"]
+    card_of = {card["id"]: card for card in reversed(list(_cards_shown(items)))}
+    for n, market in enumerate(markets[:cards]):
+        address = f"{SITE}/api/futures/{market}"
+        saved = title(f"/futures/{market}", n)
         page = read(f"{address}?representation=verified_title")
         if not page:
             continue
-        saved = {"at": time.time(), "card": card, "page": page}
+        saved |= {"at": time.time(), "card": card_of.get(market), "page": page}
         saved["week"] = read(f"{address}/history?hours=168")
         if n < whole_lines and page.get("created_at"):
             hours = (time.time() - when(page["created_at"])) / 3600 + 25
             hours = int(min(26280, max(720, hours)))
             saved["line"] = read(f"{address}/history?hours={hours}&range=full")
             saved["venue_start"] = _venue_start(read, page)
-        _save(folder, f"market_{card['id']}", saved)
+        _save(folder, f"market_{market}", saved)
+    for n, game in enumerate(games[:cards]):
+        address = f"{SITE}/api/events/{game}"
+        saved = title(f"/events/{game}", n)
+        page = read(address)
+        if page:
+            saved |= {"at": time.time(), "page": page}
+            saved["line"] = read(f"{address}/history?hours=24")
+            _save(folder, f"open_game_{game}", saved)
 
     done = read(
         f"{SITE}/api/events?sport=basketball_nba&status=completed&past_days=1&days=1&limit=50"
@@ -580,12 +1174,17 @@ def main() -> None:
     steps = parser.add_subparsers(dest="step", required=True)
     step = steps.add_parser("collect")
     step.add_argument("--out", type=Path, required=True)
-    step.add_argument("--cards", type=int, help="read only the first N cards")
+    step.add_argument(
+        "--cards", type=int, help="read the pages of only N markets and N games"
+    )
+    step.add_argument(
+        "--titles", type=int, help="the same for browser titles, 0 for none"
+    )
     step = steps.add_parser("judge")
     step.add_argument("--in", dest="folder", type=Path, required=True)
     asked = parser.parse_args()
     if asked.step == "collect":
-        collect(asked.out, Reader(), cards=asked.cards)
+        collect(asked.out, Reader(), cards=asked.cards, titles=asked.titles)
     else:
         print(json.dumps(judge(asked.folder), indent=1))
 

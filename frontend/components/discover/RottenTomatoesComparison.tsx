@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { servedPercentFor } from "@/lib/discover/futuresBoard";
 import type { RottenTomatoesComparison as Comparison } from "@/lib/discover/rottenTomatoesComparison";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { PriceAgeMark } from "@/components/event/PriceAgeMark";
@@ -36,7 +37,7 @@ export function RottenTomatoesComparison({ comparison }: { comparison: Compariso
               </th>
               {points.map(point => (
                 <td key={point.label} className="px-2 py-3 text-center tabular-nums text-text-primary">
-                  {formatProbabilityPercent(point.probability)}
+                  {formatProbabilityPercent(point.probability, { rendered: servedPercentFor(data, point) })}
                   <div aria-hidden="true" className="mt-1 h-1 rounded-full bg-surface-hover">
                     <div className="h-1 rounded-full bg-accent-brand" style={{ width: `${point.probability * 100}%` }} />
                   </div>
