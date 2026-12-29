@@ -271,7 +271,7 @@ describe("#15273: the way back tomorrow under the five-card score", () => {
 
     it("is one line with a link to a filled-in calendar, in the same tab", async () => {
       await showBoth(ANDROID_IN_FACEBOOK);
-      expect(find("five-card-remind")?.textContent).toBe("Remind me tomorrow. Puts a 9 AM note in your calendar.");
+      expect(find("five-card-remind")?.textContent).toBe("Remind me tomorrow. Puts a note in your calendar.");
       const link = find("five-card-remind-link");
       expect(link?.getAttribute("href")).toBe(remindHref("android", "2025-11-19"));
       expect(link?.getAttribute("target")).toBeNull();

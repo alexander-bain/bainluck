@@ -9,6 +9,7 @@
 //
 // Both rest on what developers report. Neither was tried inside Facebook's or Instagram's browser.
 
+import { androidOpenUrl, googleCalendarEventUrl } from "@/lib/calendarLinks";
 import { getSiteUrl } from "@/lib/siteUrl";
 
 /** 9 AM on the phone's own clock, as the app's reminder. */
@@ -50,14 +51,7 @@ function times(day: string): { start: string; end: string } {
 }
 
 export function googleCalendarUrl(day: string): string {
-  const { start, end } = times(day);
-  const params = new URLSearchParams({
-    action: "TEMPLATE",
-    text: TITLE,
-    dates: `${start}/${end}`,
-    details: remindedGameUrl(),
-  });
-  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+  return googleCalendarEventUrl({ title: TITLE, ...times(day), details: remindedGameUrl() });
 }
 
 /** Calendar files allow 75 bytes to a line; the rest goes on the next, after a space. All of it is ASCII. */
@@ -104,7 +98,5 @@ export function remindHref(way: RemindWay, day: string): string {
   if (way === "instagram-iphone") {
     return `instagram://extbrowser/?url=${encodeURIComponent(remindCalendarFileUrl(day))}`;
   }
-  const google = googleCalendarUrl(day);
-  // The fallback is for a phone that opens nothing with it: the same page, in this browser.
-  return `intent://${google.slice("https://".length)}#Intent;scheme=https;action=android.intent.action.VIEW;S.browser_fallback_url=${encodeURIComponent(google)};end`;
+  return androidOpenUrl(googleCalendarUrl(day));
 }

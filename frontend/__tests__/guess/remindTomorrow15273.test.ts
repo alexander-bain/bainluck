@@ -63,10 +63,10 @@ describe("#15273: the day and the words of the calendar note", () => {
     ["Sydney, 7 AM: not the 9 AM two hours away", "2025-12-29T20:00:00Z", "Australia/Sydney", "2025-12-29", "2025-12-31"],
     ["Sydney, 3 PM: tomorrow's 9 AM has the next one", "2025-12-30T04:00:00Z", "Australia/Sydney", "2025-12-29", "2025-12-31"],
     // The clocks go forward overnight, so 9 AM comes an hour sooner than today's clock says.
-    ["Athens, the night of the spring change", "2027-03-27T18:00:00Z", "Europe/Athens", "2027-03-27", null],
-    ["New York, the night of the spring change", "2027-03-13T20:00:00Z", "America/New_York", "2027-03-13", "2027-03-14"],
+    ["Athens, the night of the spring change", "2025-03-29T18:00:00Z", "Europe/Athens", "2025-03-29", null],
+    ["New York, the night of the spring change", "2025-03-08T20:00:00Z", "America/New_York", "2025-03-08", "2025-03-09"],
     // Pacific time changes two weeks before Europe. In between, the next game is out in Athens at exactly 9 AM.
-    ["Athens, between the two spring changes", "2027-03-20T19:00:00Z", "Europe/Athens", "2027-03-20", "2027-03-21"],
+    ["Athens, between the two spring changes", "2025-03-20T19:00:00Z", "Europe/Athens", "2025-03-20", "2025-03-21"],
     ["New York, a set not named by its day", "2025-12-29T20:00:00Z", "America/New_York", "made-up", "2025-12-30"],
   ])("%s", (_where, now, zone, played, day) => {
     const offsetAt = offsetIn(zone);
@@ -86,7 +86,7 @@ describe("#15273: the day and the words of the calendar note", () => {
 
   it("says tomorrow only when it is", () => {
     // 1 AM and 11 PM on this machine's clock, for the same 9 AM.
-    expect(remindLabel("2025-12-30", new Date(2025, 11, 30, 1))).toBe("Remind me at 9 AM");
+    expect(remindLabel("2025-12-30", new Date(2025, 11, 30, 1))).toBe("Remind me this morning");
     expect(remindLabel("2025-12-30", new Date(2025, 11, 29, 23))).toBe("Remind me tomorrow");
     expect(remindLabel("2026-01-01", new Date(2025, 11, 31, 12))).toBe("Remind me tomorrow");
   });

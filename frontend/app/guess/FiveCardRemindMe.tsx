@@ -39,7 +39,7 @@ export function FiveCardRemindMe({ roundKey, isToday }: { roundKey: string; isTo
       >
         {remindLabel(day)}
       </a>
-      . Puts a 9 AM note in your calendar.
+      . Puts a note in your calendar.
     </p>
   );
 }
