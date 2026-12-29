@@ -91,13 +91,12 @@ describe("#14073 — what the card says for the option the search names", () => 
     expect(matchedOutcomeDisplay(market)?.percentText).toBe("<1%");
   });
 
-  test("the number is rounded the way the card below rounds it, not read from a served whole percent", () => {
-    // The card rounds a field's rows from their prices and does not read the
-    // row's `rendered_percent`. The line read it, so this fixture printed 2% above
-    // a card whose own row said 1%.
+  test("the number is the whole percent served with the option, as on the card below", () => {
+    // The card reads a row's `rendered_percent` before its price, as the market's
+    // page does (#14071), and the line follows the card.
     const market = board();
     market.top_outcomes![0] = row(7, "Marlow", 0.0149, { rendered_percent: 2 });
-    expect(matchedOutcomeDisplay(market)?.percentText).toBe("1%");
+    expect(matchedOutcomeDisplay(market)?.percentText).toBe("2%");
   });
 
   test.each([
@@ -253,12 +252,12 @@ const together = (market: FuturesMarket) => {
 };
 
 describe("#14073 — the line and the card under it print one number for the option", () => {
-  test("the reviewers' fixture: a served whole percent the card does not read", () => {
+  test("the reviewers' fixture: a served whole percent is what both print (#14071)", () => {
     const market = board();
     market.top_outcomes![0] = row(7, "Marlow", 0.0149, { rendered_percent: 2 });
     const drawn = together(market);
-    expect(drawn.line).toBe("1%");
-    expect(drawn.card("Marlow")).toBe("1%");
+    expect(drawn.line).toBe("2%");
+    expect(drawn.card("Marlow")).toBe("2%");
   });
 
   test("a card as the server builds it: the price and its whole percent agree, and so do the two", () => {
@@ -324,11 +323,11 @@ describe("#14073 — the line and the card under it print one number for the opt
     expect(drawn.card("Marlow")).toBe("7%");
   });
 
-  test("the leader named beside the option on a family row is rounded from its price too", () => {
+  test("the leader named beside the option on a family row prints its served percent too (#14071)", () => {
     const market = board();
     market.top_outcomes![1] = row(1, "Lakeside", 0.2649, { rendered_percent: 27 });
-    expect(matchedOutcomeDisplay(market)?.leader).toEqual({ name: "Lakeside", percentText: "26%" });
-    expect(together(market).card("Lakeside")).toBe("26%");
+    expect(matchedOutcomeDisplay(market)?.leader).toEqual({ name: "Lakeside", percentText: "27%" });
+    expect(together(market).card("Lakeside")).toBe("27%");
   });
 });
 
