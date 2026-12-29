@@ -26,7 +26,11 @@ from time import monotonic
 from sqlalchemy import select, update, text, func, or_
 
 from app.models import FuturesMarket, FuturesOutcome
-from app.tasks.base import get_task_session, tag_task_session
+from app.tasks.base import (
+    get_task_session,
+    open_task_session_with_idle_timeout,
+    tag_task_session,
+)
 from app.utils import kalshi_market_status as kms
 from app.utils.calibration_closing_line import (
     closing_line_boundary_sql,
@@ -9809,6 +9813,17 @@ async def _backfill_polymarket_winners_from_api(
     def _out_of_time() -> bool:
         return _time.monotonic() >= _stop_at
 
+    def _snapshot_stats_counters(s: dict) -> dict:
+        return {
+            k: (dict(v) if isinstance(v, dict) else v)
+            for k, v in s.items()
+            if k != "errors" and not isinstance(v, list)
+        }
+
+    def _restore_stats_counters(s: dict, snap: dict) -> None:
+        for k, v in snap.items():
+            s[k] = dict(v) if isinstance(v, dict) else v
+
     # Dead-CID cache: skip condition_ids that returned a definitive 404 before.
     _dead_key = "bainluck:poly_dead_cids"
     # #985: one-time purge of the polluted dead set. The old _fetch_market cached
@@ -9931,375 +9946,37 @@ async def _backfill_polymarket_winners_from_api(
                 )
                 break
 
-            async with get_task_session() as session:
-                for cid, market_data, definitive in results:
-                    stats["markets_checked"] += 1
-                    if market_data is None:
-                        if definitive:
-                            # genuine 404 — safe to cache dead
-                            stats["api_miss"] += 1
-                            _rc.sadd(_dead_key, cid)
-                            _completed_ids.add(_id_by_cid.get(cid))
-                        else:
-                            # transient (429/error) — DO NOT mark dead; retry next
-                            # run. CAL-P086A: and DO NOT let the cursor past it,
-                            # which is the same sentence one layer down. Caching
-                            # it dead and skipping it with the cursor are the
-                            # same mistake against two different stores.
-                            stats["rate_limited"] = stats.get("rate_limited", 0) + 1
-                        continue
-                    _completed_ids.add(_id_by_cid.get(cid))
-
-                    prices_raw = (
-                        market_data.get("outcomePrices")
-                        or market_data.get("outcome_prices")
-                        or []
-                    )
-                    if isinstance(prices_raw, str):
-                        try:
-                            prices_raw = _json.loads(prices_raw)
-                        except (ValueError, TypeError):
-                            prices_raw = []
-                    try:
-                        prices = [float(p) for p in prices_raw]
-                    except (ValueError, TypeError):
-                        prices = []
-
-                    if not prices or len(prices) < 2:
-                        stats["not_settled"] += 1
-                        continue
-
-                    if max(prices) < 0.90 or min(prices) > 0.10:
-                        stats["not_settled"] += 1
-                        continue
-
-                    # #11007: a terminal-looking quote on an open market is a
-                    # price, not a result — see the negRisk branch below.
-                    if not venue_has_closed_the_leg(market_data.get("closed")):
-                        stats["legs_open_at_venue"] += 1
-                        continue
-
-                    yes_won = prices[0] >= 0.90
-                    stats["prices_synced"] += 1
-
-                    r_w = await session.execute(
-                        text("""
-                            UPDATE futures_outcomes fo
-                            SET current_probability = :price,
-                                is_winner = :won,
-                                resolution_source = 'api_settlement',
-                                last_updated = NOW()
-                            WHERE fo.external_id = :cid
-                              AND COALESCE(fo.resolution_source, '') NOT IN """ + AUTHORITATIVE_SOURCES_SQL + """
-                              -- Q487: external_id is NOT unique; a duplicate
-                              -- condition leg must not be crowned here either.
-                              AND """ + DUPLICATE_CONDITION_LEG_SQL + """
-                        """),
-                        {"price": prices[0], "won": yes_won, "cid": cid},
-                    )
-                    if r_w.rowcount > 0:
-                        stats[
-                            "winners_set" if yes_won else "losers_set"
-                        ] += r_w.rowcount
-
-                    # Also resolve the _no counterpart
-                    no_cid = f"{cid}_no"
-                    r_n = await session.execute(
-                        text("""
-                            UPDATE futures_outcomes fo
-                            SET current_probability = :price,
-                                is_winner = :won,
-                                resolution_source = 'api_settlement',
-                                last_updated = NOW()
-                            WHERE fo.external_id = :cid
-                              AND COALESCE(fo.resolution_source, '') NOT IN """ + AUTHORITATIVE_SOURCES_SQL + """
-                              -- Q487: external_id is NOT unique; a duplicate
-                              -- condition leg must not be crowned here either.
-                              AND """ + DUPLICATE_CONDITION_LEG_SQL + """
-                        """),
-                        {
-                            "price": (
-                                prices[1] if len(prices) > 1 else (1.0 - prices[0])
-                            ),
-                            "won": not yes_won,
-                            "cid": no_cid,
-                        },
-                    )
-                    if r_n.rowcount > 0:
-                        stats[
-                            "losers_set" if yes_won else "winners_set"
-                        ] += r_n.rowcount
-
-                await session.commit()
-
-        # Set TTL on dead CIDs cache
-        _rc.expire(_dead_key, 86400 * 7)
-
-        # --- Phase B: Event-ID lookups (original logic) ---
-        event_ids = list(by_event.keys())
-        # #10765: the head's share is taken from what is left HERE, after
-        # Phase A, so a slow condition-id phase cannot spend it before the head
-        # has started.
-        _head_t0 = _time.monotonic()
-        _head_stop_at = _gamma_head_stop_at(_head_t0, _stop_at)
-        _head_last_entered = None
-        batch_size = 200
-        for batch_start in range(0, len(event_ids), batch_size):
             if _out_of_time():
-                stats["deadline_hit"] = "phase_b"
-                logger.info(
-                    "Polymarket API backfill: time limit, stopping after %d/%d events",
-                    batch_start,
-                    len(event_ids),
-                )
+                stats["deadline_hit"] = "phase_a"
                 break
-            batch = event_ids[batch_start : batch_start + batch_size]
 
-            async with get_task_session() as session:
-                for event_id in batch:
-                    # The longest uninterrupted operation in the whole task:
-                    # 200 SERIAL Gamma round-trips with a retry/backoff on each.
-                    # A boundary-only check lets one batch run for minutes past
-                    # the wall — the budget-guard-inner-op gotcha, which is what
-                    # `_out_of_time()` at the batch edge alone would still have.
-                    # Checked per EVENT, so the overshoot is one HTTP call.
-                    if _out_of_time():
-                        stats["deadline_hit"] = "phase_b_inner"
-                        break
-                    if (
-                        event_id in _head_only_events
-                        and _time.monotonic() >= _head_stop_at
-                    ):
-                        # The head's share is spent. Its rows are not the
-                        # cursor's ledger, so skipping them moves nothing; the
-                        # next run's head selects them again.
-                        stats["head_events_skipped"] += 1
-                        continue
-                    if event_id in _head_only_events:
-                        _head_last_entered = _time.monotonic()
-                    # CAL-P086A: split "Gamma answered, and the answer is no
-                    # such event" from "Gamma did not answer". Both used to
-                    # arrive here as `event_data = None` and both were counted
-                    # as `api_miss` — an empty result and a failure wearing the
-                    # same number, which is gotcha #53 exactly. The cursor now
-                    # depends on the difference: a definitive miss is finished
-                    # work, a transient is not.
-                    _definitive = True
-                    try:
-                        event_data = await service.get_event_by_id(str(event_id))
-                    except Exception as e:
-                        if "429" in str(e) or "rate" in str(e).lower():
-                            await asyncio.sleep(2)
-                        event_data = None
-                        _definitive = False
-                    if not event_data:
-                        for row in by_event[event_id]:
-                            stats["markets_checked"] += 1
-                            if _definitive:
-                                stats["api_miss"] += 1
-                                _completed_ids.add(row.id)
-                            else:
-                                stats["rate_limited"] = (
-                                    stats.get("rate_limited", 0) + 1
-                                )
-                        continue
-                    _completed_ids.update(r.id for r in by_event[event_id])
-
-                    api_markets = event_data.get("markets") or []
-                    # Index by condition_id for fast lookup
-                    by_cond = {}
-                    for m in api_markets:
-                        cid = m.get("conditionId") or m.get("condition_id") or ""
-                        if cid:
-                            by_cond[str(cid)] = m
-
-                    for row in by_event[event_id]:
+            _phase_a_stats_snap = _snapshot_stats_counters(stats)
+            _phase_a_completed_ids: set = set()
+            _phase_a_deadline_hit = False
+            try:
+                async with open_task_session_with_idle_timeout(
+                    get_task_session,
+                    idle_in_transaction_session_timeout_ms=30_000,
+                ) as session:
+                    for cid, market_data, definitive in results:
+                        if _out_of_time():
+                            stats["deadline_hit"] = "phase_a"
+                            _phase_a_deadline_hit = True
+                            break
                         stats["markets_checked"] += 1
-                        condition_id = row.external_id
-                        is_negrisk = row.group_type == "negrisk"
-
-                        # NegRisk parent markets: external_id = event_id.
-                        # Must iterate ALL API sub-markets and match each
-                        # condition_id against DB outcomes on this market.
-                        if is_negrisk or (
-                            condition_id == event_id and len(api_markets) > 1
-                        ):
-                            market_resolved = False
-                            for m in api_markets:
-                                m_cid = str(
-                                    m.get("conditionId") or m.get("condition_id") or ""
-                                )
-                                if not m_cid:
-                                    continue
-
-                                # #11007 — GRADE ONLY A LEG THE VENUE HAS
-                                # CLOSED. This branch used to grade every
-                                # sub-market of the event on its quote
-                                # (`>= 0.90` won, anything else lost), and the
-                                # only gate in front of it is OUR
-                                # `status = 'resolved'`, which an elapsed or
-                                # wrong `resolution_date` can write with no
-                                # venue result behind it. Specimen: parent
-                                # 113883, Gamma 106884 ("Fed rate cut by...?"),
-                                # resolved by us on 2026-07-21 on a stored
-                                # `resolution_date` of 2026-06-17 while the
-                                # venue's own event runs to 2028. On 2026-09-28
-                                # this loop stamped the October 2026 leg
-                                # (`closed: false`, quoted 0.0095) and the
-                                # December 2026 leg (`closed: false`, 0.023)
-                                # `is_winner=false, resolution_source=
-                                # 'api_settlement'`, and the page printed both
-                                # meetings as Lost a month before the first one
-                                # met. `api_settlement` is authoritative, so no
-                                # later pass could take it back.
-                                #
-                                # `closed` is the venue's own statement that the
-                                # leg is settled — the flag the champion mint
-                                # below already demands (CERT-2893), reused so
-                                # the two cannot disagree. An open leg is left
-                                # exactly as it was: no grade and no price sync
-                                # (its live price belongs to the poll). A field
-                                # that genuinely closed sends `closed: true` on
-                                # every leg, so it grades as before.
-                                if not venue_has_closed_the_leg(m.get("closed")):
-                                    stats["legs_open_at_venue"] += 1
-                                    await _record_no_winner(
-                                        session, row, m, m_cid, stats
-                                    )
-                                    continue
-
-                                # #698 — GRADE ONLY A PAYOUT THE VENUE HAS
-                                # VERIFIED. `closed` (above) says the leg stopped
-                                # trading; it does not say what it paid. This arm
-                                # used to read `outcomePrices[0] >= 0.90` as Won
-                                # and anything else as Lost, so a closed leg
-                                # still carrying its last quote was stamped Lost
-                                # at 0.006 or Won at 0.95, and the quote itself
-                                # was written as the price in a SEPARATE
-                                # statement from the grade. `api_settlement` is
-                                # authoritative, so no later pass took it back.
-                                #
-                                # Now a leg is graded only when
-                                # `venue_terminal_leg_result` reads the existing
-                                # verified-result contract (closed, UMA resolved,
-                                # exact 1/0 payout — the same one
-                                # `polymarket_ws.gamma_resolution_verdict` reads).
-                                # Anything else is left exactly as stored — no
-                                # grade, no price, no mint — and counted.
-                                leg_won = venue_terminal_leg_result(m)
-                                if leg_won is None:
-                                    stats["legs_closed_without_verified_result"] += 1
-                                    await _record_no_winner(
-                                        session, row, m, m_cid, stats
-                                    )
-                                    continue
-
-                                # Grade, source and terminal price in ONE
-                                # statement, so the three cannot diverge.
-                                r = await session.execute(
-                                    gamma_leg_settle_stmt(leg_won),
-                                    {"mid": row.id, "cid": m_cid},
-                                )
-                                if r.rowcount > 0:
-                                    market_resolved = True
-                                    if leg_won:
-                                        stats["winners_set"] += r.rowcount
-                                    else:
-                                        stats["losers_set"] += r.rowcount
-
-                                    # #7505 — the companion, on THIS branch too.
-                                    #
-                                    # 🔴 A SINGLE-MARKET EVENT CAN REACH EITHER
-                                    # BRANCH, and only one of them was patched
-                                    # at first. `group_type` is assigned
-                                    # `negrisk` on `event.neg_risk` BEFORE the
-                                    # market count is consulted
-                                    # (`tasks/polymarket.py`), so a
-                                    # sole-moneyline negRisk event is written
-                                    # with `group_type='negrisk'` AND reaches
-                                    # `_parent_outcome_data`'s single-market
-                                    # branch — it can carry a companion and it
-                                    # arrives HERE, not at the bare branch
-                                    # below. Measured on production 2026-09-21
-                                    # over Polymarket `% vs%` markets holding
-                                    # one leg and keyed by event id:
-                                    # polymarket_event 7,379 · polymarket_single
-                                    # 6,198 · null 2,330 · **negrisk 1,931**.
-                                    # Covering only the other branch would have
-                                    # left 11% of the population ungraded while
-                                    # every test passed.
-                                    #
-                                    # Unreachable on a real ladder by
-                                    # construction: `_side1` is only ever
-                                    # written beside a BARE condition id on a
-                                    # sole-moneyline row, so on a many-legged
-                                    # negRisk field this key matches nothing and
-                                    # the statement is a no-op. The companion is
-                                    # `outcomes[1]` of the same index-aligned
-                                    # payout the leg was verified on, so its
-                                    # result is the other side of that one
-                                    # verdict, written by the same statement.
-                                    r_c = await session.execute(
-                                        gamma_leg_settle_stmt(not leg_won),
-                                        {"mid": row.id, "cid": f"{m_cid}_side1"},
-                                    )
-                                    if r_c.rowcount > 0:
-                                        if leg_won:
-                                            stats["losers_set"] += r_c.rowcount
-                                        else:
-                                            stats["winners_set"] += r_c.rowcount
-                                elif leg_won:
-                                    # #6110 — the update matched nothing and the
-                                    # venue says this leg WON. That is the one
-                                    # shape this rail could never repair: the
-                                    # champion of a field we ingested without
-                                    # him. Every other zero-row update is a
-                                    # loser we do not hold, which is ordinary
-                                    # (a 71-leg event against 30 stored legs)
-                                    # and must stay ordinary — we never mint a
-                                    # loss.
-                                    _verdict = await _mint_missing_champion_leg(
-                                        session,
-                                        market_id=row.id,
-                                        condition_id=m_cid,
-                                        # The venue's own per-leg flag, raw from
-                                        # the Gamma payload and normalised by
-                                        # the decision module. A mint needs that
-                                        # evidence (CERT-2893); #698 reaches
-                                        # here only for a verified payout, so the
-                                        # flag is already `True`, and the
-                                        # decision module still checks it.
-                                        venue_closed=m.get("closed"),
-                                        # Verified above: the Yes payout is
-                                        # exactly 1.
-                                        price=1.0,
-                                        group_item_title=m.get("groupItemTitle"),
-                                        question=m.get("question"),
-                                    )
-                                    stats["champion_mint"][_verdict] = (
-                                        stats["champion_mint"].get(_verdict, 0) + 1
-                                    )
-                                    if _verdict == _CHAMPION_MINTED:
-                                        market_resolved = True
-                                        stats["champions_minted"] += 1
-
-                            if not market_resolved:
-                                stats["no_match"] += 1
-                            continue
-
-                        # For decomposed sub-markets: external_id = condition_id
-                        market_data = by_cond.get(condition_id)
-
-                        # For parent markets: external_id = event_id, try first condition
-                        if (
-                            not market_data
-                            and condition_id == event_id
-                            and len(api_markets) == 1
-                        ):
-                            market_data = api_markets[0]
-
-                        if not market_data:
-                            stats["no_match"] += 1
+                        if market_data is None:
+                            if definitive:
+                                # genuine 404 — safe to cache dead
+                                stats["api_miss"] += 1
+                                _rc.sadd(_dead_key, cid)
+                                _phase_a_completed_ids.add(_id_by_cid.get(cid))
+                            else:
+                                # transient (429/error) — DO NOT mark dead; retry next
+                                # run. CAL-P086A: and DO NOT let the cursor past it,
+                                # which is the same sentence one layer down. Caching
+                                # it dead and skipping it with the cursor are the
+                                # same mistake against two different stores.
+                                stats["rate_limited"] = stats.get("rate_limited", 0) + 1
                             continue
 
                         prices_raw = (
@@ -10312,191 +9989,594 @@ async def _backfill_polymarket_winners_from_api(
                                 prices_raw = _json.loads(prices_raw)
                             except (ValueError, TypeError):
                                 prices_raw = []
-
                         try:
                             prices = [float(p) for p in prices_raw]
                         except (ValueError, TypeError):
                             prices = []
 
-                        cid = (
-                            market_data.get("conditionId")
-                            or market_data.get("condition_id")
-                            or condition_id
-                        )
-
-                        if len(prices) < 2:
+                        if not prices or len(prices) < 2:
                             stats["not_settled"] += 1
-                            await _record_no_winner(
-                                session, row, market_data, cid, stats
-                            )
+                            _phase_a_completed_ids.add(_id_by_cid.get(cid))
                             continue
 
                         if max(prices) < 0.90 or min(prices) > 0.10:
                             stats["not_settled"] += 1
-                            await _record_no_winner(
-                                session, row, market_data, cid, stats
-                            )
+                            _phase_a_completed_ids.add(_id_by_cid.get(cid))
                             continue
 
-                        # #11007: same rule as the negRisk branch above.
+                        # #11007: a terminal-looking quote on an open market is a
+                        # price, not a result — see the negRisk branch below.
                         if not venue_has_closed_the_leg(market_data.get("closed")):
                             stats["legs_open_at_venue"] += 1
-                            await _record_no_winner(
-                                session, row, market_data, cid, stats
-                            )
+                            _phase_a_completed_ids.add(_id_by_cid.get(cid))
                             continue
 
-                        # Determine winner from settlement prices
                         yes_won = prices[0] >= 0.90
+                        stats["prices_synced"] += 1
 
-                        # Sync settlement price to current_probability
-                        await session.execute(
+                        r_w = await session.execute(
                             text("""
-                                UPDATE futures_outcomes
-                                SET current_probability = :price
-                                WHERE market_id = :mid
-                                  AND external_id = :cid
-                                  AND (current_probability IS NULL
-                                       OR ABS(current_probability - :price) > 0.001)
+                                UPDATE futures_outcomes fo
+                                SET current_probability = :price,
+                                    is_winner = :won,
+                                    resolution_source = 'api_settlement',
+                                    last_updated = NOW()
+                                WHERE fo.external_id = :cid
+                                  AND COALESCE(fo.resolution_source, '') NOT IN """ + AUTHORITATIVE_SOURCES_SQL + """
+                                  -- Q487: external_id is NOT unique; a duplicate
+                                  -- condition leg must not be crowned here either.
+                                  AND """ + DUPLICATE_CONDITION_LEG_SQL + """
                             """),
-                            {"price": prices[0], "mid": row.id, "cid": cid},
+                            {"price": prices[0], "won": yes_won, "cid": cid},
                         )
+                        if r_w.rowcount > 0:
+                            stats[
+                                "winners_set" if yes_won else "losers_set"
+                            ] += r_w.rowcount
 
-                        # Try bare condition_id first (NegRisk + single-market),
-                        # then _yes/_no suffix (sub-market game props)
-                        r_bare = await session.execute(
-                            update(FuturesOutcome)
-                            .where(
-                                FuturesOutcome.market_id == row.id,
-                                FuturesOutcome.external_id == cid,
-                            )
-                            .values(
-                                is_winner=yes_won,
-                                resolution_source="api_settlement",
-                                last_updated=func.now(),
-                            )
+                        # Also resolve the _no counterpart
+                        no_cid = f"{cid}_no"
+                        r_n = await session.execute(
+                            text("""
+                                UPDATE futures_outcomes fo
+                                SET current_probability = :price,
+                                    is_winner = :won,
+                                    resolution_source = 'api_settlement',
+                                    last_updated = NOW()
+                                WHERE fo.external_id = :cid
+                                  AND COALESCE(fo.resolution_source, '') NOT IN """ + AUTHORITATIVE_SOURCES_SQL + """
+                                  -- Q487: external_id is NOT unique; a duplicate
+                                  -- condition leg must not be crowned here either.
+                                  AND """ + DUPLICATE_CONDITION_LEG_SQL + """
+                            """),
+                            {
+                                "price": (
+                                    prices[1] if len(prices) > 1 else (1.0 - prices[0])
+                                ),
+                                "won": not yes_won,
+                                "cid": no_cid,
+                            },
                         )
+                        if r_n.rowcount > 0:
+                            stats[
+                                "losers_set" if yes_won else "winners_set"
+                            ] += r_n.rowcount
+                        _phase_a_completed_ids.add(_id_by_cid.get(cid))
 
-                        if r_bare.rowcount > 0:
-                            if yes_won:
-                                stats["winners_set"] += r_bare.rowcount
-                            else:
-                                stats["losers_set"] += r_bare.rowcount
+                    await session.commit()
+                    _completed_ids.update(_phase_a_completed_ids)
+            except Exception:
+                _restore_stats_counters(stats, _phase_a_stats_snap)
+                raise
 
-                            # #7505 — AND THE COMPANION, WHICH IS THE OTHER HALF
-                            # OF THIS MARKET'S ANSWER.
-                            #
-                            # A sole-moneyline event stores `cid` and
-                            # `{cid}_side1` — the venue's `outcomes[0]` and
-                            # `outcomes[1]` — because the decomposition that
-                            # would have made a `_yes`/`_no` pair is gated on the
-                            # event having more than one market and never runs.
-                            # The bare update above crowns one side and returns,
-                            # so the companion stayed ungraded for ever: a
-                            # settled fight showing a result for one fighter and
-                            # a live-looking price for the other, which is the
-                            # `settled means settled` rule broken on the same
-                            # card it was just satisfied on.
-                            #
-                            # 🔴 NOT AN INFERENCE — THE SAME INDEX ALIGNMENT THE
-                            # GRADE ITSELF RESTS ON. `yes_won` is
-                            # `prices[0] >= 0.90`, and Gamma serves
-                            # `outcomePrices` index-aligned with `outcomes`;
-                            # ingest wrote the bare leg from `outcomes[0]` and
-                            # `_side1` from `outcomes[1]` off that same array. So
-                            # `not yes_won` for the companion is the same
-                            # statement as `yes_won` for the bare row, read one
-                            # index along. The `len(prices) < 2` refusal and the
-                            # `max >= 0.90 / min <= 0.10` decidedness gate above
-                            # both already hold here, so `prices[1]` exists and
-                            # the pair is genuinely decided.
-                            #
-                            # Scoped to `market_id` AND the exact `_side1` key,
-                            # and written with the same statement shape as
-                            # `r_bare` rather than the guarded form used
-                            # elsewhere in this module: two sides of one pair
-                            # graded under two different rules is the defect
-                            # class, not the fix for it. A market with no
-                            # companion matches nothing and is byte-identical.
-                            await session.execute(
-                                text("""
-                                    UPDATE futures_outcomes
-                                    SET current_probability = :price
-                                    WHERE market_id = :mid
-                                      AND external_id = :cid
-                                      AND (current_probability IS NULL
-                                           OR ABS(current_probability - :price) > 0.001)
-                                """),
-                                {
-                                    "price": prices[1],
-                                    "mid": row.id,
-                                    "cid": f"{cid}_side1",
-                                },
-                            )
-                            r_side1 = await session.execute(
-                                update(FuturesOutcome)
-                                .where(
-                                    FuturesOutcome.market_id == row.id,
-                                    FuturesOutcome.external_id == f"{cid}_side1",
-                                )
-                                .values(
-                                    is_winner=(not yes_won),
-                                    resolution_source="api_settlement",
-                                    last_updated=func.now(),
-                                )
-                            )
-                            if r_side1.rowcount > 0:
-                                if yes_won:
-                                    stats["losers_set"] += r_side1.rowcount
-                                else:
-                                    stats["winners_set"] += r_side1.rowcount
+            if _phase_a_deadline_hit:
+                break
+
+        # Set TTL on dead CIDs cache
+        _rc.expire(_dead_key, 86400 * 7)
+
+        # --- Phase B: Event-ID lookups (original logic) ---
+        event_ids = list(by_event.keys())
+        # #10765: the head's share is taken from what is left HERE, after
+        # Phase A, so a slow condition-id phase cannot spend it before the head
+        # has started.
+        _head_t0 = _time.monotonic()
+        _head_stop_at = _gamma_head_stop_at(_head_t0, _stop_at)
+        _head_last_entered = None
+        batch_size = 20
+        _phase_b_deadline_hit = False
+        for batch_start in range(0, len(event_ids), batch_size):
+            if _out_of_time():
+                stats["deadline_hit"] = "phase_b"
+                logger.info(
+                    "Polymarket API backfill: time limit, stopping after %d/%d events",
+                    batch_start,
+                    len(event_ids),
+                )
+                break
+            batch = event_ids[batch_start : batch_start + batch_size]
+
+            # #16877: fetch Gamma payloads with NO DB session open so serial
+            # HTTP round-trips and 429 sleeps never hold a transaction/xmin
+            # snapshot on futures_outcomes across the batch.
+            _fetched_events: list[tuple[str, dict]] = []
+            for event_id in batch:
+                # The longest uninterrupted operation in the whole task:
+                # 200 SERIAL Gamma round-trips with a retry/backoff on each.
+                # A boundary-only check lets one batch run for minutes past
+                # the wall — the budget-guard-inner-op gotcha, which is what
+                # `_out_of_time()` at the batch edge alone would still have.
+                # Checked per EVENT, so the overshoot is one HTTP call.
+                if _out_of_time():
+                    stats["deadline_hit"] = "phase_b_inner"
+                    break
+                if (
+                    event_id in _head_only_events
+                    and _time.monotonic() >= _head_stop_at
+                ):
+                    # The head's share is spent. Its rows are not the
+                    # cursor's ledger, so skipping them moves nothing; the
+                    # next run's head selects them again.
+                    stats["head_events_skipped"] += 1
+                    continue
+                if event_id in _head_only_events:
+                    _head_last_entered = _time.monotonic()
+                # CAL-P086A: split "Gamma answered, and the answer is no
+                # such event" from "Gamma did not answer". Both used to
+                # arrive here as `event_data = None` and both were counted
+                # as `api_miss` — an empty result and a failure wearing the
+                # same number, which is gotcha #53 exactly. The cursor now
+                # depends on the difference: a definitive miss is finished
+                # work, a transient is not.
+                _definitive = True
+                try:
+                    event_data = await service.get_event_by_id(str(event_id))
+                except Exception as e:
+                    if "429" in str(e) or "rate" in str(e).lower():
+                        await asyncio.sleep(2)
+                    event_data = None
+                    _definitive = False
+                if not event_data:
+                    for row in by_event[event_id]:
+                        stats["markets_checked"] += 1
+                        if _definitive:
+                            stats["api_miss"] += 1
+                            _completed_ids.add(row.id)
                         else:
-                            # Sub-market game props: outcomes have _yes/_no suffix
-                            r1 = await session.execute(
-                                update(FuturesOutcome)
-                                .where(
-                                    FuturesOutcome.market_id == row.id,
-                                    FuturesOutcome.external_id == f"{cid}_yes",
-                                )
-                                .values(
-                                    is_winner=yes_won,
-                                    resolution_source="api_settlement",
-                                    last_updated=func.now(),
-                                )
+                            stats["rate_limited"] = (
+                                stats.get("rate_limited", 0) + 1
                             )
-                            r2 = await session.execute(
-                                update(FuturesOutcome)
-                                .where(
-                                    FuturesOutcome.market_id == row.id,
-                                    FuturesOutcome.external_id == f"{cid}_no",
+                    continue
+                _fetched_events.append((event_id, event_data))
+
+            if _fetched_events:
+                _batch_stats_snap = _snapshot_stats_counters(stats)
+                _batch_completed_ids: set = set()
+                try:
+                    async with open_task_session_with_idle_timeout(
+                        get_task_session,
+                        idle_in_transaction_session_timeout_ms=30_000,
+                    ) as session:
+                        for _event_idx, (event_id, event_data) in enumerate(
+                            _fetched_events
+                        ):
+                            # Allow event 0 whose fetch started before the
+                            # deadline (matches master single-event write-through
+                            # and #10765's _OneCallWall contract), then enforce
+                            # the deadline before every subsequent write.
+                            if _event_idx > 0 and _out_of_time():
+                                stats["deadline_hit"] = "phase_b_inner"
+                                _phase_b_deadline_hit = True
+                                break
+
+                            api_markets = event_data.get("markets") or []
+                            # Index by condition_id for fast lookup
+                            by_cond = {}
+                            for m in api_markets:
+                                cid = m.get("conditionId") or m.get("condition_id") or ""
+                                if cid:
+                                    by_cond[str(cid)] = m
+
+                            for row in by_event[event_id]:
+                                stats["markets_checked"] += 1
+                                condition_id = row.external_id
+                                is_negrisk = row.group_type == "negrisk"
+
+                                # NegRisk parent markets: external_id = event_id.
+                                # Must iterate ALL API sub-markets and match each
+                                # condition_id against DB outcomes on this market.
+                                if is_negrisk or (
+                                    condition_id == event_id and len(api_markets) > 1
+                                ):
+                                    market_resolved = False
+                                    for m in api_markets:
+                                        m_cid = str(
+                                            m.get("conditionId") or m.get("condition_id") or ""
+                                        )
+                                        if not m_cid:
+                                            continue
+
+                                        # #11007 — GRADE ONLY A LEG THE VENUE HAS
+                                        # CLOSED. This branch used to grade every
+                                        # sub-market of the event on its quote
+                                        # (`>= 0.90` won, anything else lost), and the
+                                        # only gate in front of it is OUR
+                                        # `status = 'resolved'`, which an elapsed or
+                                        # wrong `resolution_date` can write with no
+                                        # venue result behind it. Specimen: parent
+                                        # 113883, Gamma 106884 ("Fed rate cut by...?"),
+                                        # resolved by us on 2026-07-21 on a stored
+                                        # `resolution_date` of 2026-06-17 while the
+                                        # venue's own event runs to 2028. On 2026-09-28
+                                        # this loop stamped the October 2026 leg
+                                        # (`closed: false`, quoted 0.0095) and the
+                                        # December 2026 leg (`closed: false`, 0.023)
+                                        # `is_winner=false, resolution_source=
+                                        # 'api_settlement'`, and the page printed both
+                                        # meetings as Lost a month before the first one
+                                        # met. `api_settlement` is authoritative, so no
+                                        # later pass could take it back.
+                                        #
+                                        # `closed` is the venue's own statement that the
+                                        # leg is settled — the flag the champion mint
+                                        # below already demands (CERT-2893), reused so
+                                        # the two cannot disagree. An open leg is left
+                                        # exactly as it was: no grade and no price sync
+                                        # (its live price belongs to the poll). A field
+                                        # that genuinely closed sends `closed: true` on
+                                        # every leg, so it grades as before.
+                                        if not venue_has_closed_the_leg(m.get("closed")):
+                                            stats["legs_open_at_venue"] += 1
+                                            await _record_no_winner(
+                                                session, row, m, m_cid, stats
+                                            )
+                                            continue
+
+                                        # #698 — GRADE ONLY A PAYOUT THE VENUE HAS
+                                        # VERIFIED. `closed` (above) says the leg stopped
+                                        # trading; it does not say what it paid. This arm
+                                        # used to read `outcomePrices[0] >= 0.90` as Won
+                                        # and anything else as Lost, so a closed leg
+                                        # still carrying its last quote was stamped Lost
+                                        # at 0.006 or Won at 0.95, and the quote itself
+                                        # was written as the price in a SEPARATE
+                                        # statement from the grade. `api_settlement` is
+                                        # authoritative, so no later pass took it back.
+                                        #
+                                        # Now a leg is graded only when
+                                        # `venue_terminal_leg_result` reads the existing
+                                        # verified-result contract (closed, UMA resolved,
+                                        # exact 1/0 payout — the same one
+                                        # `polymarket_ws.gamma_resolution_verdict` reads).
+                                        # Anything else is left exactly as stored — no
+                                        # grade, no price, no mint — and counted.
+                                        leg_won = venue_terminal_leg_result(m)
+                                        if leg_won is None:
+                                            stats["legs_closed_without_verified_result"] += 1
+                                            await _record_no_winner(
+                                                session, row, m, m_cid, stats
+                                            )
+                                            continue
+
+                                        # Grade, source and terminal price in ONE
+                                        # statement, so the three cannot diverge.
+                                        r = await session.execute(
+                                            gamma_leg_settle_stmt(leg_won),
+                                            {"mid": row.id, "cid": m_cid},
+                                        )
+                                        if r.rowcount > 0:
+                                            market_resolved = True
+                                            if leg_won:
+                                                stats["winners_set"] += r.rowcount
+                                            else:
+                                                stats["losers_set"] += r.rowcount
+
+                                            # #7505 — the companion, on THIS branch too.
+                                            #
+                                            # 🔴 A SINGLE-MARKET EVENT CAN REACH EITHER
+                                            # BRANCH, and only one of them was patched
+                                            # at first. `group_type` is assigned
+                                            # `negrisk` on `event.neg_risk` BEFORE the
+                                            # market count is consulted
+                                            # (`tasks/polymarket.py`), so a
+                                            # sole-moneyline negRisk event is written
+                                            # with `group_type='negrisk'` AND reaches
+                                            # `_parent_outcome_data`'s single-market
+                                            # branch — it can carry a companion and it
+                                            # arrives HERE, not at the bare branch
+                                            # below. Measured on production 2026-09-21
+                                            # over Polymarket `% vs%` markets holding
+                                            # one leg and keyed by event id:
+                                            # polymarket_event 7,379 · polymarket_single
+                                            # 6,198 · null 2,330 · **negrisk 1,931**.
+                                            # Covering only the other branch would have
+                                            # left 11% of the population ungraded while
+                                            # every test passed.
+                                            #
+                                            # Unreachable on a real ladder by
+                                            # construction: `_side1` is only ever
+                                            # written beside a BARE condition id on a
+                                            # sole-moneyline row, so on a many-legged
+                                            # negRisk field this key matches nothing and
+                                            # the statement is a no-op. The companion is
+                                            # `outcomes[1]` of the same index-aligned
+                                            # payout the leg was verified on, so its
+                                            # result is the other side of that one
+                                            # verdict, written by the same statement.
+                                            r_c = await session.execute(
+                                                gamma_leg_settle_stmt(not leg_won),
+                                                {"mid": row.id, "cid": f"{m_cid}_side1"},
+                                            )
+                                            if r_c.rowcount > 0:
+                                                if leg_won:
+                                                    stats["losers_set"] += r_c.rowcount
+                                                else:
+                                                    stats["winners_set"] += r_c.rowcount
+                                        elif leg_won:
+                                            # #6110 — the update matched nothing and the
+                                            # venue says this leg WON. That is the one
+                                            # shape this rail could never repair: the
+                                            # champion of a field we ingested without
+                                            # him. Every other zero-row update is a
+                                            # loser we do not hold, which is ordinary
+                                            # (a 71-leg event against 30 stored legs)
+                                            # and must stay ordinary — we never mint a
+                                            # loss.
+                                            _verdict = await _mint_missing_champion_leg(
+                                                session,
+                                                market_id=row.id,
+                                                condition_id=m_cid,
+                                                # The venue's own per-leg flag, raw from
+                                                # the Gamma payload and normalised by
+                                                # the decision module. A mint needs that
+                                                # evidence (CERT-2893); #698 reaches
+                                                # here only for a verified payout, so the
+                                                # flag is already `True`, and the
+                                                # decision module still checks it.
+                                                venue_closed=m.get("closed"),
+                                                # Verified above: the Yes payout is
+                                                # exactly 1.
+                                                price=1.0,
+                                                group_item_title=m.get("groupItemTitle"),
+                                                question=m.get("question"),
+                                            )
+                                            stats["champion_mint"][_verdict] = (
+                                                stats["champion_mint"].get(_verdict, 0) + 1
+                                            )
+                                            if _verdict == _CHAMPION_MINTED:
+                                                market_resolved = True
+                                                stats["champions_minted"] += 1
+
+                                    if not market_resolved:
+                                        stats["no_match"] += 1
+                                    continue
+
+                                # For decomposed sub-markets: external_id = condition_id
+                                market_data = by_cond.get(condition_id)
+
+                                # For parent markets: external_id = event_id, try first condition
+                                if (
+                                    not market_data
+                                    and condition_id == event_id
+                                    and len(api_markets) == 1
+                                ):
+                                    market_data = api_markets[0]
+
+                                if not market_data:
+                                    stats["no_match"] += 1
+                                    continue
+
+                                prices_raw = (
+                                    market_data.get("outcomePrices")
+                                    or market_data.get("outcome_prices")
+                                    or []
                                 )
-                                .values(
-                                    is_winner=(not yes_won),
-                                    resolution_source="api_settlement",
-                                    last_updated=func.now(),
+                                if isinstance(prices_raw, str):
+                                    try:
+                                        prices_raw = _json.loads(prices_raw)
+                                    except (ValueError, TypeError):
+                                        prices_raw = []
+
+                                try:
+                                    prices = [float(p) for p in prices_raw]
+                                except (ValueError, TypeError):
+                                    prices = []
+
+                                cid = (
+                                    market_data.get("conditionId")
+                                    or market_data.get("condition_id")
+                                    or condition_id
                                 )
-                            )
-                            if r1.rowcount + r2.rowcount > 0:
-                                if yes_won:
-                                    stats["winners_set"] += r1.rowcount
-                                    stats["losers_set"] += r2.rowcount
+
+                                if len(prices) < 2:
+                                    stats["not_settled"] += 1
+                                    await _record_no_winner(
+                                        session, row, market_data, cid, stats
+                                    )
+                                    continue
+
+                                if max(prices) < 0.90 or min(prices) > 0.10:
+                                    stats["not_settled"] += 1
+                                    await _record_no_winner(
+                                        session, row, market_data, cid, stats
+                                    )
+                                    continue
+
+                                # #11007: same rule as the negRisk branch above.
+                                if not venue_has_closed_the_leg(market_data.get("closed")):
+                                    stats["legs_open_at_venue"] += 1
+                                    await _record_no_winner(
+                                        session, row, market_data, cid, stats
+                                    )
+                                    continue
+
+                                # Determine winner from settlement prices
+                                yes_won = prices[0] >= 0.90
+
+                                # Sync settlement price to current_probability
+                                await session.execute(
+                                    text("""
+                                        UPDATE futures_outcomes
+                                        SET current_probability = :price
+                                        WHERE market_id = :mid
+                                          AND external_id = :cid
+                                          AND (current_probability IS NULL
+                                               OR ABS(current_probability - :price) > 0.001)
+                                    """),
+                                    {"price": prices[0], "mid": row.id, "cid": cid},
+                                )
+
+                                # Try bare condition_id first (NegRisk + single-market),
+                                # then _yes/_no suffix (sub-market game props)
+                                r_bare = await session.execute(
+                                    update(FuturesOutcome)
+                                    .where(
+                                        FuturesOutcome.market_id == row.id,
+                                        FuturesOutcome.external_id == cid,
+                                    )
+                                    .values(
+                                        is_winner=yes_won,
+                                        resolution_source="api_settlement",
+                                        last_updated=func.now(),
+                                    )
+                                )
+
+                                if r_bare.rowcount > 0:
+                                    if yes_won:
+                                        stats["winners_set"] += r_bare.rowcount
+                                    else:
+                                        stats["losers_set"] += r_bare.rowcount
+
+                                    # #7505 — AND THE COMPANION, WHICH IS THE OTHER HALF
+                                    # OF THIS MARKET'S ANSWER.
+                                    #
+                                    # A sole-moneyline event stores `cid` and
+                                    # `{cid}_side1` — the venue's `outcomes[0]` and
+                                    # `outcomes[1]` — because the decomposition that
+                                    # would have made a `_yes`/`_no` pair is gated on the
+                                    # event having more than one market and never runs.
+                                    # The bare update above crowns one side and returns,
+                                    # so the companion stayed ungraded for ever: a
+                                    # settled fight showing a result for one fighter and
+                                    # a live-looking price for the other, which is the
+                                    # `settled means settled` rule broken on the same
+                                    # card it was just satisfied on.
+                                    #
+                                    # 🔴 NOT AN INFERENCE — THE SAME INDEX ALIGNMENT THE
+                                    # GRADE ITSELF RESTS ON. `yes_won` is
+                                    # `prices[0] >= 0.90`, and Gamma serves
+                                    # `outcomePrices` index-aligned with `outcomes`;
+                                    # ingest wrote the bare leg from `outcomes[0]` and
+                                    # `_side1` from `outcomes[1]` off that same array. So
+                                    # `not yes_won` for the companion is the same
+                                    # statement as `yes_won` for the bare row, read one
+                                    # index along. The `len(prices) < 2` refusal and the
+                                    # `max >= 0.90 / min <= 0.10` decidedness gate above
+                                    # both already hold here, so `prices[1]` exists and
+                                    # the pair is genuinely decided.
+                                    #
+                                    # Scoped to `market_id` AND the exact `_side1` key,
+                                    # and written with the same statement shape as
+                                    # `r_bare` rather than the guarded form used
+                                    # elsewhere in this module: two sides of one pair
+                                    # graded under two different rules is the defect
+                                    # class, not the fix for it. A market with no
+                                    # companion matches nothing and is byte-identical.
+                                    await session.execute(
+                                        text("""
+                                            UPDATE futures_outcomes
+                                            SET current_probability = :price
+                                            WHERE market_id = :mid
+                                              AND external_id = :cid
+                                              AND (current_probability IS NULL
+                                                   OR ABS(current_probability - :price) > 0.001)
+                                        """),
+                                        {
+                                            "price": prices[1],
+                                            "mid": row.id,
+                                            "cid": f"{cid}_side1",
+                                        },
+                                    )
+                                    r_side1 = await session.execute(
+                                        update(FuturesOutcome)
+                                        .where(
+                                            FuturesOutcome.market_id == row.id,
+                                            FuturesOutcome.external_id == f"{cid}_side1",
+                                        )
+                                        .values(
+                                            is_winner=(not yes_won),
+                                            resolution_source="api_settlement",
+                                            last_updated=func.now(),
+                                        )
+                                    )
+                                    if r_side1.rowcount > 0:
+                                        if yes_won:
+                                            stats["losers_set"] += r_side1.rowcount
+                                        else:
+                                            stats["winners_set"] += r_side1.rowcount
                                 else:
-                                    stats["losers_set"] += r1.rowcount
-                                    stats["winners_set"] += r2.rowcount
+                                    # Sub-market game props: outcomes have _yes/_no suffix
+                                    r1 = await session.execute(
+                                        update(FuturesOutcome)
+                                        .where(
+                                            FuturesOutcome.market_id == row.id,
+                                            FuturesOutcome.external_id == f"{cid}_yes",
+                                        )
+                                        .values(
+                                            is_winner=yes_won,
+                                            resolution_source="api_settlement",
+                                            last_updated=func.now(),
+                                        )
+                                    )
+                                    r2 = await session.execute(
+                                        update(FuturesOutcome)
+                                        .where(
+                                            FuturesOutcome.market_id == row.id,
+                                            FuturesOutcome.external_id == f"{cid}_no",
+                                        )
+                                        .values(
+                                            is_winner=(not yes_won),
+                                            resolution_source="api_settlement",
+                                            last_updated=func.now(),
+                                        )
+                                    )
+                                    if r1.rowcount + r2.rowcount > 0:
+                                        if yes_won:
+                                            stats["winners_set"] += r1.rowcount
+                                            stats["losers_set"] += r2.rowcount
+                                        else:
+                                            stats["losers_set"] += r1.rowcount
+                                            stats["winners_set"] += r2.rowcount
 
-                await session.commit()
+                            _batch_completed_ids.update(
+                                r.id for r in by_event[event_id]
+                            )
 
-            logger.info(
-                "Polymarket API backfill: %d/%d events, %d winners, %d losers, "
-                "%d prices_synced, %d miss",
-                min(batch_start + batch_size, len(event_ids)),
-                len(event_ids),
-                stats["winners_set"],
-                stats["losers_set"],
-                stats["prices_synced"],
-                stats["api_miss"],
-            )
-            await asyncio.sleep(0.3)
+                        if _batch_completed_ids:
+                            await session.commit()
+                            _completed_ids.update(_batch_completed_ids)
+                except Exception:
+                    _restore_stats_counters(stats, _batch_stats_snap)
+                    raise
+
+            if _phase_b_deadline_hit or _out_of_time():
+                stats.setdefault("deadline_hit", "phase_b_inner")
+                break
+
+            _processed_end = min(batch_start + batch_size, len(event_ids))
+            if _processed_end % 200 == 0 or _processed_end == len(event_ids):
+                logger.info(
+                    "Polymarket API backfill: %d/%d events, %d winners, %d losers, "
+                    "%d prices_synced, %d miss",
+                    _processed_end,
+                    len(event_ids),
+                    stats["winners_set"],
+                    stats["losers_set"],
+                    stats["prices_synced"],
+                    stats["api_miss"],
+                )
+                if _processed_end < len(event_ids):
+                    await asyncio.sleep(0.3)
 
         # #10765: seconds into the head's share when its last head event began.
         # Near `_GAMMA_HEAD_BUDGET_S` with skips ⇒ the clock bound it; well

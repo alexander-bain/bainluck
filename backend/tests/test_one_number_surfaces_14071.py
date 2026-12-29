@@ -69,7 +69,7 @@ def test_a_market_page_is_read_as_it_is_drawn(case):
         rows = {there.name: there.text for there in sr.on_a_market_page(page)}
         assert rows == case["prints"]
     ladder = said(sr.on_the_pages_ladder(page))
-    assert ladder == case.get("ladder_prints", {})
+    assert ladder == (case["prints"] if page["market_type"] == "quantity" else {})
     title = sr.in_the_title(("market", page["id"]), page, case["title"], at=0.0)
     assert said(title) == case["title_prints"]
 
@@ -571,7 +571,7 @@ def test_one_wrong_number_is_found_on_the_surface_that_shows_it(
 
 
 def test_a_ladder_on_its_own_page_is_held_to_the_same_number(tmp_path):
-    """The page's rungs round by themselves while its top wears the served percent."""
+    """The page's rungs wear the numbers at its top."""
     page = copy.deepcopy(CONTRACT["pages"][3]["page"])
     card = {
         "type": "futures",
@@ -579,13 +579,8 @@ def test_a_ladder_on_its_own_page_is_held_to_the_same_number(tmp_path):
     }
     card["data"]["top_outcomes"] = copy.deepcopy(page["outcomes"])
     number = reading_of(tmp_path, a_site([card], {2101: page}))
-    assert [
-        (row["surface"], row["answer"], row["says"], row["page_says"])
-        for row in number["off"]
-    ] == [
-        ("page ladder", "Above 10", "89%", "88%"),
-        ("page ladder", "Above 20", "80%", "79%"),
-    ]
+    rungs = number["surfaces"]["page ladder"]
+    assert number["off"] == [] and (rungs["numbers"], rungs["same"]) == (3, 3)
 
 
 # ── what could not be compared is counted, never passed over ──────────────────

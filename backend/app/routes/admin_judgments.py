@@ -1071,6 +1071,8 @@ class DiscoverVote(BaseModel):
     card_fingerprint: str = Field(min_length=1, max_length=128)
     rank_seen: int = Field(gt=0)
     label: Literal["great", "keep", "fix", "dull", "drop"]
+    # Opt in to revising an answer already stored for this card (#16314 / 905 A).
+    revise: bool = False
 
 
 def _discover_owner(request: Request, response: Response) -> rounds.Owner:

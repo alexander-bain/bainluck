@@ -4,6 +4,10 @@
 option the search names stated on that market's own card, the team or concept that leads,
 and for a search one letter off, the spelling the page says it answered. The matcher is
 pure; the runner is driven with canned pages. Invented pages throughout.
+
+#16893: "first:" and "shows" are asked of the page as the website draws it, a miss on
+"first:" says what the page opened with, and an option that is named with no price to
+state is written down and is not a miss of Search.
 """
 
 import inspect
@@ -20,6 +24,7 @@ from app.tasks.flow_sentinel import (
     GOLD_FAMILY,
     _run_search_gold_family,
     coverage_phrase,
+    family_markers_noted,
     family_markers_unmet,
     flow_outcome,
     severity_for_result,
@@ -27,19 +32,44 @@ from app.tasks.flow_sentinel import (
 )
 
 BOARD = {
+    "id": 1,
+    "status": "open",
     "name": "Men's 2031 College Basketball Champion",
     "top_outcomes": [{"name": "Lakeside", "probability": 0.27}],
     "matched_outcome": {"name": "Marlow", "probability": 0.014, "rank": 31},
 }
 PAGE = {
-    "futures": [BOARD, {"name": "Harbor Cup winner", "top_outcomes": [{"name": "Avery Stone"}]}],
+    "futures": [
+        BOARD,
+        {
+            "id": 2,
+            "status": "open",
+            "name": "Harbor Cup winner",
+            "top_outcomes": [{"name": "Avery Stone"}],
+        },
+    ],
     "futures_families": [
         {
-            "headline": {"name": "Pier Open: champion", "top_outcomes": [{"name": "Bo Reed"}]},
-            "members": [{"name": "Pier Open: top five", "top_outcomes": [{"name": "Cy Lake"}]}],
+            "headline": {
+                "id": 3,
+                "status": "open",
+                "name": "Pier Open: champion",
+                "top_outcomes": [{"name": "Bo Reed"}],
+            },
+            "members": [
+                {
+                    "id": 4,
+                    "status": "open",
+                    "name": "Pier Open: top five",
+                    "top_outcomes": [{"name": "Cy Lake"}],
+                }
+            ],
         }
     ],
-    "teams": [{"name": "Harbor State Gulls"}, {"name": "Marlow Gulls"}],
+    "teams": [
+        {"name": "Harbor State Gulls", "sport_key": "basketball_ncaab"},
+        {"name": "Marlow Gulls", "sport_key": "basketball_ncaab"},
+    ],
     "event_concepts": [{"key": "event:awards:harbor-prize"}, {"key": "event:golf:pier-open"}],
     "did_you_mean": "Marlow March Madness",
 }
@@ -64,14 +94,55 @@ def test_a_market_inside_a_family_counts():
     assert unmet("market:pier open champion") == [] and unmet("market:pier top five") == []
 
 
-def test_the_first_card_is_the_flat_lists_first_and_no_other():
+def test_the_first_card_is_the_first_the_page_draws_and_no_other():
     """A "market:" marker takes any card of the page. "first:" is for the searches where
     the order is the point: a winner question opens with the board that says who wins."""
     assert unmet("first:college basketball champion") == []
     assert unmet("first:harbor cup") == ["first:harbor cup"], "the second card"
-    assert unmet("first:pier open") == ["first:pier open"], "a family's card"
+    assert unmet("first:pier open") == ["first:pier open"], "a family's card, drawn after"
     assert unmet("first:college", page={"futures": []}) == ["first:college"]
     assert unmet("first:", page=PAGE) == ["first:"]
+
+
+def _card(id_, name, **more):
+    return {"id": id_, "status": "open", "name": name, "top_outcomes": [], **more}
+
+
+def test_a_familys_member_at_the_head_of_the_flat_list_is_not_the_first_card():
+    """#16893, the Checker's case. The flat list is A then B, B heads their family, and the
+    page draws A inside B's card: the first card a reader sees is B."""
+    a, b = _card(1, "Harbor Cup: reaches the final"), _card(2, "Harbor Cup champion")
+    page = {"futures": [a, b], "futures_families": [{"headline": b, "members": [a]}]}
+    assert unmet("first:harbor cup champion", page=page) == []
+    assert unmet("first:reaches the final", page=page) == ["first:reaches the final"]
+    # Without the family, or with it the other way round, the flat order is the page's.
+    assert unmet("first:reaches the final", page={"futures": [a, b]}) == []
+    other = {"futures": [a, b], "futures_families": [{"headline": a, "members": [b]}]}
+    assert unmet("first:reaches the final", page=other) == []
+
+
+def test_a_closed_market_at_the_head_of_the_flat_list_is_drawn_after_the_open_ones():
+    old = _card(1, "Harbor Cup champion (last year)", status="closed")
+    new = _card(2, "Harbor Cup champion")
+    assert unmet("first:last year", page={"futures": [old, new]}) == ["first:last year"]
+    assert unmet("first:harbor cup champion", page={"futures": [old, new]}) == []
+    assert unmet("first:last year", page={"futures": [old]}) == [], "the only card there is"
+
+
+def test_a_market_that_is_only_in_a_family_can_be_the_first_card():
+    board = _card(7, "Harbor Cup champion")
+    page = {"futures": [], "futures_families": [{"headline": board, "members": [_card(8, "x")]}]}
+    assert unmet("first:harbor cup champion", page=page) == []
+
+
+def test_a_miss_on_first_says_which_market_the_page_opened_with():
+    assert family_markers_noted(PAGE, ("first:harbor cup",)) == [
+        "first:harbor cup: the page opens with \"Men's 2031 College Basketball Champion\""
+    ]
+    assert family_markers_noted({"futures": []}, ("first:harbor cup",)) == [
+        "first:harbor cup: the page draws no market"
+    ]
+    assert family_markers_noted(PAGE, ("first:college basketball champion",)) == []
 
 
 def test_the_winner_questions_ask_for_the_winner_board_first():
@@ -114,9 +185,25 @@ def test_the_option_the_card_leads_with_is_stated_too():
     assert unmet("market:college basketball", "names:lakeside") == []
 
 
-def test_a_named_option_with_no_number_is_not_stated():
+def test_an_option_named_with_no_price_is_named_and_written_down():
+    """#16893. `stanford march madness` that night: the board was found, Stanford's
+    line was on it, and the venue had no price for Stanford. Not a miss of Search."""
+    markers = ("market:college", "names:marlow")
     board = {**BOARD, "matched_outcome": {"name": "Marlow", "probability": None}}
-    assert unmet("market:college", "names:marlow", page={"futures": [board]}) == ["names:marlow"]
+    assert family_markers_unmet({"futures": [board]}, markers) == []
+    assert family_markers_noted({"futures": [board]}, markers) == [
+        "names:marlow: named, with no price to state"
+    ]
+    assert family_markers_noted(PAGE, markers) == [], "a line with its number needs no note"
+    # One card of the market that was meant states the number: nothing to write down.
+    assert family_markers_noted({"futures": [board, BOARD]}, markers) == []
+
+
+def test_an_option_the_card_does_not_name_is_still_a_miss():
+    board = {**BOARD, "matched_outcome": None}
+    markers = ("market:college", "names:marlow")
+    assert family_markers_unmet({"futures": [board]}, markers) == ["names:marlow"]
+    assert family_markers_noted({"futures": [board]}, markers) == []
 
 
 def test_the_first_team_and_the_first_concept_are_the_ones_asked():
@@ -133,10 +220,37 @@ def test_the_spelling_the_page_answered_is_compared_whole():
     ]
 
 
-def test_shows_is_anything_at_all_on_the_page():
+COLLECTION = {
+    "state": "published",
+    "id": 5,
+    "revision": 2,
+    "name": "Harbor Cup week",
+    "slug": "harbor-cup-week",
+    "destination": {"kind": "container", "slug": "harbor-cup-week", "web": "/containers/harbor-cup-week"},
+    "game_count": 0,
+    "question_count": 1,
+}
+
+
+def test_shows_is_anything_the_page_draws():
     assert unmet("shows") == []
-    assert unmet("shows", page={"teams": [{"name": "x"}]}) == []
     assert unmet("shows", page={"futures": [], "teams": [], "did_you_mean": "x"}) == ["shows"]
+    for key in ("results", "futures", "futures_families", "event_concepts"):
+        assert unmet("shows", page={key: [{"id": 1}]}) == [], key
+
+
+def test_a_team_with_no_page_to_link_to_is_not_drawn():
+    """#16893, the Checker's case: the page lists a team only with a league to link to."""
+    assert unmet("shows", page={"teams": [{"name": "x"}]}) == ["shows"]
+    assert unmet("shows", page={"teams": [{"name": "x", "sport_key": "soccer"}]}) == ["shows"]
+    assert unmet("shows", page={"teams": [{"name": "x", "sport_key": "soccer_harbor"}]}) == []
+
+
+def test_a_collection_alone_is_a_page_with_something_on_it():
+    """#16893, the Checker's case, and the other way round: a draft or an empty one is not."""
+    assert unmet("shows", page={"collections": [COLLECTION]}) == []
+    for change in ({"state": "draft"}, {"question_count": 0}, {"destination": None}, {"id": 0}):
+        assert unmet("shows", page={"collections": [{**COLLECTION, **change}]}) == ["shows"], change
 
 
 @pytest.mark.parametrize("page", [None, [], "a page", {}])
@@ -252,22 +366,31 @@ class _Client:
 def page_meeting(markers):
     """A page built to meet exactly these markers."""
     page: dict = {"futures": [], "teams": [], "event_concepts": []}
+
+    def card(title: str) -> dict:
+        return {
+            "id": len(page["futures"]) + 1,
+            "status": "open",
+            "name": title,
+            "top_outcomes": [{"name": "Somebody Else"}],
+        }
+
     for marker in markers:
         kind, _, text = marker.partition(":")
         if kind == "market":
-            page["futures"].append({"name": text, "top_outcomes": [{"name": "Somebody Else"}]})
+            page["futures"].append(card(text))
         elif kind == "first":
-            page["futures"].insert(0, {"name": text, "top_outcomes": [{"name": "Somebody Else"}]})
+            page["futures"].insert(0, card(text))
         elif kind == "names":
             page["futures"][-1]["matched_outcome"] = {"name": text, "probability": 0.02}
         elif kind == "team":
-            page["teams"].append({"name": text})
+            page["teams"].append({"name": text, "sport_key": "basketball_ncaab"})
         elif kind == "concept":
             page["event_concepts"].append({"key": text + "x"})
         elif kind == "meant":
             page["did_you_mean"] = text
         elif kind == "shows" and not any(page[k] for k in ("futures", "teams", "event_concepts")):
-            page["teams"].append({"name": "anything"})
+            page["teams"].append({"name": "anything", "sport_key": "basketball_ncaab"})
     return page
 
 
@@ -300,6 +423,67 @@ async def test_a_page_that_lost_the_named_options_line_is_a_miss_that_says_which
         }
     ]
     assert result["evidence"]["misses"] == ["stanford march madness"]
+
+
+async def test_a_miss_on_the_first_market_names_the_market_that_led():
+    """#16893. `super bowl` missed `first:nfl champion` three times that night and the
+    ticket could not say what the page had opened with."""
+
+    def answer(query):
+        page = RIGHT[query]
+        if query == "super bowl":
+            lead = {"id": 99, "status": "open", "name": "Harbor Bowl coin toss", "top_outcomes": []}
+            page = {**page, "futures": [lead, *page["futures"]]}
+        return page
+
+    result = await _run_search_gold_family(_Client(answer))
+    assert result["failures"] == [
+        {
+            "query": "super bowl",
+            "detail": "'super bowl' does not show: first:nfl champion "
+            "(first:nfl champion: the page opens with 'Harbor Bowl coin toss')",
+        }
+    ]
+    [read] = [r for r in result["evidence"]["per_entity"] if r["query"] == "super bowl"]
+    assert read["noted"] == ["first:nfl champion: the page opens with 'Harbor Bowl coin toss'"]
+
+
+async def test_an_option_named_with_no_price_files_nothing_and_is_in_the_evidence():
+    def answer(query):
+        page = RIGHT[query]
+        if query == "stanford march madness":
+            unpriced = {"name": "stanford", "probability": None}
+            page = {**page, "futures": [{**page["futures"][0], "matched_outcome": unpriced}]}
+        return page
+
+    result = await _run_search_gold_family(_Client(answer))
+    assert result["passed"] is True and result["failures"] == []
+    [read] = [r for r in result["evidence"]["per_entity"] if "noted" in r]
+    assert read["query"] == "stanford march madness" and read["ok"] is True
+    assert read["noted"] == ["names:stanford: named, with no price to state"]
+
+
+async def test_the_tickets_line_carries_only_the_notes_of_the_markers_that_missed():
+    """One search misses its spelling, and its option is named with no price. The second is
+    in the evidence and is not part of what the ticket says is missing."""
+
+    def answer(query):
+        page = RIGHT[query]
+        if query == "stanfrd march madnes":
+            unpriced = {"name": "stanford", "probability": None}
+            card = {**page["futures"][-1], "matched_outcome": unpriced}
+            page = {**page, "did_you_mean": None, "futures": [*page["futures"][:-1], card]}
+        return page
+
+    result = await _run_search_gold_family(_Client(answer))
+    assert result["failures"] == [
+        {
+            "query": "stanfrd march madnes",
+            "detail": "'stanfrd march madnes' does not show: meant:stanford march madness",
+        }
+    ]
+    [read] = [r for r in result["evidence"]["per_entity"] if "noted" in r]
+    assert read["noted"] == ["names:stanford: named, with no price to state"]
 
 
 async def test_empty_pages_miss_every_search():
@@ -356,7 +540,7 @@ async def test_one_search_that_could_not_be_asked_is_listed_as_unasked_not_as_a_
 # from a sealed round, and none is in the nightly set. What a filed issue quotes is
 # asserted to come from these and from nowhere else.
 INVENTED = tuple((f"harbor state gulls case {n:02d}", ("shows",)) for n in range(58))
-INVENTED_RIGHT = {"teams": [{"name": "anything"}]}
+INVENTED_RIGHT = {"teams": [{"name": "anything", "sport_key": "basketball_ncaab"}]}
 
 
 async def _filed(monkeypatch, *, misses: int, timeouts: int):

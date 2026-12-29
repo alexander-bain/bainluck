@@ -46,7 +46,7 @@ import asyncio
 import hashlib
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -54,6 +54,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from app.utils.discover_round import reconstruct_discover_judgment_as_of  # noqa: E402
 from app.utils.market_interestingness import (  # noqa: E402
     DEFAULT_WEIGHTS,
     InterestingnessWeights,
@@ -81,10 +82,18 @@ def label_time(label: dict[str, Any]) -> "datetime | None":
 def partition_labels(
     labels_by_market: dict[int, dict[str, Any]], cutoff: "datetime"
 ) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]], int]:
-    """``labeled_at < cutoff`` -> train; ``>= cutoff`` -> holdout (exact cutoff is holdout).
+    """``at < cutoff`` -> train (reconstructed as of ``cutoff``); ``>= cutoff`` -> holdout.
 
-    Labels with no parseable observation time go to NEITHER side and are counted.
+    Exact cutoff is holdout. For in-place Discover revisions (#16314 / 905 A),
+    reconstructs the answer and metadata strictly before ``cutoff`` so later
+    corrections never leak into the training split. Labels with no parseable
+    observation time go to NEITHER side and are counted.
     """
+    cutoff_utc = (
+        cutoff.astimezone(timezone.utc)
+        if cutoff.tzinfo is not None
+        else cutoff.replace(tzinfo=timezone.utc)
+    )
     train: dict[int, dict[str, Any]] = {}
     holdout: dict[int, dict[str, Any]] = {}
     dropped = 0
@@ -93,7 +102,45 @@ def partition_labels(
         if observed is None:
             dropped += 1
             continue
-        (train if observed < cutoff else holdout)[market_id] = label
+        observed_utc = (
+            observed.astimezone(timezone.utc)
+            if observed.tzinfo is not None
+            else observed.replace(tzinfo=timezone.utc)
+        )
+        raw_meta = label.get("label_metadata")
+        meta_was_str = isinstance(raw_meta, str)
+        meta_dict: dict[str, Any] = {}
+        if isinstance(raw_meta, dict):
+            meta_dict = raw_meta
+        elif meta_was_str and raw_meta.strip():
+            try:
+                parsed = json.loads(raw_meta)
+                if isinstance(parsed, dict):
+                    meta_dict = parsed
+            except (TypeError, ValueError):
+                meta_dict = {}
+
+        reconstructed = reconstruct_discover_judgment_as_of(
+            label=str(label.get("label") or ""),
+            created_at=observed_utc,
+            label_metadata=meta_dict,
+            before=cutoff_utc,
+        )
+        if reconstructed is None:
+            holdout[market_id] = label
+            continue
+        cleaned_label = dict(label)
+        if "label" in cleaned_label:
+            cleaned_label["label"] = reconstructed["label"]
+        if "discover_answer" in cleaned_label and reconstructed["discover_answer"] is not None:
+            cleaned_label["discover_answer"] = reconstructed["discover_answer"]
+        if raw_meta is not None:
+            cleaned_label["label_metadata"] = (
+                json.dumps(reconstructed["label_metadata"], sort_keys=True)
+                if meta_was_str
+                else reconstructed["label_metadata"]
+            )
+        train[market_id] = cleaned_label
     return train, holdout, dropped
 
 

@@ -154,9 +154,8 @@ describe("the numbers a reader sees are the ones the collector reads", () => {
       const hero = drawn.querySelector('[data-testid="hero-percent"]')?.textContent;
       const prints = c.prints as unknown as Prints;
       expect(`${hero}%`).toBe(prints[c.page.outcomes[0].name]);
-      const rows = ("ladder_prints" in c ? c.ladder_prints : prints) as Prints;
       const text = lines(page).join(" ");
-      for (const [answer, percent] of Object.entries(rows)) {
+      for (const [answer, percent] of Object.entries(prints)) {
         expect([answer, text.includes(percent)]).toEqual([answer, true]);
       }
     },

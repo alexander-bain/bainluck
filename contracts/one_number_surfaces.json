@@ -419,7 +419,7 @@
       "title_prints": {"Avery Stone": "62%"}
     },
     {
-      "name": "a ladder on its own page, which today rounds each rung by itself",
+      "name": "a ladder on its own page: each rung wears the page's number for it",
       "page": {
         "id": 2101, "name": "How many bridges will Ashfern open in 2097?", "status": "open", "market_type": "quantity", "mutually_exclusive": false,
         "outcomes": [
@@ -429,7 +429,6 @@
         ]
       },
       "prints": {"Above 10": "88%", "Above 20": "79%", "Above 30": "62%"},
-      "ladder_prints": {"Above 10": "89%", "Above 20": "80%", "Above 30": "62%"},
       "title": "Above 10 88% - How many bridges will Ashfern open in 2097?",
       "title_prints": {"Above 10": "88%"}
     },

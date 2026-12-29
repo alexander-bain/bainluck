@@ -32,16 +32,16 @@ function printable(probability: unknown): probability is number {
  * The line this module words is drawn directly above a `FuturesCard`, which prints
  * the same option in one of its rows, so the two must print one number. This is
  * the card's own rule, over the rows the card takes (`top_outcomes`, else
- * `outcomes`): a market of exactly two rows is decided as a pair
- * (`renderedOutcomeRowPercents`), and every other row is rounded from its price by
- * the one formatter. The card does not read a row's served `rendered_percent` for
- * a field, so neither does the line: a line reading "2%" over a row reading "1%"
- * is the fault this replaced.
+ * `outcomes`), and the market's page follows it too (#14071): the whole percent the
+ * server sent with a row wins. Without one, a market of exactly two rows is decided
+ * as a pair (`renderedOutcomeRowPercents`), and every other row is rounded from its
+ * price by the one formatter. A line reading "2%" over a row reading "1%" is the
+ * fault this replaced.
  */
 function cardRowPercents(market: FuturesMarket): Map<number, number | null> {
   const rows = market.top_outcomes || market.outcomes || [];
   const decided = renderedOutcomeRowPercents(rows.map((o) => o.probability));
-  return new Map(rows.map((o, i) => [o.id, decided[i] ?? null]));
+  return new Map(rows.map((o, i) => [o.id, o.rendered_percent ?? decided[i] ?? null]));
 }
 
 /** As `FuturesCard` prints a row: the same formatter, handed the same override. */

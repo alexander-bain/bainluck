@@ -1,0 +1,862 @@
+{
+ "about": "What the website's Search results page draws of one answer of /api/events/search: its market cards by section and in order, the first of them, and whether the page has anything on it (#16893). Everything is made up. backend/app/utils/search_results_page.py answers these cases in backend/tests/test_search_results_page_16893.py, and the page's own functions answer them in frontend/__tests__/searchResultsPage16893.test.ts. The nightly check of family-phrased searches reads a page through the first of the two.",
+ "now": "2031-03-01T12:00:00Z",
+ "cases": [
+  {
+   "name": "with no family the flat order is the page's order",
+   "answer": {
+    "futures": [
+     {
+      "id": 1,
+      "name": "Harbor Cup: reaches the final",
+      "status": "open"
+     },
+     {
+      "id": 2,
+      "name": "Harbor Cup champion",
+      "status": "open"
+     },
+     {
+      "id": 3,
+      "name": "Pier Open winner",
+      "status": "open"
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "Harbor Cup: reaches the final",
+     "Harbor Cup champion",
+     "Pier Open winner"
+    ],
+    "other": [],
+    "past": []
+   },
+   "first": "Harbor Cup: reaches the final",
+   "shows": true
+  },
+  {
+   "name": "a family's member at the head of the flat list is drawn inside its headline's card",
+   "answer": {
+    "futures": [
+     {
+      "id": 1,
+      "name": "Harbor Cup: reaches the final",
+      "status": "open"
+     },
+     {
+      "id": 2,
+      "name": "Harbor Cup champion",
+      "status": "open"
+     },
+     {
+      "id": 3,
+      "name": "Pier Open winner",
+      "status": "open"
+     }
+    ],
+    "futures_families": [
+     {
+      "headline": {
+       "id": 2,
+       "name": "Harbor Cup champion",
+       "status": "open"
+      },
+      "members": [
+       {
+        "id": 1,
+        "name": "Harbor Cup: reaches the final",
+        "status": "open"
+       }
+      ]
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "Harbor Cup champion",
+     "Pier Open winner"
+    ],
+    "other": [],
+    "past": []
+   },
+   "first": "Harbor Cup champion",
+   "shows": true
+  },
+  {
+   "name": "a closed market at the head of the flat list is drawn after the open ones",
+   "answer": {
+    "futures": [
+     {
+      "id": 4,
+      "name": "Harbor Cup champion (last year)",
+      "status": "closed"
+     },
+     {
+      "id": 2,
+      "name": "Harbor Cup champion",
+      "status": "open"
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "Harbor Cup champion"
+    ],
+    "other": [],
+    "past": [
+     "Harbor Cup champion (last year)"
+    ]
+   },
+   "first": "Harbor Cup champion",
+   "shows": true
+  },
+  {
+   "name": "a market that is only in a family is drawn after the flat rows",
+   "answer": {
+    "futures": [
+     {
+      "id": 3,
+      "name": "Pier Open winner",
+      "status": "open"
+     }
+    ],
+    "futures_families": [
+     {
+      "headline": {
+       "id": 2,
+       "name": "Harbor Cup champion",
+       "status": "open"
+      },
+      "members": [
+       {
+        "id": 1,
+        "name": "Harbor Cup: reaches the final",
+        "status": "open"
+       }
+      ]
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "Pier Open winner",
+     "Harbor Cup champion"
+    ],
+    "other": [],
+    "past": []
+   },
+   "first": "Pier Open winner",
+   "shows": true
+  },
+  {
+   "name": "with no flat row a family's headline is the first card",
+   "answer": {
+    "futures": [],
+    "futures_families": [
+     {
+      "headline": {
+       "id": 2,
+       "name": "Harbor Cup champion",
+       "status": "open"
+      },
+      "members": [
+       {
+        "id": 1,
+        "name": "Harbor Cup: reaches the final",
+        "status": "open"
+       }
+      ]
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "Harbor Cup champion"
+    ],
+    "other": [],
+    "past": []
+   },
+   "first": "Harbor Cup champion",
+   "shows": true
+  },
+  {
+   "name": "a family with a closed row is not one card and each of its rows is drawn by itself",
+   "answer": {
+    "futures": [
+     {
+      "id": 1,
+      "name": "Harbor Cup: reaches the final",
+      "status": "open"
+     }
+    ],
+    "futures_families": [
+     {
+      "headline": {
+       "id": 2,
+       "name": "Harbor Cup champion",
+       "status": "open"
+      },
+      "members": [
+       {
+        "id": 1,
+        "name": "Harbor Cup: reaches the final",
+        "status": "open"
+       },
+       {
+        "id": 4,
+        "name": "Harbor Cup champion (last year)",
+        "status": "closed"
+       }
+      ]
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "Harbor Cup: reaches the final",
+     "Harbor Cup champion"
+    ],
+    "other": [],
+    "past": [
+     "Harbor Cup champion (last year)"
+    ]
+   },
+   "first": "Harbor Cup: reaches the final",
+   "shows": true
+  },
+  {
+   "name": "a closing time that has passed is past, one with no zone is other, none at all is open",
+   "answer": {
+    "futures": [
+     {
+      "id": 11,
+      "name": "Closed yesterday",
+      "status": "open",
+      "resolution_date": "2031-02-28T12:00:00Z"
+     },
+     {
+      "id": 12,
+      "name": "No zone",
+      "status": "open",
+      "resolution_date": "2031-06-01T12:00:00"
+     },
+     {
+      "id": 13,
+      "name": "Suspended",
+      "status": "suspended"
+     },
+     {
+      "id": 14,
+      "name": "No closing time",
+      "status": "open"
+     },
+     {
+      "id": 15,
+      "name": "Closes in June",
+      "status": "open",
+      "resolution_date": "2031-06-01T12:00:00+02:00"
+     },
+     {
+      "id": 16,
+      "name": "Resolved",
+      "status": "resolved"
+     },
+     {
+      "id": 17,
+      "name": "Withdrawn",
+      "status": "withdrawn",
+      "resolution_date": "2031-06-01T12:00:00Z"
+     },
+     {
+      "id": 18,
+      "name": "Zone with no colon",
+      "status": "open",
+      "resolution_date": "2031-06-01T12:00:00+0200"
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "No closing time",
+     "Closes in June"
+    ],
+    "other": [
+     "No zone",
+     "Suspended",
+     "Zone with no colon"
+    ],
+    "past": [
+     "Closed yesterday",
+     "Resolved",
+     "Withdrawn"
+    ]
+   },
+   "first": "No closing time",
+   "shows": true
+  },
+  {
+   "name": "only other and past markets: the other ones are drawn first",
+   "answer": {
+    "futures": [
+     {
+      "id": 4,
+      "name": "Harbor Cup champion (last year)",
+      "status": "closed"
+     },
+     {
+      "id": 13,
+      "name": "Suspended",
+      "status": "suspended"
+     }
+    ]
+   },
+   "markets": {
+    "open": [],
+    "other": [
+     "Suspended"
+    ],
+    "past": [
+     "Harbor Cup champion (last year)"
+    ]
+   },
+   "first": "Suspended",
+   "shows": true
+  },
+  {
+   "name": "two copies of one market that disagree: the place of the first, the section of the later one",
+   "answer": {
+    "futures": [
+     {
+      "id": 2,
+      "name": "Harbor Cup champion",
+      "status": "open"
+     },
+     {
+      "id": 3,
+      "name": "Pier Open winner",
+      "status": "open"
+     }
+    ],
+    "futures_families": [
+     {
+      "headline": {
+       "id": 2,
+       "name": "Harbor Cup champion",
+       "status": "closed"
+      },
+      "members": [
+       {
+        "id": 21,
+        "name": "Harbor Cup: top scorer",
+        "status": "open"
+       }
+      ]
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "Pier Open winner",
+     "Harbor Cup: top scorer"
+    ],
+    "other": [],
+    "past": [
+     "Harbor Cup champion"
+    ]
+   },
+   "first": "Pier Open winner",
+   "shows": true
+  },
+  {
+   "name": "two copies that disagree the other way round: a closed copy first stays closed",
+   "answer": {
+    "futures": [
+     {
+      "id": 2,
+      "name": "Harbor Cup champion",
+      "status": "closed"
+     },
+     {
+      "id": 3,
+      "name": "Pier Open winner",
+      "status": "open"
+     }
+    ],
+    "futures_families": [
+     {
+      "headline": {
+       "id": 2,
+       "name": "Harbor Cup champion",
+       "status": "open"
+      },
+      "members": [
+       {
+        "id": 21,
+        "name": "Harbor Cup: top scorer",
+        "status": "open"
+       }
+      ]
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "Pier Open winner",
+     "Harbor Cup: top scorer"
+    ],
+    "other": [],
+    "past": [
+     "Harbor Cup champion"
+    ]
+   },
+   "first": "Pier Open winner",
+   "shows": true
+  },
+  {
+   "name": "a market is inside one card only: the second family that holds it is not one card",
+   "answer": {
+    "futures": [
+     {
+      "id": 1,
+      "name": "Harbor Cup: reaches the final",
+      "status": "open"
+     },
+     {
+      "id": 2,
+      "name": "Harbor Cup champion",
+      "status": "open"
+     },
+     {
+      "id": 3,
+      "name": "Pier Open winner",
+      "status": "open"
+     }
+    ],
+    "futures_families": [
+     {
+      "headline": {
+       "id": 2,
+       "name": "Harbor Cup champion",
+       "status": "open"
+      },
+      "members": [
+       {
+        "id": 1,
+        "name": "Harbor Cup: reaches the final",
+        "status": "open"
+       }
+      ]
+     },
+     {
+      "headline": {
+       "id": 3,
+       "name": "Pier Open winner",
+       "status": "open"
+      },
+      "members": [
+       {
+        "id": 1,
+        "name": "Harbor Cup: reaches the final",
+        "status": "open"
+       }
+      ]
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "Harbor Cup champion",
+     "Pier Open winner"
+    ],
+    "other": [],
+    "past": []
+   },
+   "first": "Harbor Cup champion",
+   "shows": true
+  },
+  {
+   "name": "a market drawn inside one card is not the headline of a family of its own",
+   "answer": {
+    "futures": [
+     {
+      "id": 1,
+      "name": "Harbor Cup: reaches the final",
+      "status": "open"
+     },
+     {
+      "id": 2,
+      "name": "Harbor Cup champion",
+      "status": "open"
+     },
+     {
+      "id": 3,
+      "name": "Pier Open winner",
+      "status": "open"
+     }
+    ],
+    "futures_families": [
+     {
+      "headline": {
+       "id": 2,
+       "name": "Harbor Cup champion",
+       "status": "open"
+      },
+      "members": [
+       {
+        "id": 1,
+        "name": "Harbor Cup: reaches the final",
+        "status": "open"
+       }
+      ]
+     },
+     {
+      "headline": {
+       "id": 1,
+       "name": "Harbor Cup: reaches the final",
+       "status": "open"
+      },
+      "members": [
+       {
+        "id": 3,
+        "name": "Pier Open winner",
+        "status": "open"
+       }
+      ]
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "Harbor Cup champion",
+     "Pier Open winner"
+    ],
+    "other": [],
+    "past": []
+   },
+   "first": "Harbor Cup champion",
+   "shows": true
+  },
+  {
+   "name": "a family that lists one market twice is not one card",
+   "answer": {
+    "futures": [
+     {
+      "id": 1,
+      "name": "Harbor Cup: reaches the final",
+      "status": "open"
+     },
+     {
+      "id": 2,
+      "name": "Harbor Cup champion",
+      "status": "open"
+     }
+    ],
+    "futures_families": [
+     {
+      "headline": {
+       "id": 2,
+       "name": "Harbor Cup champion",
+       "status": "open"
+      },
+      "members": [
+       {
+        "id": 1,
+        "name": "Harbor Cup: reaches the final",
+        "status": "open"
+       },
+       {
+        "id": 1,
+        "name": "Harbor Cup: reaches the final",
+        "status": "open"
+       }
+      ]
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "Harbor Cup: reaches the final",
+     "Harbor Cup champion"
+    ],
+    "other": [],
+    "past": []
+   },
+   "first": "Harbor Cup: reaches the final",
+   "shows": true
+  },
+  {
+   "name": "an answer with nothing in it shows nothing",
+   "answer": {
+    "futures": [],
+    "futures_families": [],
+    "teams": [],
+    "results": [],
+    "event_concepts": [],
+    "collections": [],
+    "did_you_mean": "harbor cup"
+   },
+   "markets": {
+    "open": [],
+    "other": [],
+    "past": []
+   },
+   "first": null,
+   "shows": false
+  },
+  {
+   "name": "a team with no league has no page to link to and is not listed",
+   "answer": {
+    "teams": [
+     {
+      "name": "Harbor Gulls"
+     },
+     {
+      "name": "Pier Herons",
+      "sport_key": "soccer"
+     },
+     {
+      "name": "Quay Rovers",
+      "sport_key": ""
+     }
+    ]
+   },
+   "markets": {
+    "open": [],
+    "other": [],
+    "past": []
+   },
+   "first": null,
+   "shows": false
+  },
+  {
+   "name": "a team with no name is not listed",
+   "answer": {
+    "teams": [
+     {
+      "sport_key": "soccer_harbor"
+     },
+     {
+      "name": null,
+      "sport_key": "soccer_harbor"
+     }
+    ]
+   },
+   "markets": {
+    "open": [],
+    "other": [],
+    "past": []
+   },
+   "first": null,
+   "shows": false
+  },
+  {
+   "name": "a team with a league is listed",
+   "answer": {
+    "teams": [
+     {
+      "name": "Harbor Gulls"
+     },
+     {
+      "name": "Quay Rovers",
+      "sport_key": "soccer_harbor"
+     }
+    ]
+   },
+   "markets": {
+    "open": [],
+    "other": [],
+    "past": []
+   },
+   "first": null,
+   "shows": true
+  },
+  {
+   "name": "a published collection with one market in it is a page with something on it",
+   "answer": {
+    "collections": [
+     {
+      "state": "published",
+      "id": 5,
+      "revision": 2,
+      "name": "Harbor Cup week",
+      "slug": "harbor-cup-week",
+      "type": "collection",
+      "destination": {
+       "kind": "container",
+       "slug": "harbor-cup-week",
+       "web": "/containers/harbor-cup-week",
+       "api": "/api/containers/harbor-cup-week"
+      },
+      "game_count": 0,
+      "question_count": 1
+     }
+    ]
+   },
+   "markets": {
+    "open": [],
+    "other": [],
+    "past": []
+   },
+   "first": null,
+   "shows": true
+  },
+  {
+   "name": "a draft collection is not listed",
+   "answer": {
+    "collections": [
+     {
+      "state": "draft",
+      "id": 5,
+      "revision": 2,
+      "name": "Harbor Cup week",
+      "slug": "harbor-cup-week",
+      "type": "collection",
+      "destination": {
+       "kind": "container",
+       "slug": "harbor-cup-week",
+       "web": "/containers/harbor-cup-week",
+       "api": "/api/containers/harbor-cup-week"
+      },
+      "game_count": 0,
+      "question_count": 1
+     }
+    ]
+   },
+   "markets": {
+    "open": [],
+    "other": [],
+    "past": []
+   },
+   "first": null,
+   "shows": false
+  },
+  {
+   "name": "a collection with nothing in it is not listed",
+   "answer": {
+    "collections": [
+     {
+      "state": "published",
+      "id": 5,
+      "revision": 2,
+      "name": "Harbor Cup week",
+      "slug": "harbor-cup-week",
+      "type": "collection",
+      "destination": {
+       "kind": "container",
+       "slug": "harbor-cup-week",
+       "web": "/containers/harbor-cup-week",
+       "api": "/api/containers/harbor-cup-week"
+      },
+      "game_count": 0,
+      "question_count": 0
+     }
+    ]
+   },
+   "markets": {
+    "open": [],
+    "other": [],
+    "past": []
+   },
+   "first": null,
+   "shows": false
+  },
+  {
+   "name": "a collection with no place to go is not listed",
+   "answer": {
+    "collections": [
+     {
+      "state": "published",
+      "id": 5,
+      "revision": 2,
+      "name": "Harbor Cup week",
+      "slug": "harbor-cup-week",
+      "type": "collection",
+      "destination": {
+       "kind": "container",
+       "slug": "another-week",
+       "web": "/containers/another-week",
+       "api": "/api/containers/another-week"
+      },
+      "game_count": 0,
+      "question_count": 1
+     }
+    ]
+   },
+   "markets": {
+    "open": [],
+    "other": [],
+    "past": []
+   },
+   "first": null,
+   "shows": false
+  },
+  {
+   "name": "a game alone is something to show",
+   "answer": {
+    "results": [
+     {
+      "id": 31,
+      "home_team": "Harbor Gulls",
+      "away_team": "Pier Herons"
+     }
+    ]
+   },
+   "markets": {
+    "open": [],
+    "other": [],
+    "past": []
+   },
+   "first": null,
+   "shows": true
+  },
+  {
+   "name": "a tournament page alone is something to show",
+   "answer": {
+    "event_concepts": [
+     {
+      "key": "event:golf:pier-open",
+      "name": "Pier Open"
+     }
+    ]
+   },
+   "markets": {
+    "open": [],
+    "other": [],
+    "past": []
+   },
+   "first": null,
+   "shows": true
+  },
+  {
+   "name": "a family alone is something to show",
+   "answer": {
+    "futures_families": [
+     {
+      "headline": {
+       "id": 2,
+       "name": "Harbor Cup champion",
+       "status": "open"
+      },
+      "members": [
+       {
+        "id": 1,
+        "name": "Harbor Cup: reaches the final",
+        "status": "open"
+       }
+      ]
+     }
+    ]
+   },
+   "markets": {
+    "open": [
+     "Harbor Cup champion"
+    ],
+    "other": [],
+    "past": []
+   },
+   "first": "Harbor Cup champion",
+   "shows": true
+  }
+ ]
+}
