@@ -5,7 +5,7 @@
  *
  * A two-part version like `"1.1"` fails `parts.count == 3` in
  * `AnonymousFunnelCounts608A.sanitizedAppVersion` (filing every new install/game step
- * under `"0.0.0"`). Only three numeric parts (e.g. `"1.1.0"`) pass unchanged.
+ * under `"0.0.0"`). Only three numeric parts (e.g. `"1.3.0"`) pass unchanged.
  */
 
 import { readFileSync } from "fs";
@@ -62,7 +62,7 @@ describe("#14863 MARKETING_VERSION telemetry sanitizer guard", () => {
   test("project.pbxproj defines a uniform MARKETING_VERSION across all configurations", () => {
     expect(versions.length).toBeGreaterThanOrEqual(20);
     expect(new Set(versions).size).toBe(1);
-    expect(versions[0]).toBe("1.1.0");
+    expect(versions[0]).toBe("1.3.0");
   });
 
   test("Swift sanitizers keep their documented rules and accept MARKETING_VERSION unchanged", () => {

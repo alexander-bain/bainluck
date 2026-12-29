@@ -26,7 +26,7 @@ from decimal import Decimal
 from functools import lru_cache
 from itertools import chain, permutations
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -69,6 +69,10 @@ PUBLIC_BOARD_NAMES_PATH = (
     Path(__file__).resolve().parents[2] / "data" / "guess" / "public_board_names.json"
 )
 logger = logging.getLogger(__name__)
+
+# `guess_user_games.game_kind` of a day someone played only the first five Daily cards.
+# It counts for the streak (570: A) and is not a finished game, so nothing that reads "daily" sees it.
+FIVE_CARD_DAY_KIND = "daily_five"
 
 FULL_POINTS = 20
 TWO_WAY_POINTS = 10
@@ -3700,6 +3704,24 @@ def _summarize_friend_record(
     }
 
 
+async def load_five_card_days(
+    db: AsyncSession, *, user_id: int, today: date
+) -> set[date]:
+    """The earlier days this account played the first five Daily cards (570: A, #15273).
+
+    Today's is left out: the app adds today to these numbers itself while
+    ``daily_played`` is false (#15310). It is in them from tomorrow.
+    """
+    days = await db.scalars(
+        select(GuessUserGame.day_pt).where(
+            GuessUserGame.user_id == user_id,
+            GuessUserGame.game_kind == FIVE_CARD_DAY_KIND,
+            GuessUserGame.day_pt < today,
+        )
+    )
+    return set(days.all())
+
+
 def summarize_user_game_stats(
     daily_games: Sequence[GuessUserGame],
     answers: Sequence[GuessUserAnswer],
@@ -3708,25 +3730,15 @@ def summarize_user_game_stats(
     editions_by_day: Optional[Mapping[date, Mapping[str, Any]]] = None,
     all_topic_totals: Optional[Mapping[str, Mapping[str, Any]]] = None,
     friend_entries: Optional[Sequence[Mapping[str, Any]]] = None,
+    five_card_days: Collection[date] = (),
 ) -> dict[str, Any]:
-    """Compute Pacific-day Daily streaks, scores, topic accuracy, and #15642 comparisons."""
+    """Compute Pacific-day Daily streaks, scores, topic accuracy, and #15642 comparisons.
+
+    ``five_card_days`` count as days played. They have no score or answers of their own.
+    """
     effective_today = today or today_pt()
     ordered = sorted(daily_games, key=lambda row: (row.day_pt, int(row.id or 0)))
-    if not ordered:
-        return {
-            "days_played": 0,
-            "current_streak": 0,
-            "best_streak": 0,
-            "best_score": None,
-            "average_score": None,
-            "accuracy_by_topic": {},
-            "recent_plays": [],
-            "pure_luck_lead": None,
-            "slider_bias": None,
-            "friend_record": None,
-        }
-
-    days_set = {row.day_pt for row in ordered}
+    days_set = {row.day_pt for row in ordered} | set(five_card_days)
     sorted_days = sorted(days_set)
 
     best_streak = 0
@@ -3750,6 +3762,20 @@ def summarize_user_game_stats(
     while cursor is not None and cursor in days_set:
         current_streak += 1
         cursor = cursor - timedelta(days=1)
+
+    if not ordered:
+        return {
+            "days_played": len(days_set),
+            "current_streak": current_streak,
+            "best_streak": best_streak,
+            "best_score": None,
+            "average_score": None,
+            "accuracy_by_topic": {},
+            "recent_plays": [],
+            "pure_luck_lead": None,
+            "slider_bias": None,
+            "friend_record": None,
+        }
 
     scores = [int(row.score or 0) for row in ordered]
     best_score = max(scores)
