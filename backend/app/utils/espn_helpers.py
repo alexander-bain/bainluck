@@ -2799,6 +2799,13 @@ async def create_events_from_unmatched_espn(session, our_events, espn_events, sp
                 stats["espn_fold_guard_skipped"] = stats.get("espn_fold_guard_skipped", 0) + 1
                 continue
 
+            # #7338 / #16899: align ESPN's home/away orientation with the stored row
+            # before writing the first live win probability or snapshot (same rule as
+            # write_espn_win_probability). On a newly attached neutral-site or
+            # reconciled TBD row whose sides are reversed relative to ESPN, leaving
+            # `ee` unoriented stamps the away team's chance and score onto home.
+            ee = orient_espn_event_to_row(event, ee)
+
             # Write win probability snapshot (#1207: skip the pregame win-prob when
             # ESPN reports "in" but the game hasn't started — same premature leak).
             if ee.home_win_probability is not None and not _espn_premature:

@@ -19,8 +19,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.models import Event, Team
+from app.models import Event, ESPNSnapshot, Team
 from app.services import event_registry
+from app.services.espn_api import ESPNEvent, ESPNTeam
 from app.services.event_registry import (
     EventClaim,
     EventIdentity,
@@ -29,6 +30,7 @@ from app.services.event_registry import (
     _update_fields_by_priority,
     find_or_create_event,
 )
+from app.utils.espn_helpers import create_events_from_unmatched_espn
 from tests.test_event_registry import _FakeRegistrySession
 
 NCAAF = "americanfootball_ncaaf"
@@ -429,3 +431,208 @@ class TestSafetyFences:
             claim=EventClaim("espn", "401999200", schedule_derived=True),
         )
         assert [m.id for m in matches] == [alias_row.id]
+
+
+def _make_espn_team(espn_id: str, display_name: str, short_name: str, abbr: str) -> ESPNTeam:
+    return ESPNTeam(
+        espn_id=espn_id,
+        name=display_name,
+        abbreviation=abbr,
+        display_name=display_name,
+        short_name=short_name,
+        nickname=short_name,
+        primary_color=None,
+        secondary_color=None,
+        logo_url=None,
+        logo_url_dark=None,
+        record=None,
+    )
+
+
+def _make_live_espn_event(
+    *,
+    home_team: ESPNTeam,
+    away_team: ESPNTeam,
+    kickoff: datetime,
+    espn_id: str = "401999100",
+    home_win_probability: float | None = 0.78,
+    home_score: int = 17,
+    away_score: int = 7,
+) -> ESPNEvent:
+    return ESPNEvent(
+        espn_id=espn_id,
+        name=f"{away_team.display_name} at {home_team.display_name}",
+        short_name=f"{away_team.abbreviation} @ {home_team.abbreviation}",
+        date=kickoff,
+        status="in",
+        status_detail="1st Quarter",
+        period=1,
+        clock="6:15",
+        home_team=home_team,
+        away_team=away_team,
+        home_score=home_score,
+        away_score=away_score,
+        venue=None,
+        broadcasts=[],
+        home_win_probability=home_win_probability,
+    )
+
+
+class TestFirstLiveAttachmentOrientation:
+    """#16899: first live write in create_events_from_unmatched_espn matches row sides."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "stored_home,stored_away,stored_hid,stored_aid,"
+        "espn_home_name,espn_away_name,"
+        "exp_row_home,exp_row_away,exp_prob,exp_home_score,exp_away_score",
+        [
+            # Away placeholder + swapped ESPN (provider home is Miami 78%, 17-7)
+            (
+                "Utah Utes", "TBD", UTAH_TEAM_ID, TBD_TEAM_ID,
+                "Miami Hurricanes", "Utah Utes",
+                "Utah Utes", "Miami Hurricanes", 0.22, 7, 17,
+            ),
+            # Away placeholder + aligned ESPN
+            (
+                "Utah Utes", "TBD", UTAH_TEAM_ID, TBD_TEAM_ID,
+                "Utah Utes", "Miami Hurricanes",
+                "Utah Utes", "Miami Hurricanes", 0.78, 17, 7,
+            ),
+            # Home placeholder + swapped ESPN (provider home is Utah 78%, 17-7)
+            (
+                "TBD", "Utah Utes", TBD_TEAM_ID, UTAH_TEAM_ID,
+                "Utah Utes", "Miami Hurricanes",
+                "Miami Hurricanes", "Utah Utes", 0.22, 7, 17,
+            ),
+            # Home placeholder + aligned ESPN
+            (
+                "TBD", "Utah Utes", TBD_TEAM_ID, UTAH_TEAM_ID,
+                "Miami Hurricanes", "Utah Utes",
+                "Miami Hurricanes", "Utah Utes", 0.78, 17, 7,
+            ),
+        ],
+    )
+    async def test_first_live_probability_and_snapshot_match_stored_orientation(
+        self,
+        monkeypatch,
+        stored_home,
+        stored_away,
+        stored_hid,
+        stored_aid,
+        espn_home_name,
+        espn_away_name,
+        exp_row_home,
+        exp_row_away,
+        exp_prob,
+        exp_home_score,
+        exp_away_score,
+    ):
+        kickoff = datetime.now(timezone.utc) - timedelta(minutes=12)
+        existing = _make_tbd_row(
+            home=stored_home,
+            away=stored_away,
+            home_team_id=stored_hid,
+            away_team_id=stored_aid,
+            commence_time=kickoff,
+            external_id=None,
+        )
+        session = _FakeRegistrySession(
+            structured_candidates=[existing],
+            sport_id=SPORT_ID,
+            teams=_make_teams(include_miami=True),
+        )
+        teams_by_name = {
+            "Utah Utes": _make_espn_team("254", "Utah Utes", "Utah", "UTAH"),
+            "Miami Hurricanes": _make_espn_team("2390", "Miami Hurricanes", "Miami", "MIA"),
+        }
+        ee = _make_live_espn_event(
+            home_team=teams_by_name[espn_home_name],
+            away_team=teams_by_name[espn_away_name],
+            kickoff=kickoff,
+            home_win_probability=0.78,
+            home_score=17,
+            away_score=7,
+        )
+
+        captured_calls = []
+
+        async def _capture_write(
+            sess, event, source, prob, *, publication_writer=None, values=None, trace_inputs=None
+        ):
+            captured_calls.append({
+                "event": event,
+                "source": source,
+                "prob": prob,
+                "publication_writer": publication_writer,
+                "values": values,
+                "witness": trace_inputs() if trace_inputs else None,
+            })
+
+        monkeypatch.setattr(
+            "app.utils.nonvenue_live_push.write_nonvenue_probability", _capture_write
+        )
+
+        stats: dict = {}
+        await create_events_from_unmatched_espn(session, [], [ee], NCAAF, stats)
+
+        assert stats["espn_events_attached"] == 1
+        assert stats.get("espn_events_created", 0) == 0
+        assert existing.home_team_name == exp_row_home
+        assert existing.away_team_name == exp_row_away
+
+        assert len(captured_calls) == 1
+        call = captured_calls[0]
+        assert call["event"] is existing
+        assert call["source"] == "espn"
+        assert call["prob"] == pytest.approx(exp_prob)
+        assert call["values"]["espn_win_prob_home"] == pytest.approx(exp_prob)
+        assert call["witness"]["home_score"] == exp_home_score
+        assert call["witness"]["away_score"] == exp_away_score
+        assert call["witness"]["home_win_probability"] == pytest.approx(exp_prob)
+
+        snapshots = [obj for obj in session.added if isinstance(obj, ESPNSnapshot)]
+        assert len(snapshots) == 1
+        snap = snapshots[0]
+        assert snap.home_win_probability == pytest.approx(exp_prob)
+        assert snap.away_win_probability == pytest.approx(1.0 - exp_prob)
+        assert snap.home_score == exp_home_score
+        assert snap.away_score == exp_away_score
+
+    @pytest.mark.asyncio
+    async def test_swapped_no_probability_snapshot_matches_stored_orientation(self, monkeypatch):
+        kickoff = datetime.now(timezone.utc) - timedelta(minutes=12)
+        existing = _make_tbd_row(
+            home="Utah Utes",
+            away="TBD",
+            home_team_id=UTAH_TEAM_ID,
+            away_team_id=TBD_TEAM_ID,
+            commence_time=kickoff,
+            external_id=None,
+        )
+        session = _FakeRegistrySession(
+            structured_candidates=[existing],
+            sport_id=SPORT_ID,
+            teams=_make_teams(include_miami=True),
+        )
+        ee = _make_live_espn_event(
+            home_team=_make_espn_team("2390", "Miami Hurricanes", "Miami", "MIA"),
+            away_team=_make_espn_team("254", "Utah Utes", "Utah", "UTAH"),
+            kickoff=kickoff,
+            home_win_probability=None,
+            home_score=17,
+            away_score=7,
+        )
+
+        stats: dict = {}
+        await create_events_from_unmatched_espn(session, [], [ee], NCAAF, stats)
+
+        assert stats["espn_events_attached"] == 1
+        assert stats["espn_history_without_probability"] == 1
+        snapshots = [obj for obj in session.added if isinstance(obj, ESPNSnapshot)]
+        assert len(snapshots) == 1
+        snap = snapshots[0]
+        assert snap.home_win_probability is None
+        assert snap.away_win_probability is None
+        assert snap.home_score == 7
+        assert snap.away_score == 17
