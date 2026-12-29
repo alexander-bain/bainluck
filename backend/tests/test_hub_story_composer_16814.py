@@ -353,3 +353,152 @@ def test_build_hub_story_stack_with_present_sections_live_to_final():
     assert rm_ranked["phase"] == "settled"
     assert rm_comm["status"] == "ready"
     assert [m["kind"] for m in rm_ranked["modules"]] == ["final_recap"]
+
+
+def test_per_module_freshness_no_borrowed_clock_and_nested_present_sections_fields():
+    """Tie freshness strictly to the entries counted by each module:
+    - A recently finished game never lends its fresh completed_at to an undated or stale scheduled game.
+    - Nested present_sections fields (espn.period, current_odds.captured_at, win_probability_sources.*.updated_at)
+      drive live and halftime phases accurately.
+    """
+    from app.utils.container_presentation import present_sections
+
+    # 1. Undated scheduled game beside a recent final
+    undated_sections, _ = present_sections(
+        [
+            {"type": "event", "id": 1, "container_id": 1, "class": "games"},
+            {"type": "event", "id": 2, "container_id": 1, "class": "games"},
+        ],
+        event_cards={
+            1: {
+                "id": 1,
+                "status": "completed",
+                "home_score": 24,
+                "away_score": 17,
+                "completed_at": FRESH_ISO,
+                "hero_probability_source": "settled",
+                "hero_settled_result": "home",
+                "hero_probability": 1.0,
+            },
+            2: {
+                "id": 2,
+                "status": "scheduled",
+                "hero_probability": 0.55,
+            },
+        },
+        market_cards={},
+        market_event_ids={},
+        failed={},
+        order_classes=lambda present: sorted(present),
+        unclassified="unclassified",
+    )
+    u_ranked, u_comm = build_hub_story_stack(_hub("Mixed Slate", undated_sections), now=FIXED_NOW)
+    assert u_ranked["phase"] == "pre_event"
+    assert u_comm["status"] == "withheld"
+    assert u_comm["withheld_reason"] == "missing_timestamp"
+    assert u_comm["as_of"] is None
+    assert u_ranked["modules"] == []
+    assert {"kind": "pre_game_outlook", "title": "Upcoming Matchups", "reason": "stale"} in u_ranked["withheld_modules"]
+
+    # 2. Stale scheduled game (nested current_odds.captured_at) beside a recent final
+    stale_sections, _ = present_sections(
+        [
+            {"type": "event", "id": 1, "container_id": 1, "class": "games"},
+            {"type": "event", "id": 2, "container_id": 1, "class": "games"},
+        ],
+        event_cards={
+            1: {
+                "id": 1,
+                "status": "completed",
+                "home_score": 24,
+                "away_score": 17,
+                "completed_at": FRESH_ISO,
+                "hero_probability_source": "settled",
+                "hero_settled_result": "home",
+                "hero_probability": 1.0,
+            },
+            2: {
+                "id": 2,
+                "status": "scheduled",
+                "hero_probability": 0.55,
+                "current_odds": {"captured_at": AGED_ISO},
+            },
+        },
+        market_cards={},
+        market_event_ids={},
+        failed={},
+        order_classes=lambda present: sorted(present),
+        unclassified="unclassified",
+    )
+    s_ranked, s_comm = build_hub_story_stack(_hub("Mixed Slate", stale_sections), now=FIXED_NOW)
+    assert s_ranked["phase"] == "pre_event"
+    assert s_comm["status"] == "withheld"
+    assert s_comm["withheld_reason"] == "stale_quote"
+    assert s_comm["as_of"] == AGED_ISO
+    assert s_ranked["modules"] == []
+    assert {"kind": "pre_game_outlook", "title": "Upcoming Matchups", "reason": "stale"} in s_ranked["withheld_modules"]
+
+    # 3. Fresh live game (nested espn.period + win_probability_sources.*.updated_at) beside an undated scheduled game
+    live_mixed_sections, _ = present_sections(
+        [
+            {"type": "event", "id": 3, "container_id": 1, "class": "games"},
+            {"type": "event", "id": 4, "container_id": 1, "class": "games"},
+        ],
+        event_cards={
+            3: {
+                "id": 3,
+                "status": "live",
+                "espn": {"period": "Q4", "game_clock": "02:11"},
+                "hero_probability": 0.80,
+                "win_probability_sources": {"kalshi": {"value": 0.80, "updated_at": FRESH_ISO}},
+            },
+            4: {
+                "id": 4,
+                "status": "scheduled",
+                "hero_probability": 0.50,
+            },
+        },
+        market_cards={},
+        market_event_ids={},
+        failed={},
+        order_classes=lambda present: sorted(present),
+        unclassified="unclassified",
+    )
+    lm_ranked, lm_comm = build_hub_story_stack(_hub("Live Slate", live_mixed_sections), now=FIXED_NOW)
+    assert lm_ranked["phase"] == "in_play"
+    assert lm_comm["status"] == "ready"
+    assert lm_comm["as_of"] == FRESH_ISO
+    # Undated scheduled game's 50% must NOT be counted as a close watch entry or upcoming module.
+    assert "between 35% and 65%" not in " ".join(ln["text"] for ln in lm_comm["lines"])
+    assert "Highest displayed probability: 80%." in " ".join(ln["text"] for ln in lm_comm["lines"])
+    assert "live_swing" in [m["kind"] for m in lm_ranked["modules"]]
+    assert "pre_game_outlook" not in [m["kind"] for m in lm_ranked["modules"]]
+    assert "threshold_sweat" not in [m["kind"] for m in lm_ranked["modules"]]
+    assert {"kind": "pre_game_outlook", "title": "Upcoming Matchups", "reason": "stale"} in lm_ranked["withheld_modules"]
+
+    # 4. Fresh halftime game (nested espn.period + current_odds.captured_at)
+    half_sections, _ = present_sections(
+        [{"type": "event", "id": 5, "container_id": 1, "class": "games"}],
+        event_cards={
+            5: {
+                "id": 5,
+                "status": "live",
+                "espn": {"period": "Halftime", "game_clock": "00:00"},
+                "hero_probability": 0.52,
+                "current_odds": {"captured_at": FRESH_ISO},
+            }
+        },
+        market_cards={},
+        market_event_ids={},
+        failed={},
+        order_classes=lambda present: sorted(present),
+        unclassified="unclassified",
+    )
+    h_ranked, h_comm = build_hub_story_stack(_hub("Halftime Hub", half_sections), now=FIXED_NOW)
+    assert h_ranked["phase"] == "intermission"
+    assert h_comm["status"] == "ready"
+    assert h_comm["as_of"] == FRESH_ISO
+    assert "Intermission: 1 active event paused in Halftime Hub." in h_comm["lines"][0]["text"]
+    assert "live_swing" in [m["kind"] for m in h_ranked["modules"]]
+    assert "threshold_sweat" in [m["kind"] for m in h_ranked["modules"]]
+    _assert_clean_copy(h_ranked, h_comm)

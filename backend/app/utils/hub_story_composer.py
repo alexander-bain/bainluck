@@ -112,8 +112,9 @@ def _extract_members(sections: Sequence[Mapping[str, Any]]) -> tuple[list[Mappin
 
 
 def _event_is_intermission(card: Mapping[str, Any]) -> bool:
-    period = str(card.get("period") or "").strip().lower()
-    clock = str(card.get("game_clock") or "").strip().lower()
+    espn = card.get("espn") if isinstance(card.get("espn"), Mapping) else {}
+    period = str(card.get("period") or espn.get("period") or "").strip().lower()
+    clock = str(card.get("game_clock") or espn.get("game_clock") or "").strip().lower()
     return any(tok in period for tok in _INTERMISSION_MARKERS) or any(
         tok in clock for tok in _INTERMISSION_MARKERS
     )
@@ -226,12 +227,78 @@ def _card_probability(card: Mapping[str, Any]) -> float | None:
     return None
 
 
-def _card_observed_at(card: Mapping[str, Any]) -> datetime | None:
-    for key in ("hero_probability_observed_at", "observed_at", "as_of", "completed_at"):
+def _card_observed_at(
+    card: Mapping[str, Any],
+    *,
+    for_settled: bool = False,
+    for_market: bool = False,
+) -> datetime | None:
+    """Return the observation clock owned by this card without borrowing unrelated clocks."""
+    if for_settled:
+        if for_market:
+            for key in ("prices_updated_at", "observed_at", "as_of", "completed_at"):
+                ts = _parse_utc(card.get(key))
+                if ts is not None:
+                    return ts
+            return None
+        return _parse_utc(card.get("completed_at"))
+
+    if for_market:
+        for key in ("prices_updated_at", "hero_probability_observed_at", "observed_at", "as_of"):
+            ts = _parse_utc(card.get(key))
+            if ts is not None:
+                return ts
+        return None
+
+    for key in ("hero_probability_observed_at", "observed_at", "as_of"):
         ts = _parse_utc(card.get(key))
         if ts is not None:
             return ts
+    current_odds = card.get("current_odds")
+    if isinstance(current_odds, Mapping):
+        ts = _parse_utc(current_odds.get("captured_at"))
+        if ts is not None:
+            return ts
+    wp_sources = card.get("win_probability_sources")
+    if isinstance(wp_sources, Mapping):
+        src_times = [
+            ts
+            for entry in wp_sources.values()
+            if isinstance(entry, Mapping)
+            and (ts := _parse_utc(entry.get("updated_at") or entry.get("observed_at"))) is not None
+        ]
+        if src_times:
+            # Conservative oldest-contributor clock so one stale source cannot hide behind a fresh one.
+            return min(src_times)
     return None
+
+
+def _is_fresh_ts(ts: datetime | None, *, clock: datetime, max_age_hours: float) -> bool:
+    if ts is None:
+        return False
+    age_hours = (clock - ts).total_seconds() / 3600.0
+    return -0.25 <= age_hours <= max_age_hours
+
+
+def _pool_freshness(
+    cards: Sequence[Mapping[str, Any]],
+    *,
+    clock: datetime,
+    max_age_hours: float,
+    for_settled: bool = False,
+    for_market: bool = False,
+) -> tuple[bool, datetime | None, str | None]:
+    ts_pool = [
+        t
+        for c in cards
+        if (t := _card_observed_at(c, for_settled=for_settled, for_market=for_market)) is not None
+    ]
+    if not ts_pool:
+        return False, None, "missing_timestamp"
+    newest = max(ts_pool)
+    if not _is_fresh_ts(newest, clock=clock, max_age_hours=max_age_hours):
+        return False, newest, "stale_quote"
+    return True, newest, None
 
 
 def _is_pinned(card: Mapping[str, Any]) -> bool:
@@ -265,7 +332,6 @@ def build_hub_story_stack(
     events, markets = _extract_members(sections)
     phase, settled_verified = resolve_hub_story_phase(events, markets)
 
-    all_cards = [*events, *markets]
     active_events = [
         ev for ev in events
         if str(ev.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_") in (_LIVE_STATUSES | _DELAYED_STATUSES)
@@ -274,10 +340,52 @@ def build_hub_story_stack(
         ev for ev in events
         if str(ev.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_") in _PRE_STATUSES
     ]
+    settled_events = [
+        ev for ev in events
+        if str(ev.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_") in _SETTLED_STATUSES
+    ]
+    open_markets = [
+        mkt for mkt in markets
+        if str(mkt.get("status") or "open").strip().lower() in (_PRE_STATUSES | _LIVE_STATUSES)
+    ]
+    settled_markets = [
+        mkt for mkt in markets
+        if str(mkt.get("status") or "open").strip().lower() in _SETTLED_STATUSES
+    ]
 
-    # Pick the newest observation timestamp from the displayed members.
-    ts_pool = [t for c in (active_events or all_cards) if (t := _card_observed_at(c)) is not None]
-    newest_ts = max(ts_pool) if ts_pool else None
+    # Tie headline freshness strictly to the entries counted by the hub's resolved phase.
+    # A recently finished game must never lend its fresh clock to undated/stale scheduled games.
+    if phase == "settled":
+        if events:
+            headline_cards = settled_events
+            headline_is_market = False
+        else:
+            headline_cards = settled_markets
+            headline_is_market = True
+        _hl_fresh, newest_ts, _hl_reason = _pool_freshness(
+            headline_cards, clock=clock, max_age_hours=max_age_hours, for_settled=True, for_market=headline_is_market
+        )
+    elif phase in ACTIVE_PHASES:
+        headline_cards = active_events
+        headline_is_market = False
+        _hl_fresh, newest_ts, _hl_reason = _pool_freshness(
+            headline_cards, clock=clock, max_age_hours=max_age_hours, for_settled=False, for_market=False
+        )
+    elif phase == "pre_event":
+        if events:
+            headline_cards = pre_events
+            headline_is_market = False
+        else:
+            headline_cards = open_markets
+            headline_is_market = True
+        _hl_fresh, newest_ts, _hl_reason = _pool_freshness(
+            headline_cards, clock=clock, max_age_hours=max_age_hours, for_settled=False, for_market=headline_is_market
+        )
+    else:
+        headline_cards = ()
+        headline_is_market = False
+        _hl_fresh, newest_ts, _hl_reason = False, None, "unknown_phase"
+
     all_active_pinned = bool(active_events) and all(_is_pinned(c) for c in active_events)
 
     def _withheld(reason: str) -> dict[str, Any]:
@@ -368,7 +476,18 @@ def build_hub_story_stack(
                         "metrics": {"market_count": len(markets)},
                     })
 
-            probs = [p for c in all_cards if (p := _card_probability(c)) is not None]
+            # Count probabilities strictly from fresh entries actually owned by this phase headline.
+            probs = [
+                p
+                for c in headline_cards
+                if _is_fresh_ts(
+                    _card_observed_at(c, for_settled=False, for_market=headline_is_market),
+                    clock=clock,
+                    max_age_hours=max_age_hours,
+                )
+                and (not _is_pinned(c))
+                and (p := _card_probability(c)) is not None
+            ]
             close_count = sum(1 for p in probs if 0.35 <= p <= 0.65)
             if close_count > 0:
                 lines.append({
@@ -400,9 +519,35 @@ def build_hub_story_stack(
                 else _withheld("filtered_causal_language")
             )
 
-    fresh_quote = commentary["status"] == "ready"
-    probs_all = [p for c in all_cards if (p := _card_probability(c)) is not None]
-    close_total = sum(1 for p in probs_all if 0.35 <= p <= 0.65)
+    pre_fresh, _pre_ts, _pre_reason = _pool_freshness(
+        pre_events, clock=clock, max_age_hours=max_age_hours, for_settled=False, for_market=False
+    )
+    active_fresh = (
+        phase in ACTIVE_PHASES
+        and not all_active_pinned
+        and _pool_freshness(
+            active_events, clock=clock, max_age_hours=max_age_hours, for_settled=False, for_market=False
+        )[0]
+    )
+    markets_fresh, _mkt_ts, _mkt_reason = _pool_freshness(
+        open_markets if phase != "settled" else settled_markets,
+        clock=clock,
+        max_age_hours=max_age_hours,
+        for_settled=(phase == "settled"),
+        for_market=True,
+    )
+    fresh_active_probs = [
+        p
+        for c in active_events
+        if _is_fresh_ts(
+            _card_observed_at(c, for_settled=False, for_market=False),
+            clock=clock,
+            max_age_hours=max_age_hours,
+        )
+        and not _is_pinned(c)
+        and (p := _card_probability(c)) is not None
+    ]
+    close_total = sum(1 for p in fresh_active_probs if 0.35 <= p <= 0.65)
 
     candidates: list[dict[str, Any]] = []
     if pre_events:
@@ -410,7 +555,7 @@ def build_hub_story_stack(
             "kind": "pre_game_outlook",
             "title": "Upcoming Matchups",
             "item_count": len(pre_events),
-            "is_fresh": fresh_quote,
+            "is_fresh": pre_fresh,
             "grounded": True,
             "reason": "upcoming_events",
         })
@@ -419,7 +564,7 @@ def build_hub_story_stack(
             "kind": "live_swing",
             "title": "Live Games",
             "item_count": len(active_events),
-            "is_fresh": fresh_quote,
+            "is_fresh": active_fresh,
             "grounded": True,
             "reason": "active_events",
         })
@@ -428,7 +573,7 @@ def build_hub_story_stack(
             "kind": "threshold_sweat",
             "title": "Close Probability Watch",
             "item_count": close_total,
-            "is_fresh": fresh_quote,
+            "is_fresh": active_fresh,
             "grounded": True,
             "reason": "competitive_win_range",
         })
@@ -437,7 +582,7 @@ def build_hub_story_stack(
             "kind": "prop_spotlight",
             "title": "Key Markets",
             "item_count": len(markets),
-            "is_fresh": True,
+            "is_fresh": True if phase == "settled" else markets_fresh,
             "grounded": True,
             "reason": "collection_markets",
         })
