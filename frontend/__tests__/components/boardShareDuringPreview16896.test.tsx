@@ -27,7 +27,6 @@ import {
   parseMarketPreview,
   type MarketPreviews,
 } from "@/lib/discover/marketPreview";
-import { futuresDistributionBoard } from "@/lib/discover/futuresBoard";
 
 jest.mock("next/navigation", () => ({
   __esModule: true,
