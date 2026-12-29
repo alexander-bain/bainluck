@@ -47,7 +47,7 @@ const COMM_LIVE: GroundedCommentaryPayload = {
   status: "ready",
   withheld_reason: null,
   as_of: "2026-12-28T19:55:00Z",
-  source_label: "Blended probabilities",
+  source_label: "Combined probabilities",
   lines: [
     { kind: "hub_summary", text: "Live: 2 live events and 4 upcoming in NFL Week 12." },
     { kind: "close_watch_summary", text: "3 entries currently between 35% and 65% probability." },

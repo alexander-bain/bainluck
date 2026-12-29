@@ -138,13 +138,38 @@ def _event_is_verified_settled(card: Mapping[str, Any]) -> bool:
     return True
 
 
+def _market_option_rows(card: Mapping[str, Any]) -> tuple[list[Mapping[str, Any]], bool]:
+    """Return ``(rows, is_complete_board)`` reading ``outcomes`` first then ``top_outcomes``."""
+    raw = card.get("outcomes")
+    used_top = False
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+        raw = card.get("top_outcomes")
+        used_top = True
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+        return [], False
+    rows = [o for o in raw if isinstance(o, Mapping)]
+    if used_top:
+        outcome_count = card.get("outcome_count")
+        is_complete = outcome_count is None or (
+            isinstance(outcome_count, int) and not isinstance(outcome_count, bool) and len(rows) == outcome_count
+        )
+    else:
+        is_complete = True
+    return rows, is_complete
+
+
 def _market_is_verified_settled(card: Mapping[str, Any]) -> bool:
-    outcomes = card.get("outcomes")
-    if not isinstance(outcomes, Sequence) or isinstance(outcomes, (str, bytes)) or len(outcomes) < 2:
+    from app.utils.futures_liveness import leg_is_graded
+
+    rows, is_complete = _market_option_rows(card)
+    if not is_complete or len(rows) < 2:
         return False
-    flags = [o.get("is_winner") for o in outcomes if isinstance(o, Mapping)]
-    if len(flags) < 2 or not all(isinstance(f, bool) for f in flags):
+    flags = [o.get("is_winner") for o in rows]
+    if not all(isinstance(f, bool) for f in flags):
         return False
+    if any("resolution_source" in o for o in rows):
+        if not all(leg_is_graded(o.get("is_winner"), o.get("resolution_source")) for o in rows):
+            return False
     return sum(1 for f in flags if f is True) == 1
 
 
@@ -218,9 +243,9 @@ def _card_probability(card: Mapping[str, Any]) -> float | None:
         prob = _valid_prob(card.get(key))
         if prob is not None:
             return prob
-    outcomes = card.get("outcomes")
-    if isinstance(outcomes, Sequence) and not isinstance(outcomes, (str, bytes)):
-        probs = [_valid_prob(o.get("probability")) for o in outcomes if isinstance(o, Mapping)]
+    rows, _is_complete = _market_option_rows(card)
+    if rows:
+        probs = [_valid_prob(o.get("probability")) for o in rows]
         clean = [p for p in probs if p is not None]
         if clean:
             return max(clean)
@@ -332,10 +357,15 @@ def build_hub_story_stack(
     events, markets = _extract_members(sections)
     phase, settled_verified = resolve_hub_story_phase(events, markets)
 
-    active_events = [
+    live_events = [
         ev for ev in events
-        if str(ev.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_") in (_LIVE_STATUSES | _DELAYED_STATUSES)
+        if str(ev.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_") in _LIVE_STATUSES
     ]
+    delayed_events = [
+        ev for ev in events
+        if str(ev.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_") in _DELAYED_STATUSES
+    ]
+    active_events = [*live_events, *delayed_events]
     pre_events = [
         ev for ev in events
         if str(ev.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_") in _PRE_STATUSES
@@ -354,7 +384,7 @@ def build_hub_story_stack(
     ]
 
     # Tie headline freshness strictly to the entries counted by the hub's resolved phase.
-    # A recently finished game must never lend its fresh clock to undated/stale scheduled games.
+    # Keep delayed/suspended games out of the live event pool when live games are present.
     if phase == "settled":
         if events:
             headline_cards = settled_events
@@ -365,8 +395,14 @@ def build_hub_story_stack(
         _hl_fresh, newest_ts, _hl_reason = _pool_freshness(
             headline_cards, clock=clock, max_age_hours=max_age_hours, for_settled=True, for_market=headline_is_market
         )
-    elif phase in ACTIVE_PHASES:
-        headline_cards = active_events
+    elif phase in ("in_play", "intermission"):
+        headline_cards = live_events
+        headline_is_market = False
+        _hl_fresh, newest_ts, _hl_reason = _pool_freshness(
+            headline_cards, clock=clock, max_age_hours=max_age_hours, for_settled=False, for_market=False
+        )
+    elif phase == "delayed":
+        headline_cards = delayed_events
         headline_is_market = False
         _hl_fresh, newest_ts, _hl_reason = _pool_freshness(
             headline_cards, clock=clock, max_age_hours=max_age_hours, for_settled=False, for_market=False
@@ -386,7 +422,7 @@ def build_hub_story_stack(
         headline_is_market = False
         _hl_fresh, newest_ts, _hl_reason = False, None, "unknown_phase"
 
-    all_active_pinned = bool(active_events) and all(_is_pinned(c) for c in active_events)
+    all_active_pinned = bool(headline_cards) and phase in ACTIVE_PHASES and all(_is_pinned(c) for c in headline_cards)
 
     def _withheld(reason: str) -> dict[str, Any]:
         return {
@@ -442,25 +478,38 @@ def build_hub_story_stack(
         else:
             lines: list[dict[str, Any]] = []
             if phase == "in_play":
-                parts = [_plural(len(active_events), "live event")]
+                parts = [_plural(len(live_events), "live event")]
+                if delayed_events:
+                    parts.append(f"{len(delayed_events)} delayed")
                 if pre_events:
                     parts.append(f"{len(pre_events)} upcoming")
+                metrics: dict[str, Any] = {
+                    "live_count": len(live_events),
+                    "upcoming_count": len(pre_events),
+                }
+                if delayed_events:
+                    metrics["delayed_count"] = len(delayed_events)
                 lines.append({
                     "kind": "hub_summary",
                     "text": f"Live: {' and '.join(parts)} in {title}.",
-                    "metrics": {"live_count": len(active_events), "upcoming_count": len(pre_events)},
+                    "metrics": metrics,
                 })
             elif phase == "intermission":
+                parts = [_plural(len(live_events), "active event")]
+                metrics = {"live_count": len(live_events)}
+                if delayed_events:
+                    parts.append(f"{len(delayed_events)} delayed")
+                    metrics["delayed_count"] = len(delayed_events)
                 lines.append({
                     "kind": "hub_summary",
-                    "text": f"Intermission: {_plural(len(active_events), 'active event')} paused in {title}.",
-                    "metrics": {"live_count": len(active_events)},
+                    "text": f"Intermission: {' and '.join(parts)} paused in {title}.",
+                    "metrics": metrics,
                 })
             elif phase == "delayed":
                 lines.append({
                     "kind": "hub_summary",
-                    "text": f"Delayed: {_plural(len(active_events), 'delayed event')} in {title}.",
-                    "metrics": {"delayed_count": len(active_events)},
+                    "text": f"Delayed: {_plural(len(delayed_events), 'delayed event')} in {title}.",
+                    "metrics": {"delayed_count": len(delayed_events)},
                 })
             else:
                 if events:
@@ -512,7 +561,7 @@ def build_hub_story_stack(
                     "status": "ready",
                     "withheld_reason": None,
                     "as_of": newest_ts.isoformat(),
-                    "source_label": "Blended probabilities",
+                    "source_label": "Combined probabilities",
                     "lines": safe_lines,
                 }
                 if safe_lines
@@ -522,11 +571,12 @@ def build_hub_story_stack(
     pre_fresh, _pre_ts, _pre_reason = _pool_freshness(
         pre_events, clock=clock, max_age_hours=max_age_hours, for_settled=False, for_market=False
     )
+    live_pool = delayed_events if phase == "delayed" else live_events
     active_fresh = (
         phase in ACTIVE_PHASES
         and not all_active_pinned
         and _pool_freshness(
-            active_events, clock=clock, max_age_hours=max_age_hours, for_settled=False, for_market=False
+            live_pool, clock=clock, max_age_hours=max_age_hours, for_settled=False, for_market=False
         )[0]
     )
     markets_fresh, _mkt_ts, _mkt_reason = _pool_freshness(
@@ -538,7 +588,7 @@ def build_hub_story_stack(
     )
     fresh_active_probs = [
         p
-        for c in active_events
+        for c in live_pool
         if _is_fresh_ts(
             _card_observed_at(c, for_settled=False, for_market=False),
             clock=clock,
@@ -559,11 +609,11 @@ def build_hub_story_stack(
             "grounded": True,
             "reason": "upcoming_events",
         })
-    if phase in ACTIVE_PHASES and active_events:
+    if phase in ACTIVE_PHASES and live_pool:
         candidates.append({
             "kind": "live_swing",
-            "title": "Live Games",
-            "item_count": len(active_events),
+            "title": "Live Games" if phase != "delayed" else "Delayed Games",
+            "item_count": len(live_pool),
             "is_fresh": active_fresh,
             "grounded": True,
             "reason": "active_events",

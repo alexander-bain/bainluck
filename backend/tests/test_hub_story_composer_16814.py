@@ -121,7 +121,7 @@ def test_build_hub_story_stack_live_with_upcoming_and_close_watch():
     ranked, comm = build_hub_story_stack(payload, now=FIXED_NOW)
     assert ranked["phase"] == "in_play"
     assert comm["status"] == "ready"
-    assert comm["source_label"] == "Blended probabilities"
+    assert comm["source_label"] == "Combined probabilities"
     assert comm["lines"][0]["text"] == "Live: 1 live event and 1 upcoming in NFL Week 12."
     assert "between 35% and 65% probability" in comm["lines"][1]["text"]
     kinds = [m["kind"] for m in ranked["modules"]]
@@ -502,3 +502,190 @@ def test_per_module_freshness_no_borrowed_clock_and_nested_present_sections_fiel
     assert "live_swing" in [m["kind"] for m in h_ranked["modules"]]
     assert "threshold_sweat" in [m["kind"] for m in h_ranked["modules"]]
     _assert_clean_copy(h_ranked, h_comm)
+
+
+def test_published_market_top_outcomes_and_mixed_live_suspended_counts():
+    """Checker #8184731932 & Coordinator #8184813795:
+    1. Real `_format_futures_for_search` output emits `top_outcomes` + `outcome_count`
+       (not `outcomes`): open 52/48 2-option market counts close-watch split,
+       complete verified resolved board emits Final Recap, and incomplete/ungraded
+       boards withhold as `unverified_result`.
+    2. 1 fresh live game + 1 undated suspended game reports `1 live event` and
+       `1 delayed` in either order (never `2 live events`); suspended alone says `Delayed`.
+    """
+    from types import SimpleNamespace
+
+    from app.routes.events import _format_futures_for_search
+    from app.utils.container_presentation import present_sections
+
+    def _mk_market(status: str, outcomes: list[SimpleNamespace]):
+        return SimpleNamespace(
+            id=501,
+            external_id="TEST-501",
+            name="Will Team A win the division?",
+            sport=SimpleNamespace(key="football_nfl", name="NFL"),
+            category="sports",
+            llm_sport_category="football",
+            market_tier=1,
+            market_type="duel",
+            status=status,
+            source="kalshi",
+            resolution_date=FIXED_NOW + timedelta(days=7),
+            updated_at=FIXED_NOW - timedelta(minutes=5),
+            mutually_exclusive=True,
+            outcomes=outcomes,
+            market_metadata={},
+            llm_gender=None,
+            llm_level=None,
+            llm_league="NFL",
+            description=None,
+            volume=1000,
+            volume_24h=100,
+            liquidity=500.0,
+            open_interest=200,
+            settled_at=FIXED_NOW - timedelta(minutes=5) if status == "resolved" else None,
+        )
+
+    # (a) Fresh 52/48 2-option open market via real _format_futures_for_search + present_sections
+    open_mkt = _mk_market(
+        "open",
+        [
+            SimpleNamespace(
+                id=1, external_id="TEST-501-YES", name="Yes", current_probability=0.52, current_american_odds=-108,
+                probability_change_24h=0.02, is_winner=False, resolution_source=None,
+                last_updated=FIXED_NOW - timedelta(minutes=5), price_changed_at=FIXED_NOW - timedelta(minutes=5),
+                volume=500, current_yes_bid=0.51, current_yes_ask=0.53, rank=1,
+            ),
+            SimpleNamespace(
+                id=2, external_id="TEST-501-NO", name="No", current_probability=0.48, current_american_odds=108,
+                probability_change_24h=-0.02, is_winner=False, resolution_source=None,
+                last_updated=FIXED_NOW - timedelta(minutes=5), price_changed_at=FIXED_NOW - timedelta(minutes=5),
+                volume=500, current_yes_bid=0.47, current_yes_ask=0.49, rank=2,
+            ),
+        ],
+    )
+    open_card = _format_futures_for_search(open_mkt, set())
+    assert "top_outcomes" in open_card and "outcomes" not in open_card
+    open_sections, _ = present_sections(
+        [{"type": "market", "id": 501, "container_id": 1, "class": "futures"}],
+        event_cards={},
+        market_cards={501: open_card},
+        market_event_ids={501: None},
+        failed={},
+        order_classes=lambda present: sorted(present),
+        unclassified="unclassified",
+    )
+    o_ranked, o_comm = build_hub_story_stack(_hub("Division Hub", open_sections), now=FIXED_NOW)
+    assert o_ranked["phase"] == "pre_event"
+    assert o_comm["status"] == "ready"
+    assert o_comm["source_label"] == "Combined probabilities"
+    assert "1 entry currently between 35% and 65% probability." in " ".join(ln["text"] for ln in o_comm["lines"])
+
+    # (b) Complete resolved 2-option board with verified winner flags -> Final Recap emitted
+    res_mkt = _mk_market(
+        "resolved",
+        [
+            SimpleNamespace(
+                id=1, external_id="TEST-501-YES", name="Yes", current_probability=1.0, current_american_odds=None,
+                probability_change_24h=0.48, is_winner=True, resolution_source="api_settlement",
+                last_updated=FIXED_NOW - timedelta(minutes=5), price_changed_at=FIXED_NOW - timedelta(minutes=5),
+                volume=500, current_yes_bid=None, current_yes_ask=None, rank=1,
+            ),
+            SimpleNamespace(
+                id=2, external_id="TEST-501-NO", name="No", current_probability=0.0, current_american_odds=None,
+                probability_change_24h=-0.48, is_winner=False, resolution_source="api_settlement",
+                last_updated=FIXED_NOW - timedelta(minutes=5), price_changed_at=FIXED_NOW - timedelta(minutes=5),
+                volume=500, current_yes_bid=None, current_yes_ask=None, rank=2,
+            ),
+        ],
+    )
+    res_card = _format_futures_for_search(res_mkt, set())
+    res_sections, _ = present_sections(
+        [{"type": "market", "id": 501, "container_id": 1, "class": "futures"}],
+        event_cards={},
+        market_cards={501: res_card},
+        market_event_ids={501: None},
+        failed={},
+        order_classes=lambda present: sorted(present),
+        unclassified="unclassified",
+    )
+    r_ranked, r_comm = build_hub_story_stack(_hub("Division Hub", res_sections), now=FIXED_NOW)
+    assert r_ranked["phase"] == "settled"
+    assert r_comm["status"] == "ready"
+    assert [m["kind"] for m in r_ranked["modules"]] == ["final_recap"]
+
+    # (c) Ungraded & truncated board controls -> withheld as unverified_result
+    ungraded_card = {
+        **res_card,
+        "top_outcomes": [
+            {"name": "Yes", "probability": 1.0, "is_winner": True, "resolution_source": "api_settlement"},
+            {"name": "No", "probability": 0.0, "is_winner": False, "resolution_source": None},
+        ],
+        "outcome_count": 2,
+    }
+    truncated_card = {**res_card, "outcome_count": 6}
+    for bad_card in (ungraded_card, truncated_card):
+        bad_sections, _ = present_sections(
+            [{"type": "market", "id": 501, "container_id": 1, "class": "futures"}],
+            event_cards={},
+            market_cards={501: bad_card},
+            market_event_ids={501: None},
+            failed={},
+            order_classes=lambda present: sorted(present),
+            unclassified="unclassified",
+        )
+        b_ranked, b_comm = build_hub_story_stack(_hub("Division Hub", bad_sections), now=FIXED_NOW)
+        assert b_ranked["phase"] == "settled"
+        assert b_comm["status"] == "withheld"
+        assert b_comm["withheld_reason"] == "unverified_result"
+        assert "final_recap" not in [m["kind"] for m in b_ranked["modules"]]
+
+    # (d) 1 fresh live game (58%) + 1 undated suspended game in BOTH orders
+    live_card = {
+        "id": 10,
+        "status": "live",
+        "espn": {"period": "Q3", "game_clock": "05:10"},
+        "hero_probability": 0.58,
+        "current_odds": {"captured_at": (FIXED_NOW - timedelta(minutes=1)).isoformat()},
+    }
+    susp_card = {
+        "id": 11,
+        "status": "suspended",
+        "hero_probability": 0.50,
+    }
+    for order in ([10, 11], [11, 10]):
+        mix_sections, _ = present_sections(
+            [{"type": "event", "id": eid, "container_id": 1, "class": "games"} for eid in order],
+            event_cards={10: live_card, 11: susp_card},
+            market_cards={},
+            market_event_ids={},
+            failed={},
+            order_classes=lambda present: sorted(present),
+            unclassified="unclassified",
+        )
+        m_ranked, m_comm = build_hub_story_stack(_hub("Sunday Slate", mix_sections), now=FIXED_NOW)
+        assert m_ranked["phase"] == "in_play"
+        assert m_comm["status"] == "ready"
+        headline = m_comm["lines"][0]
+        assert "1 live event" in headline["text"]
+        assert "2 live events" not in headline["text"]
+        assert "1 delayed" in headline["text"]
+        assert headline["metrics"]["live_count"] == 1
+        assert headline["metrics"]["delayed_count"] == 1
+        live_mod = next(m for m in m_ranked["modules"] if m["kind"] == "live_swing")
+        assert live_mod["item_count"] == 1
+
+    # Suspended alone -> Delayed
+    only_susp_sections, _ = present_sections(
+        [{"type": "event", "id": 11, "container_id": 1, "class": "games"}],
+        event_cards={11: {**susp_card, "current_odds": {"captured_at": FRESH_ISO}}},
+        market_cards={},
+        market_event_ids={},
+        failed={},
+        order_classes=lambda present: sorted(present),
+        unclassified="unclassified",
+    )
+    d_ranked, d_comm = build_hub_story_stack(_hub("Sunday Slate", only_susp_sections), now=FIXED_NOW)
+    assert d_ranked["phase"] == "delayed"
+    assert d_comm["status"] == "ready"
+    assert d_comm["lines"][0]["text"] == "Delayed: 1 delayed event in Sunday Slate."
