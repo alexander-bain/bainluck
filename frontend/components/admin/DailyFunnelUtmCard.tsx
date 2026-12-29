@@ -19,6 +19,10 @@ export interface DailyFunnelStepCounts {
   share?: number;
   /** Card 1 sent to a friend on its own. */
   question_share?: number;
+  /** The "Get the app" line under the five-card score came on screen (Apple devices only). */
+  five_card_app_seen?: number;
+  /** A tap on that line. Not an install: App Store Connect counts those. */
+  five_card_app_tap?: number;
 }
 
 export interface DailyFunnelConversionRates {
@@ -207,6 +211,8 @@ const STEP_META: ReadonlyArray<{
     fromPrevKey: "finish_to_share",
   },
   { key: "question_share", label: "Question Sent", shortLabel: "Ask" },
+  { key: "five_card_app_seen", label: "App Line Seen", shortLabel: "App seen" },
+  { key: "five_card_app_tap", label: "App Line Tap", shortLabel: "App tap" },
 ];
 
 const PER_CARD_SEQUENCE: ReadonlyArray<keyof DailyFunnelStepCounts> = [

@@ -12,6 +12,7 @@ import { recordFunnelStep } from "@/lib/funnelCount";
 import { cardMarkOutcome } from "./CardProgressMarks";
 import { Header } from "./DailyHeader";
 import { FirstMomentShield } from "./FirstMomentShield";
+import { FiveCardAppLink } from "./FiveCardAppLink";
 import { AskAFriend, questionShareUrl } from "./OneQuestion";
 import { PANEL, PRIMARY } from "./playStyles";
 import type { Daily } from "./useDailyGame";
@@ -89,7 +90,7 @@ export function fiveCardResult(daily: Daily) {
           </p>
         </div>
 
-        {/* A double tap on "See your score" must not press either of these. */}
+        {/* A double tap on "See your score" must not press any of these. */}
         <FirstMomentShield className="space-y-3 [@media(max-height:599px)]:space-y-2">
         <div>
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
@@ -123,6 +124,7 @@ export function fiveCardResult(daily: Daily) {
             />
           </div>
         )}
+        <FiveCardAppLink roundKey={pack.id} isToday={isToday} />
         </FirstMomentShield>
       </div>
     </div>
