@@ -394,6 +394,24 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
       await scrollTo(146);
       expect(seen()).toBe(1);
       expect(moved()).toEqual([66]);
+      await close();
+
+      // Another visit: tapped at 100, with 34 of its 44 pixels showing, and gone to the App Store from there.
+      resetDailyFunnelAttributionForTests();
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      saveBetCheckAnswer("no");
+      jest.mocked(globalThis.fetch).mockClear();
+      await open(AD);
+      await play(5);
+      layout = { ...layout, ...at(0) };
+      await click(find("next-button"));
+      await scrollTo(100);
+      expect(seen()).toBe(0);
+      jest.setSystemTime(Date.now() + 1000);
+      find("five-card-app-link")!.addEventListener("click", (event) => event.preventDefault());
+      await click(find("five-card-app-link"));
+      expect(steps().slice(-2)).toEqual(["five_card_app_seen", "five_card_app_tap"]);
     } finally {
       agent.mockRestore();
     }

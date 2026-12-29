@@ -66,7 +66,10 @@ export function FiveCardAppLink({ roundKey, isToday }: { roundKey: string; isTod
       <a
         href={appStoreCampaignUrl(APP_STORE_CAMPAIGNS.fiveCardGetTheApp)}
         onClick={() => {
-          if (isToday) recordDailyFunnelStep("five_card_app_tap", { roundKey });
+          if (!isToday) return;
+          // The words can be read and tapped before all of the link is clear, so a tap is a sighting too.
+          recordDailyFunnelStep("five_card_app_seen", { roundKey });
+          recordDailyFunnelStep("five_card_app_tap", { roundKey });
         }}
         className="inline-flex min-h-[44px] items-center px-1 font-semibold underline underline-offset-2"
         data-testid="five-card-app-link"

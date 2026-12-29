@@ -198,7 +198,21 @@ describe("#15273: the way back tomorrow under the five-card score", () => {
     expect(seen()).toBe(0);
   });
 
-  it("is not seen again on a score that a reload brought back, and a tap there still counts", async () => {
+  it("counts a tap on a link still partly covered as seen too, and neither again later", async () => {
+    shortPhone();
+    // 34 of its 44 pixels show: the words can be read and tapped.
+    linkAt(412);
+    await show(IN_FACEBOOK);
+    expect(seen()).toBe(0);
+    await tap();
+    expect(steps().map((event) => event.step)).toEqual(["five_card_app_seen", "five_card_app_tap"]);
+    linkAt(300);
+    await scroll();
+    await tap();
+    expect(steps()).toHaveLength(2);
+  });
+
+  it("is not seen again on a score that a reload brought back, unless it is tapped there", async () => {
     // What a reload leaves behind: nothing counted yet in this page.
     resetDailyFunnelAttributionForTests();
     linkAt(300);
@@ -206,7 +220,7 @@ describe("#15273: the way back tomorrow under the five-card score", () => {
     await scroll();
     expect(seen()).toBe(0);
     await tap();
-    expect(steps().map((event) => event.step)).toEqual(["five_card_app_tap"]);
+    expect(steps().map((event) => event.step)).toEqual(["five_card_app_seen", "five_card_app_tap"]);
   });
 
   it("counts nothing on an earlier day's cards", async () => {
