@@ -556,8 +556,18 @@ class FuturesMarketSnapshot(_Snapshot):
             meta = dict(raw_meta)
             settlement_map = meta.pop(_SNAPSHOT_OUTCOME_SETTLEMENT_KEY, None)
             settlement_complete = bool(meta.pop(_SNAPSHOT_SETTLEMENT_COMPLETE_KEY, False))
-            if meta.pop(_SNAPSHOT_DATED_TRADE_KEY, False):
+            # Legacy v11 snapshots carry only a boolean. It proves the basis,
+            # never an observation time for any individual price.
+            trade_stamps = meta.pop(_SNAPSHOT_DATED_TRADE_KEY, False)
+            if trade_stamps:
                 self.__dict__["has_dated_trade_prices"] = True
+            if isinstance(trade_stamps, dict):
+                from app.utils.source_mark import observation_stamp
+
+                for outcome in outcomes:
+                    stamp = observation_stamp(trade_stamps.get(str(outcome.id)))
+                    if stamp:
+                        outcome.dated_trade_observed_at = datetime.fromisoformat(stamp)
             was_none = bool(meta.pop(_SNAPSHOT_METADATA_WAS_NONE_KEY, False))
             self.__dict__["market_metadata"] = None if (was_none and not meta) else meta
             if isinstance(settlement_map, dict):
@@ -1967,6 +1977,7 @@ def to_plain(
     never happen is the two collapsing into each other; see the column's note.
     """
     from app.utils.futures_price_screen import dated_trade_points, project_dated_trade_outcome
+    from app.utils.source_mark import observation_stamp
 
     # Keyed by column NAME and read by name below, so a derived column added to
     # the tuple without a producer here is a `KeyError` at build time rather
@@ -2024,6 +2035,7 @@ def to_plain(
             folded_meta[_SNAPSHOT_OUTCOME_SETTLEMENT_KEY] = settlement_by_outcome
             if all_settlement_loaded:
                 folded_meta[_SNAPSHOT_SETTLEMENT_COMPLETE_KEY] = True
+            folded_meta.pop(_SNAPSHOT_DATED_TRADE_KEY, None)
             if dated_trade_points(withheld):
                 folded_meta[_SNAPSHOT_DATED_TRADE_KEY] = True
             opening_stamps = [
@@ -2036,11 +2048,20 @@ def to_plain(
             )
             market_row[_MARKET_METADATA_COLUMN_INDEX] = folded_meta
         outcome_rows = []
+        trade_stamps = {}
         for raw_outcome in outcomes:
             outcome = project_dated_trade_outcome(raw_outcome, withheld)
+            # Fold only explicit execution times from the projected prices.
+            # Keep the ordinary outcome tuple and undated siblings untouched.
+            at = outcome.__dict__.get("dated_trade_observed_at")
+            if at is not None and outcome.id not in (withheld or ()):
+                if stamp := observation_stamp(at):
+                    trade_stamps[str(outcome.id)] = stamp
             values = _row(outcome, OUTCOME_COLUMNS)
             derived = [outcome_producers[name](outcome) for name in DERIVED_OUTCOME_COLUMNS]
             outcome_rows.append(values + derived)
+        if trade_stamps:
+            folded_meta[_SNAPSHOT_DATED_TRADE_KEY] = trade_stamps
         rows.append(
             [
                 market_row

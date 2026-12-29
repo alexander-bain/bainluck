@@ -146,6 +146,11 @@ function matchesReadings(snapshot: unknown, rows: readonly unknown[], nowMs: num
     const stamp = row.observed_at;
     if (stamp !== saved.observed_at || !freshReading(stamp, nowMs)) return false;
     const mark = asRecord(row.source_mark);
+    if (mark?.state === "single" && (
+        !Array.isArray(mark.sources) || mark.sources.length !== 1 ||
+        asRecord(mark.sources[0])?.observed_at !== stamp ||
+        (mark.market_id != null && mark.market_id !== row.market_id) ||
+        (mark.outcome_id != null && mark.outcome_id !== id))) return false;
     if (row.source_mark != null && (!mark || !["single", "blend"].includes(String(mark.state)) ||
         !Array.isArray(mark.sources) || !mark.sources.length ||
         !mark.sources.every(s => freshReading(asRecord(s)?.observed_at, nowMs)))) return false;
@@ -180,6 +185,57 @@ function parentSettlementOverlay(parent: Record<string, unknown>): Record<string
   return overlay;
 }
 
+function boundFieldRows(contractRows: readonly unknown[], liveItems: readonly unknown[]): unknown[] {
+  const marketId = asRecord(contractRows[0])?.market_id;
+  // No partial overlay: a different parent or an empty field must never
+  // quietly fall back to the original contract rows.
+  if (liveItems.length !== 1) return [];
+  const item = asRecord(liveItems[0]);
+  const data = asRecord(item?.data);
+  const outcomes = data?.top_outcomes ?? data?.outcomes;
+  if (!item || item.type !== "futures" || !data || data.id !== marketId ||
+      (item.id != null && item.id !== marketId) || rowHasResult(data) ||
+      data.status !== "open" || data.mutually_exclusive === false ||
+      data.field_price_coverage_incomplete || !Array.isArray(outcomes) ||
+      data.outcome_count !== contractRows.length) return [];
+  const rows: Record<string, unknown>[] = [];
+  for (const raw of outcomes) {
+    const outcome = asRecord(raw);
+    if (!outcome || (outcome.market_id != null && outcome.market_id !== marketId) ||
+        (outcome.id != null && outcome.outcome_id != null && outcome.id !== outcome.outcome_id)) return [];
+    rows.push({ ...outcome, market_id: marketId, outcome_id: outcome.id ?? outcome.outcome_id });
+  }
+  if (rows.length === contractRows.length) return rows;
+
+  // Ordinary feed leaves print three leaders. Require the complete priced
+  // distribution and verify the overlap before accepting any tail members.
+  const card = asRecord(data.discover_card);
+  const board = card?.distribution_outcomes;
+  if (rows.length !== 3 || contractRows.length <= 3 || !Array.isArray(board) ||
+      board.length !== contractRows.length || card?.remaining_outcome_count !== 0 ||
+      card.field_is_a_race !== true) return [];
+  for (const [i, raw] of board.entries()) {
+    const leg = asRecord(raw);
+    const mark = asRecord(leg?.source_mark);
+    if (!leg || rowHasResult(leg) || leg.is_out || mark?.state !== "single" ||
+        mark.market_id !== marketId || !Array.isArray(mark.sources) || mark.sources.length !== 1) return [];
+    const stamp = asRecord(mark.sources[0])?.observed_at;
+    if ((leg.market_id != null && leg.market_id !== marketId) ||
+        (leg.outcome_id != null && leg.outcome_id !== mark.outcome_id) ||
+        (leg.id != null && leg.id !== mark.outcome_id) ||
+        (leg.observed_at != null && leg.observed_at !== stamp)) return [];
+    if (i < 3) {
+      const top = rows[i];
+      if (top.outcome_id !== mark.outcome_id || top.observed_at !== stamp ||
+          top.name !== leg.label || top.probability !== leg.probability ||
+          extractShownPercent(top) !== extractShownPercent(leg)) return [];
+    } else {
+      rows.push({ ...leg, market_id: marketId, outcome_id: mark.outcome_id, observed_at: stamp });
+    }
+  }
+  return rows;
+}
+
 /**
  * Overlay accepted live quotes from `bundle.items` (updated by `projectPriceGroups`)
  * onto static roundup / machinery contract rows before checking freshness.
@@ -189,26 +245,7 @@ export function mergeLiveItemsIntoExplanationRows(
   liveItems?: readonly unknown[],
   boundField = false,
 ): unknown[] {
-  if (boundField && liveItems != null) {
-    const marketId = asRecord(contractRows[0])?.market_id;
-    // No partial overlay: a different parent or an empty field must never
-    // quietly fall back to the original contract rows.
-    if (liveItems.length !== 1) return [];
-    const item = asRecord(liveItems[0]);
-    const data = asRecord(item?.data);
-    const outcomes = data?.top_outcomes ?? data?.outcomes;
-    if (!item || item.type !== "futures" || !data || data.id !== marketId ||
-        (item.id != null && item.id !== marketId) || rowHasResult(data) ||
-        data.status !== "open" || data.mutually_exclusive === false ||
-        data.field_price_coverage_incomplete || !Array.isArray(outcomes) ||
-        outcomes.length !== contractRows.length ||
-        data.outcome_count !== outcomes.length) return [];
-    for (const raw of outcomes) {
-      const outcome = asRecord(raw);
-      if (!outcome || (outcome.market_id != null && outcome.market_id !== marketId) ||
-          (outcome.id != null && outcome.outcome_id != null && outcome.id !== outcome.outcome_id)) return [];
-    }
-  }
+  if (boundField && liveItems != null) return boundFieldRows(contractRows, liveItems);
   if (!Array.isArray(liveItems) || liveItems.length === 0) return [...contractRows];
   const outcomeById = new Map<string, Record<string, unknown>>();
   const marketById = new Map<string, Record<string, unknown>>();

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { adoptPriceCards, type DiscoverPriceCards } from "@/lib/discover/priceRefresh";
 import { renderToStaticMarkup } from "react-dom/server";
 import fixture from "../../../contracts/discover_field_caption.json";
 import { RoundupCard } from "@/components/discover/roundup/RoundupCard";
@@ -83,3 +85,64 @@ test("a correct overlay cannot rescue altered bars or a damaged binding", () => 
   const order = { ...film.expected.order, readings: null };
   withheld(render(film, { caption: { ...film.expected, order } }));
 });
+
+test("a three-row preview needs matching IDs and observations for the entire field", () => {
+  const teams = fixture.collections[1];
+  const board = teams.field.outcomes.map(o => ({
+    label: o.name, probability: o.probability,
+    source_mark: {
+      market_id: teams.field.id, outcome_id: o.id, state: "single",
+      sources: [{ observed_at: o.observed_at, probability: o.probability }],
+    },
+  }));
+  function fromBoard(rows: unknown[]) {
+    return render(teams, {}, {
+      top_outcomes: teams.field.outcomes.slice(0, 3),
+      discover_card: { distribution_outcomes: rows, remaining_outcome_count: 0, field_is_a_race: true },
+    });
+  }
+  expect(fromBoard(board)).toContain(teams.expected.commentary);
+  const tail = board[3], mark = tail.source_mark;
+  for (const patch of [
+    { label: "Other club" }, { probability: .11 }, { source_mark: null },
+    { source_mark: { ...mark, market_id: 99 } }, { source_mark: { ...mark, outcome_id: 1 } },
+    { source_mark: { ...mark, sources: [{ observed_at: null }] } },
+    { source_mark: { ...mark, sources: [{ observed_at: fixture.saved_at }] } },
+  ]) {
+    withheld(fromBoard([...board.slice(0, 3), { ...tail, ...patch }]));
+  }
+  withheld(fromBoard(board.slice(0, 3)));
+  withheld(fromBoard([{ ...board[0], probability: .42 }, ...board.slice(1)]));
+});
+
+// The backend integration test supplies the unedited public leaves, including
+// the price disposition. Nothing here copies observation times from the fixture.
+const wirePath = process.env.DISCOVER_FIELD_WIRE_FILE;
+if (wirePath) {
+  type Wire = { initial: FeedItem; refresh: DiscoverPriceCards; section: FeedItem };
+  const wires: Record<string, Wire[]> = JSON.parse(readFileSync(wirePath, "utf8"));
+  for (const scenario of ["fresh", "revision", "stale", "changed"]) {
+    fixture.collections.forEach((entry, index) => {
+      const { initial, refresh, section } = wires[scenario][index];
+      const key = `futures-${entry.field.id}`;
+      test.each(["feed", "refresh", "section"])(
+        `${entry.slug} ${scenario}: %s serialized member`, path => {
+          // The clock fence rightly rejects a rollback. Refresh an already
+          // stale page in that case and require actual adoption on every path.
+          const held = scenario === "stale" ? initial : wires.fresh[index].initial;
+          const parent = path === "feed" ? initial : path === "section" ? section :
+            adoptPriceCards(new Map(), [held], refresh, new Set([key])).get(key)?.item;
+          expect(parent).toBeDefined();
+          const html = renderToStaticMarkup(<RoundupCard
+            title={entry.title} bundleId={entry.slug} nowMs={now} items={[parent!]}
+            collectionRef={{ slug: entry.slug, name: entry.title, revision: 1, collection_count: 3 }}
+            contract={{ kicker: entry.kicker, footer: "Chance of winning", caption: entry.expected, rows: entry.rows }}
+          />);
+          expect(html).toContain("roundup-rows");
+          expect(html.includes("roundup-collection-explanation")).toBe(scenario === "fresh");
+          if (scenario === "fresh") expect(html).toContain(entry.expected.commentary);
+        },
+      );
+    });
+  }
+}
