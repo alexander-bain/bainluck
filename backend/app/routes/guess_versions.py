@@ -77,7 +77,7 @@ class VersionStepsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # A new test takes the next number, so its counts never mix with an earlier one's.
-    test: str = Field(pattern=r"^(card_one|after_five)_[1-9][0-9]?$")
+    test: str = Field(pattern=r"^(card_one|after_five|share)_[1-9][0-9]?$")
     version: Literal["a", "b", "c", "d"]
     steps: List[VersionStep] = Field(min_length=1, max_length=len(VERSION_STEPS))
     utm_source: Optional[str] = Field(default=None, max_length=120)

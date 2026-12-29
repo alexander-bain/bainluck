@@ -6,7 +6,8 @@
  * and which steps were counted. The server only adds to totals for a version and the ad's own tags.
  * Nothing sent says who or which device this is, or what was answered.
  *
- * To start a new test, give it the next number, so its counts never mix with an earlier one's.
+ * A test is `card_one_N`, `after_five_N` or `share_N`; the server refuses any other name. To start a new
+ * one, take the next number, so its counts never mix with an earlier one's.
  * To end one, take its draw out of `GuessPageClient.tsx` and keep the winner's look.
  */
 
