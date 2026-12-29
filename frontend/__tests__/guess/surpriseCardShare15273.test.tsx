@@ -148,6 +148,8 @@ describe("#15273: sending it, and the friend who opens it", () => {
       await answer(RIGHT[i]);
       await click(find("next-button"));
     }
+    // However long a card's name is, a short phone keeps the button clear of the privacy banner.
+    expect(find("five-card-ask-line")?.className).toContain("[@media(max-height:599px)]:line-clamp-2");
     expect(find("five-card-ask-line")?.textContent).toBe(
       "The closest call: Kelce catches seven touchdowns. Would a friend get it?",
     );

@@ -41,9 +41,12 @@ export function FiveCardShare({
 
   return (
     <div className="space-y-1.5" data-testid="five-card-ask">
-      <p className="text-center text-sm font-semibold leading-snug text-text-primary" data-testid="five-card-ask-line">
+      {/* Two lines at most on a short phone, whatever the card's name: a third puts the button under the privacy banner. */}
+      <p
+        className="text-center text-sm font-semibold leading-snug text-text-primary [@media(max-height:599px)]:line-clamp-2"
+        data-testid="five-card-ask-line"
+      >
         {leadIn}: {card.short.trim().replace(/[.?!]+$/, "")}.
-        {/* The card's name can take two lines, and a short phone has no room for a third. */}
         <span className="[@media(max-height:599px)]:hidden"> Would a friend get it?</span>
       </p>
       <AskAFriend
