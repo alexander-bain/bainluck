@@ -94,8 +94,9 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 
 from sqlalchemy import Boolean, Integer, String, and_, func, literal, or_, select, union_all
@@ -1068,6 +1069,26 @@ def series_row_for_each_source(
         if rank > best_rank:
             chosen[source] = event_id
     return chosen
+
+
+def one_record_a_day(rows: Sequence, canonical_event_id: int, *, source: str) -> list:
+    """``rows`` of a long past, each day of a source read from ONE record (#16831).
+
+    :func:`series_row_for_each_source`, asked once a day (UTC). Asked once for a long
+    past, it hands a source to the record that holds the most of it, and the days that
+    only another record has go missing. Inside a day it is still one record, never a
+    union, so nothing is interleaved.
+
+    ``source`` names the column that says where a row was read.
+    """
+
+    def day(row: Any) -> tuple[str, date]:
+        return getattr(row, source), row.captured_at.date()
+
+    record = series_row_for_each_source(
+        Counter((day(row), row.event_id) for row in rows), canonical_event_id
+    )
+    return [row for row in rows if record[day(row)] == row.event_id]
 
 
 def latest_snapshot_for_each_bookmaker(snapshots, canonical_event_id: int) -> list:

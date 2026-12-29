@@ -451,11 +451,12 @@ class TestLiveDefinitionsAndDecisionA:
         assert [
             (r["market_id"], r["label"], r["rendered_percent"]) for r in members.rows
         ] == [
-            (60087431, "Indianapolis", 49),
+            # 48.5% and 25.5%, as each city's own page prints them (#14071).
+            (60087431, "Indianapolis", 48),
             (60087427, "Buffalo", 45),
             (60087426, "Boston", 38),
             (60087435, "Salt Lake City", 34),
-            (60084869, "Kansas City", 26),
+            (60084869, "Kansas City", 25),
         ]
 
         # Combined market 60084865 and past-deadline Oct 31 markets 60084867-68 are never in members.
@@ -539,10 +540,11 @@ class TestLiveDefinitionsAndDecisionA:
         assert [
             (r["market_id"], r["label"], r["rendered_percent"]) for r in members.rows
         ] == [
-            (61353752, "Kodak Black", 79),
-            (61361196, "Don Toliver", 78),
-            (61321730, "The Weeknd", 78),
-            (61321731, "Bad Bunny", 38),
+            # Four of the five sit on a half per cent; each artist's own page says these (#14071).
+            (61353752, "Kodak Black", 78),
+            (61361196, "Don Toliver", 77),
+            (61321730, "The Weeknd", 77),
+            (61321731, "Bad Bunny", 37),
             (61341730, "Drake", 32),
         ]
         all_ids = [int(m["id"]) for m in members.members]

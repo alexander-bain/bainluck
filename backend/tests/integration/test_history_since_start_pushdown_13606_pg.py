@@ -807,19 +807,25 @@ async def _assert_live_scheduled_pushdown_matches_oracle(
     pushed = await _fetch_history_payload(
         maker, 1360605, EVENT_HISTORY_RANGE_SINCE_START
     )
+    pushed_all = await _fetch_history_payload(maker, 1360605, "all")
     monkeypatch.setattr(events_route, "_is_postgresql_session", lambda db: False)
     oracle = await _fetch_history_payload(
         maker, 1360605, EVENT_HISTORY_RANGE_SINCE_START
     )
+    oracle_all = await _fetch_history_payload(maker, 1360605, "all")
 
     assert pushed["snapshot_count"] == 2
     assert len(pushed["win_prob_history"]["kalshi"]) == 2
-    for key in _EQUIVALENCE_KEYS:
-        if key == "time_domain":
-            assert pushed[key]["start"] == oracle[key]["start"]
-            assert pushed[key]["is_live"] == oracle[key]["is_live"]
-        else:
-            assert pushed[key] == oracle[key], f"1360605 mismatch on {key}"
+    # #16831: All, by name, also reads the two rows older than the 48 hours.
+    assert pushed_all["snapshot_count"] == 3
+    assert len(pushed_all["win_prob_history"]["kalshi"]) == 3
+    for got, want in ((pushed, oracle), (pushed_all, oracle_all)):
+        for key in _EQUIVALENCE_KEYS:
+            if key == "time_domain":
+                assert got[key]["start"] == want[key]["start"]
+                assert got[key]["is_live"] == want[key]["is_live"]
+            else:
+                assert got[key] == want[key], f"1360605 mismatch on {key}"
 
 
 def _frozen_clock(at: datetime):
