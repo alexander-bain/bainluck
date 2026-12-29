@@ -56,6 +56,25 @@ export default function StoryModuleStack({
   const modules = rankedModules?.modules ?? [];
   const withheldCount = rankedModules?.withheld_modules?.length ?? 0;
 
+  // Defense in depth: never render a ready commentary headline whose price
+  // disagrees with the displayed hero probability on the same screen.
+  const headlineLineProb = commentary?.lines?.find((l) => l.kind === "headline_prob")
+    ?.metrics?.current_prob;
+  const hasPriceMismatch =
+    commentary?.status === "ready" &&
+    formattedHeadline !== null &&
+    typeof headlineLineProb === "number" &&
+    Number.isFinite(headlineLineProb) &&
+    formatProbabilityPercent(headlineLineProb) !== formattedHeadline;
+  const effectiveCommentary: GroundedCommentaryPayload | null | undefined = hasPriceMismatch
+    ? {
+        ...commentary,
+        status: "withheld",
+        withheld_reason: "live_price_updated",
+        lines: [],
+      }
+    : commentary;
+
   return (
     <section
       data-testid="story-module-stack"
@@ -87,23 +106,23 @@ export default function StoryModuleStack({
         )}
       </div>
 
-      {commentary && (
+      {effectiveCommentary && (
         <div
           data-testid="story-grounded-commentary"
-          data-status={commentary.status}
+          data-status={effectiveCommentary.status}
           className="border-b border-surface-border bg-surface-deep/70 px-4 py-3"
         >
-          {commentary.status === "withheld" ? (
+          {effectiveCommentary.status === "withheld" ? (
             <p
               data-testid="story-commentary-withheld"
               className="text-xs font-medium text-text-secondary-strong"
             >
-              {WITHHELD_COPY[commentary.withheld_reason ?? ""] ??
+              {WITHHELD_COPY[effectiveCommentary.withheld_reason ?? ""] ??
                 "Commentary withheld — verified quote unavailable."}
             </p>
           ) : (
             <ul className="space-y-1.5">
-              {commentary.lines.map((line, idx) => (
+              {effectiveCommentary.lines.map((line, idx) => (
                 <li
                   key={`${line.kind}-${idx}`}
                   data-testid="story-commentary-line"
@@ -114,10 +133,10 @@ export default function StoryModuleStack({
               ))}
             </ul>
           )}
-          {(commentary.source_label || commentary.status === "ready") && (
+          {(effectiveCommentary.source_label || effectiveCommentary.status === "ready") && (
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text-secondary">
-              {commentary.source_label && <span>Source: {commentary.source_label}</span>}
-              {commentary.status === "ready" && (
+              {effectiveCommentary.source_label && <span>Source: {effectiveCommentary.source_label}</span>}
+              {effectiveCommentary.status === "ready" && (
                 <span>Observed market readings only</span>
               )}
             </div>

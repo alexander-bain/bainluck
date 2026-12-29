@@ -767,6 +767,234 @@ async def test_signed_in_sports_reader_matches_cold_build_with_zero_db_scoring(m
 
 
 @pytest.mark.asyncio
+async def test_signed_in_sports_pages_match_all_48_ranked_cards_after_captions(monkeypatch):
+    # #16621: interleave games with and without a usable caption, plus futures.
+    # Sorting just the returned slice would move different cards on every read.
+    events = []
+    for i in range(46):
+        game = _event_item(
+            1000 + i,
+            home_id=200 + 2 * i,
+            away_id=201 + 2 * i,
+            sport_key="basketball_nba",
+            home_name=f"Harbor {i}",
+            away_name=f"Valley {i}",
+            hours_offset=-1 - i / 100,
+        )
+        if i % 2:
+            game["context_summary"] = f"Harbor {i} leads by four points."
+        events.append(game)
+    _, _, _, futures, *_ = _sample_world()
+    # Use the two futures above the admission floor for this reader.
+    world = (events, [], [], futures[1:], {}, {}, {})
+    ctx = PersonalizationContext(is_authenticated=True, pinned_event_ids={1000})
+    reader = _make_user(702)
+
+    async def read(limit, offset, shared=None):
+        response, calls = await _drive_sports_request(
+            redis=shared if shared is not None else _FakeRedis(),
+            monkeypatch=monkeypatch,
+            ctx=ctx,
+            user=reader,
+            query=f"/api/feed?mode=sports&limit={limit}&offset={offset}",
+            world=world,
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["personalized"] is True
+        assert body["total"] == 48
+        assert body["offset"] == offset
+        assert body["has_more"] == (offset + limit < 48)
+        if shared is None:
+            assert "score_events" in calls
+        else:
+            assert calls == []
+            assert body["cache"]["reason"] == "sports_pers_base"
+        return body["items"]
+
+    full = await read(50, 0)
+    assert len(full) == len({(it["type"], it["data"]["id"]) for it in full}) == 48
+    assert full[0]["data"]["id"] == 1000  # The pinned game has no caption.
+    assert any(it.get("reason", "").endswith("by four points.") for it in full[:20])
+    for offset in (0, 20, 40):
+        assert await read(20, offset) == full[offset : offset + 20]
+
+    shared = _FakeRedis()
+    await _drive_sports_request(
+        redis=shared,
+        monkeypatch=monkeypatch,
+        ctx=PersonalizationContext(),
+        world=world,
+        prewarm=True,
+    )
+    before = dict(shared.contents)
+    assert await read(50, 0, shared) == full
+    for offset in (0, 20, 40):
+        assert await read(20, offset, shared) == full[offset : offset + 20]
+    assert shared.contents == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [False, True], ids=["fresh", "cached"])
+async def test_guest_sports_all_keeps_uneven_live_game_ahead_of_scheduled_pages(
+    monkeypatch, cached
+):
+    # #13013 / #13887: a start-time caption must never outrank a live game.
+    # Exercise the real Sports ranker, including when the live game starts last
+    # in the scoring input and has neither a score nor a movement claim.
+    sports = ["basketball_nba"] * 6 + ["icehockey_nhl"] * 6 + ["basketball_ncaab"] * 8
+    events = []
+    for i, sport in enumerate([*sports, "basketball_nba"]):
+        live = i == len(sports)
+        game = _event_item(
+            1000 + i,
+            home_id=200 + 2 * i,
+            away_id=201 + 2 * i,
+            sport_key=sport,
+            status="live" if live else "scheduled",
+            hours_offset=(-25 if live else 32 + i) / 60,
+            home_name=f"Harbor {i}",
+            away_name=f"Valley {i}",
+            home_score=None,
+            away_score=None,
+        )
+        game["data"].update(
+            home_team=f"Harbor {i}",
+            away_team=f"Valley {i}",
+            current_odds={
+                "home_win_prob": 0.70 if live else 0.50,
+                "away_win_prob": 0.30 if live else 0.50,
+            },
+        )
+        events.append(game)
+
+    shared = _FakeRedis()
+
+    async def read(limit, offset, *, prewarm=False):
+        response, calls = await _drive_sports_request(
+            redis=shared if cached else _FakeRedis(),
+            monkeypatch=monkeypatch,
+            ctx=PersonalizationContext(),
+            query=f"/api/feed?mode=sports&include_futures=true&limit={limit}&offset={offset}",
+            world=(events, [], [], [], {}, {}, {}),
+            prewarm=prewarm,
+        )
+        assert response.status_code == 200
+        body = response.json()
+        if cached and not prewarm:
+            assert calls == []
+            assert body["cache"]["reason"] == "page_base"
+        else:
+            assert "score_events" in calls
+        assert body["total"] == 21
+        assert body["has_more"] == (offset + limit < 21)
+        return body
+
+    if cached:
+        await read(50, 0, prewarm=True)
+    before = dict(shared.contents)
+    full = await read(21, 0)
+    ids = [it["data"]["id"] for it in full["items"]]
+    assert ids.index(1020) == 0
+    assert sorted(ids) == list(range(1000, 1021))
+    assert full["items"][0]["data"]["status"] == "live"
+    first = await read(20, 0)
+    last = await read(20, 20)
+    assert first["items"] + last["items"] == full["items"]
+    assert first["edition"] == last["edition"] == full["edition"]
+    assert shared.contents == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [6, 48])
+@pytest.mark.parametrize("status", ["live", "completed"])
+async def test_guest_sports_orders_the_whole_opening_before_slicing(monkeypatch, size, status):
+    # Pin the incoming rank, leaving the real route, projection, pagination
+    # and cache paths in charge of everything after Sports ranking (#16621).
+    from app.utils import sports_all_order
+
+    monkeypatch.setattr(
+        sports_all_order,
+        "order_sports_all_feed",
+        lambda items, **kw: sorted(items, key=lambda it: it["data"]["id"]),
+    )
+    events, futures = [], []
+    for i in range(size):
+        if i in (4, 33):
+            futures.append(
+                _sports_future_item(
+                    1000 + i,
+                    name=f"Harbor league {i} winner",
+                    sport_category="basketball",
+                    sport_key="basketball_nba",
+                    outcome_team_ids=[10, 11],
+                    outcome_names=["Harbor", "Valley"],
+                    base_score=72,
+                )
+            )
+        else:
+            game = _event_item(
+                1000 + i,
+                home_id=200 + 2 * i,
+                away_id=201 + 2 * i,
+                sport_key="basketball_nba",
+                status=status,
+                home_score=None,
+                away_score=None,
+                home_name=f"Harbor {i}",
+                away_name=f"Valley {i}",
+            )
+            game["data"].update(home_team=f"Harbor {i}", away_team=f"Valley {i}")
+            if i % 2:
+                game["context_summary"] = f"Harbor {i} led by four points at halftime."
+            events.append(game)
+    world = (events, [], [], futures, {}, {}, {})
+
+    async def read(limit, offset, shared=None, *, prewarm=False):
+        response, calls = await _drive_sports_request(
+            redis=shared if shared is not None else _FakeRedis(),
+            monkeypatch=monkeypatch,
+            ctx=PersonalizationContext(),
+            query=f"/api/feed?mode=sports&limit={limit}&offset={offset}",
+            world=world,
+            prewarm=prewarm,
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert "personalized" not in body
+        assert body["total"] == size
+        assert body["has_more"] == (offset + limit < size)
+        if shared is not None and not prewarm:
+            assert calls == []
+            assert body["cache"]["reason"] == "page_base"
+        else:
+            assert "score_events" in calls
+        return body
+
+    full = await read(size, 0)
+    ids = [it["data"]["id"] - 1000 for it in full["items"]]
+    assert sorted(ids) == list(range(size))
+    if status == "live":
+        assert ids == list(range(size))
+    else:
+        # Unexplained finals still move behind cards with a caption.
+        assert ids[2:4] == [4, 5]
+    shared = _FakeRedis()
+    await read(50, 0, shared, prewarm=True)
+    before = dict(shared.contents)
+    for cache in (None, shared):
+        if size == 6:
+            pair = await read(2, 2, cache)
+            assert [it["data"]["id"] - 1000 for it in pair["items"]] == ids[2:4]
+        for limit in ((1, 3, 6) if size == 6 else (20, 48)):
+            for offset in range(0, size, limit):
+                page = await read(limit, offset, cache)
+                assert page["items"] == full["items"][offset : offset + limit]
+                assert page["edition"] == full["edition"]
+    assert shared.contents == before
+
+
+@pytest.mark.asyncio
 async def test_two_signed_in_readers_and_anonymous_stay_isolated(monkeypatch):
     redis = _FakeRedis()
     await _drive_sports_request(

@@ -10,9 +10,38 @@ instrument aimed at a different twenty cards.
 
 from __future__ import annotations
 
-from app.utils.feed_quality_debug import served_window_quality
+import subprocess
+import sys
+from pathlib import Path
+
+from app.utils.served_window_quality import served_window_quality
 
 LADDER = "Will Meta (META) close above $540 on August 19?"
+
+
+def test_route_diagnostics_do_not_load_report_builders():
+    # A warm process can hide the loop through the scout, roundups and feed route.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from app.utils.feed_quality_debug import build_feed_quality_debug
+
+build_feed_quality_debug([], ground_truth_items=[])
+reports = {
+    "app.utils.set_split_audit_report",
+    "app.utils.discover_fun_scout",
+    "app.utils.discover_opening_mix",
+    "app.utils.roundup_containers",
+}
+assert reports.isdisjoint(sys.modules), reports.intersection(sys.modules)
+""",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+    )
 
 
 def _futures(name: str, market_id: int) -> dict:

@@ -4913,6 +4913,270 @@ async def test_a_page_with_anything_on_it_is_never_looked_up(tied_page, search, 
         assert not _shows_nothing(answer) and "did_you_mean" not in answer
 
 
+# ---------------------------------------------------------------------------
+# #16893: a read of the look-up that cannot finish costs only itself
+# ---------------------------------------------------------------------------
+#
+# The look-up asked the titles, the team names and the registry in ONE statement, under
+# 150 ms. The night #16893 was filed PostgreSQL cancelled it eight times in the nightly
+# check (`part=typo_names reason=budget_exceeded`), and six misspelled searches of the
+# family set kept their empty page: `wembanyma`, `lebron jmes`, `rory mcilory`, `oscrs`,
+# `gramys`, `stanfrd march madnes`. A seventh, `duke march madnes`, lost a nickname that
+# needs no read at all. Four reads now. Below, a read is really cancelled by PostgreSQL:
+# it sleeps past its own bound.
+
+_SLOW_NAMES = "SELECT CAST(pg_sleep(1) AS text) AS name WHERE :word <> '' AND :limit > 0"
+_SLOW_TITLES = "SELECT (CAST(pg_sleep(1) AS text) = :contains) AS in_title"
+_COPY_OPEN_OPTIONS = """
+INSERT INTO open_futures_outcomes (outcome_id, market_id, name)
+SELECT o.id, o.market_id, o.name
+FROM futures_outcomes o JOIN futures_markets m ON m.id = o.market_id
+WHERE m.status = 'open'
+ON CONFLICT (outcome_id) DO NOTHING
+"""
+_UNLISTED = {
+    "key": "unlisted",
+    "title": "Quay Regatta 2031 winner",
+    "ties": ([], []),
+    "options": ("Corin Jamesby", "Bo Reed"),
+}
+
+
+@pytest.fixture
+def cut_off(monkeypatch, caplog):
+    """``cut_off(read, ...)``: those reads run past their bound and are cancelled.
+
+    ``cut_off.lines()`` are the reads the log says gave no answer, with the reason.
+    """
+    from app.utils import search_typo_fallback as typo
+
+    slow = {
+        typo.READ_TITLED: ("TITLED_SQL", _SLOW_TITLES),
+        typo.READ_NAMES: ("NAMES_SQL", _SLOW_NAMES),
+        typo.READ_ALIAS_NAMES_BY_LETTER: (
+            "ALIAS_NAMES_BY_LETTER_SQL",
+            _SLOW_NAMES + " AND :first < :after",
+        ),
+        typo.READ_ALIAS_NAMES: ("ALIAS_NAMES_SQL", _SLOW_NAMES),
+    }
+    # The look-up's own bound stands: a read that sleeps a second is far past it, and a
+    # read that is not slowed has all of it, however busy the machine.
+    caplog.set_level("WARNING", logger="app.routes.events")
+
+    def cut(*reads: str) -> None:
+        for read in reads:
+            attribute, statement = slow[read]
+            monkeypatch.setattr(typo, attribute, statement)
+
+    def lines() -> list[str]:
+        found = []
+        for record in caplog.records:
+            message = record.getMessage()
+            if "search_partial_part" in message and "part=typo_" in message:
+                found.append(" ".join(w for w in message.split() if w.startswith(("part=", "reason="))))
+        return found
+
+    cut.lines = lines
+    return cut
+
+
+async def _copy_open_options(entity_board) -> None:
+    """What the hourly task keeps: the option names of open markets, in their own table."""
+    from sqlalchemy import text
+
+    _engine, maker, _ids = entity_board
+    async with maker() as session:
+        await session.execute(text(_COPY_OPEN_OPTIONS))
+        await session.commit()
+
+
+async def _add_school(entity_board, name: str, sport_key: str, slug: str) -> None:
+    from sqlalchemy import select
+
+    from app.models.models import Sport, Team
+
+    _engine, maker, _ids = entity_board
+    async with maker() as session:
+        sport = (
+            await session.execute(select(Sport).where(Sport.key == sport_key))
+        ).scalar_one_or_none()
+        if sport is None:
+            sport = Sport(key=sport_key, name=_SCHOOL_SPORTS[sport_key])
+            session.add(sport)
+            await session.flush()
+        session.add(
+            Team(
+                sport_id=sport.id,
+                name=name,
+                slug=slug,
+                abbreviation="MG",
+                logo_url_small=f"https://img.test/{slug}.png",
+            )
+        )
+        await session.commit()
+
+
+@pytest.mark.parametrize("typed", ["avry stone", "avery stnoe", "averry stonne"])
+async def test_with_the_registry_read_cut_off_a_name_an_open_market_offers_is_still_put_right(
+    tied_page, entity_board, search, cut_off, typed
+):
+    """THE fault. Before, the cancelled statement took the whole look-up with it."""
+    from app.utils import search_typo_fallback as typo
+
+    _before, right = await tied_page("avery stone", *_TYPO_BOARDS)
+    await _copy_open_options(entity_board)
+    cut_off(typo.READ_ALIAS_NAMES_BY_LETTER, typo.READ_ALIAS_NAMES)
+
+    answer = await search(typed)
+
+    assert answer["query"] == typed and answer["did_you_mean"] == "avery stone"
+    assert _titles(answer) == _titles(right)
+    assert cut_off.lines() == [
+        "part=typo_alias_names_by_letter reason=budget_exceeded",
+        "part=typo_alias_names reason=budget_exceeded",
+    ], "each cancelled once, and not asked again for the next word of the same search"
+
+
+async def test_an_option_the_registry_never_heard_of_is_a_spelling_too(
+    tied_page, entity_board, search, cut_off
+):
+    """`wembanyma`: a name the page can show is a name an open market offers."""
+    await tied_page("avery stone", *_TYPO_BOARDS, _UNLISTED)
+    await _copy_open_options(entity_board)
+    right = await search("corin jamesby")
+    assert "Quay Regatta 2031 winner" in _titles(right)
+
+    for typed in ("corin jamesbi", "corn jamesby"):
+        answer = await search(typed)
+        assert answer["did_you_mean"] == "corin jamesby", typed
+        assert _titles(answer) == _titles(right)
+    assert cut_off.lines() == [], "every read answered"
+
+
+@pytest.mark.parametrize("known_from", ["a team's name", "an open market's option"])
+async def test_with_the_registry_read_cut_off_a_school_is_still_put_right(
+    tied_page, entity_board, search, cut_off, known_from
+):
+    """`stanfrd march madnes`."""
+    from app.utils import search_typo_fallback as typo
+
+    _before, right = await tied_page("marlow march madness", *_TYPO_BOARDS)
+    if known_from == "a team's name":
+        await _add_school(entity_board, "Marlow Gulls", _NCAAB, "marlow-mbb")
+    else:
+        await _copy_open_options(entity_board)
+    cut_off(typo.READ_ALIAS_NAMES_BY_LETTER, typo.READ_ALIAS_NAMES)
+
+    answer = await search("marlw march madnes")
+
+    assert answer["did_you_mean"] == "marlow march madness"
+    assert _titles(answer) == _titles(right)
+
+
+async def test_with_every_read_cut_off_a_misspelled_nickname_is_still_put_right(
+    tied_page, search, cut_off
+):
+    """`duke march madnes`: the look-up of "duke" was cancelled, and "march madnes", which
+    needs no read, stayed as typed with it."""
+    from app.utils import search_typo_fallback as typo
+
+    _before, right = await tied_page("marlow march madness", *_TYPO_BOARDS)
+    cut_off(
+        typo.READ_TITLED, typo.READ_NAMES, typo.READ_ALIAS_NAMES_BY_LETTER, typo.READ_ALIAS_NAMES
+    )
+
+    answer = await search("marlow march madnes")
+
+    assert answer["query"] == "marlow march madnes"
+    assert answer["did_you_mean"] == "marlow march madness"
+    assert _titles(answer) == _titles(right)
+    assert cut_off.lines() == [
+        "part=typo_titles reason=budget_exceeded",
+        "part=typo_names reason=budget_exceeded",
+        "part=typo_alias_names_by_letter reason=budget_exceeded",
+        "part=typo_alias_names reason=budget_exceeded",
+    ], "each read says so under its own name, once"
+
+
+async def test_with_the_whole_registry_read_cut_off_a_name_typed_alone_is_still_put_right(
+    tied_page, search, cut_off
+):
+    """`gramys`. Only the registry holds the name here (no option copy, no team), and the
+    read of the whole registry is cancelled. The names of its first letter are a range of
+    the registry's ordinary index, and that read finishes."""
+    from app.utils import search_typo_fallback as typo
+
+    _before, right = await tied_page("avery stone", *_TYPO_BOARDS)
+    cut_off(typo.READ_ALIAS_NAMES)
+
+    for typed in ("avry stone", "avry"):
+        answer = await search(typed)
+        assert answer.get("did_you_mean") == typed.replace("avry", "avery"), typed
+    assert _titles(await search("avry stone")) == _titles(right)
+    assert set(cut_off.lines()) == {"part=typo_alias_names reason=budget_exceeded"}
+
+
+async def test_with_both_registry_reads_cut_off_and_no_other_name_the_empty_page_stands(
+    tied_page, search, cut_off
+):
+    """Only the registry holds this name here (no option copy, no team): what the look-up
+    cannot read it does not guess."""
+    from app.utils import search_typo_fallback as typo
+
+    await tied_page("avery stone", *_TYPO_BOARDS)
+    cut_off(typo.READ_ALIAS_NAMES_BY_LETTER, typo.READ_ALIAS_NAMES)
+    answer = await search("avry stone")
+    assert _shows_nothing(answer) and "did_you_mean" not in answer
+    assert cut_off.lines() == [
+        "part=typo_alias_names_by_letter reason=budget_exceeded",
+        "part=typo_alias_names reason=budget_exceeded",
+    ]
+
+
+async def test_the_range_of_one_letter_reads_only_names_that_begin_with_it(entity_board):
+    """The read on real PostgreSQL, by itself: its range, its floor and its order."""
+    from sqlalchemy import text
+
+    from app.utils import search_typo_fallback as typo
+
+    _engine, maker, _ids = entity_board
+    async with maker() as session:
+        for setting in typo.READ_SETTINGS_SQL:
+            await session.execute(text(setting))
+        for word, begins in (("avry", "a"), ("stnoe", "s"), ("zzqxv", "z")):
+            first, after = typo.letter_range(word)
+            rows = (
+                await session.execute(
+                    text(typo.ALIAS_NAMES_BY_LETTER_SQL),
+                    {"word": word, "first": first, "after": after, "limit": typo.CANDIDATES},
+                )
+            ).all()
+            assert all(row.name.startswith(begins) for row in rows), (word, rows)
+            if word == "avry":
+                assert "avery stone" in [row.name for row in rows]
+        whole = (
+            await session.execute(
+                text(typo.ALIAS_NAMES_SQL), {"word": "stnoe", "limit": typo.CANDIDATES}
+            )
+        ).all()
+        assert "avery stone" in [row.name for row in whole], "the whole read holds it"
+        await session.rollback()
+
+
+async def test_a_word_whose_title_read_was_cut_off_is_kept_as_typed(
+    tied_page, entity_board, search, cut_off
+):
+    """Not known to be in no open market's title, so it is not changed."""
+    from app.utils import search_typo_fallback as typo
+
+    await tied_page("avery stone", *_TYPO_BOARDS)
+    await _copy_open_options(entity_board)
+    cut_off(typo.READ_TITLED)
+    answer = await search("avry stone")
+    assert _shows_nothing(answer) and "did_you_mean" not in answer
+    assert cut_off.lines() == ["part=typo_titles reason=budget_exceeded"]
+
+
 async def test_only_what_was_typed_is_logged_as_a_search(tied_page, search, monkeypatch):
     from app.routes import events as events_route
     from app.routes import search as route
@@ -5210,16 +5474,23 @@ async def test_the_look_up_leaves_the_session_as_it_found_it(entity_board):
 
     _engine, maker, _ids = entity_board
     async with maker() as session:
-        names, in_title = await route._search_typo_names(session, "stnoe", time.monotonic() + 5)
-        assert "avery stone" in names and in_title is False
-        # pg_trgm's own default, once the first read has loaded it: the read's looser
+        plan_mode = (await session.execute(text("SHOW plan_cache_mode"))).scalar()
+        read = await route._search_typo_names(session, "stnoe", time.monotonic() + 5)
+        assert "avery stone" in read.names and read.in_title is False and read.whole is True
+        # pg_trgm's own default, once the first read has loaded it: each read's looser
         # floor went back with its savepoint.
         floor = (await session.execute(text("SHOW pg_trgm.word_similarity_threshold"))).scalar()
         assert float(floor) == 0.6
-        assert (await route._search_typo_names(session, "stone", time.monotonic() + 5))[1] is True
-        assert await route._search_typo_names(session, "zzqxv", time.monotonic() + 5) == ([], False)
+        known = await route._search_typo_names(session, "stone", time.monotonic() + 5)
+        assert known.in_title is True and known.whole is True
+        nothing = await route._search_typo_names(session, "zzqxv", time.monotonic() + 5)
+        assert nothing == ([], False, True), "four reads, four answers, no name"
         after = (await session.execute(text("SHOW pg_trgm.word_similarity_threshold"))).scalar()
         assert after == floor, "the floor was set for the read only"
+        assert (await session.execute(text("SHOW plan_cache_mode"))).scalar() == plan_mode, (
+            "the plan mode was set for the read only (#16893)"
+        )
+        assert plan_mode != "force_custom_plan"
         assert (await session.execute(text("SHOW statement_timeout"))).scalar() != "150ms"
 
 
@@ -5520,4 +5791,134 @@ async def test_a_search_that_asks_for_no_winner_compiles_no_winner_arm():
     assert events_route._winner_question_futures_arms([("winner", "champion")], "winner") == []
     arms = events_route._winner_question_futures_arms([*plain, ("winner", "champion")], "super bowl winner")
     assert len(arms) == 2, "the typed name, and the nickname's other wording"
+
+
+# ---- the instant answer: the searched thing's own numbers, first (#14073) ----
+
+
+async def test_a_thing_and_what_about_it_gets_its_numbers_above_the_cards(tied_page):
+    seeds = "NCAA Tournament 2030: top seeds"
+    before, after = await tied_page(
+        "marlow march madness", _priced("hoops", _HOOPS), _priced("seeds", seeds)
+    )
+    assert before == after
+    answer = after["instant_answer"]
+    assert set(answer) == {"label", "entity_id", "rows"}
+    assert (answer["label"], answer["entity_id"]) == ("Marlow", None)
+    assert [row["label"] for row in answer["rows"]] == _titles(after)[:2], "the page's own order"
+    for row in answer["rows"]:
+        card = _card_named(after, row["label"])
+        lead = card["top_outcomes"][0]
+        assert set(row) == {"market_id", "outcome_id", "label", "probability"}
+        assert (row["market_id"], row["outcome_id"]) == (card["id"], lead["id"])
+        assert row["probability"] == lead["probability"] == card["matched_outcome"]["probability"]
+
+
+async def test_a_yes_or_no_market_about_the_same_school_is_a_row_with_its_yes(tied_page):
+    makes_it = "Will Marlow make the NCAA Tournament?"
+    _before, after = await tied_page(
+        "marlow march madness",
+        _priced("hoops", _HOOPS),
+        _board("makes", makes_it, ("Yes", "No")),
+        _board("other", "Will Lakeside make the NCAA Tournament?", ("Yes", "No")),
+    )
+    answer = after["instant_answer"]
+    assert sorted(row["label"] for row in answer["rows"]) == sorted([_HOOPS, makes_it])
+    row = next(row for row in answer["rows"] if row["label"] == makes_it)
+    card = _card_named(after, makes_it)
+    yes = next(leg for leg in card["top_outcomes"] if leg["name"] == "Yes")
+    assert (row["market_id"], row["outcome_id"], row["probability"]) == (
+        card["id"],
+        yes["id"],
+        yes["probability"],
+    )
+
+
+@pytest.mark.parametrize("other", ["Marlow State", "Marlow Tech", "North Marlow"])
+async def test_a_yes_or_no_market_about_a_school_with_a_longer_name_is_not_a_row(tied_page, other):
+    """Checker's replay, through the route and a real database. A board lists Marlow and,
+    separately, the other school. The other school's yes-or-no market holds every word of
+    "Marlow" and is on the page; its Yes is not set under Marlow's name."""
+    makes_it = "Will Marlow make the NCAA Tournament?"
+    theirs = f"Will {other} make the NCAA Tournament?"
+    _before, after = await tied_page(
+        "marlow march madness",
+        _priced("hoops", _HOOPS, options=("Lakeside", "Marlow", "Hillside", other)),
+        _board("makes", makes_it, ("Yes", "No")),
+        _board("theirs", theirs, ("Yes", "No")),
+    )
+    assert theirs in _titles(after), "the other school's market is on the page"
+    assert _card_named(after, _HOOPS)["matched_outcome"]["name"] == "Marlow"
+    answer = after["instant_answer"]
+    assert answer["label"] == "Marlow"
+    assert sorted(row["label"] for row in answer["rows"]) == sorted([_HOOPS, makes_it])
+    their_ids = {leg["id"] for leg in _card_named(after, theirs)["top_outcomes"]}
+    assert not their_ids & {row["outcome_id"] for row in answer["rows"]}
+
+
+async def test_the_other_schools_market_alone_leaves_no_instant_answer(tied_page):
+    """With Marlow's own yes-or-no market gone, one board is not an answer: the other
+    school's market does not make up the second row."""
+    theirs = "Will Marlow State make the NCAA Tournament?"
+    _before, after = await tied_page(
+        "marlow march madness",
+        _priced("hoops", _HOOPS, options=("Lakeside", "Marlow", "Hillside", "Marlow State")),
+        _board("theirs", theirs, ("Yes", "No")),
+    )
+    assert {_HOOPS, theirs} <= set(_titles(after))
+    assert _card_named(after, _HOOPS)["matched_outcome"]["name"] == "Marlow"
+    assert "instant_answer" not in after
+
+
+@pytest.mark.parametrize("leads_on", [(), ("hoops",), ("seeds",), ("hoops", "seeds")])
+async def test_the_answer_stands_when_the_school_leads_a_board_on_price(tied_page, leads_on):
+    """Checker's replay through the route and a real database. Two boards list Marlow.
+    Where a rival is priced above it the card moves Marlow to the head and marks it;
+    where Marlow leads on price the card is left alone and carries no mark. The answer
+    has both boards either way, each with Marlow's own number."""
+    seeds = "NCAA Tournament 2030: top seeds"
+    trails, leads = ("Lakeside", "Marlow", "Hillside"), ("Marlow", "Lakeside", "Hillside")
+    _before, after = await tied_page(
+        "marlow march madness",
+        _priced("hoops", _HOOPS, options=leads if "hoops" in leads_on else trails),
+        _priced("seeds", seeds, options=leads if "seeds" in leads_on else trails),
+    )
+    for key, title in (("hoops", _HOOPS), ("seeds", seeds)):
+        card = _card_named(after, title)
+        assert card["top_outcomes"][0]["name"] == "Marlow"
+        # The card's own contract is unchanged: a leader is not marked.
+        assert (card["matched_outcome"] is None) == (key in leads_on), key
+        assert bool(card["top_outcomes"][0].get("query_match")) == (key not in leads_on), key
+    answer = after["instant_answer"]
+    assert answer["label"] == "Marlow"
+    assert sorted(row["label"] for row in answer["rows"]) == sorted([_HOOPS, seeds])
+    for row in answer["rows"]:
+        lead = _card_named(after, row["label"])["top_outcomes"][0]
+        assert (row["outcome_id"], row["probability"]) == (lead["id"], lead["probability"])
+
+
+async def test_a_board_led_by_another_school_is_still_no_row(tied_page):
+    """The control: a favourite the search does not name is not taken for the answer."""
+    seeds = "NCAA Tournament 2030: top seeds"
+    _before, after = await tied_page(
+        "marlow march madness",
+        _priced("hoops", _HOOPS, options=("Lakeside", "Marlow", "Hillside")),
+        _priced("seeds", seeds, options=("Lakeside", "Hillside", "Eastmere")),
+    )
+    assert {_HOOPS} <= set(_titles(after))
+    assert "instant_answer" not in after
+
+
+async def test_one_board_is_not_an_instant_answer(tied_page):
+    _before, after = await tied_page("marlow march madness", _priced("hoops", _HOOPS))
+    assert _titles(after) == [_HOOPS] and "instant_answer" not in after
+
+
+async def test_a_bare_name_has_no_instant_answer(tied_page):
+    """Its page is already that thing's markets: two boards that list Marlow, and no
+    word typed about either."""
+    seeds = "NCAA Tournament 2030: top seeds"
+    _before, after = await tied_page("marlow", _priced("hoops", _HOOPS), _priced("seeds", seeds))
+    assert {_HOOPS, seeds} <= set(_titles(after))
+    assert "instant_answer" not in after
 

@@ -143,6 +143,9 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     await click(find("tap-0"));
     jest.setSystemTime(Date.now() + 1000);
 
+    // Everyone but a friend who was sent the question has the button where it was.
+    expect(find("friend-pass-on")).toBeNull();
+    expect(find("ask-a-friend-send")?.textContent).toBe("Ask a friend this one");
     await click(find("ask-a-friend-send"));
     expect(steps()).not.toContain("question_share");
     await click(find("ask-a-friend-send"));
@@ -210,6 +213,44 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     for (const event of counted()) expect(event).toMatchObject({ utm_source: "share", utm_content: "one_question" });
   });
 
+  it("lets a friend pass the question on with their own pick, before the next card, counted apart", async () => {
+    const share = jest.fn().mockResolvedValue(undefined);
+    setSharing(share, undefined);
+    await open(FRIEND_LINK);
+    await click(find("tap-0"));
+    const button = find("ask-a-friend-send");
+    expect(button?.textContent).toBe("Ask another friend");
+    expect(host.querySelectorAll('[data-testid="ask-a-friend-send"]')).toHaveLength(1);
+    // It stands with the comparison, above the numbers and the button for the next card.
+    expect(find("friend-pass-on")?.contains(button)).toBe(true);
+    const isAfter = (el: HTMLElement | null) =>
+      Boolean(button!.compareDocumentPosition(el!) & Node.DOCUMENT_POSITION_FOLLOWING);
+    for (const later of ["next-button", "prompt", "pure-luck-intro"]) expect(isAfter(find(later))).toBe(true);
+
+    // The second half of a double tap on the answer sends nothing.
+    jest.setSystemTime(Date.now() + 200);
+    await click(button);
+    expect(share).not.toHaveBeenCalled();
+    jest.setSystemTime(Date.now() + 1000);
+    await click(find("ask-a-friend-send"));
+    await settle(() => steps().includes("question_share"));
+    expect(steps()).toEqual(["landing", "card_1_tap", "card_1", "question_share"]);
+    expect(counted().at(-1)).toMatchObject({ utm_source: "share", utm_content: "one_question" });
+
+    const sent = share.mock.calls[0][0] as { text: string; url: string };
+    // The friend's own pick travels, not the one they were sent.
+    expect(sent.text).toContain("I said “A kite record.”");
+    const link = new URL(sent.url);
+    expect(friendPickFrom(link.searchParams, PACK)).toBe(0);
+    expect(link.searchParams.get("utm_content")).toBe("one_question_passed_on");
+    expect(link.hash).toBe("");
+
+    // Nobody else's card 2 changes, and the friend goes on as before.
+    await click(find("next-button"));
+    expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
+    expect(find("friend-pass-on")).toBeNull();
+  });
+
   it("gives a friend the ordinary game after the question, not the five-card game for ad visitors", async () => {
     await open(FRIEND_LINK);
     await click(find("tap-0"));
@@ -233,6 +274,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     await click(find("tap-0"));
     expect(find("friend-compare")?.textContent).toBe("You and your friend both got it.");
     expect(find("next-button")).toBeNull();
+    expect(find("friend-pass-on")?.contains(find("ask-a-friend-send"))).toBe(true);
     expect(find("todays-game-link")?.getAttribute("href")).toBe(todaysGameAfterQuestion());
     const next = new URL(todaysGameAfterQuestion(), "https://example.test");
     expect(next.host).toBe("example.test");

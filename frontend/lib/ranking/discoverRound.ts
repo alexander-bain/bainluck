@@ -76,8 +76,14 @@ export async function drawRound(secret: string, signal: AbortSignal): Promise<Ro
   return round;
 }
 
+/**
+ * Save the grade on a card. Set `revise` when changing a grade that is already saved
+ * or whose earlier save got no reply. The server updates that row in place (keeping
+ * first-answer history in `earlier_answers`), or stores the first grade if none arrived.
+ * "stale" is a 409 refusal: nothing new was stored.
+ */
 export async function judge(
-  secret: string, signal: AbortSignal, card: DiscoverCard, label: Verdict,
+  secret: string, signal: AbortSignal, card: DiscoverCard, label: Verdict, revise = false,
 ): Promise<Receipt | "stale"> {
   const response = await adminFetch(endpoint, secret, {
     // It may be sent as the page goes away.
@@ -88,6 +94,7 @@ export async function judge(
       card_fingerprint: card.card_fingerprint,
       rank_seen: card.rank,
       label,
+      ...(revise && { revise }),
     }),
   });
   if (response.status === 409) return "stale";

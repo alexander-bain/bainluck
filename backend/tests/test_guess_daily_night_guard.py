@@ -123,9 +123,42 @@ async def test_precheck_tomorrow_short_medium_step_alarms_with_slot_ids_only(
 
 
 @pytest.mark.asyncio
-async def test_run_precheck_tomorrow_targets_tomorrow_pt(monkeypatch):
-    # 2025-11-15 03:25 UTC = 2025-11-14 19:25 PT -> checks 2025-11-15 PT.
-    now = datetime(2025, 11, 15, 3, 25, tzinfo=timezone.utc)
+@pytest.mark.parametrize(
+    "now",
+    [
+        datetime(2025, 11, 15, 8, 0, tzinfo=timezone.utc),  # midnight PST
+        datetime(2025, 11, 15, 8, 57),  # naive UTC, 12:57 AM PST
+        datetime(2025, 7, 15, 7, 0, tzinfo=timezone.utc),  # midnight PDT
+        datetime(2025, 11, 16, 3, 24, 59, tzinfo=timezone.utc),
+    ],
+)
+async def test_late_precheck_cannot_file_against_the_next_night(monkeypatch, now):
+    session = MagicMock()
+    monkeypatch.setattr(guess_tasks, "get_task_session", session)
+    check = AsyncMock(return_value={})
+    monkeypatch.setattr(precheck_mod, "precheck_tomorrow_daily_pack", check)
+
+    result = await guess_tasks.run_precheck_tomorrow_guess_daily(now_utc=now)
+
+    session.assert_not_called()
+    check.assert_not_awaited()
+    assert result["terminal"] == "skipped"
+    assert result["reason"] == "precheck_before_window"
+    assert verdict_for("precheck_tomorrow_guess_daily", result).blocks_success
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("now", "target_day"),
+    [
+        (datetime(2025, 11, 15, 3, 25, tzinfo=timezone.utc), None),
+        (datetime(2025, 7, 15, 5, 25, tzinfo=timezone.utc), None),
+        (datetime(2025, 11, 15, 7, 59, 59, tzinfo=timezone.utc), None),
+        (datetime(2025, 7, 15, 6, 59, 59, tzinfo=timezone.utc), None),
+        (datetime(2025, 11, 15, 8, 57, tzinfo=timezone.utc), date(2025, 11, 14)),
+    ],
+)
+async def test_run_precheck_tomorrow_targets_tomorrow_pt(monkeypatch, now, target_day):
     seen: dict[str, date] = {}
 
     async def _fake_precheck(db, *, target_day=None, now_utc=None, file_issues=True):
@@ -138,9 +171,12 @@ async def test_run_precheck_tomorrow_targets_tomorrow_pt(monkeypatch):
     monkeypatch.setattr(guess_tasks, "get_task_session", lambda: fake_cm)
     monkeypatch.setattr(precheck_mod, "precheck_tomorrow_daily_pack", _fake_precheck)
 
-    res = await guess_tasks.run_precheck_tomorrow_guess_daily(now_utc=now, file_issues=False)
-    assert seen["target_day"] == date(2025, 11, 15)
-    assert res["day_pt"] == "2025-11-15"
+    res = await guess_tasks.run_precheck_tomorrow_guess_daily(
+        now_utc=now, target_day=target_day, file_issues=False
+    )
+    expected = target_day or now.date()
+    assert seen["target_day"] == expected
+    assert res["day_pt"] == expected.isoformat()
 
 
 def test_precheck_tomorrow_celery_beat_and_verdict_wiring():

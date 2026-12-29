@@ -42,6 +42,7 @@ from app.utils.guess_return_forecast import (
     build_settlement_line,
     compute_observed_return_bases,
     compute_session_return_forecast,
+    log_daily_return_counts,
     normalize_rules,
     run_morning_return_forecast_grade,
     run_nightly_return_forecast,
@@ -773,6 +774,68 @@ async def test_today_and_yesterday_first_day_players_excluded_from_observed_coun
         app.dependency_overrides.clear()
         db_sess.close()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_daily_return_counts_keep_every_return_whatever_its_campaign(caplog):
+    """Each line pairs a first day's website totals with all of the next day's returns."""
+    engine = create_engine("sqlite:///:memory:")
+    _create_forecast_tables(engine)
+    db_sess = sessionmaker(bind=engine)()
+
+    def _row(day, step, count, *, door="G", campaign="none", version="web"):
+        return FunnelStepCounter(
+            day_pt=date(2026, 12, day),
+            door=door,
+            step=step,
+            app_version=version,
+            campaign=campaign,
+            count=count,
+        )
+
+    try:
+        db_sess.add_all(
+            [
+                _row(1, "arrived", 999),  # before the window
+                _row(2, "arrived", 30, campaign="m01"),
+                _row(2, "arrived", 2, version="other"),
+                _row(2, "arrived", 500, door="S"),  # the app is not the website
+                _row(2, "d1_easy_finished", 9, campaign="m01"),
+                _row(2, "opened_next_day", 77),  # belongs to the day before the window
+                # First opened under m01, came back untagged and under m02.
+                _row(3, "opened_next_day", 3),
+                _row(3, "opened_next_day", 1, campaign="m02"),
+                _row(3, "back_after_easy_finished", 2, campaign="m02"),
+                # A first arrival under m02 that did not finish Easy takes no credit for it.
+                _row(3, "arrived", 1, campaign="m02"),
+            ]
+        )
+        db_sess.commit()
+
+        with caplog.at_level("INFO", logger="app.utils.guess_return_forecast"):
+            written = await log_daily_return_counts(
+                _SyncAsyncSession(db_sess), as_of_day=date(2026, 12, 4), days=3
+            )
+    finally:
+        db_sess.close()
+        engine.dispose()
+
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("guess_return_day ")]
+    assert lines == [
+        (
+            "guess_return_day first_day=2026-12-02 return_day_over=1 "
+            "arrived=32 easy_finished=9 returned=4 returned_after_easy=2"
+        ),
+        (
+            "guess_return_day first_day=2026-12-03 return_day_over=0 "
+            "arrived=1 easy_finished=0 returned=0 returned_after_easy=0"
+        ),
+        (
+            "guess_return_day first_day=2026-12-04 return_day_over=0 "
+            "arrived=0 easy_finished=0 returned=0 returned_after_easy=0"
+        ),
+    ]
+    assert written == 3
 
 
 @pytest.mark.asyncio

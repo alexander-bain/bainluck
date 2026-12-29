@@ -33,6 +33,8 @@ export interface QuantityRung {
   label: string;
   /** Cumulative probability for this rung (0–1), or null when unknown. */
   probability: number | null;
+  /** #14071 — the whole percent served with this answer. Absent: the rung rounds its own. */
+  renderedPercent?: number | null;
   /** The reference line (e.g. the Certified Fresh ≥ 80 rung) — tinted + accented. */
   highlighted?: boolean;
   /** Numeric value used for ascending sort when `sort` is on. */
@@ -124,8 +126,8 @@ interface QuantityGroupProps {
 // reads as above 99, never 100. /futures/59699693 (Hurricane Polo) printed
 // 100 on every rung of this map, directly above All Outcomes rows that said
 // otherwise. The boundary's spelling lives only in probabilityDisplay.ts.
-function pct(p: number | null): string {
-  return p == null ? "—" : formatProbabilityPercent(p);
+function pct(p: number | null, rendered?: number | null): string {
+  return p == null ? "—" : formatProbabilityPercent(p, { rendered });
 }
 
 export default function QuantityGroup({
@@ -425,7 +427,7 @@ export default function QuantityGroup({
           const rungVerdict = rung.verdict ?? null;
           const missingPriceText = rung.probability == null && rungVerdict == null
             ? missingPriceLabel : undefined;
-          const probabilityText = missingPriceText ?? pct(rung.probability);
+          const probabilityText = missingPriceText ?? pct(rung.probability, rung.renderedPercent);
           // #8562 — a tinted rung (the leader, or a graded one) is inset with
           // `px-2 -mx-2`. At `w-full` that padding came out of its CONTENT box,
           // so the leader's label and track were 16px shorter than its

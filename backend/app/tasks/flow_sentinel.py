@@ -40,6 +40,7 @@ import httpx
 
 from app.utils.agent_origin import ORIGIN_HEADER
 from app.utils.search_box_rows import APP, BOXES, PHONE_WEB, WIDE_WEB, rows_by_box
+from app.utils.search_results_page import first_market, shows_anything
 
 logger = logging.getLogger(__name__)
 
@@ -240,8 +241,8 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
 # names one option of a long board, whether the card states that option's own number.
 #   (query, markers): every marker must hold.
 #     "market:<words>"  a market card whose title holds every word
-#     "first:<words>"   the FIRST market card's title holds every word
-#     "names:<text>"    ...and that card states this option: `matched_outcome`, or the
+#     "first:<words>"   the title of the FIRST market card the page draws holds every word
+#     "names:<text>"    ...and that card names this option: `matched_outcome`, or the
 #                       option the card leads with. Follows a "market:" marker.
 #     "team:<text>"     the first team card's name holds the text
 #     "concept:<key>"   the first concept's key starts with this
@@ -249,6 +250,18 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
 #     "shows"           the page shows something
 # Words that hold in every season. A market's number, its year and a team's record are
 # never a marker, because markets end.
+#
+# THE PAGE, NOT THE ANSWER (#16893). "first:" and "shows" are asked of what the website
+# draws (`app.utils.search_results_page`, which the website answers the same cases as):
+# the first row of the flat list is not the first card when it is a family's member or a
+# closed market, and a team with no page to link to is not drawn at all. A miss on
+# "first:" says which market the page opened with, so the ticket names what led.
+#
+# NAMED WITH NO PRICE IS NOT A MISS OF SEARCH (#16893). The night it was filed, "stanford march
+# madness" failed "names:stanford": the board was found and Stanford's line was on it, and
+# the venue had no price for Stanford that night. Search cannot state a number that does
+# not exist. The marker holds when the card names the option; a line with no price is
+# written in the evidence (`noted`) and files nothing.
 # ---------------------------------------------------------------------------
 GOLD_FAMILY: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("stanford march madness", ("market:college basketball champion", "names:stanford",)),
@@ -330,7 +343,6 @@ _FAMILY_FLOW = "search_gold_family"
 # silent the first few searches fail and the rest are not asked, so the checks after this
 # one keep their share of the job's 540 seconds.
 FAMILY_TIMEOUT_S = 15.0
-_FAMILY_SHOWN = ("teams", "results", "futures", "futures_families", "event_concepts")
 
 # The field that holds each kind of row's own key.
 _DROPDOWN_KEY_FIELD = {"team": "team_slug", "event_concept": "event_key", "hub": "competition"}
@@ -474,25 +486,25 @@ def _family_market_cards(payload: dict) -> list[dict]:
     return cards
 
 
-def _family_card_states(card: dict, option: str) -> bool:
-    """Does this card state the option: its own line, or the option the card leads with."""
-    matched = card.get("matched_outcome")
-    if isinstance(matched, dict) and option in str(matched.get("name") or "").lower():
-        return matched.get("probability") is not None
+def _family_card_names(card: dict, option: str) -> str | None:
+    """How this card names the option: "priced" (its own line with a number, or the option
+    the card leads with), "unpriced" (its own line, and no price to state), or None."""
     top = card.get("top_outcomes") or []
     first = top[0] if top and isinstance(top[0], dict) else {}
-    return option in str(first.get("name") or "").lower()
+    if option in str(first.get("name") or "").lower():
+        return "priced"
+    matched = card.get("matched_outcome")
+    if isinstance(matched, dict) and option in str(matched.get("name") or "").lower():
+        return "priced" if matched.get("probability") is not None else "unpriced"
+    return None
 
 
-def family_markers_unmet(payload: Any, markers: tuple[str, ...]) -> list[str]:
-    """The markers of one ``GOLD_FAMILY`` entry this page does not meet. Pure.
-
-    A "names:" marker is asked of the cards its "market:" marker found, so the option has
-    to be stated on the market that was meant and not on some other card of the page.
-    """
+def _family_marker_reading(payload: Any, markers: tuple[str, ...]) -> tuple[list[str], list[str]]:
+    """(the markers this page does not meet, what is worth writing beside them). Pure."""
     if not isinstance(payload, dict):
-        return list(markers)
+        return list(markers), []
     unmet: list[str] = []
+    noted: list[str] = []
     found: list[dict] = []
     for marker in markers:
         kind, _, text = marker.partition(":")
@@ -506,13 +518,22 @@ def family_markers_unmet(payload: Any, markers: tuple[str, ...]) -> list[str]:
             ]
             ok = bool(found)
         elif kind == "first":
-            # The first market card of the page, where a "market:" marker takes any card.
-            cards = [c for c in payload.get("futures") or [] if isinstance(c, dict)]
+            # The first market card the page draws, where a "market:" marker takes any card.
+            card = first_market(payload)
             words = text.split()
-            title = str(cards[0].get("name") or "").lower() if cards else ""
-            ok = bool(words) and all(w in title for w in words)
+            title = str(card.get("name") or "") if card else ""
+            ok = bool(words) and all(w in title.lower() for w in words)
+            if not ok:
+                noted.append(
+                    f"{marker}: the page opens with {title!r}"
+                    if card
+                    else f"{marker}: the page draws no market"
+                )
         elif kind == "names":
-            ok = bool(text) and any(_family_card_states(card, text) for card in found)
+            named = [_family_card_names(card, text) for card in found] if text else []
+            ok = any(named)
+            if ok and "priced" not in named:
+                noted.append(f"{marker}: named, with no price to state")
         elif kind == "team":
             teams = payload.get("teams") or []
             first = teams[0] if teams and isinstance(teams[0], dict) else {}
@@ -524,12 +545,31 @@ def family_markers_unmet(payload: Any, markers: tuple[str, ...]) -> list[str]:
         elif kind == "meant":
             ok = str(payload.get("did_you_mean") or "").strip().lower() == text
         elif kind == "shows":
-            ok = any(payload.get(key) for key in _FAMILY_SHOWN)
+            ok = shows_anything(payload)
         else:
             ok = False  # a marker nobody can meet is a miss, never a silent pass
         if not ok:
             unmet.append(marker)
-    return unmet
+    return unmet, noted
+
+
+def family_markers_unmet(payload: Any, markers: tuple[str, ...]) -> list[str]:
+    """The markers of one ``GOLD_FAMILY`` entry this page does not meet. Pure.
+
+    A "names:" marker is asked of the cards its "market:" marker found, so the option has
+    to be named on the market that was meant and not on some other card of the page.
+    "first:" and "shows" are asked of the page as the website draws it.
+    """
+    return _family_marker_reading(payload, markers)[0]
+
+
+def family_markers_noted(payload: Any, markers: tuple[str, ...]) -> list[str]:
+    """What the page's reading is worth writing down beside its misses. Pure.
+
+    The market the page opened with when a "first:" marker missed, and an option that is
+    named with no price to state (which is not a miss).
+    """
+    return _family_marker_reading(payload, markers)[1]
 
 
 def gold_top1_misses(results: list[dict]) -> list[dict]:
@@ -1710,8 +1750,9 @@ async def _run_search_gold_family(client: httpx.AsyncClient) -> dict:
             except Exception as exc:
                 error = _redact(f"{type(exc).__name__}: {exc}")[:150]
                 return {"query": query, "markers": list(markers), "error": error}
-            unmet = family_markers_unmet(payload, markers)
-            return {"query": query, "markers": list(markers), "unmet": unmet, "ok": not unmet}
+            unmet, noted = _family_marker_reading(payload, markers)
+            read = {"query": query, "markers": list(markers), "unmet": unmet, "ok": not unmet}
+            return {**read, "noted": noted} if noted else read
 
     first, rest = GOLD_FAMILY[:SEARCH_CONCURRENCY], GOLD_FAMILY[SEARCH_CONCURRENCY:]
     results = list(await asyncio.gather(*[_one(q, m) for q, m in first]))
@@ -1750,7 +1791,13 @@ async def _run_search_gold_family(client: httpx.AsyncClient) -> dict:
         "failures": [
             {
                 "query": r["query"],
-                "detail": f"'{r['query']}' does not show: " + "; ".join(r["unmet"]),
+                "detail": f"'{r['query']}' does not show: "
+                + "; ".join(r["unmet"])
+                + "".join(
+                    f" ({note})"
+                    for note in r.get("noted", [])
+                    if note.partition(": ")[0] in r["unmet"]
+                ),
             }
             for r in misses
         ],
@@ -2489,6 +2536,7 @@ async def _run_category_discover(client: httpx.AsyncClient) -> dict:
     failures = []
     checked = 0
     ladder_refused = 0
+    sample = {}
 
     # (a) Category pages non-empty.
     for path, empty_check in (
@@ -2512,12 +2560,19 @@ async def _run_category_discover(client: httpx.AsyncClient) -> dict:
                                {"limit": "50", "include_events": "false", "include_futures": "true"})
         all_feed_items = feed.get("items", [])
         items = [i for i in all_feed_items if i.get("type") == "futures"]
+        examined = min(len(items), FEED_QUALITY_TOP_N)
+        sample = {
+            "feed_items": len(all_feed_items),
+            "futures_examined": examined,
+            "futures_shortfall": FEED_QUALITY_TOP_N - examined,
+        }
         if not items:
             failures.append({"detail": "/api/feed first page returned zero futures items"})
         else:
             from app.utils.feed_quality_debug import build_feed_quality_debug
 
             debug = build_feed_quality_debug(items, ground_truth_items=[], top_n=FEED_QUALITY_TOP_N)
+            sample["unexplained_futures"] = examined - debug["summary"]["explanation_ok_count"]
             fq_fails = feed_quality_failures(debug["summary"])
             for f in fq_fails:
                 failures.append({"detail": f"feed {f['metric']}={f['value']} (target {f['target']})"})
@@ -2531,7 +2586,7 @@ async def _run_category_discover(client: httpx.AsyncClient) -> dict:
         "checked": checked,
         "passed": len(failures) == 0,
         "failures": failures,
-        "evidence": {"checks": checked, "ladder_refused": ladder_refused},
+        "evidence": {"checks": checked, "ladder_refused": ladder_refused, **sample},
     }
 
 

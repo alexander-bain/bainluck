@@ -4601,7 +4601,9 @@ def _public_feed_response(handler):
             return payload  # The warmer republishes this as an internal cache entry.
         from app.utils.container_nfl_leaders_cache import filter_week_leader_cards
 
-        payload = filter_week_leader_cards(payload, time.time())
+        payload = filter_week_leader_cards(
+            payload, time.time(), sports_mode=(kwargs.get("mode") or "").lower() == "sports"
+        )
         return _finish_trade_backed_feed(payload, refresh=not kwargs.get("debug"))
 
     return wrapped
@@ -5255,7 +5257,9 @@ async def get_feed(
                 page, _lg_opening, requested=bool(_edition_request)
             )
         else:
-            page = render_feed_page_from_base(base, limit=limit, offset=offset)
+            page = render_feed_page_from_base(
+                base, limit=limit, offset=offset, guest_sports=(mode or "").lower() == "sports"
+            )
             if page is None:
                 return None
         _record_feed_timing(_timings, _started_at, _read_at, "cache_shared_last_good")
@@ -6431,7 +6435,12 @@ async def get_feed(
                     )
                 else:
                     _base_page = (
-                        render_feed_page_from_base(_base_body, limit=limit, offset=offset)
+                        render_feed_page_from_base(
+                            _base_body,
+                            limit=limit,
+                            offset=offset,
+                            guest_sports=(mode or "").lower() == "sports",
+                        )
                         if _base_body is not None
                         else None
                     )
@@ -8142,6 +8151,17 @@ async def get_feed(
                     "Discover daily rotation: today snapshot write failed",
                     exc_info=True,
                 )
+        # #16621: rank the complete guest slate, never a page. Keep the raw
+        # order for the shared base and respect an already pinned edition.
+        if (
+            _is_sports_mode
+            and not ctx.is_authenticated
+            and _edition_status != EDITION_STATUS_PINNED
+        ):
+            from app.utils.feed_opening_explanations import order_guest_sports_opening
+
+            _served_items = order_guest_sports_opening(feed_items)
+
         total = len(_served_items)
         paginated = _served_items[offset : offset + limit]
 
@@ -8678,7 +8698,7 @@ async def get_feed(
             ):
                 try:
                     _manifest = build_edition_manifest(
-                        feed_items,
+                        _served_items,
                         token=_edition,
                         policy=_edition_policy,
                         built_at=time.time(),

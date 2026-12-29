@@ -6,17 +6,15 @@
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { stepScore } from "@/lib/guess/engine";
+import { FIVE_CARD_QUESTION_TAG, pickInWords, questionShareText } from "@/lib/guess/oneQuestion";
 import { recordFunnelStep } from "@/lib/funnelCount";
 
 import { cardMarkOutcome } from "./CardProgressMarks";
 import { Header } from "./DailyHeader";
 import { FirstMomentShield } from "./FirstMomentShield";
+import { AskAFriend, questionShareUrl } from "./OneQuestion";
 import { PANEL, PRIMARY } from "./playStyles";
-import { SharePanel } from "./SharePanel";
 import type { Daily } from "./useDailyGame";
-
-/** Goes on the shared link, so friends who arrive from this screen are counted on their own row. */
-export const FIVE_CARD_SHARE_TAG = "five_card";
 
 export function pureLuckLine(mine: number, pureLuck: number): string {
   const who = "the pretend player that picks at random";
@@ -31,21 +29,23 @@ export function pureLuckLine(mine: number, pureLuck: number): string {
  */
 export function fiveCardResult(daily: Daily) {
   const {
-    pack, isLegacyPack, isToday, game, canShare, coin, total, leaveRound, buildChallengeShareUrl,
-    shareCarriesOwnAnswers, dayPossessive, fiveCardStreak,
+    pack, isLegacyPack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak,
   } = daily;
 
   const me = game.here[0];
   const { right, cards } = stepScore(pack, me, 0);
   const pureLuck = stepScore(pack, coin, 0).right;
-  const shareUrl = buildChallengeShareUrl(undefined, FIVE_CARD_SHARE_TAG);
-  const shareText = `I got ${right} of ${cards} on Oddly Fun. Can you beat me?`;
+  // One question is easier to send than five. It is card 1, the day's lead question, which is always
+  // a tap where this screen shows (`stepIsTaps`).
+  const lead = pack.cards[0];
+  const leadPick = me.guesses[0] ?? null;
 
   return (
     <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="step-end-screen">
-      <div className="mx-auto max-w-md space-y-3" data-testid="five-card-result">
+      {/* On a short phone both buttons have to clear the privacy banner with the score still on screen. */}
+      <div className="mx-auto max-w-md space-y-3 [@media(max-height:599px)]:space-y-2" data-testid="five-card-result">
         <Header pack={pack} right="" />
-        <section className={`${PANEL} space-y-2.5 text-center`}>
+        <section className={`${PANEL} space-y-2.5 text-center [@media(max-height:599px)]:pb-3`}>
           <h2 className="text-4xl font-black leading-tight text-text-primary" data-testid="five-card-score">
             You got {right} of {cards}
           </h2>
@@ -74,19 +74,23 @@ export function fiveCardResult(daily: Daily) {
         </section>
 
         <div className="text-center text-sm text-text-primary">
-          <p className="text-base font-semibold leading-snug" data-testid="five-card-played">
-            You&apos;ve played {dayPossessive} game.
+          <p>
+            <span className="font-semibold" data-testid="five-card-played">
+              You&apos;ve played {dayPossessive} game.
+            </span>{" "}
+            {/* The streak arrives once the day is saved. It takes this place, so no button moves under a finger. */}
+            {fiveCardStreak > 0 ? (
+              <span className="font-semibold" data-testid="five-card-streak">
+                {fiveCardStreak}-day streak.
+              </span>
+            ) : (
+              <span data-testid="five-card-stop-note">You can stop here.</span>
+            )}
           </p>
-          {fiveCardStreak > 0 && (
-            <p className="font-semibold" data-testid="five-card-streak">
-              {fiveCardStreak}-day streak on your account.
-            </p>
-          )}
-          <p data-testid="five-card-stop-note">You can stop here.</p>
         </div>
 
         {/* A double tap on "See your score" must not press either of these. */}
-        <FirstMomentShield className="space-y-3">
+        <FirstMomentShield className="space-y-3 [@media(max-height:599px)]:space-y-2">
         <div>
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
             Play {total - cards} more to rank
@@ -96,32 +100,29 @@ export function fiveCardResult(daily: Daily) {
           </p>
         </div>
 
-        <div>
-          <SharePanel
-            message={`${shareText}\n${shareUrl}`}
-            shareUrl={shareUrl}
-            shareText={shareText}
-            canShare={canShare}
-            smallLink="Challenge a friend"
-            testId="five-card-share"
-            onShared={(method) => {
-              recordFunnelStep("G", "invite_sent", { flushImmediately: true });
-              if (isToday) recordDailyFunnelStep("five_card_share", { roundKey: pack.id });
-              trackGuessLinkShare({
-                guess_day: pack.id,
-                share_method: method,
-                share_surface: "step_end",
-                has_group: false,
-                is_legacy_pack: isLegacyPack,
-              });
-            }}
-          />
-          {shareCarriesOwnAnswers && (
-            <p className="text-center text-sm text-text-secondary" data-testid="five-card-share-note">
-              They see your answers after theirs.
+        {leadPick !== null && (
+          <div className="space-y-1.5" data-testid="five-card-ask">
+            <p className="text-center text-sm font-semibold leading-snug text-text-primary" data-testid="five-card-ask-line">
+              On card 1 you said {pickInWords(lead, leadPick)} Would a friend agree?
             </p>
-          )}
-        </div>
+            <AskAFriend
+              label="Ask a friend that one"
+              text={questionShareText(lead, leadPick)}
+              url={questionShareUrl(pack, leadPick, FIVE_CARD_QUESTION_TAG)}
+              onSent={(method) => {
+                recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+                if (isToday) recordDailyFunnelStep("five_card_share", { roundKey: pack.id });
+                trackGuessLinkShare({
+                  guess_day: pack.id,
+                  share_method: method,
+                  share_surface: "step_end",
+                  has_group: false,
+                  is_legacy_pack: isLegacyPack,
+                });
+              }}
+            />
+          </div>
+        )}
         </FirstMomentShield>
       </div>
     </div>

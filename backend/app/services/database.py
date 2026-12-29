@@ -70,6 +70,7 @@ def build_connect_args(
     *,
     statement_timeout_ms: int | None = None,
     lock_timeout_ms: int | None = None,
+    idle_in_transaction_session_timeout_ms: int | None = None,
 ) -> dict:
     """Driver-level connect arguments shared by EVERY engine in the app.
 
@@ -121,6 +122,10 @@ def build_connect_args(
         settings = {"statement_timeout": str(statement_ms)}
         if lock_timeout_ms is not None:
             settings["lock_timeout"] = str(int(lock_timeout_ms))
+        if idle_in_transaction_session_timeout_ms is not None:
+            settings["idle_in_transaction_session_timeout"] = str(
+                int(idle_in_transaction_session_timeout_ms)
+            )
         args["server_settings"] = settings
     return args
 

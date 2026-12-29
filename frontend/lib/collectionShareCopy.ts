@@ -1,4 +1,5 @@
 import type { CollectionHub, CollectionMember } from "@/lib/collections";
+import { renderedLeaderPercent } from "@/lib/renderedPercent";
 import { endShareSentence, formatOpenShareProbability } from "@/lib/share";
 import type { FeedFuturesData } from "@/lib/types";
 
@@ -53,7 +54,9 @@ function findLeadingMarketSummary(
     );
     const leader = topOutcomes[0];
     if (!leader?.name?.trim()) continue;
-    const percent = formatOpenShareProbability(leader.probability);
+    const percent = formatOpenShareProbability(leader.probability, {
+      rendered: renderedLeaderPercent(card.top_outcomes, leader),
+    });
     if (!percent) continue;
     return {
       leaderName: leader.name.trim(),

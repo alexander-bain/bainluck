@@ -13,8 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from app.utils.discover_opening_mix import summarize_discover_form_and_look_variety
-from app.utils.set_split_audit_report import audit_served_public_sets_report_only
+from app.utils import feed_why_now
 from app.utils.feed_market_quality import (
     classify_market_quality,
     editorial_archetype,
@@ -895,76 +894,6 @@ def build_feed_quality_debug(
     }
 
 
-def served_window_quality(
-    served_items: list[dict[str, Any]],
-    *,
-    ground_truth_items: list[dict[str, Any]] | None = None,
-    top_n: int = 20,
-) -> dict[str, Any]:
-    """Grade the first ``top_n`` cards AS SERVED, not the first ``top_n`` futures.
-
-    `boring-rate@20` has always been computed by filtering the payload to
-    ``type == "futures"`` and taking the first twenty of that list. The served
-    payload interleaves bundle/concept/tournament cards, so the two windows are
-    the same only when the page contains nothing but futures.
-
-    They routinely do not. Measured on three production payloads 2026-08-19, the
-    served top-20 held 4-6 bundle cards, and every card the futures window
-    flagged at rank 17-20 sat at served position 22-24 — past the fold of the
-    page the metric names, and past the window
-    ``enforce_first_page_quality_floor`` protects. On the same payload the
-    server's own ``debug_summary.boring_count`` read 0 while a futures-window
-    re-classification read 2. Both were right about their own window.
-
-    This lives here, next to ``build_feed_quality_debug``, because the audit
-    script and the census both need it and doctrine clause 5 is one predicate,
-    one implementation — two copies of a window definition is exactly how the
-    two windows drifted apart in the first place.
-
-    The denominator is SLOTS. A page that is mostly bundles has not thereby
-    earned a smaller denominator; a bundle is not an offender, but it is also
-    not absent from the screen.
-    """
-    window = served_items[:top_n]
-    futures = [i for i in window if i.get("type") == "futures"]
-    debug = build_feed_quality_debug(
-        futures,
-        ground_truth_items=ground_truth_items or [],
-        top_n=max(len(futures), 1),
-    )
-    boring = [
-        {
-            "rank": c.get("rank"),
-            "name": c.get("name"),
-            "quality_class": c.get("quality_class"),
-            "reasons": c.get("reasons"),
-        }
-        for c in debug["items"]
-        if c["quality_class"] in ("low_quality", "suppress")
-    ]
-    types: dict[str, int] = {}
-    for item in window:
-        key = item.get("type") or "?"
-        types[key] = types.get(key, 0) + 1
-    variety = summarize_discover_form_and_look_variety(served_items)
-    split_audit = audit_served_public_sets_report_only(served_items)
-    return {
-        "window": "served_top20" if top_n == 20 else f"served_top{top_n}",
-        "slots": len(window),
-        "futures_in_window": len(futures),
-        "non_futures_in_window": len(window) - len(futures),
-        "boring_count": len(boring),
-        "boring": boring,
-        "types": types,
-        "forms_top10": variety["top_10"]["distinct_forms"],
-        "looks_top10": variety["top_10"]["distinct_looks"],
-        "forms_top20": variety["top_20"]["distinct_forms"],
-        "looks_top20": variety["top_20"]["distinct_looks"],
-        "variety_summary": variety,
-        "split_set_audit_report": split_audit,
-    }
-
-
 # ── why-now-coverage (D1, #4066) ─────────────────────────────────────────────
 #
 # `explanation-coverage@20` asks whether a card said ANYTHING. Every card on the
@@ -980,109 +909,11 @@ def served_window_quality(
 # window, a settled result. A shared question is a "what", not a "why now", so a
 # bundle passes on its members' signals — never on having a question.
 
-#: Phrases that mark a served string as naming a time-anchored development. Each
-#: is emitted by exactly one branch of `feed_reasons`, so this list is a
-#: vocabulary, not a heuristic — extend it in the same commit as the branch.
-WHY_NOW_MARKERS = (
-    "points today",
-    "point today",
-    "odds shifted",
-    "points since ",
-    "point since ",
-    "shifted since ",
-    "has shifted since ",
-    "new favorite",
-    # ("multiple ranking changes" was here. Removed in the same commit as the
-    # branch that emitted it — #4160: it described the ordering of our own
-    # leaderboard, so the metric was crediting a card for a string notice 34
-    # forbids from being on the screen at all.)
-    "resolving soon",
-    # #4805 — the calendar words these four replace ("resolving/resolves this
-    # week/month") went out with the branches that emitted them, on the same
-    # rule this list's own docstring states. A duration is what the rungs now
-    # say, and it is what earns the why-now credit: both are anchored to a time
-    # a reader can act on, so the metric reads exactly the cards it read before.
-    "resolving within a week",
-    "resolves within a week",
-    "resolving within a month",
-    "resolves within a month",
-    "moved most today",
-    "markets moving today",
-    "trading surge",
-    "starting soon",
-    "starting in under an hour",
-    "final",
-    "won as ",
-)
-
-#: Whole headlines that ARE the why-now, matched exactly rather than as
-#: substrings. `_concept_headline` and the tournament card branch in
-#: `routes/feed.py` both emit this closed four-string vocabulary and nothing
-#: else — "Live" when the thing is happening now, then a countdown inside the
-#: week. They are the most time-anchored copy the feed produces and the metric
-#: read none of them, because they were shipped without their entry here (the
-#: handshake failure #4695 is the other half of: a producer and a consumer that
-#: agree on a vocabulary, with nothing testing the join).
-#:
-#: EXACT, not substring, and headline-only. Every other entry above is a phrase
-#: long enough to be safe inside `in`; these are short common words, and
-#: "live" as a substring matches "delivery", "Oliver" and "livestream", while
-#: "today" appears inside copy that is explicitly NOT a why-now. Matching the
-#: whole stripped headline is what makes them safe, so they are kept in their
-#: own tuple rather than folded into `WHY_NOW_MARKERS`.
-#:
-#: Refusing them was also incoherent with the list above, which already credits
-#: "starting soon" and "starting in under an hour": a card that says it is LIVE
-#: is more imminent than one that says it is about to start.
-TEMPORAL_HEADLINE_WHY_NOWS = (
-    "live",
-    "today",
-    "tomorrow",
-    "this week",
-)
-
-#: Phrases that are a SELECTION FACT and never a why-now. Listed so the metric
-#: is explicit about what it is refusing rather than passing them by silence.
-NOT_A_WHY_NOW_MARKERS = (
-    "related markets",
-    " related",
-    "tracked by",
-    "across 2 sources",
-    "across 3 sources",
-    "leads at",
-    "race markets",
-)
-
-
-def _card_why_now(item: dict[str, Any]) -> str | None:
-    """The phrase that makes this card's copy a why-now, or None."""
-    texts = [
-        str(item.get("headline") or ""),
-        str(item.get("context_summary") or ""),
-        str(item.get("reason") or ""),
-    ]
-    # Headlines that are the why-now in their entirety, checked as whole
-    # strings. A bundle's members print their own, so they are collected on the
-    # same footing as the card's.
-    headlines = [str(item.get("headline") or "")]
-    data = item.get("data") if isinstance(item.get("data"), dict) else {}
-    # A bundle's own copy is its shared question; its why-now, if it has one,
-    # lives in the member rows the card prints underneath.
-    for member in data.get("items") or []:
-        if isinstance(member, dict):
-            texts.append(str(member.get("headline") or ""))
-            texts.append(str(member.get("context_summary") or ""))
-            headlines.append(str(member.get("headline") or ""))
-    for text in texts:
-        lowered = text.lower()
-        for marker in WHY_NOW_MARKERS:
-            if marker in lowered:
-                return marker
-    for headline in headlines:
-        stripped = headline.strip().lower()
-        if stripped in TEMPORAL_HEADLINE_WHY_NOWS:
-            return stripped
-    return None
+# Keep the diagnostics API while the floor and the report share one rule.
+WHY_NOW_MARKERS = feed_why_now.WHY_NOW_MARKERS
+TEMPORAL_HEADLINE_WHY_NOWS = feed_why_now.TEMPORAL_HEADLINE_WHY_NOWS
+NOT_A_WHY_NOW_MARKERS = feed_why_now.NOT_A_WHY_NOW_MARKERS
+_card_why_now = feed_why_now._card_why_now
 
 
 def why_now_coverage(

@@ -27,9 +27,9 @@ from app.utils.external_curator_ground_truth import (  # noqa: E402
 from app.utils.feed_quality_debug import (  # noqa: E402
     build_feed_quality_debug,
     load_default_ground_truth_items,
-    served_window_quality,
     why_now_coverage,
 )
+from app.utils.served_window_quality import served_window_quality  # noqa: E402
 from app.utils.served_six_topic_mix import (  # noqa: E402
     ALEX_SIX_TOPICS,
     served_six_topic_mix,

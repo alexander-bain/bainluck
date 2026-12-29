@@ -13,7 +13,7 @@ import {
 import type { LadderKind } from "@/lib/share";
 import { marketEventKey, eventPath } from "@/lib/eventKey";
 import { printsAPercent } from "@/lib/discover/leaderOrder";
-import { boardRowRanks, futuresBoardRemainderLabel, futuresDistributionBoard, futuresDistributionDatesByLabel } from "@/lib/discover/futuresBoard";
+import { boardRowRanks, futuresBoardRemainderLabel, futuresDistributionBoard, futuresDistributionDatesByLabel, servedPercentFor } from "@/lib/discover/futuresBoard";
 import { hasUnresolvedTitleDateLeg, heroOutcome, titleNamedDateLeg } from "@/lib/discover/heroOutcome";
 import type { HeroCandidate } from "@/lib/discover/heroOutcome";
 import { answerIsBareQuantity, answerIsNegative, captionIsAboutAnotherLeg, captionRepeatsAnswer, rowAnswerLabel } from "@/lib/discover/rowAnswerLabel";
@@ -261,13 +261,16 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
   const shareUrl = buildOutgoingShareUrl({ path: detailHref, surface: "card", contentType: "futures", itemId: data.id });
   const sharePick = pickMarketShareOutcome(data.top_outcomes, leader);
   const shareOutcome = sharePick.outcome;
-  const shareProbability = shareOutcome?.probability != null ? formatOpenShareProbability(shareOutcome.probability) : null;
-  const shareText = buildMarketShareSentence({
-    name: data.name,
-    leaderName: shareOutcome?.name ?? null,
-    percent: shareProbability,
-    isBinaryYesNo: sharePick.isBinaryYesNo,
-  });
+  // #14071 — Share and Copy say the number this card shows for the answer they name. They
+  // used to round the chance again, and sent 80% from a card that reads 79%.
+  const shareTextAt = (rendered: number | null) =>
+    buildMarketShareSentence({
+      name: data.name,
+      leaderName: shareOutcome?.name ?? null,
+      percent: formatOpenShareProbability(shareOutcome?.probability, { rendered }),
+      isBinaryYesNo: sharePick.isBinaryYesNo,
+    });
+  const shareText = shareTextAt(renderedLeaderPercent(data.top_outcomes, shareOutcome));
   const now = new Date();
   const heatmapCells = heatmapShownCells(data, now);
   // UX-P248 / CERT-678 repair — computed ONCE, above the variant fork, because
@@ -313,6 +316,7 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
             leaderCell.probability,
             shownCells.length,
             ladderKind(shownCells),
+            leaderCell.renderedPercent,
           )
         : shareText;
 
@@ -386,6 +390,7 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
               key: row.key,
               label: row.label,
               probability: row.probability,
+              renderedPercent: row.renderedPercent,
               value: row.sortValue,
               movement: row.movement,
               highlighted: leaderCellKey != null && row.key === leaderCellKey,
@@ -482,6 +487,8 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
     // /categories and 60/40 on /discover — the disagreement this ship exists to
     // end, reintroduced by the ship itself.
     const { rows: shownRows, remainingCount, rowPercents: racePairPercents } = board;
+    // #14071 — a row's percent can be another than the one served with its answer.
+    const sharedRow = shownRows.findIndex((row) => row.label === shareOutcome?.name);
     const anyRowHasPoster = shownRows.some((r) => Boolean(verifiedFilmPosterUrl(r.art)));
     const rowPictureKeys = new Set(
       shownRows
@@ -744,7 +751,7 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
             setLiked={setLiked}
             shareUrl={shareUrl}
             shareTitle={data.name}
-            shareText={shareText}
+            shareText={sharedRow < 0 ? shareText : shareTextAt(racePairPercents[sharedRow])}
             contentType="futures"
             itemId={data.id}
             onShare={onShare}
@@ -1135,6 +1142,8 @@ type HeatmapRow = {
   key: string;
   label: string;
   probability: number | null;
+  /** #14071 — the percent served with this answer, `null` outside the three highest. */
+  renderedPercent: number | null;
   movement: number | null;
   sortValue: number;
   /**
@@ -1302,6 +1311,7 @@ function buildHeatmapRows(data: FeedFuturesData): HeatmapRow[] {
       key,
       label,
       probability: existing?.probability ?? probability,
+      renderedPercent: servedPercentFor(data, { label, probability: existing?.probability ?? probability }),
       movement: existing?.movement ?? movement,
       sortValue,
       // First writer wins, matching every other field's merge above, so a
@@ -1588,7 +1598,7 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
   const topOutcomeKeys = new Set(
     data.top_outcomes.map((o) => o.name.trim().toLowerCase()),
   );
-  const extraDateLegs: Array<{ name: string; probability: number | null; movement?: number | null }> = [];
+  const extraDateLegs: Array<{ name: string; probability: number | null; rendered_percent: number | null; movement?: number | null }> = [];
   const discoverCardMeta = (
     data as FeedFuturesData & {
       discover_card?: {
@@ -1607,9 +1617,11 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
     const key = label.toLowerCase();
     if (topOutcomeKeys.has(key)) continue;
     topOutcomeKeys.add(key);
+    const probability = pt.probability ?? null;
     extraDateLegs.push({
       name: label,
-      probability: pt.probability ?? null,
+      probability,
+      rendered_percent: servedPercentFor(data, { label, probability }),
       movement: pt.movement ?? null,
     });
   }
@@ -1640,6 +1652,7 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
         ? data.top_outcomes.find((o) => o.name.trim().toLowerCase() === ladderRung.key) ?? {
             name: ladderRung.label,
             probability: ladderRung.probability,
+            rendered_percent: ladderRung.renderedPercent,
             movement: ladderRung.movement,
           }
         : hero;

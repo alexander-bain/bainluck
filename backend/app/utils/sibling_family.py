@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from app.utils.container_member_rendered_percent import yes_percent_on_its_page
 from app.utils.container_presentation import MEMBER_MARKET, market_destination
 from app.utils.futures_liveness import leg_is_graded
 from app.utils.futures_source_mark import futures_outcome_source_mark
@@ -877,11 +878,6 @@ def _subjects_overlap(members: Sequence[_SiblingMember]) -> bool:
     return False
 
 
-def _half_up_percent(prob: float) -> int:
-    """Round ``prob * 100`` half-up to match ``Math.round(prob * 100)`` on the client."""
-    return int(math.floor(prob * 100.0 + 0.5))
-
-
 def _build_member_card(member: _SiblingMember) -> dict[str, Any]:
     """Build the container member card for a numbered, unnumbered, or graded settled sibling market."""
     base = member.raw_market
@@ -896,7 +892,7 @@ def _build_member_card(member: _SiblingMember) -> dict[str, Any]:
     )
 
     if member.is_open and member.probability is not None:
-        yes_pct = _half_up_percent(member.probability)
+        yes_pct = yes_percent_on_its_page(member.probability, member.no_probability)
         no_prob = (
             member.no_probability
             if member.no_probability is not None
@@ -1913,7 +1909,9 @@ def select_sibling_family(
                         "label": pm.subject,
                         "probability": pm.probability,
                         "source_mark": pm.source_mark,
-                        "rendered_percent": _half_up_percent(pm.probability),
+                        "rendered_percent": yes_percent_on_its_page(
+                            pm.probability, pm.no_probability
+                        ),
                         "observed_at": pm.observed_at,
                     }
                 )

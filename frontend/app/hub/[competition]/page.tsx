@@ -25,6 +25,7 @@ import {
   probabilityBarWidth,
 } from "@/lib/entityPageChrome";
 import { fetchHub, formatProbability } from "@/lib/api";
+import type { LeagueAnswer } from "@/lib/leagueRowPercents";
 import { renderedCardPercents } from "@/lib/renderedPercent";
 import type { HubResponse, LeagueMarket, LeagueMarketOutcome } from "@/lib/api";
 import { toTitleCaseAcronymSafe } from "@/lib/titleCase";
@@ -220,9 +221,11 @@ function MarketCard({ market }: { market: LeagueMarket }) {
   // non-pair card it returns each side's own `renderedPercent`, which is the
   // number `formatProbability` computes internally anyway, so those rows are
   // byte-identical.
-  const outcomePercents = renderedCardPercents(
+  const pairPercents = renderedCardPercents(
     market.top_outcomes.map((o) => o.probability),
   );
+  // #14071: a whole percent the server sent wins, as on the market's own page.
+  const outcomePercents = market.top_outcomes.map((o: LeagueAnswer, i) => o.rendered_percent ?? pairPercents[i]);
   return (
     <Link
       href={`/futures/${market.id}`}

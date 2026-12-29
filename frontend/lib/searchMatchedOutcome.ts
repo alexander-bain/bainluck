@@ -32,21 +32,34 @@ function printable(probability: unknown): probability is number {
  * The line this module words is drawn directly above a `FuturesCard`, which prints
  * the same option in one of its rows, so the two must print one number. This is
  * the card's own rule, over the rows the card takes (`top_outcomes`, else
- * `outcomes`): a market of exactly two rows is decided as a pair
- * (`renderedOutcomeRowPercents`), and every other row is rounded from its price by
- * the one formatter. The card does not read a row's served `rendered_percent` for
- * a field, so neither does the line: a line reading "2%" over a row reading "1%"
- * is the fault this replaced.
+ * `outcomes`), and the market's page follows it too (#14071): the whole percent the
+ * server sent with a row wins. Without one, a market of exactly two rows is decided
+ * as a pair (`renderedOutcomeRowPercents`), and every other row is rounded from its
+ * price by the one formatter. A line reading "2%" over a row reading "1%" is the
+ * fault this replaced.
  */
 function cardRowPercents(market: FuturesMarket): Map<number, number | null> {
   const rows = market.top_outcomes || market.outcomes || [];
   const decided = renderedOutcomeRowPercents(rows.map((o) => o.probability));
-  return new Map(rows.map((o, i) => [o.id, decided[i] ?? null]));
+  return new Map(rows.map((o, i) => [o.id, o.rendered_percent ?? decided[i] ?? null]));
 }
 
 /** As `FuturesCard` prints a row: the same formatter, handed the same override. */
 function percentOf(probability: number, rendered: number | null | undefined): string {
   return formatProbabilityPercent(probability, { rendered: rendered ?? null });
+}
+
+/**
+ * What the market card prints for one of its rows, by option id: the words of the
+ * percent, or null when the card takes no such row or the row has no price.
+ *
+ * For anything drawn beside a `FuturesCard` that states a row's number again: the
+ * line this module words, and the instant answer's strip above the cards.
+ */
+export function cardRowPercentText(market: FuturesMarket, id: number): string | null {
+  const held = (market.top_outcomes || market.outcomes || []).find((o) => o.id === id);
+  if (!held || !printable(held.probability)) return null;
+  return percentOf(held.probability, cardRowPercents(market).get(id));
 }
 
 /** A graded row is a result, not a price to set beside another (#8640). */

@@ -305,6 +305,84 @@ describe("dailyFunnelAttribution (cookieless first-party)", () => {
       recordDailyFunnelStep("landing", { roundKey: "2024-06-10", search: "?utm_source=meta" }),
     ).not.toThrow();
   });
+
+  test.each([
+    ["390 -> 768 after card 1", 390, 768, 1],
+    ["390 -> 844 after card 1", 390, 844, 1],
+    ["390 -> 844 after card 2", 390, 844, 2],
+  ])("pins the initial device_class across mid-game phone rotation (%s) (#15273)", (_label, startWidth, rotatedWidth, rotateAfter) => {
+    const search = "?utm_source=meta&utm_medium=paid_social&utm_campaign=rotate_test&utm_content=ad_a";
+    captureDailyFunnelAttribution(search, startWidth);
+
+    const steps = [
+      "landing",
+      "card_1_tap",
+      "card_1",
+      "card_2",
+      "card_3",
+      "card_4",
+      "card_5",
+      "five_card_result",
+      "five_card_share",
+      "card_10",
+      "card_15_finish",
+      "board_posted",
+      "share",
+    ] as const;
+
+    for (const step of steps) {
+      const cardNum =
+        step === "card_1" ? 1 : step === "card_2" ? 2 : step === "card_3" ? 3 : step === "card_4" ? 4 : step === "card_5" ? 5 : 99;
+      const width = cardNum > rotateAfter ? rotatedWidth : startWidth;
+      expect(recordDailyFunnelStep(step, { roundKey: "2024-07-10", viewportWidth: width })).toBe(true);
+    }
+
+    const payloads = jest.mocked(globalThis.fetch).mock.calls.map(([, init]) =>
+      JSON.parse(String(init?.body)),
+    );
+    expect(payloads).toHaveLength(steps.length);
+    expect(new Set(payloads.map((p) => p.device_class))).toEqual(new Set(["mobile"]));
+    expect(new Set(payloads.map((p) => p.utm_content))).toEqual(new Set(["ad_a"]));
+
+    // Repeating the same ad tag after rotation still keeps mobile pinned.
+    expect(recordDailyFunnelStep("question_share", { roundKey: "2024-07-10", search, viewportWidth: rotatedWidth })).toBe(true);
+    const lastPayload = JSON.parse(String(jest.mocked(globalThis.fetch).mock.calls.at(-1)?.[1]?.body));
+    expect(lastPayload.device_class).toBe("mobile");
+  });
+
+  test("lets a genuinely new visit and a distinct ad tag take their own device_class (#15273)", () => {
+    captureDailyFunnelAttribution(
+      "?utm_source=meta&utm_medium=paid_social&utm_campaign=c1&utm_content=ad_a",
+      390,
+    );
+    recordDailyFunnelStep("landing", { roundKey: "2024-07-10", viewportWidth: 390 });
+    recordDailyFunnelStep("card_1", { roundKey: "2024-07-10", viewportWidth: 844 });
+
+    // Distinct ad tag in the same session separates attribution and takes its own device class.
+    recordDailyFunnelStep("landing", {
+      roundKey: "2024-07-11",
+      search: "?utm_source=reddit&utm_medium=paid_social&utm_campaign=c2&utm_content=ad_b",
+      viewportWidth: 844,
+    });
+
+    // Fresh page reload clears in-memory state so a new tablet visit records tablet.
+    resetDailyFunnelAttributionForTests();
+    recordDailyFunnelStep("landing", {
+      roundKey: "2024-07-12",
+      search: "?utm_source=meta&utm_medium=paid_social&utm_campaign=c1&utm_content=ad_a",
+      viewportWidth: 844,
+    });
+
+    const payloads = jest.mocked(globalThis.fetch).mock.calls.map(([, init]) =>
+      JSON.parse(String(init?.body)),
+    );
+    expect(payloads.map((p) => [p.utm_source, p.utm_content, p.device_class])).toEqual([
+      ["meta", "ad_a", "mobile"],
+      ["meta", "ad_a", "mobile"],
+      ["reddit", "ad_b", "tablet"],
+      ["meta", "ad_a", "tablet"],
+    ]);
+  });
 });
 
 describe("DailyFunnelUtmCard", () => {

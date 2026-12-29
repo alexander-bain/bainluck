@@ -145,3 +145,97 @@ def test_capture_mixed_build_defaults_to_the_ordinary_mode():
     param = inspect.signature(runner.capture_mixed_build).parameters["warm_rail_rebuild"]
     assert param.kind is inspect.Parameter.KEYWORD_ONLY
     assert param.default is False
+
+
+def test_partition_labels_reconstructs_discover_revisions_as_of_cutoff():
+    """#16314 / 905 A: replay --cutoff agrees with export --before on revised JSONL rows."""
+    import json
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    from scripts.replay_discover_ranking import partition_labels
+
+    pt = ZoneInfo("America/Los_Angeles")
+    t_first = datetime(2024, 7, 10, 16, 59, 0, tzinfo=pt).astimezone(timezone.utc)
+    t_before_edit = datetime(2024, 7, 10, 16, 59, 30, tzinfo=pt).astimezone(timezone.utc)
+    t_cutoff = datetime(2024, 7, 10, 17, 0, 0, tzinfo=pt).astimezone(timezone.utc)
+    t_after_1 = datetime(2024, 7, 10, 17, 0, 30, tzinfo=pt).astimezone(timezone.utc)
+    t_after_2 = datetime(2024, 7, 10, 17, 1, 0, tzinfo=pt).astimezone(timezone.utc)
+
+    labels = {
+        # Edited after cutoff (JSON string metadata, like JSONL export).
+        1: {
+            "market_id": 1,
+            "created_at": t_first.isoformat(),
+            "label": "love",
+            "label_metadata": json.dumps(
+                {
+                    "discover_answer": "great",
+                    "revised_at": t_after_2.isoformat(),
+                    "earlier_answers": [{"answer": "keep", "at": t_first.isoformat()}],
+                }
+            ),
+        },
+        # Edited strictly at cutoff (exact cutoff is holdout).
+        2: {
+            "market_id": 2,
+            "created_at": t_first.isoformat(),
+            "label": "bad",
+            "label_metadata": {
+                "discover_answer": "dull",
+                "revised_at": t_cutoff.isoformat(),
+                "earlier_answers": [{"answer": "fix", "at": t_first.isoformat()}],
+            },
+        },
+        # Repeated edits before and after cutoff.
+        3: {
+            "market_id": 3,
+            "created_at": t_first.isoformat(),
+            "label": "love",
+            "label_metadata": {
+                "discover_answer": "great",
+                "revised_at": t_after_2.isoformat(),
+                "earlier_answers": [
+                    {"answer": "keep", "at": t_first.isoformat()},
+                    {"answer": "fix", "at": t_before_edit.isoformat()},
+                    {"answer": "dull", "at": t_after_1.isoformat()},
+                ],
+            },
+        },
+        # Unchanged control before cutoff.
+        4: {
+            "market_id": 4,
+            "created_at": t_first.isoformat(),
+            "label": "fine",
+            "label_metadata": {"discover_answer": "keep"},
+        },
+        # First saved strictly at cutoff -> holdout.
+        5: {
+            "market_id": 5,
+            "created_at": t_cutoff.isoformat(),
+            "label": "love",
+            "label_metadata": {"discover_answer": "great"},
+        },
+    }
+
+    train, holdout, dropped = partition_labels(labels, t_cutoff)
+    assert dropped == 0
+    assert set(train) == {1, 2, 3, 4}
+    assert set(holdout) == {5}
+
+    m1_meta = json.loads(train[1]["label_metadata"])
+    assert train[1]["label"] == "fine"
+    assert m1_meta == {"discover_answer": "keep"}
+
+    assert train[2]["label"] == "bad"
+    assert train[2]["label_metadata"] == {"discover_answer": "fix"}
+
+    assert train[3]["label"] == "bad"
+    assert train[3]["label_metadata"]["discover_answer"] == "fix"
+    assert train[3]["label_metadata"]["revised_at"] == t_before_edit.isoformat()
+    assert train[3]["label_metadata"]["earlier_answers"] == [
+        {"answer": "keep", "at": t_first.isoformat()}
+    ]
+
+    assert train[4]["label"] == "fine"
+    assert train[4]["label_metadata"] == {"discover_answer": "keep"}

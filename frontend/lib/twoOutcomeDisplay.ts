@@ -2,7 +2,7 @@ import {
   formatProbabilityPercent,
   probabilityValue,
 } from "@/lib/probabilityDisplay";
-import { isComplementPair, renderedCardPercents } from "@/lib/renderedPercent";
+import { isComplementPair, renderedLeaderPercent, renderedPercent } from "@/lib/renderedPercent";
 
 export interface TwoOutcomeInput {
   id?: number;
@@ -27,9 +27,21 @@ export interface RenderedOutcomePercent {
 }
 
 /**
+ * #14071: the number a card's headline prints for the first of two answers, by the
+ * headline's own rule, so the line under it cannot give that answer a second one.
+ * With no percent served it is the market page's number too: the likelier side is
+ * rounded and the other gets the rest.
+ */
+function headlinePercent(first: TwoOutcomeInput, probA: number, probB: number): number | null {
+  const served = first.rendered_percent;
+  const row = served === undefined ? { probability: probA } : { probability: probA, rendered_percent: served };
+  return renderedLeaderPercent([row, { probability: probB }], row) ?? renderedPercent(probA);
+}
+
+/**
  * Decision 659: format both sides of a two-outcome market as `(first, second)`
- * using served whole-number `rendered_percent` when both sides carry it, or the
- * pair-rounded `renderedCardPercents` fallback otherwise.
+ * using served whole-number `rendered_percent` when both sides carry it. Otherwise
+ * the first side gets the headline's number and the second the rest of the hundred.
  *
  * Returns `null` unless there are exactly two mutually-exclusive outcomes
  * forming a complement pair (`isComplementPair`), with finite numeric
@@ -78,9 +90,8 @@ export function twoOutcomePair<T extends TwoOutcomeInput>(
   let pctA = servedA;
   let pctB = servedB;
   if (pctA === null || pctB === null) {
-    const derived = renderedCardPercents([probA, probB]);
-    pctA = derived[0] ?? null;
-    pctB = derived[1] ?? null;
+    pctA = headlinePercent(firstRaw, probA, probB);
+    pctB = pctA === null ? null : 100 - pctA;
   }
 
   return [

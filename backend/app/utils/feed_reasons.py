@@ -3015,3 +3015,46 @@ def generate_futures_context_summary(
         return headline
 
     return ""
+
+
+def displayed_field_reason(data: Mapping) -> str:
+    """Describe a field using only its first two printed prices.
+
+    The title overlay replaces the venue board, including its leader, movement
+    and timestamps. Never attribute that original movement to the new field.
+    """
+    if (
+        data.get("outcome_prices_are_independent") is True
+        or data.get("field_price_coverage_incomplete") is True
+        or data.get("status") != "open"
+    ):
+        return ""
+    rows = data.get("top_outcomes")
+    if not isinstance(rows, list) or len(rows) < 2:
+        return ""
+    if data.get("representation") != "verified_title" and len(rows) < 3:
+        return ""
+    names, prices = [], []
+    for row in rows[:2]:
+        if not isinstance(row, dict):
+            return ""
+        label = row.get("name")
+        if not isinstance(label, str) or _weak_outcome_label(label) or label.strip().lower() in {"yes", "no"}:
+            return ""
+        prob = row.get("probability")
+        if type(prob) not in (float, int) or not 0 < prob < 1:
+            return ""
+        pct = row.get("rendered_percent")
+        if pct is None:
+            pct = rendered_percent(prob)
+        if type(pct) is not int or not 0 < pct < 100:
+            return ""
+        names.append(label.strip())
+        prices.append(pct)
+    if names[0].casefold() == names[1].casefold() or prices[0] < prices[1]:
+        return ""
+    gap = prices[0] - prices[1]
+    if not gap:
+        return f"{names[0]} and {names[1]} are both shown at {prices[0]}%."
+    margin = "One percentage point separates" if gap == 1 else f"{gap} percentage points separate"
+    return f"{margin} {names[0]} and {names[1]}."
