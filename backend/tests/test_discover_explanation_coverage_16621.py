@@ -157,6 +157,26 @@ def test_mixed_page_and_first_twenty_standalone_futures_are_different_windows():
     assert served[0]["reason"] == bundles[0]["data"]["shared_question"]
 
 
+def test_personalized_repairs_preserve_rank_and_cached_rows_across_both_windows():
+    silent = {**future(1), "reason": ""}
+    context = "The hearing moved to Friday."
+    repairable = {**future(2), "reason": "", "context_summary": context}
+    event = {"type": "event", "data": {"name": "Birch vs Vale"}}
+    rows = [silent, event, *[future(i) for i in range(3, 21)], repairable]
+    before = deepcopy(rows)
+
+    def read(items, offset):
+        page = {"items": items, "offset": offset, "personalized": True}
+        return filter_week_leader_cards(page, 0)["items"]
+
+    full = read(rows, 0)
+    assert full == read(rows[:20], 0) + read(rows[20:], 20)
+    assert full[:20] == rows[:20]
+    assert full[20] == {**repairable, "reason": context}  # 20th standalone future
+    assert rows == before
+    assert read(full, 0) is full
+
+
 def test_context_and_score_survive_without_turning_a_status_or_title_into_copy():
     context = "An appeal was filed this morning."
     cards = [

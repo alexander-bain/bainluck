@@ -187,7 +187,13 @@ def filter_week_leader_cards(payload: dict, now: float) -> dict:
     if "offset" not in available or not isinstance(available.get("items"), list):
         return available
 
-    items = explain_feed_opening(available["items"], offset=available["offset"])
+    # Cold and cached signed-in Sports responses both carry the personalized
+    # flag. Their items are already a slice of the reader's ranked edition.
+    items = explain_feed_opening(
+        available["items"],
+        offset=available["offset"],
+        preserve_order=available.get("personalized") is True,
+    )
     return available if items is available["items"] else {**available, "items": items}
 
 

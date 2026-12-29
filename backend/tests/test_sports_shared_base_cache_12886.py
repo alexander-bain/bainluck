@@ -767,6 +767,74 @@ async def test_signed_in_sports_reader_matches_cold_build_with_zero_db_scoring(m
 
 
 @pytest.mark.asyncio
+async def test_signed_in_sports_pages_match_all_48_ranked_cards_after_captions(monkeypatch):
+    # #16621: interleave games with and without a usable caption, plus futures.
+    # Sorting just the returned slice would move different cards on every read.
+    events = []
+    for i in range(46):
+        game = _event_item(
+            1000 + i,
+            home_id=200 + 2 * i,
+            away_id=201 + 2 * i,
+            sport_key="basketball_nba",
+            home_name=f"Harbor {i}",
+            away_name=f"Valley {i}",
+            hours_offset=-1 - i / 100,
+        )
+        if i % 2:
+            game["context_summary"] = f"Harbor {i} leads by four points."
+        events.append(game)
+    _, _, _, futures, *_ = _sample_world()
+    # Use the two futures above the admission floor for this reader.
+    world = (events, [], [], futures[1:], {}, {}, {})
+    ctx = PersonalizationContext(is_authenticated=True, pinned_event_ids={1000})
+    reader = _make_user(702)
+
+    async def read(limit, offset, shared=None):
+        response, calls = await _drive_sports_request(
+            redis=shared if shared is not None else _FakeRedis(),
+            monkeypatch=monkeypatch,
+            ctx=ctx,
+            user=reader,
+            query=f"/api/feed?mode=sports&limit={limit}&offset={offset}",
+            world=world,
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["personalized"] is True
+        assert body["total"] == 48
+        assert body["offset"] == offset
+        assert body["has_more"] == (offset + limit < 48)
+        if shared is None:
+            assert "score_events" in calls
+        else:
+            assert calls == []
+            assert body["cache"]["reason"] == "sports_pers_base"
+        return body["items"]
+
+    full = await read(50, 0)
+    assert len(full) == len({(it["type"], it["data"]["id"]) for it in full}) == 48
+    assert full[0]["data"]["id"] == 1000  # The pinned game has no caption.
+    assert any(it.get("reason", "").endswith("by four points.") for it in full[:20])
+    for offset in (0, 20, 40):
+        assert await read(20, offset) == full[offset : offset + 20]
+
+    shared = _FakeRedis()
+    await _drive_sports_request(
+        redis=shared,
+        monkeypatch=monkeypatch,
+        ctx=PersonalizationContext(),
+        world=world,
+        prewarm=True,
+    )
+    before = dict(shared.contents)
+    assert await read(50, 0, shared) == full
+    for offset in (0, 20, 40):
+        assert await read(20, offset, shared) == full[offset : offset + 20]
+    assert shared.contents == before
+
+
+@pytest.mark.asyncio
 async def test_two_signed_in_readers_and_anonymous_stay_isolated(monkeypatch):
     redis = _FakeRedis()
     await _drive_sports_request(

@@ -208,8 +208,31 @@ def _has_subject(item: dict) -> bool:
     )
 
 
-def explain_feed_opening(items: Sequence[dict], *, offset: int = 0) -> Sequence[dict]:
-    """Preserve relative order and cache objects. Withhold only on thin supply."""
+def _repair_ranked_page(items: Sequence[dict], offset: int) -> Sequence[dict]:
+    """Repair captions without moving any card across a pagination boundary."""
+    repaired = None
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        # Visible seats have absolute positions. A slice cannot tell how many
+        # standalone futures preceded it, so repair those independently of rank.
+        if offset + index >= OPENING_SIZE and item.get("type") != "futures":
+            continue
+        checked = _explained(item)
+        if checked is not None and checked is not item:
+            if repaired is None:
+                repaired = list(items)
+            repaired[index] = checked
+    return items if repaired is None else repaired
+
+
+def explain_feed_opening(
+    items: Sequence[dict], *, offset: int = 0, preserve_order: bool = False
+) -> Sequence[dict]:
+    """Repair captions, deferring unsupported cards only when ranking is allowed."""
+    if preserve_order:
+        return _repair_ranked_page(items, offset)
+
     # An edition manifest with only position/ID records has no displayed
     # subjects (#4695). Never exempt an individual blank in a real deck.
     if offset >= OPENING_SIZE or not any(map(_has_subject, items)):
