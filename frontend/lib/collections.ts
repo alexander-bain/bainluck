@@ -3,6 +3,11 @@ import { isEventHubSlug, MACHINERY_SLUG_PREFIX, publicContainerSlug, safeCollect
 import { parsePublishedEventKit, type PublishedEventKit } from "@/lib/liveCollections";
 import type { FeedEventData, FeedFuturesData, FeedItem } from "@/lib/types";
 import { priceKey } from "@/lib/discover/priceRefresh";
+import { parseHubStoryFields } from "@/lib/hubStoryComposer";
+import type {
+  GroundedCommentaryPayload,
+  StoryRankedModulesPayload,
+} from "@/lib/storyComposerModules";
 
 export { isEventHubSlug, MACHINERY_SLUG_PREFIX, publicContainerSlug, safeCollectionSlug };
 
@@ -152,6 +157,8 @@ export interface CollectionHub {
   theme: { totalCount: number; nextCursor: string | null; inventoryComplete: boolean; revisionMoved: boolean } | null;
   subtitle?: string | null;
   caption?: CollectionCaption | null;
+  storyRankedModules?: StoryRankedModulesPayload | null;
+  storyCommentary?: GroundedCommentaryPayload | null;
   pin?: CollectionPin | null;
   pairedMetricSet?: import("@/lib/discover/visualForms").PairedMetricSet | null;
   relatedSummary?: { count: number; unclassifiedCount: number };
@@ -619,12 +626,14 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
     ? (row.paired_metric_set as unknown as CollectionHub["pairedMetricSet"])
     : null;
   const weekLeaders = parseWeekLeadersStatus(row.week_leaders);
+  const hubStory = parseHubStoryFields(row);
   const keptSections = sections
     .map((section) => ({ ...section, members: section.members.filter((m) => !relatedKeys.has(m.key)) }))
     .filter((s) => s.members.length > 0 || s.visualBlock?.form_id === "leader_bars");
   return { ...base, members, related, children, parent: admittedParent, moreSets: admittedMoreSets, theme, family, relatedSummary, dek: family ? familyDek[family] ?? null : null,
     subtitle: text(row.subtitle) ? row.subtitle : null, caption: admittedCaption, pin: admittedPin, pairedMetricSet: admittedPairedSet,
     ...(weekLeaders ? { weekLeaders } : {}),
+    ...hubStory,
     sections: keptSections,
     note: partial ? (slug === "midterms-2026" || isRoundup ? "Some markets aren't available right now." : "Some games or markets aren't available right now.") : !members.length && !children.length && !keptSections.some((s) => s.visualBlock?.form_id === "leader_bars") ? "No markets are available right now." : null };
 }
