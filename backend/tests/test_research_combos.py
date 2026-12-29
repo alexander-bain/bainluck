@@ -647,3 +647,122 @@ def test_ordinary_bonus_changes_only_final_rank_score(db):
     full = {f"extra-{i}": 0.60 for i in range(150)}
     assert score({**full, left: 0.59, right: 0.59}).ordinary_ingredients == 1
     assert score({**full, left: 0.60, right: 0.59}).ordinary_ingredients == 0
+
+
+@pytest.mark.parametrize("case", ["bridge", "full", "nickname", "distinct"])
+def test_club_components_survive_top_k_and_parallel_generation(db, case):
+    """Two competitions, with the only bridge below the cutoff and outside the horizon."""
+    from itertools import permutations, product
+
+    from tools.research_loop.atomize import _make_alias_subject_id
+    from tools.research_loop.combo_engine import _frame_pool, _rank_atoms
+    from tools.research_loop.eval_harness import _compute_slice_metrics
+    from tools.research_loop.single_engine import (
+        B1_Discover_Incumbent,
+        fetch_catalog_atoms,
+        select_diverse_topk,
+    )
+
+    full, short = "Maple Harbor Falcons", "Harbor Falcons"
+    left = short if case == "nickname" else full
+    right = {"full": full, "distinct": "Valley Owls"}.get(case, short)
+    titles = [
+        f"Will {left} win the Coast Cup?",
+        f"Will {right} take the Lake League title?",
+        f"Will {short} ({full}) win the River Shield?",
+    ]
+    for i, (title, club) in enumerate(zip(titles, (left, right, full))):
+        atom(
+            db,
+            title,
+            club,
+            pred="sports_title",
+            domain="sports",
+            horizon="year" if i == 2 else "month",
+            cluster="B" if i == 1 else "A",
+        )
+    for i in range(22):
+        atom(
+            db, f"Exhibit {i} opens", f"Exhibit {i}", pred="general", cluster=f"art{i}"
+        )
+
+    with closing(init_warehouse(db)) as conn, conn:
+        for i, title in enumerate(titles):
+            conn.execute(
+                "UPDATE market_atoms SET alias_subject_id=? WHERE atom_id=?",
+                (_make_alias_subject_id(title), str(i)),
+            )
+        items = fetch_catalog_atoms(conn)
+        assert len(items) == 25
+        by_id = {it.atom_id: it for it in items}
+        assert (by_id["0"].split_component_id == by_id["1"].split_component_id) == (
+            case != "distinct"
+        )
+        rows = conn.execute(
+            "SELECT m.*,s.* FROM market_atoms m JOIN atom_semantics s USING(atom_id) "
+            "WHERE m.atom_id IN ('0','1','2') ORDER BY m.atom_id"
+        ).fetchall()
+    for it in items:
+        it.canonical_grade, it.ordinal_target = "keep", 1
+    for rank, bridge, reverse in product(range(1, 20), range(20, 25), (False, True)):
+        order = [str(i) for i in range(3, 25)]
+        order.insert(0, "0")
+        order.insert(rank, "1")
+        order.insert(bridge, "2")
+        for pos, aid in enumerate(order):
+            by_id[aid].discover_incumbent_score = 25 - pos
+        pool = items[::-1] if reverse else items
+        scores = B1_Discover_Incumbent().predict(pool)
+        top = select_diverse_topk(scores, domain_penalty=0)
+        expected = 20 if case == "distinct" else 19
+        assert len(top) == 20
+        assert ("1" in {s.atom_id for s in top}) == (case == "distinct")
+        stats = _compute_slice_metrics(pool, scores)
+        assert stats["unique_subjects_at_20"] == expected
+        assert stats["diverse_unique_subjects_at_20"] == 20
+
+    for order, prices in product(
+        permutations(rows), [(0.32, 0.4), (0.4, 0.32), (0.6, 0.68), (0.68, 0.6)]
+    ):
+        pool = _frame_pool(order)
+        assert len(pool) == 3
+        for row in pool:
+            if row["atom_id"] in ("0", "1"):
+                row["p_market"] = prices[int(row["atom_id"])]
+        cards = _rank_atoms(pool, require_semantics=True)
+        assert any(
+            c.generator == "G1_parallel_family" and set(c.atom_ids) == {"0", "1"}
+            for c in cards
+        ) == (case == "distinct")
+
+
+def test_missing_book_bridge_can_only_exclude_never_supply_a_candidate(db):
+    from tools.research_loop.combo_engine import _frame_candidates
+    from tools.research_loop.single_engine import (
+        B0_Random,
+        B1_Discover_Incumbent,
+        fetch_catalog_atoms,
+        select_diverse_topk,
+    )
+
+    for name in (
+        "Maple Harbor Falcons",
+        "Harbor Falcons",
+        "Maple Harbor Falcons",
+        "Valley Owls",
+    ):
+        atom(db, f"{name} wins trophy", name, p=0.31 + 0.02 * len(name))
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute(
+            "UPDATE market_atoms SET alias_subject_id='ent_harbor_falcons',book_valid=0 WHERE atom_id='2'"
+        )
+        items = fetch_catalog_atoms(conn)
+        frames = _load_valid_atoms(conn, require_semantics=True)
+    assert (
+        {x.atom_id for x in items} == {m["atom_id"] for m in frames} == {"0", "1", "3"}
+    )
+    for model in (B0_Random(), B1_Discover_Incumbent()):
+        selected = select_diverse_topk(model.predict(items))
+        assert len(selected) == 2 and "3" in {s.atom_id for s in selected}
+    cards = _frame_candidates(frames, None, None)
+    assert cards and all("3" in c.atom_ids and len(c.atom_ids) == 2 for c in cards)

@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Iterable
 
 from .contract_keys import contract_keys
 
@@ -37,6 +38,39 @@ def subject_keys(value: str | None) -> set[str]:
         if tail != phrase and len(tail.split()) >= 2:
             keys.add(subject_key(tail))
     return keys - {""}
+
+
+def subject_components(
+    rows: Iterable[tuple[str, str | None, str | None, str | None]],
+) -> dict[str, str]:
+    """Close subject aliases over the whole pool before any rank or price cut.
+
+    A warehouse split root can carry a bridge absent from this pool. For
+    detached frames also close the supplied aliases transitively. Roots are
+    exclusions only, never a positive entity match or a new known subject.
+    """
+    parent: dict[str, str] = {}
+    named: dict[str, str] = {}
+
+    def root(key: str) -> str:
+        parent.setdefault(key, key)
+        while key != parent[key]:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    for atom_id, alias, primary, component in rows:
+        keys = (subject_keys(alias) | subject_keys(primary)) - {"unknown"}
+        if not keys:
+            continue
+        if component:
+            keys.add(":" + component)  # Disjoint from alphanumeric names and sorts first.
+        roots = {root(key) for key in keys}
+        representative = min(roots)
+        for key in roots:
+            parent[key] = representative
+        named[atom_id] = representative
+    return {atom: root(key) for atom, key in named.items()}
 
 
 def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str, str]]:
