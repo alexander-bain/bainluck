@@ -256,6 +256,8 @@ class ArchiveHistory:
         """``(outcome, interval_start, interval_end)`` of every held interval the
         ``claims`` do not already overlap: the candidates a thinned live read
         must ask the store about (``full_range_live`` rule 4)."""
+        if not self.rows:
+            return []
         live = _claim_stamps(claims)
         return [
             (int(oid), row.interval_start, row.captured_at)

@@ -2,7 +2,7 @@ import Foundation
 
 /// Builds `/guess` challenge links carrying `n` and `s` query parameters (`Decision 639: A` / `#14649`).
 nonisolated enum DailyGameChallengeLink639A {
-    static let baseURLString = "https://bainluck.com/guess"
+    static let baseURLString = "https://www.bainluck.com/guess"
 
     /// Mirrors `cleanDailyNickname` (`frontend/lib/guess/api.ts`) and suppresses empty/`"you"` names
     /// so unnamed or placeholder senders omit `n` from challenge links.
@@ -100,7 +100,7 @@ nonisolated enum DailyGameChallengeLink639A {
         return cleaned
     }
 
-    /// Builds `https://bainluck.com/guess` with optional `group`, `day`, `n`, and valid `s` query fields
+    /// Builds `https://www.bainluck.com/guess` with optional `group`, `day`, `n`, and valid `s` query fields
     /// plus `#14758` outgoing share attribution (`utm_source=share`, `utm_medium=native`, `utm_campaign=game`,
     /// `content_type=game`, `item_id=<day|daily>` — never a group code).
     static func buildURL(

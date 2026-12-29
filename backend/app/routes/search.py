@@ -42,11 +42,14 @@ from app.utils.card_projected_pair import (
     event_live_projection,
     LIVE_PROJECTION_KEY,
 )
+from app.utils import search_matched_outcome, search_typo_fallback
 from app.utils.cu_entity_search import (
     OPTION_WORD_MATCH,
+    TOPIC_WORDINGS,
     EntityHit,
     fill_page,
     fill_page_by_words,
+    named_entities,
     rank_hits,
 )
 from app.utils.event_completion import EVENT_SUSPENDED
@@ -76,6 +79,7 @@ from app.utils.proven_duplicates import (
 )
 from app.utils.registered_futures_pairs import get_registered_futures_pair
 from app.utils.search_cache import (
+    THIN_FUTURES_OUTCOME_ARM_STATES,
     is_complete_search_answer,
     SEARCH_CACHE_HEADER,
     SEARCH_HEAD_WARMER_TTL_SECONDS,
@@ -107,6 +111,16 @@ from app.utils.search_match_class import (
 )
 from app.utils.settled_hero import is_finished_status
 from app.utils.settled_prematch_batch import attach_settled_prematch_odds
+from app.utils.search_instant_page import (
+    side_market_board_first_in_the_dropdown,
+    winner_board_first_in_the_dropdown,
+)
+from app.utils.search_winner_first import WINNER_WORDS
+from app.utils.team_search_dedupe import (
+    drop_generic_copies_of_college_rows,
+    label_school_cards,
+    school_sport_cards,
+)
 from app.utils.venue_settlement_reader import attach_venue_settlement
 
 import app.routes.events as _events_module
@@ -144,6 +158,7 @@ from app.routes.events import (
     _TYPEAHEAD_OPEN_NOW_SLICE,
     _admit_search_future,
     _alias_futures_arms,
+    _alias_lead_futures_arms,
     _answers_a_served_game_card,
     _apply_search_statement_timeout,
     _apply_search_synonyms,
@@ -181,6 +196,8 @@ from app.routes.events import (
     _filter_headline_contenders_against_subject_page,
     _force_cache_rebuild,
     _force_search_cache_rebuild,
+    _SEARCH_SCAFFOLDING,
+    _suppress_search_log,
     _forced_custom_plan,
     _format_event_with_aggregated_odds,
     _format_futures_for_search,
@@ -216,6 +233,7 @@ from app.routes.events import (
     _load_gei_percentiles,
     _log_safe,
     _log_search_partial_part,
+    _search_card_asks_the_registry,
     _log_search_partial_response,
     _market_facts,
     _market_has_outcome,
@@ -270,6 +288,8 @@ from app.routes.events import (
     _roster_player_team_ids,
     _roster_player_team_query,
     _route_super_bowl_search,
+    _winner_boards_first,
+    _winner_question_futures_arms,
     _run_number_search,
     _run_parallel_search_futures,
     _same_pairing,
@@ -448,6 +468,77 @@ async def _topic_word_hits(
     ], "read"
 
 
+async def _search_named_entities(
+    db: AsyncSession, q: str, query_terms, markets, deadline: float
+) -> tuple:
+    """The things ``q`` names among those tied to these markets' options (#14073).
+
+    One small read under the tie read's own bound, and only when it can change a card:
+    a market here has words left for an option, no option of it spells them, and the
+    registry ties things to its options. A search the title answers, a board that
+    prints the name typed, a page with no tied option and a request with no time left
+    read nothing. Empty on every such path: the cards are then led by the words alone,
+    as they were. The log never holds what was typed.
+    """
+    among: set[int] = set()
+    for m in markets:
+        tied = search_matched_outcome.tied_option_entities(m)
+        if tied and _search_card_asks_the_registry(m, query_terms):
+            among |= tied
+    if not among or time.monotonic() >= deadline:
+        return ()
+    found = await named_entities(db, q, among)
+    logger.info(
+        "search named entities state=%s elapsed_ms=%s tied=%d named=%d",
+        found.state,
+        found.elapsed_ms,
+        len(among),
+        len(found.entities),
+    )
+    return found.entities
+
+
+def _search_future_card(market, withheld, *, query_terms, verified, named_entities) -> dict:
+    """A futures card of ``GET /search``: the shared card, and what the search names on it.
+
+    ``matched_outcome`` (#14073) is stamped here and not in the shared formatter, which
+    also makes the cards of a collection page: those carry no such field. Read off the
+    finished rows, so it says the number its own row prints. The field's contract is the
+    docstring of ``app.utils.search_matched_outcome``.
+    """
+    card = _format_futures_for_search(
+        market,
+        withheld,
+        query_terms=query_terms,
+        verified=verified,
+        named_entities=named_entities,
+    )
+    card["matched_outcome"] = search_matched_outcome.matched_outcome(
+        market, card["top_outcomes"], named_entities
+    )
+    return card
+
+
+#: How many team cards `/search` shows (#8756's cap, the default of `_team_card_keyed`).
+_SEARCH_TEAM_CARDS = 5
+
+
+def _school_sport_card_fields(row) -> dict:
+    """What differs between a school's cards: the row's own id, page, mark and record.
+
+    The same reads `_team_card_keyed` makes for those keys. Everything else on the card
+    (the name as shown, the private evidence) is the leading card's (#14073).
+    """
+    return {
+        "id": row.id,
+        "slug": row.slug,
+        "abbreviation": row.abbreviation,
+        "logo": row.logo_url_small,
+        "record": row.current_record,
+        "sport_key": _normalize_team_sport_key(row.sport_key),
+    }
+
+
 def _search_seen_marks(seen: tuple[set, dict, list]) -> tuple[set, dict, int]:
     """What `_admit_search_future` has recorded so far, to go back to."""
     keys, by_question, boards = seen
@@ -609,6 +700,221 @@ async def _fill_search_page_by_entity(
     return [*page, *new]
 
 
+#: True while Search is answering a corrected search for a page that came out empty
+#: (#14073, #1206). That answer is never corrected a second time.
+_search_typo_retry: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "search_typo_retry", default=False
+)
+#: Where the corrected search reports how its own answer came out, for the search that
+#: asked it (#14073): a dictionary the retry sets, and `search_events` fills as it
+#: publishes. Empty when the answer came out of the cache, which says nothing of it.
+_search_typo_retry_health: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "search_typo_retry_health", default=None
+)
+#: A page that took longer than this to come out empty is not asked a second time.
+_TYPO_RETRY_WITHIN_S = 3.0
+#: The four futures arms whose state decides how long an answer is kept, as the
+#: publication block names them.
+_TYPO_HEALTH_ARMS = (
+    "futures_outcome_arm",
+    "futures_split_arm",
+    "futures_sunk_slot_arm",
+    "super_bowl_arm",
+)
+
+
+def _typo_page_health(
+    health: dict,
+    *,
+    degraded: list,
+    arms: dict[str, str],
+) -> tuple[list, dict[str, str]]:
+    """What the publication block reads for a page the typo retry had a hand in. Pure.
+
+    The typed words found nothing and lost nothing, so by their own lookup the page is
+    complete. The page the reader is given is the SECOND answer's, or an empty one that
+    the second answer failed to fill, so it is the second answer's health that says
+    whether the page is kept, for how long, and whether it may stand as the last
+    complete copy. The worse of the two lookups is taken, stage by stage:
+
+    * a stage the second answer shed is a stage this page shed (never cached);
+    * an arm of the second answer that did not merge did not merge here (the short life,
+      and the last complete copy is left alone);
+    * a second answer whose health is not known (it failed, it was read from the cache,
+      or the names could not be looked up) is kept as an answer whose outcome arm was
+      shed: the short life, and the last complete copy is left alone.
+
+    One thing a second answer can say besides (``last_complete``): the page it handed
+    back is the corrected search's own last complete copy, read whole from its cache or
+    served in its own restart window. That changes none of the above. It is read by the
+    publication block, which then does not put these words' own, never newer, copy in
+    its place, and keeps the page as these words' copy for as long as the corrected
+    search keeps its own.
+    """
+    merged = [*degraded, *(stage for stage in health.get("degraded") or () if stage not in degraded)]
+    out = dict(arms)
+    for arm in _TYPO_HEALTH_ARMS:
+        reported = health.get(arm)
+        if out[arm] not in THIN_FUTURES_OUTCOME_ARM_STATES and reported in THIN_FUTURES_OUTCOME_ARM_STATES:
+            out[arm] = reported
+    if health.get("unverified") and out["futures_outcome_arm"] not in THIN_FUTURES_OUTCOME_ARM_STATES:
+        out["futures_outcome_arm"] = "shed"
+    return merged, out
+
+
+async def _search_typo_names(
+    db: AsyncSession, word: str, deadline: float | None
+) -> tuple[list[str], bool] | None:
+    """Names that hold a word like this one, and whether an open market's title holds it.
+
+    One bounded statement in a savepoint that is always rolled back: the read changes
+    nothing, and rolling back takes pg_trgm's floor with it. ``None`` when the read was
+    shed, cut off or failed. A failure here is logged and costs only itself, because the
+    page it would have improved is the empty one the reader gets today.
+    """
+    left_ms = (
+        _SEARCH_DEADLINE_MS if deadline is None else int((deadline - time.monotonic()) * 1000)
+    )
+    if left_ms < _SEARCH_MIN_STAGE_TIMEOUT_MS:
+        _log_search_partial_part(part="typo_names", reason="shed", elapsed_ms=0)
+        return None
+    bound_ms = min(left_ms, search_typo_fallback.LOOKUP_BOUND_MS)
+    await _apply_search_statement_timeout(db, deadline, bound_ms=bound_ms)
+    savepoint = await db.begin_nested()
+    started = time.perf_counter()
+    rows: list | None = None
+    failure = None
+    try:
+        await db.execute(text(search_typo_fallback.WORD_FLOOR_SQL))
+        rows = (
+            await db.execute(
+                text(search_typo_fallback.NAMES_SQL),
+                {
+                    "word": word,
+                    "contains": search_typo_fallback.like_contains(word),
+                    "limit": search_typo_fallback.CANDIDATES,
+                },
+            )
+        ).all()
+    except Exception as exc:  # noqa: BLE001 - the empty page stands; said in the log
+        failure = exc
+    # Rolled back first, the timeout put back second: the savepoint was opened under the
+    # read's own bound, and rolling back to it would bring that bound back.
+    await savepoint.rollback()
+    await _apply_search_statement_timeout(db, deadline)
+    if rows is None:
+        _log_search_partial_part(
+            part="typo_names",
+            reason="budget_exceeded" if _is_query_timeout(failure) else "error",
+            elapsed_ms=round((time.perf_counter() - started) * 1000),
+        )
+        return None
+    return [row.name for row in rows if row.name], bool(rows and rows[0].in_title)
+
+
+async def _search_typo_correction(
+    db: AsyncSession, q: str, deadline: float | None, *, health: dict | None = None
+) -> str | None:
+    """The search to answer in place of ``q`` on an empty page, or None.
+
+    The rules are `search_typo_fallback`'s. This reads what they need: at most
+    ``MAX_LOOKUPS`` words, one statement each. A read that was shed, cut off or failed
+    is not "no correction": it is said in ``health`` (``unverified``), so the empty
+    page is not kept as if it were known to be the answer.
+    """
+    nicknames = tuple(TOPIC_WORDINGS)
+    names_for: dict[str, list[str]] = {}
+    titled: set[str] = set()
+    for word in search_typo_fallback.words_to_look_up(
+        q, nicknames=nicknames, skip=_SEARCH_SCAFFOLDING
+    ):
+        read = await _search_typo_names(db, word, deadline)
+        if read is None:
+            if health is not None:
+                health["unverified"] = True
+            return None
+        names_for[word] = read[0]
+        if read[1]:
+            titled.add(word)
+    return search_typo_fallback.corrected_search(
+        q, nicknames=nicknames, names_for=names_for, in_a_title=titled
+    )
+
+
+async def _answer_corrected_search(
+    corrected: str,
+    typed: dict,
+    *,
+    request: Request,
+    db: AsyncSession,
+    current_user,
+    per_page: int,
+    days_back: int,
+    include_upcoming: bool,
+    deadline: float | None,
+    health: dict | None = None,
+) -> dict:
+    """The corrected search's page under the typed search's name, or the typed page.
+
+    Search is asked once more, for the corrected text, through the route itself: one
+    definition of what a search answers. That second answer is not logged as a search
+    (nobody typed it) and is never corrected again. An empty or failed second answer
+    leaves the first one as it was.
+
+    ``health`` is filled with how the second answer came out (`_typo_page_health` reads
+    it): the stages it shed and the state of its futures arms, as it reported them, or
+    ``unverified`` when it failed or reported nothing (an answer read from the cache).
+    That holds whether or not its page is taken: an empty page from a second answer that
+    lost a stage is not known to be empty.
+    """
+    reported: dict = {}
+    retry = _search_typo_retry.set(True)
+    quiet = _suppress_search_log.set(True)
+    told = _search_typo_retry_health.set(reported)
+    try:
+        answer = await search_events(
+            request=request,
+            response=Response(),
+            q=corrected,
+            sport=None,
+            tags=None,
+            page=1,
+            per_page=per_page,
+            days_back=days_back,
+            include_upcoming=include_upcoming,
+            debug_timing=False,
+            db=db,
+            current_user=current_user,
+        )
+    except Exception as exc:  # noqa: BLE001 - the empty page stands; said in the log
+        # Never the search text.
+        logger.warning("search typo retry failed: %s", type(exc).__name__)
+        await _recover_search_session(db, deadline=deadline)
+        if health is not None:
+            health["unverified"] = True
+        return typed
+    finally:
+        _search_typo_retry_health.reset(told)
+        _suppress_search_log.reset(quiet)
+        _search_typo_retry.reset(retry)
+    if health is not None:
+        health.update(reported)
+        if "degraded" not in reported:
+            health["unverified"] = True
+    shown = ("teams", "results", "futures", "futures_families", "event_concepts")
+    if not isinstance(answer, dict) or not any(answer.get(key) for key in shown):
+        if health is not None:
+            # The page is not taken, so nothing of it stands in for a copy of these words.
+            health.pop("last_complete", None)
+            health.pop("last_complete_seconds_left", None)
+        return typed
+    # Collections are attached at this route's one exit, for the page as it is served.
+    merged = {key: value for key, value in answer.items() if key != "collections"}
+    merged["query"] = typed.get("query")
+    merged["did_you_mean"] = corrected
+    return merged
+
+
 @router.get("/search")
 @_with_search_parallel_cleanup
 async def search_events(
@@ -690,6 +996,14 @@ async def search_events(
             # accelerator, never a dependency.
             _hit = None
         if _hit is not None:
+            # #14073: asked as a typo's second answer, a page read from the cache says
+            # one thing of itself: whether it is these words' last complete copy.
+            _told_from_cache = _search_typo_retry_health.get()
+            if _told_from_cache is not None and isinstance(_hit, dict):
+                _seconds_left = _last_complete_copy_seconds_left(_search_cache_key, _hit)
+                if _seconds_left is not None:
+                    _told_from_cache["last_complete"] = True
+                    _told_from_cache["last_complete_seconds_left"] = _seconds_left
             if _number_intent is not None:
                 _hit = _recheck_cached_number_search_cards(
                     _hit, now=datetime.now(timezone.utc)
@@ -1429,6 +1743,17 @@ async def search_events(
     # unchanged. See `_QUERY_PHRASE_ALIASES`.
     _futures_alias_arms = _alias_futures_arms(terms)
     _futures_where_or.extend(_futures_alias_arms)
+    # #14073: for "super bowl ads" and "super bowl halftime", which of those rows is
+    # the board of the whole question. A subset of the arms above, so recall and the
+    # tier<=1 split are untouched; it only gets a tier of its own below.
+    _futures_alias_lead_arms = _alias_lead_futures_arms(terms)
+
+    # #14073: "who will win <event>", "<event> winner", "<event> champion". The boards
+    # that say who wins the event, by any wording of it. Three wirings like the alias
+    # arms: recall here, the tier<=1 split, and a tier of its own. [] for every other
+    # search.
+    _futures_winner_arms = _winner_question_futures_arms(expanded, q)
+    _futures_where_or.extend(_futures_winner_arms)
 
     # #4728: the one-word sibling — colloquial team nicknames ("pats", "revs",
     # "niners", "bucs"), sport-scoped. Same UNION shape, same both-surfaces rule as
@@ -1542,6 +1867,7 @@ async def search_events(
     _futures_tier1_arms = (
         [arm for arm in (futures_name_match, league_ticker_match) if arm is not None]
         + list(_futures_alias_arms)
+        + list(_futures_winner_arms)
         + list(_futures_nickname_arms)
         + list(_futures_reader_override_arms)
         + list(_futures_topic_arms)
@@ -1702,6 +2028,20 @@ async def search_events(
     _futures_round_lead = _postseason_round_lead_match(terms)
     if _futures_round_lead is not None:
         _futures_tier_whens.insert(0, (_futures_round_lead, -1))
+    # #14073: a winner question leads with the boards that say who wins. Tier -1, the
+    # round lead's own: without a tier the board is one alias row behind dozens of
+    # tier-0 titles that merely hold the event's name ("Will <brand> run an ad during
+    # the Super Bowl?") and never reaches the window. The arms are in the tier<=1 list
+    # above, so the LAT-P111 split's proof stands. Nothing is added for another search.
+    if _futures_winner_arms:
+        _futures_tier_whens.insert(0, (or_(*_futures_winner_arms), -1))
+    # #14073: the board of a side-market search ("Pro Football Championship Halftime
+    # Show: Performers" for `super bowl halftime`) leads its yes-or-no slices. Tier -1
+    # for the reason the winner boards have it: as one alias row among dozens it never
+    # reaches the window. Each arm is one of `_futures_alias_arms`, which are in the
+    # tier<=1 list, so the LAT-P111 split's proof stands.
+    if _futures_alias_lead_arms:
+        _futures_tier_whens.insert(0, (or_(*_futures_alias_lead_arms), -1))
     if league_ticker_match is not None:
         _futures_tier_whens.append((league_ticker_match, 1))
     if _futures_alias_arms:
@@ -1733,6 +2073,19 @@ async def search_events(
     )
     if _futures_postseason_key is not None:
         _futures_season_order.append(_futures_postseason_key.asc())
+
+    # #14073: among a winner question's lead boards, the shortest title first. The
+    # event's own board ("2027 Pro Football Champion") is the one with nothing else in
+    # its title, and its division, conference and award siblings can outnumber the
+    # window. A proxy for the word count `_winner_boards_first` applies to the window.
+    if _futures_winner_arms:
+        _futures_season_order.insert(
+            0,
+            case(
+                (or_(*_futures_winner_arms), func.char_length(FuturesMarket.name)),
+                else_=0,
+            ).asc(),
+        )
 
     _futures_untraded_rank = _futures_untraded_order_key()
 
@@ -2449,6 +2802,7 @@ async def search_events(
                 if arm is not None
             ]
             _futures_where_or.extend(_futures_alias_arms)
+            _futures_where_or.extend(_futures_winner_arms)
             _futures_where_or.extend(_futures_nickname_arms)
             _futures_candidate_filter = _futures_candidates_in(_futures_where_or)
             futures_query = _futures_window_query(_futures_candidate_filter)
@@ -4256,10 +4610,17 @@ async def search_events(
     _member_rps_by_market = await load_board_member_rendered_percents(
         db, (*deduped_futures, *futures_markets)
     )
+    # #14073: which of the things tied to these cards' options the search names, so a
+    # card can lead with the option meant when it is spelled another way.
+    _named_entities = await _search_named_entities(
+        db, q, expanded, (*deduped_futures, *futures_markets), _deadline
+    )
+    _mark("named_entities")
     _formatted_by_id = {
-        m.id: _format_futures_for_search(
+        m.id: _search_future_card(
             m, _withheld_by_market.get(m.id), query_terms=expanded,  # #8842
             verified=_verified_by_id.get(m.id),
+            named_entities=_named_entities,
         )
         for m in (*deduped_futures, *futures_markets)
     }
@@ -4593,6 +4954,23 @@ async def search_events(
     matched_teams = _unify_school_st_spelling(
         [card for _key, card in _team_card_keyed(_team_result_rows, _q_identity)]
     )
+    # #14073: a school whose name was typed is listed once per sport people follow it in
+    # (football, men's basketball, women's basketball), not as its football row alone.
+    # After the ranking and only on the list the reader is shown: which club the games
+    # list follows (#8765) is still read off `_team_card_keyed`, one card per name.
+    matched_teams = school_sport_cards(
+        matched_teams,
+        _team_result_rows or (),
+        _q_identity,
+        get_id=lambda row: row.id,
+        get_name=lambda row: row.name,
+        get_sport_key=lambda row: row.sport_key,
+        card_fields=_school_sport_card_fields,
+        cap=_SEARCH_TEAM_CARDS,
+    )
+    # A school's card says its sport in plain words ("Men's Basketball"), served so that
+    # every client prints the same ones.
+    matched_teams = label_school_cards(matched_teams)
     # The scorer's import lives here; `event_concepts` uses it below.
     from app.utils.search_match_class import rank as _search_rank_candidates
 
@@ -4739,6 +5117,49 @@ async def search_events(
            if debug_timing else {}),
     }
 
+    #: How the corrected search came out, when one was asked (`_typo_page_health`).
+    _typo_health: dict = {}
+    # #14073/#1206: an empty page for a name one or two letters off. Only here, after
+    # everything above came back with nothing, so a search that found anything pays
+    # nothing. Before the cache write, so the corrected page is what is kept for these
+    # words. Page one of a plain search only.
+    if (
+        page == 1
+        and not sport
+        and not tags
+        and not debug_timing
+        and _number_intent is None
+        and _explicit_search is None
+        and not _search_typo_retry.get()
+        and time.monotonic() - _search_wall_t0 < _TYPO_RETRY_WITHIN_S
+        # A search the curated maps already read ("niners", a club's own phrase) names
+        # what it names: an empty page for it is the answer, never a look-alike (#5688).
+        and not _event_nickname_arms
+        and not _event_club_phrase_arms
+        and not _resolved_teams
+    ):
+        _typo_fix = None
+        if search_typo_fallback.is_blank_page(_payload):
+            _typo_fix = await _search_typo_correction(
+                db, _q_identity, _deadline, health=_typo_health
+            )
+        elif search_typo_fallback.is_blank_but_for_a_correction(_payload):
+            # The older team rule found the club and had no game of it to show.
+            _typo_fix = _payload["did_you_mean"]
+        if _typo_fix:
+            _payload = await _answer_corrected_search(
+                _typo_fix,
+                _payload,
+                request=request,
+                db=db,
+                current_user=current_user,
+                per_page=per_page,
+                days_back=days_back,
+                include_upcoming=include_upcoming,
+                deadline=_deadline,
+                health=_typo_health,
+            )
+
     # LAT-P090/#2211: publish the answer, then count it. In that order.
     #
     # A DEGRADED ANSWER IS NEVER CACHED (LAT-P007's rule, on the endpoint with
@@ -4772,6 +5193,29 @@ async def search_events(
         futures_sunk_slot_arm=_futures_sunk_slot_arm,
         super_bowl_arm=_sb_report_dict["state"],
     )
+    # #14073: a page the typo retry had a hand in is kept by the SECOND answer's health,
+    # not by the typed words' own (which found nothing and lost nothing). After the
+    # counting above, which is of this lookup's own stages: the second answer counted
+    # its own. From here down every decision reads the worse of the two.
+    if _typo_health:
+        degraded, _typo_arms = _typo_page_health(
+            _typo_health,
+            degraded=degraded,
+            arms={
+                "futures_outcome_arm": _futures_outcome_arm,
+                "futures_split_arm": _futures_split_report["state"],
+                "futures_sunk_slot_arm": _futures_sunk_slot_arm,
+                "super_bowl_arm": _sb_report_dict["state"],
+            },
+        )
+        _futures_outcome_arm = _typo_arms["futures_outcome_arm"]
+        _futures_sunk_slot_arm = _typo_arms["futures_sunk_slot_arm"]
+        _futures_split_report = {**_futures_split_report, "state": _typo_arms["futures_split_arm"]}
+        _sb_report_dict = {**_sb_report_dict, "state": _typo_arms["super_bowl_arm"]}
+        if degraded and not _payload.get("degraded") and not _typo_health.get("last_complete"):
+            # An empty page the second answer could not fill is not known to be empty.
+            # (Its last complete copy, served whole, is not a page that stopped early.)
+            _payload = {**_payload, "degraded": degraded}
     _is_complete_answer = is_complete_search_answer(
         degraded=degraded,
         futures_outcome_arm=_futures_outcome_arm,
@@ -4779,10 +5223,28 @@ async def search_events(
         futures_sunk_slot_arm=_futures_sunk_slot_arm,
         super_bowl_arm=_sb_report_dict["state"],
     )
+    # #14073: when this IS the second answer, say how it came out to the search that
+    # asked it. Only here, where the answer was built: an answer read from the cache
+    # returned long before this line, and says of itself only whether it is the last
+    # complete copy.
+    _retry_health = _search_typo_retry_health.get()
+    if _retry_health is not None:
+        _retry_health.update(
+            degraded=list(degraded),
+            futures_outcome_arm=_futures_outcome_arm,
+            futures_split_arm=_futures_split_report["state"],
+            futures_sunk_slot_arm=_futures_sunk_slot_arm,
+            super_bowl_arm=_sb_report_dict["state"],
+        )
+    # #14073: the corrected search handed back its own last complete copy (read from
+    # its cache, or served in its own restart window). These words' copy is never newer
+    # than that one, so it is not put in its place.
+    _typo_last_complete = bool(_typo_health.get("last_complete"))
     _served_payload = _payload
     _served_last_good = False
     if (
         not _is_complete_answer
+        and not _typo_last_complete
         and not debug_timing
         and not _force_search_cache_rebuild.get()
         and _search_worker_age_seconds() <= _SEARCH_RESTART_WINDOW_SECONDS
@@ -4795,6 +5257,12 @@ async def search_events(
             )
             response.headers[SEARCH_CACHE_HEADER] = "stale-fallback"
             response.headers[LIVE_SEARCH_REFRESH_HEADER] = _live_refresh_status
+    if _retry_health is not None and _served_last_good:
+        # This IS the second answer, and what it serves is its last complete copy.
+        _seconds_left = _last_complete_copy_seconds_left(_search_cache_key)
+        if _seconds_left is not None:
+            _retry_health["last_complete"] = True
+            _retry_health["last_complete_seconds_left"] = _seconds_left
 
     if _partial_parts:
         _log_search_partial_response(
@@ -4836,7 +5304,7 @@ async def search_events(
                 _payload,
                 warmer_rebuild=_force_search_cache_rebuild.get(),
             )
-    elif _served_last_good and not debug_timing:
+    elif (_served_last_good or _typo_last_complete) and not debug_timing:
         _publish_last_good_fallback_answer(_search_cache_key, _served_payload)
     elif (
         _shed_ttl := shed_answer_ttl_seconds(degraded, _payload, debug_timing=debug_timing)
@@ -4845,6 +5313,15 @@ async def search_events(
         # headline lane that sheds on EVERY build (`chi`) made its term
         # uncacheable. See `SEARCH_CACHEABLE_SHED_STAGES` for why only those stages.
         _publish_shed_search_answer(_search_cache_key, _payload, _shed_ttl)
+    if _typo_last_complete and not _is_complete_answer and not debug_timing:
+        # The page just served is the corrected search's last complete copy. It stands
+        # as these words' copy too, for exactly as long as the corrected search keeps
+        # its own: a later fallback for these words is then never an older page.
+        _write_search_last_good_answer(
+            _search_cache_key,
+            _payload,
+            seconds_left=_typo_health.get("last_complete_seconds_left"),
+        )
     if _served_last_good:
         _payload = _served_payload
 
@@ -4876,10 +5353,64 @@ def _read_search_last_good_answer(cache_key: str) -> dict | None:
         return None
 
 
+def _same_answer_but_for_live_games(one: dict, other: dict) -> bool:
+    """The same answer, apart from what a serve refreshes on its game cards (#13514)."""
+
+    def rest(page: dict) -> dict:
+        return {key: value for key, value in page.items() if key != "results"}
+
+    def games(page: dict) -> list:
+        rows = page.get("results")
+        return [row.get("id") if isinstance(row, dict) else row for row in rows or []]
+
+    return rest(one) == rest(other) and games(one) == games(other)
+
+
+def _last_complete_copy_seconds_left(cache_key: str, page: dict | None = None) -> int | None:
+    """How long the last complete answer for ``cache_key`` is still kept, or None (#14073).
+
+    With ``page``: only when ``page`` is that copy. A page read from the answer cache is
+    the last complete copy when it is a complete answer kept whole (both keys are
+    written from one page) or the copy itself put back during a restart. A thin or shed
+    page is neither, and gets None. None too when the copy is gone, has no end, or Redis
+    cannot say: the caller then knows nothing, which is the careful answer.
+    """
+    try:
+        from app.tasks.redis_state import get_redis_client as _get_rc
+
+        if not search_response_cache_enabled():
+            return None
+        rc = _get_rc()
+        copy_key = search_last_good_cache_key(cache_key)
+        raw = rc.get(copy_key)
+        copy = json.loads(raw) if raw else None
+        if not isinstance(copy, dict):
+            return None
+        if page is not None and not _same_answer_but_for_live_games(page, copy):
+            return None
+        left = rc.ttl(copy_key)
+        return int(left) if isinstance(left, int) and not isinstance(left, bool) and left > 0 else None
+    except Exception:  # noqa: BLE001 - fail open: nothing is known
+        return None
+
+
+#: `_write_search_last_good_answer`'s default: the copy gets its usual life.
+_USUAL_LIFE: Any = object()
+
+
 def _write_search_last_good_answer(
-    cache_key: str, payload: dict, *, warmer_rebuild: bool = False
+    cache_key: str,
+    payload: dict,
+    *,
+    warmer_rebuild: bool = False,
+    seconds_left: Any = _USUAL_LIFE,
 ) -> None:
-    """Persist the latest complete non-empty ``/search`` answer to a sibling key (#14162)."""
+    """Persist the latest complete non-empty ``/search`` answer to a sibling key (#14162).
+
+    ``seconds_left`` (#14073) is for a page that is ANOTHER search's last complete copy,
+    served under these words: it is kept only as long as that copy has left, and not at
+    all when that is not known. Left out, the copy gets its usual life.
+    """
     try:
         from app.tasks.redis_state import get_redis_client as _get_rc
 
@@ -4892,6 +5423,10 @@ def _write_search_last_good_answer(
             if warmer_rebuild
             else SEARCH_LAST_GOOD_TTL_SECONDS
         )
+        if seconds_left is not _USUAL_LIFE:
+            if not isinstance(seconds_left, int) or isinstance(seconds_left, bool) or seconds_left <= 0:
+                return
+            ttl = min(ttl, seconds_left)
         _get_rc().setex(
             search_last_good_cache_key(cache_key),
             ttl,
@@ -6007,7 +6542,13 @@ async def typeahead_search(
     # keep their old meaning: the pool the scorer sees is still 3, and a name
     # group still takes the slot its first member would have taken.
     for row in _pick_team_row_per_name([
-        row for row in _ta_team_rows
+        row
+        # #14073: a catch-all copy of a college row of this list is not a second team.
+        for row in drop_generic_copies_of_college_rows(
+            _ta_team_rows,
+            get_name=lambda row: row.name,
+            get_sport_key=lambda row: row.sport_key,
+        )
         # Skip individual-sport "teams" (tennis/MMA/golf/boxing players)
         if not _is_individual_sport(row.sport_key)
     ]):
@@ -6497,6 +7038,9 @@ async def typeahead_search(
     # "had drifted, which is how /search kept the defect for three cycles after
     # /typeahead's twin was fixed". One helper, both callers, no second copy.
     ta_futures_where.extend(_alias_futures_arms(terms))
+    # #14073: which of those rows is the board of the whole question, for "super bowl
+    # ads" and "super bowl halftime". A subset of the arms above: no row is added.
+    _ta_alias_lead_arms = _alias_lead_futures_arms(terms)
 
     # #4728: nicknames, same helper both surfaces — the drift this file's own
     # `_build_league_ticker_match` comment warns about is how /search kept a defect
@@ -6513,6 +7057,20 @@ async def typeahead_search(
     ta_futures_where.extend(_person_alias_literal_futures_arms(q, _person_alias))
     _ta_topic_arms = _topic_category_futures_arms(ta_expanded)
     ta_futures_where.extend(_ta_topic_arms)
+    # #14073: a winner question leads with the board that says who wins, here as on
+    # /search: the same arms, recalled and (below) first into the pool. Only once
+    # every word of the event is long enough for the name index to serve, so a
+    # keystroke in the middle of a word ("who will win the su") costs nothing.
+    _ta_winner_arms = (
+        _winner_question_futures_arms(ta_expanded, q)
+        if all(
+            _has_extractable_trigram(t)
+            for t, _e in ta_expanded
+            if t.lower() not in WINNER_WORDS
+        )
+        else []
+    )
+    ta_futures_where.extend(_ta_winner_arms)
 
     # LAT-P007: UNION, not OR — the LAT-P006 treatment, same reasoning, same
     # measurement rail. A top-level OR blocks the hash-semi-join transformation,
@@ -6720,9 +7278,29 @@ async def typeahead_search(
         if _ta_topic_arms
         else []
     )
+    # #14073: the winner boards of a winner question enter the pool first, the
+    # shortest title ahead (the event's own board, as on /search). [] otherwise.
+    _ta_winner_order = (
+        [
+            case((or_(*_ta_winner_arms), 0), else_=1).asc(),
+            case(
+                (or_(*_ta_winner_arms), func.char_length(FuturesMarket.name)),
+                else_=0,
+            ).asc(),
+        ]
+        if _ta_winner_arms
+        else []
+    )
+    # #14073: the board of a side-market search enters the pool ahead of its dozens of
+    # yes-or-no slices, as it leads the window on /search. [] otherwise.
+    _ta_alias_lead_order = (
+        [case((or_(*_ta_alias_lead_arms), 0), else_=1).asc()] if _ta_alias_lead_arms else []
+    )
     _ta_futures_order = (
         # #9340: the same postseason-in-progress key /search orders by.
         *_ta_futures_postseason_order,
+        *_ta_winner_order,
+        *_ta_alias_lead_order,
         *_ta_topic_order,
         *_ta_reader_override_order,
         *_ta_futures_relevance_order_keys,
@@ -6873,6 +7451,10 @@ async def typeahead_search(
         ta_expanded,
         _ta_team_sport_category,
     )
+    # #14073: a winner question leads with the winner board here too. Its own call,
+    # before the exact-title rule as in the reranker: the call above takes the query's
+    # sport and nothing else (#7259's guard).
+    ta_futures_ranked = _winner_boards_first(ta_futures_ranked, ta_expanded, q)
     ta_futures_ranked = _exact_name_matches_first(ta_futures_ranked, q)
     if _ta_topic_order:
         ta_futures_ranked.sort(key=lambda m: _ta_topic_order.index(m.id))
@@ -7695,6 +8277,12 @@ async def typeahead_search(
     if _ta_intent is not None:
         suggestions = promote_answering_rows(suggestions, _ta_intent)
         _ta_mark("intent_promote")
+    # #14073: a winner question's own board leads the market rows of the seven. Like
+    # the promotion above: after the slice, a stable partition, a named function.
+    suggestions = winner_board_first_in_the_dropdown(suggestions, q, ta_expanded)
+    # #14073: and the board of "super bowl ads" or "super bowl halftime" leads its
+    # yes-or-no slices. The same kind of step: after the slice, a stable partition.
+    suggestions = side_market_board_first_in_the_dropdown(suggestions, terms)
 
     _typeahead_stamp_related_game_listings(suggestions)  # #10298
     for _s in suggestions:
@@ -8189,10 +8777,19 @@ async def get_search_completions(
                 else_=1,
             ),
             Team.name,
+            # #14073: a school's same-name rows in a fixed order, so the 20 kept are the
+            # same 20 on every request.
+            Team.id,
         )
         .limit(20)
     )
-    for row in await _run_completion_stage(db, "team", deadline, len(q_clean), team_stmt):
+    # #14073: a catch-all copy of a college row ("X (W)" under `basketball_other`) would
+    # be offered as a second title to complete to.
+    for row in drop_generic_copies_of_college_rows(
+        await _run_completion_stage(db, "team", deadline, len(q_clean), team_stmt),
+        get_name=lambda row: row.name,
+        get_sport_key=lambda row: row.sport_key,
+    ):
         if row.name:
             candidates.append(
                 CompletionCandidate(

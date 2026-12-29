@@ -16,8 +16,8 @@ import SiblingFamilyExamSection from "@/components/evals/SiblingFamilyExamSectio
 import SourceList from "@/components/evals/SourceList";
 import TestLibrary from "@/components/evals/TestLibrary";
 import TestsForTheTests, { BiteMeter } from "@/components/evals/TestsForTheTests";
-import TopScreen from "@/components/evals/TopScreen";
-import { BreakagesPicture, Chapter, ChecksPicture, CombiningPicture, ExamPicture, KindsPicture, OddsExample, ReviewerPicture, SourcesAccuracyPicture } from "@/components/evals/Topics";
+import TopScreen, { EarlySnapshotsSection } from "@/components/evals/TopScreen";
+import { BreakagesPicture, Chapter, ChecksPicture, CombiningPicture, ExamPicture, KindsPicture, OddsExample, ReviewerPicture, SourcesAccuracyPicture, UnderstandingPicture } from "@/components/evals/Topics";
 import Watchers from "@/components/evals/Watchers";
 import { useForwardRecord } from "@/components/evals/useForwardRecord";
 import { useEvalsGroupings } from "@/components/evals/useEvalsGroupings";
@@ -129,6 +129,7 @@ export default function EvalsPage() {
 
   const JUMP_ITEMS = [
     { href: "#chapter-sources", label: STORY_COPY.jumpLinks.sources },
+    { href: "#chapter-understanding", label: STORY_COPY.jumpLinks.understanding },
     { href: "#chapter-matching", label: STORY_COPY.jumpLinks.matching },
     { href: "#chapter-combining", label: STORY_COPY.jumpLinks.combining },
     { href: "#chapter-curating", label: STORY_COPY.jumpLinks.curating },
@@ -166,6 +167,10 @@ export default function EvalsPage() {
           numbers sits in the one fold at the bottom. */}
       <Chapter id="sources" {...STORY_COPY.sources}>
         <OddsExample />
+      </Chapter>
+
+      <Chapter id="understanding" {...STORY_COPY.understanding}>
+        {CU_SCORECARD && <UnderstandingPicture scorecard={CU_SCORECARD} />}
       </Chapter>
 
       <Chapter id="matching" {...STORY_COPY.matching}>
@@ -213,6 +218,7 @@ export default function EvalsPage() {
             {STORY_COPY.recordSummary}
           </summary>
           <div className="space-y-8 pt-6">
+            <EarlySnapshotsSection />
             <NeedsListSection
               exam={EXAM}
               siblingExam={SIBLING_EXAM}

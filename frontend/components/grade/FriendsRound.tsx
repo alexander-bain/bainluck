@@ -40,8 +40,8 @@ export default function FriendsRound() {
       {/* First, so a paid helper reads it before spending any time here. */}
       {round.otherPage === "helper" && (
         <p className="mb-1 flex items-center justify-between gap-3 border-b border-surface-border text-sm text-text-secondary-strong">
-          Just for fun, not paid.
-          <OtherPageLink>Go to your paid page</OtherPageLink>
+          Signed in as a helper — your picks here count too.
+          <OtherPageLink>Go to Taste Arena</OtherPageLink>
         </p>
       )}
       <CurrentScreen round={round} />

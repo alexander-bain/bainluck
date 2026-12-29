@@ -1,6 +1,10 @@
 import { API_URL } from "@/lib/api";
+import { isEventHubSlug, MACHINERY_SLUG_PREFIX, publicContainerSlug, safeCollectionSlug } from "@/lib/containerSlugs";
+import { parsePublishedEventKit, type PublishedEventKit } from "@/lib/liveCollections";
 import type { FeedEventData, FeedFuturesData, FeedItem } from "@/lib/types";
 import { priceKey } from "@/lib/discover/priceRefresh";
+
+export { isEventHubSlug, MACHINERY_SLUG_PREFIX, publicContainerSlug, safeCollectionSlug };
 
 export type CollectionState = "published" | "unpublished" | "withdrawn" | "empty" | "unavailable";
 export interface CollectionMember {
@@ -125,6 +129,7 @@ export interface CollectionMoreSet {
 }
 export interface CollectionHub {
   slug: string;
+  eventKit?: PublishedEventKit;
   storedSlug?: string;
   revision: number | null;
   state: CollectionState;
@@ -164,10 +169,6 @@ const object = (value: unknown): ObjectValue | null => value !== null && typeof 
 const text = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-export const MACHINERY_SLUG_PREFIX = "machinery-";
-export const publicContainerSlug = (slug: string): string =>
-  slug.startsWith(MACHINERY_SLUG_PREFIX) ? slug.slice(MACHINERY_SLUG_PREFIX.length) : slug;
-export const safeCollectionSlug = (value: unknown): value is string => typeof value === "string" && value.length <= 200 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
 export const isNflWeekCollectionSlug = (slug: string): boolean => /^nfl-\d{4}-(?:preseason-|postseason-)?week-[1-9]\d?$/.test(slug);
 export const containerPath = (slug: string): string | null => {
   if (!safeCollectionSlug(slug)) return null;
@@ -394,6 +395,11 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
     const notes = { unpublished: "This collection isn't available yet.", withdrawn: "This collection is no longer available.",
       empty: isRoundup ? "There are no markets in this collection right now." : "There are no games or markets in this collection right now.", unavailable: "Nothing on this list right now." };
     return { ...base, note: notes[state] };
+  }
+  if (isEventHubSlug(canonicalSlug) || row.kind === "event_hub") {
+    const eventKit = parsePublishedEventKit(row, slug);
+    if (!base.revision || !eventKit) throw new Error("This collection isn't available right now.");
+    return { ...base, eventKit, title: eventKit.title, subtitle: eventKit.caption };
   }
   if (!base.revision || (!base.edition && !isRoundup) || !title || !Array.isArray(row.sections)) throw new Error("This collection isn't available right now.");
   let relatedSummary: CollectionHub["relatedSummary"];
@@ -665,6 +671,7 @@ async function resolveMachineryAdminHeaders(slug: string): Promise<Record<string
   }
 }
 const isKnownNonMachinerySlug = (slug: string): boolean =>
+  isEventHubSlug(slug) ||
   slug === "ai" ||
   slug === "midterms-2026" ||
   slug === "oscars-2027" ||
@@ -686,6 +693,7 @@ function buildContainerUrl(apiSlug: string, page?: CollectionPageRequest): strin
 }
 export async function fetchCollection(slug: string, signal?: AbortSignal, page?: CollectionPageRequest): Promise<CollectionHub> {
   if (!safeCollectionSlug(slug)) throw new Error("This collection isn't available right now.");
+  if (slug !== publicContainerSlug(slug) && isEventHubSlug(publicContainerSlug(slug))) throw new Error("This collection isn't available right now.");
   const url = buildContainerUrl(slug, page);
   const adminHeaders = slug.startsWith(MACHINERY_SLUG_PREFIX)
     ? await resolveMachineryAdminHeaders(slug)
@@ -728,6 +736,9 @@ export const forgetAcceptedCollections = (): void => { acceptedHubs.clear(); clo
 const accept = (slug: string, hub: CollectionHub): CollectionHub => {
   acceptedHubs.delete(slug);
   if (hub.slug === slug && hub.state === "published") {
+    // Generated pages expire as a unit. Back and failed refreshes must never
+    // reopen a locally retained page after the server gate closes.
+    if (hub.eventKit) return hub;
     acceptedHubs.set(slug, hub);
     for (const oldest of acceptedHubs.keys()) { if (acceptedHubs.size <= ACCEPTED_HUB_LIMIT) break; acceptedHubs.delete(oldest); }
   } else closedBelow.set(slug, readsIssued + 1);
@@ -806,12 +817,14 @@ export function settleCollectionRead(slug: string, read: { hub: CollectionHub } 
 export function reconcileCollectionContext(context: CollectionReadingContext | null, hub: CollectionHub): CollectionReadingContext | null {
   if (!context || context.slug !== hub.slug || hub.state !== "published" || !Number.isFinite(context.offset) || !Array.isArray(context.expanded)) return null;
   const keys = new Set(hub.members.map((m) => m.key).concat(hub.children.map((c) => c.key)));
+  hub.eventKit?.members?.forEach((m) => keys.add(`market:${m.id}`));
   return { ...context, memberKey: context.memberKey && keys.has(context.memberKey) ? context.memberKey : null,
     expanded: context.expanded.filter((key) => keys.has(key) && (hub.related[key]?.length ?? 0) > 0) };
 }
 
 export function collectionRefreshInterval(hub: CollectionHub | null, now = Date.now()): number {
   if (hub?.state !== "published") return 0;
+  if (hub.eventKit) return 60000;
   if (hub.slug === "midterms-2026") return hub.members.some(m => !(m.item.data as FeedFuturesData & { settled_winner?: string }).settled_winner) ? 30000 : 0;
   const games = hub.members.filter((m) => m.type === "event").map((m) => m.item.data as FeedEventData);
   if (games.some((e) => e.status === "live")) return 30000;

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { AdminSectionHeader } from "@/components/admin/AdminSectionPage";
+import HelperWorkAndPayouts from "@/components/admin/HelperWorkAndPayouts";
 import InviteLinks from "@/components/admin/InviteLinks";
 import { adminFetchJSON } from "@/lib/adminFetch";
 import { adminSection } from "@/lib/adminSections";
@@ -193,6 +194,7 @@ export default function AdminAccessLevelsPage() {
   return (
     <div className="max-w-4xl space-y-8 pb-10">
       <AdminSectionHeader section={adminSection("access")} />
+      <HelperWorkAndPayouts />
       <InviteLinks />
 
       <section aria-label="Accounts" className="space-y-3">

@@ -125,6 +125,14 @@ def cache_control_for(
     if "/admin" in path or path.startswith("/api/feed") or identity_bearing:
         return PRIVATE_DIRECTIVE
 
+    # The event index is checked on each serve, including dissolution and
+    # suspension. A shared stale response must not outlive that decision.
+    if path in ("/api/events/search", "/api/events/typeahead") or path.startswith("/api/containers/event-"):
+        from app.utils import event_hubs
+
+        if event_hubs.enabled():
+            return PRIVATE_DIRECTIVE
+
     # Public, anonymous, identity-independent routes keep their short TTLs.
     for prefix, max_age in CACHE_RULES:
         if path.startswith(prefix):

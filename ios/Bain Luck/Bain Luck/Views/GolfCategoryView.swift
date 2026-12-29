@@ -10,8 +10,18 @@ struct GolfCategoryView: View {
     }
 
     #if DEBUG
-    init(preloadedTourSectionsForTest: [TourSection]) {
-        _vm = StateObject(wrappedValue: GolfCategoryViewModel(preloadedTourSections: preloadedTourSectionsForTest))
+    init(
+        preloadedTourSectionsForTest: [TourSection],
+        preloadedLiveTournamentForTest: GolfTournamentData? = nil,
+        preloadedCurrentEventForTest: GolfCurrentEventData? = nil
+    ) {
+        _vm = StateObject(
+            wrappedValue: GolfCategoryViewModel(
+                preloadedTourSections: preloadedTourSectionsForTest,
+                preloadedLiveTournament: preloadedLiveTournamentForTest,
+                preloadedCurrentEvent: preloadedCurrentEventForTest
+            )
+        )
     }
     #endif
 
@@ -51,9 +61,9 @@ struct GolfCategoryView: View {
     private var loadedView: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                // Live tournament hero card
-                if let current = vm.currentEvent, let tournament = vm.liveTournament {
-                    liveSection(current, tournament)
+                // Live or delayed tournament hero card
+                if let tournament = vm.liveTournament {
+                    liveSection(tournament)
                 }
 
                 // Tour sections
@@ -76,15 +86,27 @@ struct GolfCategoryView: View {
 
     // MARK: - Live Section
 
-    private func liveSection(_ current: GolfCurrentEventData, _ tournament: GolfTournamentData) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func liveSection(_ tournament: GolfTournamentData) -> some View {
+        let isDelayed = tournament.liveState == .delayed
+            || GolfLiveSurfacing16771.isDelayStatus(tournament.playStatus)
+            || GolfLiveSurfacing16771.isDelayStatus(tournament.scheduleStatus)
+        let badgeLabel: String = {
+            if isDelayed {
+                if let r = tournament.currentRound, r >= 1 { return "PLAY DELAYED · R\(r)" }
+                return "PLAY DELAYED"
+            }
+            if let r = tournament.currentRound, r >= 1 { return "LIVE · R\(r)" }
+            return "LIVE NOW"
+        }()
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(Color.red)
+                    .fill(isDelayed ? Color(hex: "#B45309") : Color.red)
                     .frame(width: 6, height: 6)
-                Text("LIVE NOW")
+                Text(badgeLabel)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(isDelayed ? Color(hex: "#B45309") : Color.red)
             }
             .padding(.top, 16)
 

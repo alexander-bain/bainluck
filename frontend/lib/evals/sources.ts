@@ -434,6 +434,13 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     usedBy: ["market-understanding"],
   },
   {
+    id: "cu-fault-library",
+    label: "Market understanding fault library, CI test cases",
+    date: "2026-12-27",
+    href: `${REPO}/blob/master/backend/tests/evals/test_cu_fault_library_13901.py`,
+    usedBy: ["market-understanding"],
+  },
+  {
     id: "calibration-audit",
     label: "Accuracy audit",
     date: "2026-11-03",

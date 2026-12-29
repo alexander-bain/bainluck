@@ -66,13 +66,15 @@ async def test_missing_source_reports_only_staged_failure_codes(
         "synthesize_daily_schedule_day",
         lambda *a, **k: {} if fallback_ready else None,
     )
-    monkeypatch.setattr(precheck, "build_daily_pack", Mock(return_value=({}, [])))
+    build_stock = AsyncMock(return_value=({}, []))
+    monkeypatch.setattr(precheck, "_build_stock_pack", build_stock)
     monkeypatch.setattr(precheck, "day_rule_faults", Mock(return_value=[]))
     result = await precheck.precheck_tomorrow_daily_pack(
         db, target_day=day, now_utc=now, schedule={"days": {}}, market_details={}
     )
 
     assert result["red"] is True and result["source"] == "none"
+    assert build_stock.await_count == int(fallback_ready)
     assert result["fallback_ready"] is fallback_ready
     assert result["fallback_error"] == (
         None if fallback_ready else "stock_bank_insufficient"

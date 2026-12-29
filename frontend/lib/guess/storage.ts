@@ -45,6 +45,8 @@ export interface SavedGame {
   packId: string;
   packVersion?: string | null;
   packChanged?: boolean;
+  /** Started from an ad, so it has no bet check (#15273). Named for when the check stood before card 2. */
+  betCheckBeforeCardTwo?: boolean;
   groupCode?: string | null;
   joinedGroups?: string[];
   groupEntries?: Record<string, SavedGroupBoardEntry>;
@@ -624,6 +626,7 @@ export function loadGame(pack: GamePack): SavedGame | null {
       packId: pack.id,
       ...(packVersion ? { packVersion } : {}),
       ...(packChanged ? { packChanged: true } : {}),
+      ...(raw.betCheckBeforeCardTwo === true ? { betCheckBeforeCardTwo: true } : {}),
       groupCode,
       joinedGroups,
       ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),

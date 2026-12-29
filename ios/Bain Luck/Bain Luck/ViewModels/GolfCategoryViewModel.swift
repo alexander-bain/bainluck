@@ -24,9 +24,15 @@ final class GolfCategoryViewModel: ObservableObject {
     }
 
     #if DEBUG
-    init(preloadedTourSections: [TourSection]) {
+    init(
+        preloadedTourSections: [TourSection],
+        preloadedLiveTournament: GolfTournamentData? = nil,
+        preloadedCurrentEvent: GolfCurrentEventData? = nil
+    ) {
         self.skipInitialLoad = true
         self.tourSections = preloadedTourSections
+        self.liveTournament = preloadedLiveTournament
+        self.currentEvent = preloadedCurrentEvent
         self.state = .loaded
     }
     #endif
@@ -38,13 +44,13 @@ final class GolfCategoryViewModel: ObservableObject {
             let response = try await APIClient.shared.fetchGolfLanding()
 
             currentEvent = response.currentEvent
-            liveTournament = response.tournaments.first(where: { $0.scheduleStatus == "in-progress" })
+            liveTournament = response.tournaments.first(where: { $0.isLiveOrDelayedSurfacing })
 
-            // Group tournaments by tour, excluding the live tournament
+            // Group tournaments by tour, excluding live or delayed hero tournaments
             var grouped: [String: [GolfTournamentData]] = [:]
             for t in response.tournaments {
                 let tourKey = t.tour ?? "other"
-                if t.scheduleStatus == "in-progress" { continue } // Skip live — shown in hero
+                if t.isLiveOrDelayedSurfacing { continue }
                 grouped[tourKey, default: []].append(t)
             }
 

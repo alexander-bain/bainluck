@@ -195,18 +195,44 @@ def test_humanise_runs_after_the_review_decision_scope_read():
         "whatever now consumes data['sport_name'] for ranking"
     )
 
-    scopes = {_enclosing_function(tree, line) for line in humanise_lines + applier_lines}
-    assert scopes == {"get_feed"}, (
+    scopes = {_enclosing_function(tree, line) for line in humanise_lines}
+    applier_scopes = {_enclosing_function(tree, line) for line in applier_lines}
+    assert scopes == {"get_feed", "_render_sports_mode_from_pers_base"}, (
         f"this guard compares line numbers, which only means execution order "
-        f"inside one function body; the calls now live in {sorted(scopes)}"
+        f"inside one function body; _publish_feed_item calls now live in {sorted(scopes)}"
+    )
+    assert applier_scopes == {"get_feed"}, (
+        f"expected _apply_manual_review_decisions only in get_feed, found {sorted(applier_scopes)}"
     )
 
-    assert min(humanise_lines) > max(applier_lines), (
-        f"sport_display_name is called at {humanise_lines} but the review "
+    gf_humanise_lines = [
+        line for line in humanise_lines if _enclosing_function(tree, line) == "get_feed"
+    ]
+    assert min(gf_humanise_lines) > max(applier_lines), (
+        f"sport_display_name is called at {gf_humanise_lines} but the review "
         f"decisions are applied at {applier_lines}. Humanising before that read "
         f"re-keys every stored manual review decision "
         f"(category:tennis_other -> category:other tennis) and suppressed cards "
         f"come back with no error."
+    )
+
+    spb_humanise_lines = [
+        line
+        for line in humanise_lines
+        if _enclosing_function(tree, line) == "_render_sports_mode_from_pers_base"
+    ]
+    spb_applier_lines = [
+        line
+        for line in _call_lines(tree, "_apply_manual_review_decision_map")
+        if _enclosing_function(tree, line) == "_render_sports_mode_from_pers_base"
+    ]
+    assert spb_applier_lines, (
+        "_render_sports_mode_from_pers_base no longer calls _apply_manual_review_decision_map"
+    )
+    assert min(spb_humanise_lines) > max(spb_applier_lines), (
+        f"_render_sports_mode_from_pers_base calls _publish_feed_item at "
+        f"{spb_humanise_lines} before _apply_manual_review_decision_map at "
+        f"{spb_applier_lines}"
     )
 
 

@@ -25,8 +25,7 @@ import { createLiveStreamController } from '@/lib/liveStreamController';
 import type { Event, FeedItem, FuturesMarket } from '@/lib/types';
 import {
   adoptSearchPriceCards,
-  overlaySearchMarketPreview,
-  patchSearchFutures,
+  liveSearchMarket,
   searchFuturesStreamable,
   type SearchPriceBook,
 } from '@/lib/searchFuturesStream';
@@ -380,15 +379,10 @@ export function useSearchPriceStream(
   }, [nextEventExpiry]);
 
   const patchMarket = useCallback(
-    (market: FuturesMarket) => {
-      const committed = marketBook.size ? patchSearchFutures(market, marketBook) : market;
-      return overlaySearchMarketPreview(
-        committed,
-        marketPreviewsState.states,
-        marketPreviewsState.now,
-        marketBook,
-      );
-    },
+    // #14073: one call for both steps, so the preview reads the named option's
+    // place against the served card and not against the committed one.
+    (market: FuturesMarket) =>
+      liveSearchMarket(market, marketBook, marketPreviewsState.states, marketPreviewsState.now),
     [marketBook, marketPreviewsState],
   );
 

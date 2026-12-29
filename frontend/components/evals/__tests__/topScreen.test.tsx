@@ -171,9 +171,14 @@ describe("no jargon above a fold (Alex, Nov 6)", () => {
     expect(record?.querySelector("[data-evals-needs-list]")).not.toBeNull();
     expect(record?.querySelector('[data-testid="evals-ladder-section"]')).not.toBeNull();
     expect(record?.querySelector('[data-evals-section="fun-picks"]')).not.toBeNull();
-    // Above the fold stays calm: jump strip links every story chapter and gaps, with no dense wave sub-blocks.
-    expect(page.querySelectorAll("[data-evals-jump-strip] a")).toHaveLength(8);
-    expect(page.querySelectorAll("[data-chapter-step]")).toHaveLength(7);
+    // Above the fold stays calm: rigor strip has five safeguards, jump strip links every story chapter and gaps.
+    expect(page.querySelectorAll("[data-evals-rigor-strip] [data-evals-rigor-item]")).toHaveLength(5);
+    expect(page.querySelector("[data-evals-rigor-strip]")?.closest("details")).toBeNull();
+    expect(page.querySelectorAll("[data-evals-jump-strip] a")).toHaveLength(9);
+    expect(page.querySelectorAll("[data-chapter-step]")).toHaveLength(8);
+    expect(page.querySelector('[data-evals-chapter="understanding"] [data-chapter-picture="understanding"]')).not.toBeNull();
+    expect(page.querySelector('[data-evals-chapter="understanding"]')?.closest("details")).toBeNull();
+    expect(page.querySelector('[data-evals-posted-observations]')?.closest('details[data-evals-fold="record"]')).not.toBeNull();
     expect(
       page.querySelector('[data-chapter-picture="combining"] [data-combining-wave-three]')
     ).toBeNull();
@@ -241,7 +246,7 @@ describe("the story below the top screen (Alex, Nov 6, 2:04 PM)", () => {
     const order = Array.from(page.querySelectorAll("[data-evals-chapter], #gaps, [data-evals-record]")).map(
       (el) => el.getAttribute("data-evals-chapter") ?? (el.id || "record")
     );
-    expect(order).toEqual(["sources", "matching", "combining", "curating", "coming-true", "code", "live-checks", "gaps", "record"]);
+    expect(order).toEqual(["sources", "understanding", "matching", "combining", "curating", "coming-true", "code", "live-checks", "gaps", "record"]);
   });
 
   it("each chapter is a title and plain sentences, and every picture in it stands outside any fold under its own label", async () => {
@@ -262,6 +267,7 @@ describe("the story below the top screen (Alex, Nov 6, 2:04 PM)", () => {
     ]);
     expect(pictures).toEqual([
       ["sources", "example"],
+      ["understanding", "understanding"],
       ["matching", "exam"],
       ["combining", "sources-accuracy"],
       ["curating", "combining"],
@@ -337,7 +343,7 @@ describe("the story below the top screen (Alex, Nov 6, 2:04 PM)", () => {
       );
     });
     const chapters = Array.from(el.querySelectorAll("[data-evals-chapter]")).map((c) => c.getAttribute("data-evals-chapter"));
-    expect(chapters).toEqual(["sources", "matching", "combining", "curating", "coming-true", "code", "live-checks"]);
+    expect(chapters).toEqual(["sources", "understanding", "matching", "combining", "curating", "coming-true", "code", "live-checks"]);
     const code = el.querySelector('[data-evals-chapter="code"]');
     expect(code?.textContent).toContain(STORY_COPY.code.paragraphs[0]);
     expect(code?.querySelector('[data-chapter-picture="breakages"]')).toBeNull();

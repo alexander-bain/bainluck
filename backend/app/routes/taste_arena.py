@@ -17,6 +17,7 @@ from app.routes.admin_utils import (
     require_owner_account,
 )
 from app.services import friends_round_service, get_db, get_db_rw, pick_results
+from app.services.helper_payouts import SettlementStateUnavailableError
 from app.services.taste_arena_service import (
     DurableWriteError,
     MAX_RATE_CENTS,
@@ -83,7 +84,10 @@ async def arena_state(
 ):
     _check_admin_secret(request=request, min_level="labeler")
     uid, _email, _display_name, level = _caller_identity(request)
-    return await get_arena_state(db, user_id=uid, level=level)
+    try:
+        return await get_arena_state(db, user_id=uid, level=level)
+    except (DurableWriteError, SettlementStateUnavailableError) as write_error:
+        raise HTTPException(status_code=503, detail=str(write_error)) from write_error
 
 
 @router.get("/next-duel")
@@ -132,7 +136,7 @@ async def arena_submit_turn(
         )
     except ValueError as validation_error:
         raise HTTPException(status_code=409, detail=str(validation_error)) from validation_error
-    except DurableWriteError as write_error:
+    except (DurableWriteError, SettlementStateUnavailableError) as write_error:
         raise HTTPException(status_code=503, detail=str(write_error)) from write_error
 
 
@@ -171,7 +175,10 @@ async def arena_owner_overview(
     db: AsyncSession = Depends(get_db),
 ):
     require_owner_account(request)
-    return await get_owner_overview(db)
+    try:
+        return await get_owner_overview(db)
+    except (DurableWriteError, SettlementStateUnavailableError) as write_error:
+        raise HTTPException(status_code=503, detail=str(write_error)) from write_error
 
 
 @router.post("/owner/helper-rate")
@@ -187,7 +194,7 @@ async def arena_owner_helper_rate(
             helper_user_id=body.user_id,
             rate_cents=body.rate_cents,
         )
-    except DurableWriteError as write_error:
+    except (DurableWriteError, SettlementStateUnavailableError) as write_error:
         raise HTTPException(status_code=503, detail=str(write_error)) from write_error
 
 
@@ -209,5 +216,5 @@ async def arena_owner_mark_paid(
         )
     except ValueError as validation_error:
         raise HTTPException(status_code=422, detail=str(validation_error)) from validation_error
-    except DurableWriteError as write_error:
+    except (DurableWriteError, SettlementStateUnavailableError) as write_error:
         raise HTTPException(status_code=503, detail=str(write_error)) from write_error

@@ -184,6 +184,7 @@ from app.utils.event_completion import (
     served_commence_time,
     started_without_result,
 )
+from app.utils import search_matched_outcome
 from app.utils.cu_entity_search import topic_alternatives
 from app.utils.log_safe import log_safe
 from app.utils.current_odds_probability import current_odds_probability
@@ -299,6 +300,20 @@ from app.config.team_aliases import (
     team_nickname_event_expansions,
     team_nickname_search_expansions,
     team_nickname_team_rows,
+)
+from app.utils.search_side_markets import (
+    SIDE_MARKET_ALIASES,
+    WHOLE_WORD_TERMS as SIDE_MARKET_WHOLE_WORD_TERMS,
+    lead_rows_first as side_market_lead_rows_first,
+    lead_wordings as side_market_lead_wordings,
+)
+from app.utils.search_winner_first import (
+    WINNER_BOARD_SQL,
+    CHAMPION_BOARD_WORDINGS,
+    event_wordings,
+    names_every_word,
+    phrase_alternatives,
+    winner_boards_first,
 )
 from app.utils.search_headline_contender import (
     HEADLINE_MARKET_TIER,
@@ -624,7 +639,10 @@ _PLACEHOLDER_TEAM_RE = re.compile(
 # 38-item ladder to the 3 meaningful lines on event 14961907).
 _SPREAD_DEEP_OTM_FLOOR = 0.02
 from app.utils.event_twin_fold import fold_twin_events, team_name_fold_key
-from app.utils.team_search_dedupe import dedupe_generic_womens_team_rows
+from app.utils.team_search_dedupe import (
+    dedupe_generic_womens_team_rows,
+    drop_generic_copies_of_college_rows,
+)
 from app.utils.kalshi_expiration_start import (
     KALSHI_EXPIRATION_RECOVERY_STAMP,
     recover_kalshi_expiration_starts,
@@ -2326,6 +2344,10 @@ _QUERY_PHRASE_ALIASES: dict[tuple[str, ...], tuple[tuple[str, ...], ...]] = {
     # (`_build_round_word_ilike`), so no alternative reaches Byron Don(alds).
     ("division", "series"): (("alds",), ("nlds",)),
     ("championship", "series"): (("alcs",), ("nlcs",)),
+    # #14073: the Super Bowl's ad and halftime markets, as the venues title them
+    # ("super bowl ads" -> "... run an Ad during Super Bowl LXI?", "... advertise during
+    # the Big Game?"). The table and its two rules: `app.utils.search_side_markets`.
+    **SIDE_MARKET_ALIASES,
     # LAT-P036: `nba finals` has been carried as a sibling of #1761's stemmer bug
     # for six cycles. It is NOT the same defect and no stemmer or synonym fix can
     # reach it. Kalshi names the market **"2026 Pro Basketball Champion"**
@@ -3620,6 +3642,13 @@ def _team_card_keyed(
             getattr(row, "logo_url_small", None) or getattr(row, "logo_url", None)
         ),
     )
+    # #14073: a catch-all row that repeats a college row of this list says nothing the
+    # college row does not (`basketball_other` "X (W)" beside the women's "X").
+    filtered_rows = drop_generic_copies_of_college_rows(
+        filtered_rows,
+        get_name=lambda row: getattr(row, "name", None),
+        get_sport_key=lambda row: getattr(row, "sport_key", None),
+    )
     rows = sorted(
         _pick_team_row_per_name(_sort_matched_team_rows(
             _dedupe_prefix_duplicate_team_rows(_drop_stem_only_team_rows([
@@ -4802,8 +4831,33 @@ def _rerank_search_futures(
     from app.utils.search_instant_page import prioritize_window
 
     ordered = prioritize_window(ordered, expanded)
+    # #14073: a winner question opens with the winner board. Before the exact-title
+    # rule, so a market searched by its own whole name still leads.
+    ordered = _winner_boards_first(ordered, expanded, raw_query)
+    # #14073: "super bowl ads" and "super bowl halftime" open with the board of the
+    # whole question. The statement fetched it first; this keeps it there past the
+    # split above, which hands the lead to the titles that hold the typed words
+    # ("super bowl ad" is in every "... run an Ad during Super Bowl LXV?").
+    ordered = _side_market_board_first(ordered, expanded)
     ordered = _exact_name_matches_first(ordered, raw_query)
     return _live_twin_first(ordered)
+
+
+def _side_market_board_first(markets: list, expanded: list[tuple[str, str | None]]) -> list:
+    """`markets` with the board of a side-market search first (`search_side_markets`):
+    the market whose stored title holds the board's wording, which is the venue's own.
+    Every other market keeps its place. The same list for any other search."""
+    wordings = side_market_lead_wordings([term for term, _e in expanded])
+    if not wordings or len(markets) < 2:
+        return markets
+    rows = [{"market": market} for market in markets]
+    led = side_market_lead_rows_first(
+        rows,
+        wordings,
+        is_market=lambda _row: True,
+        title_of=lambda row: getattr(row["market"], "name", None),
+    )
+    return markets if led is rows else [row["market"] for row in led]
 
 
 _SEARCH_TOPIC_CATEGORY_QUERIES: dict[str, str] = {
@@ -4885,6 +4939,91 @@ def _topic_core_matches_first(
     if not core_open:
         return markets
     return core_open + rest
+
+
+def _winner_event_wordings(
+    expanded: list[tuple[str, str | None]], raw_query: str | None
+) -> list[list[tuple[str, str | None]]]:
+    """The ways the event of a winner question can be worded, or [] when the search does
+    not ask for the winner (#14073). The bare name of a marquee championship asks for
+    it too ("super bowl", "the masters": `search_winner_first.MARQUEE_CHAMPIONSHIPS`).
+
+    The winner words are set aside ("super bowl winner" is about the Super Bowl), then
+    the event's own words come first and any other wording of a nickname after them
+    ("pro football champion").
+    """
+    return event_wordings(
+        expanded,
+        raw_query,
+        synonyms=_SEARCH_TERM_SYNONYMS,
+        other_wordings=lambda words: phrase_alternatives(
+            words, _QUERY_PHRASE_ALIASES, CHAMPION_BOARD_WORDINGS
+        ),
+    )
+
+
+def _winner_question_futures_arms(
+    expanded: list[tuple[str, str | None]], raw_query: str | None
+) -> list:
+    """The winner boards of the event a winner question names, as futures NAME arms
+    (#14073). [] for any other search, so its SQL is what it always was.
+
+    One arm per wording of the event: every word of the wording in the title, and the
+    title a winner board. The winner words themselves are not asked of the title, which
+    is the point: "who will win march madness" reaches "... College Basketball
+    Champion", a title that holds neither "win" nor "march madness". Name-only, like the
+    alias arms, and for the same reason.
+    """
+    arms = []
+    for index, wording in enumerate(_winner_event_wordings(expanded, raw_query)):
+        if index:  # another wording of a nickname: plain words, expanded like any alias
+            wording = _apply_search_synonyms(
+                expand_search_terms([t for t, _e in wording])
+            )
+        arms.append(
+            and_(
+                *[_winner_event_word_in_name(t, e) for t, e in wording],
+                FuturesMarket.name.op("~*")(WINNER_BOARD_SQL),
+            )
+        )
+    return arms
+
+
+def _winner_event_word_in_name(term: str, expansion: str | None):
+    """The word (or its other spelling) as a WHOLE word of the title. The ILIKE is what
+    the trigram index serves; the pattern is what makes it a word, so `champions` is not
+    inside "Championship" and `pro football champion` is not "... Championship MVP"."""
+
+    def _one(word: str):
+        return and_(
+            FuturesMarket.name.ilike(f"%{word}%"),
+            FuturesMarket.name.op("~*")(
+                f"(^|[^[:alnum:]]){_regex_escape(word)}([^[:alnum:]]|$)"
+            ),
+        )
+
+    return or_(_one(term), _one(expansion)) if expansion else _one(term)
+
+
+def _winner_boards_first(
+    markets: list, expanded: list[tuple[str, str | None]], raw_query: str | None
+) -> list:
+    """#14073: "who will win the super bowl", "super bowl winner", "super bowl champion"
+    and the bare name of a marquee championship ("super bowl") open with the market that
+    says who wins, ahead of the ad, halftime and attendance markets that merely hold the
+    event's name. The same list when the search does not ask for the winner or reaches
+    no such board. Rules: `search_winner_first`."""
+    wordings = _winner_event_wordings(expanded, raw_query)
+    if not wordings:
+        return markets
+    return winner_boards_first(
+        markets,
+        titles_of=lambda m: (getattr(m, "name", None), futures_reader_name(m)),
+        # Each word with its other spelling ("super" or "süper"): one of the two.
+        wordings=[[(t, e) for t, e in wording] for wording in wordings],
+        names_it=names_every_word,
+        is_decided=_search_board_is_decided,
+    )
 
 
 def _query_topic_match(market, expanded: list[tuple[str, str | None]]) -> bool:
@@ -7108,16 +7247,44 @@ def _alias_futures_arms(terms: list[str]) -> list:
 
     Compiled through `_build_round_word_ilike` (#9340): an alternative can be a
     round abbreviation (`division series` -> `alds`), and `%alds%` is inside
-    Byron Don(alds). Every other term compiles exactly as before.
+    Byron Don(alds). A word of `search_side_markets.WHOLE_WORD_TERMS` is a whole
+    word too (#14073): `%ad%` is inside "Bad". Every other term compiles exactly
+    as before.
     """
 
     arms = []
     for alternative in _phrase_alias_alternatives(terms):
         expanded = _apply_search_synonyms(expand_search_terms(alternative))
-        arms.append(
-            and_(*[_build_round_word_ilike(FuturesMarket.name, t, e) for t, e in expanded])
-        )
+        arms.append(and_(*[_alias_word_in_name(t, e) for t, e in expanded]))
     return arms + _postseason_round_futures_arms(terms)
+
+
+def _alias_lead_futures_arms(terms: list[str]) -> list:
+    """#14073: the board of the whole question, for a search about the Super Bowl's ads
+    or halftime (`search_side_markets`), as futures NAME arms. Each is one of the arms
+    `_alias_futures_arms` already recalls, so this adds no row: it says which of them
+    lead. [] for every other search, so its SQL is what it always was."""
+    return [
+        and_(
+            *[
+                _alias_word_in_name(t, e)
+                for t, e in _apply_search_synonyms(expand_search_terms(lead))
+            ]
+        )
+        for lead in side_market_lead_wordings(terms)
+    ]
+
+
+def _alias_word_in_name(term: str, expansion: str | None):
+    """One word of an alias wording, asked of a market's title."""
+    if term.lower() not in SIDE_MARKET_WHOLE_WORD_TERMS:
+        return _build_round_word_ilike(FuturesMarket.name, term, expansion)
+    return and_(
+        FuturesMarket.name.ilike(f"%{term}%"),
+        FuturesMarket.name.op("~*")(
+            f"(^|[^[:alnum:]]){_regex_escape(term)}([^[:alnum:]]|$)"
+        ),
+    )
 
 
 def _person_alias_literal_futures_arms(q: str, person_alias) -> list:
@@ -12138,6 +12305,9 @@ async def _run_number_search(
                     match.market,
                     withheld=withheld_by_market.get(mid),
                 )
+                # #14073: one shape for every futures card of /search. A search for a
+                # number names no option.
+                card["matched_outcome"] = None
                 card["number_search"] = {
                     "kind": match.kind,
                     "gap_pct": match.gap_pct,
@@ -24922,12 +25092,51 @@ def _can_batch_related_futures_withheld(league_futures_mod: Any, page_fn: Any) -
     )
 
 
+from collections import namedtuple as _namedtuple
+
+# Lightweight immutable outcome projection for `_related_futures_withheld_ids` (#14074).
+# Uses namedtuple instead of attribute assignment so live077's write scan never flags
+# read-only projection of an existing `last_updated` timestamp.
+_WithheldOutcomeRow = _namedtuple(
+    "_WithheldOutcomeRow",
+    (
+        "id",
+        "market_id",
+        "external_id",
+        "name",
+        "current_probability",
+        "current_yes_bid",
+        "current_yes_ask",
+        "opening_probability",
+        "volume_24h",
+        "volume_24h_at",
+        "last_updated",
+        "resolution_source",
+        "is_winner",
+    ),
+)
+
+
+class _WithheldBoardProxy:
+    """Wraps an already-loaded ``FuturesMarket`` with projected ``outcomes``."""
+
+    __slots__ = ("_market", "outcomes")
+
+    def __init__(self, market: Any, outcomes: list[_WithheldOutcomeRow]) -> None:
+        self._market = market
+        self.outcomes = outcomes
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._market, name)
+
+
 async def _related_futures_withheld_ids(
     db: AsyncSession,
     market_ids,
     *,
     live_play: bool = False,
     only_outcome_ids_by_market: dict[int, set[int]] | None = None,
+    markets_by_id: dict[int, Any] | None = None,
 ) -> set[int]:
     """The outcome ids each market's OWN page refuses to price (#9008).
 
@@ -24978,13 +25187,47 @@ async def _related_futures_withheld_ids(
     ids = sorted({int(m) for m in market_ids if m is not None})
     if not ids:
         return set()
-    boards = (
-        await db.execute(
-            select(FuturesMarket)
-            .options(selectinload(FuturesMarket.outcomes))
-            .where(FuturesMarket.id.in_(ids))
+    from app.utils.unified_game_read import _session_bind_token
+
+    boards: list[Any] | None = None
+    if (
+        markets_by_id is not None
+        and _session_bind_token(db) != 0
+        and all(mid in markets_by_id for mid in ids)
+    ):
+        outcome_cols_res = await db.execute(
+            select(
+                FuturesOutcome.id,
+                FuturesOutcome.market_id,
+                FuturesOutcome.external_id,
+                FuturesOutcome.name,
+                FuturesOutcome.current_probability,
+                FuturesOutcome.current_yes_bid,
+                FuturesOutcome.current_yes_ask,
+                FuturesOutcome.opening_probability,
+                FuturesOutcome.volume_24h,
+                FuturesOutcome.volume_24h_at,
+                FuturesOutcome.last_updated,
+                FuturesOutcome.resolution_source,
+                FuturesOutcome.is_winner,
+            ).where(FuturesOutcome.market_id.in_(ids))
         )
-    ).scalars().all()
+        by_mid: dict[int, list[_WithheldOutcomeRow]] = {mid: [] for mid in ids}
+        for r in outcome_cols_res.all():
+            by_mid[r[1]].append(
+                _WithheldOutcomeRow(
+                    r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12]
+                )
+            )
+        boards = [_WithheldBoardProxy(markets_by_id[mid], by_mid[mid]) for mid in ids]
+    if boards is None:
+        boards = (
+            await db.execute(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.id.in_(ids))
+            )
+        ).scalars().all()
     if not boards:
         return set()
 
@@ -25061,6 +25304,9 @@ async def _related_futures_withheld_ids(
                 exc_info=True,
             )
     return withheld
+
+
+_DEFAULT_RELATED_FUTURES_WITHHELD_IDS = _related_futures_withheld_ids
 
 
 async def _build_related_futures(
@@ -25681,9 +25927,22 @@ async def _build_related_futures(
     # superset, and step 5 carries no result cap for a false row to consume —
     # and this test is the seam that decides whether a candidate is served.
     # Rule, escapes and controls: `app/utils/team_pattern_match.py`.
-    from app.utils.team_pattern_match import any_pattern_matches_token
+    from app.utils.team_pattern_match import any_pattern_matches_token, compile_token_patterns
+
+    _compiled_matchers: dict[int, Any] = {}
+    home_team_matcher = compile_token_patterns(home_team_patterns)
+    away_team_matcher = compile_token_patterns(away_team_patterns)
+    home_full_matcher = compile_token_patterns(home_patterns)
+    away_full_matcher = compile_token_patterns(away_patterns)
+    _compiled_matchers[id(home_team_patterns)] = home_team_matcher
+    _compiled_matchers[id(away_team_patterns)] = away_team_matcher
+    _compiled_matchers[id(home_patterns)] = home_full_matcher
+    _compiled_matchers[id(away_patterns)] = away_full_matcher
 
     def _matches_any(name: str, patterns: list[str]) -> bool:
+        matcher = _compiled_matchers.get(id(patterns))
+        if matcher is not None:
+            return matcher.matches(name)
         return any_pattern_matches_token(name or "", patterns)
 
     now = datetime.now(timezone.utc)
@@ -25962,6 +26221,7 @@ async def _build_related_futures(
                         Team.alternate_names,
                         Team.logo_url_small,
                         Team.logo_url,
+                        Team.standings_data,
                     )
                     .join(Sport, Team.sport_id == Sport.id)
                     .where(
@@ -25982,6 +26242,7 @@ async def _build_related_futures(
                     alternate_names=list(t.alternate_names) if isinstance(t.alternate_names, list) else t.alternate_names,
                     logo_url_small=t.logo_url_small,
                     logo_url=t.logo_url,
+                    standings_data=getattr(t, "standings_data", None),
                 )
                 for t in raw_rows
             ]
@@ -26061,19 +26322,27 @@ async def _build_related_futures(
     # Liga Portugal rows and `Cal Poly` on the Commanders through `Spread:
     # Eastern Washington (-5.5)`; 0 other rows move.
     field_of_clubs_market_ids: set = set()
+    _another_club_cache: dict[str, bool] = {}
     for _foc_idx, outcome in enumerate(outcomes):
         if _foc_idx and _foc_idx % _RELATED_FUTURES_YIELD_EVERY == 0:
             await asyncio.sleep(0)
         if outcome.market_id in field_of_clubs_market_ids:
             continue
-        if _matches_any(outcome.name, home_team_patterns) or _matches_any(
-            outcome.name, away_team_patterns
-        ):
+        oname = outcome.name
+        if home_team_matcher.matches(oname) or away_team_matcher.matches(oname):
             continue
-        if label_is_another_club(
-            outcome.name, (home_label_identity, away_label_identity)
-        ):
+        is_other_club = _another_club_cache.get(oname)
+        if is_other_club is None:
+            is_other_club = bool(
+                label_is_another_club(oname, (home_label_identity, away_label_identity))
+            )
+            _another_club_cache[oname] = is_other_club
+        if is_other_club:
             field_of_clubs_market_ids.add(outcome.market_id)
+
+    _market_meta_cache: dict[int, tuple[str, str, str | None, Any, Any, Any]] = {}
+    _market_name_match_cache: dict[int, tuple[bool, bool]] = {}
+    _name_fallback_cache: dict[tuple[str | None, Any], tuple[bool, bool]] = {}
 
     for _out_idx, outcome in enumerate(outcomes):
         if _out_idx and _out_idx % _RELATED_FUTURES_YIELD_EVERY == 0:
@@ -26154,56 +26423,62 @@ async def _build_related_futures(
         # on the opponent's side rather than reaching ours through the token
         # that is the Islanders'.
         if not is_home and not is_away:
-            # Fall back to name matching on outcome (team outcomes).
-            # #7867: people also occur outside the award tier. Establish that
-            # identity from the existing full-name roster index, never from
-            # absence among teams or the shape of a name. The index spans
-            # leagues, but contributes personhood only, not club membership.
-            # Load it only for a name the fallback would otherwise admit.
-            known_person = False
-            if market.market_tier != AWARD_MARKET_TIER and (
-                _matches_any(outcome.name, home_patterns)
-                or _matches_any(outcome.name, away_patterns)
-            ):
-                person_key = _roster_player_name_key(outcome.name or "")
-                if person_key is not None:
-                    known_person = bool(await _roster_player_team_ids(db, person_key))
-            home_claim = outcome_claim_patterns(
-                market.market_tier, outcome.name, home_patterns, home_team_patterns,
-                known_person=known_person,
-            )
-            away_claim = outcome_claim_patterns(
-                market.market_tier, outcome.name, away_patterns, away_team_patterns,
-                known_person=known_person,
-            )
-            # #8896: a mascot two clubs share, qualified by a word that is not
-            # ours (`Mississippi Rebels` on UNLV), is the other school's too.
-            is_home = (
-                _matches_any(outcome.name, home_claim)
-                and not label_names_another_club(outcome.name, home_claim, home_label_identity)
-                and not label_qualifies_a_shared_mascot(
-                    outcome.name, home_claim, home_label_identity
+            _fb_key = (outcome.name, market.market_tier)
+            _fb_hit = _name_fallback_cache.get(_fb_key)
+            if _fb_hit is not None:
+                is_home, is_away = _fb_hit
+            else:
+                known_person = False
+                if market.market_tier != AWARD_MARKET_TIER and (
+                    home_full_matcher.matches(outcome.name)
+                    or away_full_matcher.matches(outcome.name)
+                ):
+                    person_key = _roster_player_name_key(outcome.name or "")
+                    if person_key is not None:
+                        known_person = bool(await _roster_player_team_ids(db, person_key))
+                home_claim = outcome_claim_patterns(
+                    market.market_tier, outcome.name, home_patterns, home_team_patterns,
+                    known_person=known_person,
                 )
-            )
-            is_away = (
-                _matches_any(outcome.name, away_claim)
-                and not label_names_another_club(outcome.name, away_claim, away_label_identity)
-                and not label_qualifies_a_shared_mascot(
-                    outcome.name, away_claim, away_label_identity
+                away_claim = outcome_claim_patterns(
+                    market.market_tier, outcome.name, away_patterns, away_team_patterns,
+                    known_person=known_person,
                 )
-            )
+                is_home = (
+                    _matches_any(outcome.name, home_claim)
+                    and not label_names_another_club(outcome.name, home_claim, home_label_identity)
+                    and not label_qualifies_a_shared_mascot(
+                        outcome.name, home_claim, home_label_identity
+                    )
+                )
+                is_away = (
+                    _matches_any(outcome.name, away_claim)
+                    and not label_names_another_club(outcome.name, away_claim, away_label_identity)
+                    and not label_qualifies_a_shared_mascot(
+                        outcome.name, away_claim, away_label_identity
+                    )
+                )
+                _name_fallback_cache[_fb_key] = (is_home, is_away)
 
         claimed_by_a_club = is_home or is_away
         if not is_home and not is_away and outcome.market_id not in field_of_clubs_market_ids:
             # Fall back to name matching on MARKET name (game props)
             # e.g., "Boston at Golden State: Rebounds" → market name matches
             # — never for a field of clubs (#8620, above the loop).
-            is_home = _matches_any(market.name, home_team_patterns) and not label_names_another_club(
-                market.name, home_team_patterns, home_label_identity
-            )
-            is_away = _matches_any(market.name, away_team_patterns) and not label_names_another_club(
-                market.name, away_team_patterns, away_label_identity
-            )
+            _mkt_match = _market_name_match_cache.get(market.id)
+            if _mkt_match is None:
+                _mkt_match = (
+                    home_team_matcher.matches(market.name)
+                    and not label_names_another_club(
+                        market.name, home_team_patterns, home_label_identity
+                    ),
+                    away_team_matcher.matches(market.name)
+                    and not label_names_another_club(
+                        market.name, away_team_patterns, away_label_identity
+                    ),
+                )
+                _market_name_match_cache[market.id] = _mkt_match
+            is_home, is_away = _mkt_match
 
         if not is_home and not is_away:
             continue
@@ -26236,17 +26511,19 @@ async def _build_related_futures(
         else:
             next_update = now.replace(minute=next_poll_minute, second=0, microsecond=0)
 
-        # ── Normalize label, category, merge group ──
-        clean_label = normalize_market_label(market.name or "")
-        display_category = classify_market_category(
-            clean_label, raw_name=market.name or "", market_category=market.category or "",
-        )
-        merge_group = get_merge_group(clean_label)
-
-        # Compute playoff stage classification (single source of truth)
-        stage_type, stage_display, stage_order = compute_playoff_stage(
-            clean_label, raw_name=market.name or "",
-        )
+        # ── Normalize label, category, merge group (cached per market) ──
+        _mmeta = _market_meta_cache.get(market.id)
+        if _mmeta is None:
+            _raw_mname = market.name or ""
+            _clean = normalize_market_label(_raw_mname)
+            _disp_cat = classify_market_category(
+                _clean, raw_name=_raw_mname, market_category=market.category or "",
+            )
+            _mg = get_merge_group(_clean)
+            _st, _sd, _so = compute_playoff_stage(_clean, raw_name=_raw_mname)
+            _mmeta = (_clean, _disp_cat, _mg, _st, _sd, _so)
+            _market_meta_cache[market.id] = _mmeta
+        clean_label, display_category, merge_group, stage_type, stage_display, stage_order = _mmeta
 
         resolved_name = resolve_binary_matchup_outcome_name(
             outcome.name, market.name or ""
@@ -26317,11 +26594,17 @@ async def _build_related_futures(
     # so a refused Kalshi leg could otherwise beat a priced Polymarket copy of the
     # same answer, and `relevance_score` above was scored off the refused number.
     _mark_stage("classify")
+    rail_withheld_kwargs = (
+        {"markets_by_id": row_markets}
+        if _related_futures_withheld_ids is _DEFAULT_RELATED_FUTURES_WITHHELD_IDS
+        else {}
+    )
     rail_withheld = await _related_futures_withheld_ids(
         db,
         row_markets.keys(),
         live_play=event.status == "live",
         only_outcome_ids_by_market=matched_oids_by_market,
+        **rail_withheld_kwargs,
     )
     if rail_withheld:
         home_futures = [f for f in home_futures if f["outcome_id"] not in rail_withheld]
@@ -26664,19 +26947,32 @@ async def _build_related_futures(
             .order_by(FuturesOutcome.market_id, FuturesOutcome.current_probability.desc())
         )
         series_outcomes = series_outcomes_result.scalars().all()
-        # #9008 — the series card is a whole board, so a refused leg stays on it,
-        # named, with its price keys present and null (the clients test `!== null`).
-        series_withheld = await _related_futures_withheld_ids(
-            db, series_market_ids, live_play=event.status == "live"
-        )
-        # Imported here, not at the top: `league_futures` imports this module.
-        from app.routes.league_futures import _field_has_a_winner, _outcome_is_settled
-
-        # Group outcomes by market, then format each market as one entry
+        # Group outcomes by market before calling withheld helper so already-loaded markets are reused.
         from collections import defaultdict
         series_by_market: dict[int, list] = defaultdict(list)
         for so in series_outcomes:
             series_by_market[so.market_id].append(so)
+        # #9008 — the series card is a whole board, so a refused leg stays on it,
+        # named, with its price keys present and null (the clients test `!== null`).
+        series_withheld_kwargs = (
+            {
+                "markets_by_id": {
+                    mid: legs[0].market
+                    for mid, legs in series_by_market.items()
+                    if legs and legs[0].market is not None
+                }
+            }
+            if _related_futures_withheld_ids is _DEFAULT_RELATED_FUTURES_WITHHELD_IDS
+            else {}
+        )
+        series_withheld = await _related_futures_withheld_ids(
+            db,
+            series_market_ids,
+            live_play=event.status == "live",
+            **series_withheld_kwargs,
+        )
+        # Imported here, not at the top: `league_futures` imports this module.
+        from app.routes.league_futures import _field_has_a_winner, _outcome_is_settled
 
         for mid, outcomes_list in series_by_market.items():
             if not outcomes_list:
@@ -26919,6 +27215,183 @@ async def _build_related_futures(
             _series_context = None
 
     _mark_stage("post_and_series")
+
+    # #16814: Phase-aware Story Composer & 1-hop cross-event playoff/division ripples.
+    # Uses already-loaded team futures, series markets, and static/standings geography
+    # plus one bounded 1h FuturesOddsSnapshot lookup for active non-prop futures.
+    _story_composition = None
+    try:
+        from collections.abc import Sequence as _Seq
+
+        from app.models import FuturesOddsSnapshot
+        from app.utils.event_story_composer import (
+            _parse_iso_utc as _parse_story_ts,
+            compose_event_story,
+            compute_comparable_1h_moves,
+            resolve_event_phase,
+        )
+
+        _story_now = datetime.now(timezone.utc)
+        _story_phase = resolve_event_phase(
+            event.status,
+            period=event.period,
+            game_clock=event.game_clock,
+        )
+        # Prefer the freshest quote timestamp in `win_probability_sources` over
+        # score-only observation stamps so a fresh score beside a stale quote
+        # never passes the game-price freshness gate (#16814).
+        _game_quote_ts = None
+        _wps = getattr(event, "win_probability_sources", None)
+        if isinstance(_wps, dict) and _wps:
+            _parsed_wps = []
+            for _src_val in _wps.values():
+                if isinstance(_src_val, dict):
+                    _ts = _parse_story_ts(
+                        _src_val.get("updated_at") or _src_val.get("last_updated")
+                    )
+                    if _ts is not None:
+                        _parsed_wps.append(_ts)
+            if _parsed_wps:
+                _game_quote_ts = max(_parsed_wps)
+        _game_last_updated = _game_quote_ts
+        if _game_last_updated is None and not (isinstance(_wps, dict) and _wps):
+            _game_last_updated = getattr(event, "updated_at", None)
+        _home_standings = None
+        _away_standings = None
+        for _tr in (team_rows or ()):
+            _tr_name = (getattr(_tr, "name", None) or "").strip().lower()
+            _tr_sd = getattr(_tr, "standings_data", None)
+            if not isinstance(_tr_sd, dict):
+                continue
+            if _tr.id == event.home_team_id or _tr_name == (event.home_team_name or "").strip().lower():
+                _home_standings = _tr_sd
+            elif _tr.id == event.away_team_id or _tr_name == (event.away_team_name or "").strip().lower():
+                _away_standings = _tr_sd
+
+        _ripple_candidates = [
+            f
+            for f in (home_futures + away_futures)
+            if isinstance(f, dict)
+            and f.get("display_category") != "game_prop"
+            and isinstance(f.get("outcome_id"), int)
+        ]
+        _move_1h_by_oid: dict[int, float] = {}
+        if _story_phase in ("in_play", "intermission", "delayed") and _ripple_candidates:
+            try:
+                _cand_mids = sorted({
+                    int(f["market_id"])
+                    for f in _ripple_candidates
+                    if isinstance(f.get("market_id"), int) and not isinstance(f.get("market_id"), bool)
+                })
+                if _cand_mids:
+                    _h1_cutoff = _story_now - timedelta(hours=1)
+                    _h1_floor = _story_now - timedelta(hours=3)
+                    _field_res = await db.execute(
+                        select(
+                            FuturesOutcome.id,
+                            FuturesOutcome.market_id,
+                            FuturesOutcome.name,
+                            FuturesOutcome.is_winner,
+                            FuturesOutcome.resolution_source,
+                        ).where(FuturesOutcome.market_id.in_(_cand_mids))
+                    )
+                    _field_rows = _field_res.all() if hasattr(_field_res, "all") else []
+                    _outcomes_by_market: dict[int, list] = {}
+                    _field_oids: list[int] = []
+                    for _frow in _field_rows:
+                        _fid = getattr(_frow, "id", None)
+                        _fmid = getattr(_frow, "market_id", None)
+                        if (
+                            _fid is None
+                            and isinstance(_frow, _Seq)
+                            and not isinstance(_frow, (str, bytes))
+                            and len(_frow) >= 2
+                        ):
+                            _fid, _fmid = _frow[0], _frow[1]
+                        if (
+                            isinstance(_fid, int)
+                            and not isinstance(_fid, bool)
+                            and isinstance(_fmid, int)
+                            and not isinstance(_fmid, bool)
+                        ):
+                            _outcomes_by_market.setdefault(_fmid, []).append(_frow)
+                            _field_oids.append(_fid)
+                    if _field_oids:
+                        _h1_res = await db.execute(
+                            select(
+                                FuturesOddsSnapshot.id,
+                                FuturesOddsSnapshot.outcome_id,
+                                FuturesOddsSnapshot.bookmaker,
+                                FuturesOddsSnapshot.probability,
+                                FuturesOddsSnapshot.captured_at,
+                            )
+                            .where(
+                                FuturesOddsSnapshot.outcome_id.in_(sorted(set(_field_oids))),
+                                FuturesOddsSnapshot.captured_at >= _h1_floor,
+                                FuturesOddsSnapshot.captured_at <= _story_now,
+                            )
+                            .order_by(
+                                FuturesOddsSnapshot.captured_at.asc(),
+                                FuturesOddsSnapshot.id.asc(),
+                            )
+                        )
+                        _h1_rows = _h1_res.all() if hasattr(_h1_res, "all") else []
+                        _move_1h_by_oid = compute_comparable_1h_moves(
+                            _ripple_candidates,
+                            market_by_id=row_markets,
+                            outcomes_by_market=_outcomes_by_market,
+                            snapshot_rows=_h1_rows,
+                            cutoff=_h1_cutoff,
+                        )
+            except Exception as _h1_exc:
+                logger.debug(
+                    "related-futures %s: 1h ripple baseline skipped (%s)",
+                    event.id,
+                    _h1_exc,
+                )
+
+        def _attach_1h(items: list[dict]) -> list[dict]:
+            out = []
+            for _it in items:
+                _oid = _it.get("outcome_id")
+                if isinstance(_oid, int) and _oid in _move_1h_by_oid:
+                    out.append({**_it, "movement_1h": _move_1h_by_oid[_oid]})
+                else:
+                    out.append(_it)
+            return out
+
+        _home_with_1h = _attach_1h(home_futures)
+        _away_with_1h = _attach_1h(away_futures)
+        _story_props = [
+            f
+            for f in (_home_with_1h + _away_with_1h)
+            if isinstance(f, dict) and f.get("display_category") == "game_prop"
+        ]
+        _story_composition = compose_event_story(
+            status=event.status,
+            home_team=event.home_team_name,
+            away_team=event.away_team_name,
+            home_futures=[f for f in _home_with_1h if f.get("display_category") != "game_prop"],
+            away_futures=[f for f in _away_with_1h if f.get("display_category") != "game_prop"],
+            props=_story_props,
+            series_markets=formatted_series,
+            sport_key=event_sport_key,
+            period=event.period,
+            game_clock=event.game_clock,
+            home_standings=_home_standings,
+            away_standings=_away_standings,
+            game_last_updated=_game_last_updated,
+            surface="team_event",
+            now=_story_now,
+        )
+    except Exception as _story_exc:
+        logger.warning(
+            "related-futures %s: story_composition refused on error (%s)",
+            event.id,
+            _story_exc,
+        )
+        _story_composition = None
+
     _total_ms = round((time.monotonic() - _t_build_start) * 1000.0, 2)
     if _total_ms >= 1000.0:
         logger.info(
@@ -26944,6 +27417,7 @@ async def _build_related_futures(
         "game_period": event.period,
         "game_clock": event.game_clock,
         "league_context": league_ctx,
+        "story_composition": _story_composition,
     }
     if debug:
         resp["_debug"] = {
@@ -37608,7 +38082,96 @@ def _search_ladder_window(
     return [ordered[index] for index in priced[start : start + limit]]
 
 
-def _search_query_matched_leg(market, board: list, top: list, query_terms, withheld: set):
+def _search_terms_left_to_an_option(market, query_terms) -> list:
+    """The search's terms that an OPTION has to name: what the title does not answer.
+
+    The title answers a term it carries (#10024) and, since #14073, the words of a
+    competition's nickname when it holds a venue's wording for it. The title as
+    stored: the one the reads that find such a market test too. Empty when the
+    title answers the whole search, and for no search at all.
+    """
+    if not query_terms:
+        return []
+    in_nickname = search_matched_outcome.topic_word_places(
+        market.name, [t for t, _e in query_terms]
+    )
+    return [
+        (t, e)
+        for at, (t, e) in enumerate(query_terms)
+        if at not in in_nickname and not _text_names_every_term(market.name, [(t, e)])
+    ]
+
+
+def _search_card_asks_the_registry(market, query_terms) -> bool:
+    """True when words are left for an option and no option of the market spells them.
+
+    #14073: the one case the registry's names can change a card, so the one case its
+    read is worth making. A search the title answers whole, and a board that prints
+    the name typed, never ask.
+    """
+    remainder = _search_terms_left_to_an_option(market, query_terms)
+    return bool(remainder) and not any(
+        _text_names_every_term(getattr(o, "name", None), remainder)
+        for o in getattr(market, "outcomes", None) or ()
+    )
+
+
+def _option_name_is_the_terms(name: str | None, remainder: list) -> int:
+    """How wholly the option's name is the terms: 2 word for word, 1 in part, 0 not.
+
+    #16865. Each word of the name has to answer a term of its own, and no word may be
+    left over. "Marlow" is `marlow` (2); "Marlow State", "North Marlow" and
+    "Marlow (W)" hold it and are other options (0). A term also answers a word it is
+    part of, the test `_text_names_every_term` applies to the whole name, so `marl`
+    still names "Marlow" (1), and so does `marlow` name "Marlowe" (1), behind an
+    option it spells out. "Kansas City Chiefs" is not `chiefs`, and no option there
+    is: the caller then takes the board's order, as it always has.
+
+    The name is read into words twice, and word for word under either reading is 2:
+
+    * as the search's own terms are made (`_clean_search_terms`): split at spaces, edge
+      punctuation dropped, what stands INSIDE a word kept. A name typed in full with
+      its hyphen, apostrophe, period or accent ("marlow-reed", "o'marlow", "j.marlow")
+      is one term, and has to meet the name as one word.
+    * at every letter-or-digit run, so `marlow reed` names "Marlow-Reed" too. Only
+      this reading counts a term that is part of a word: under the first, "Marlow-Reed"
+      would hold `marlow` as part of its one word and pass for a whole name.
+    """
+    text = unicodedata.normalize("NFC", name or "").lower()
+    terms = [
+        [
+            unicodedata.normalize("NFC", form).lower().strip(_SEARCH_EDGE_PUNCTUATION)
+            for form in (term, expansion)
+            if form
+        ]
+        for term, expansion in remainder
+    ]
+    as_typed = [word.strip(_SEARCH_EDGE_PUNCTUATION) for word in text.split()]
+    by_run = re.findall(r"[^\W_]+", text)
+    best = 0
+    for words, parts_count in (([w for w in as_typed if w], False), (by_run, True)):
+        left = list(words)
+        if not left or len(left) != len(terms):
+            continue
+        rank = 2
+        for forms in terms:
+            at = next((i for i, word in enumerate(left) if word in forms), None)
+            if at is None and parts_count:
+                rank = 1
+                at = next(
+                    (i for i, word in enumerate(left) if any(f and f in word for f in forms)), None
+                )
+            if at is None:
+                rank = 0
+                break
+            del left[at]
+        best = max(best, rank)
+    return best
+
+
+def _search_query_matched_leg(
+    market, board: list, top: list, query_terms, withheld: set, named_entities=()
+):
     """The priced leg that NAMES the query and does not already lead the card, or None.
 
     #8842 — `?q=ohtani` (390px, 2026-09-26 ~15:15Z) served four cards on which
@@ -37640,23 +38203,47 @@ def _search_query_matched_leg(market, board: list, top: list, query_terms, withh
     So a leg already inside the cut counts too, unless it is already first. Of
     several matches, the first in the board's own order — price, behind #8640's
     tiers, so a live match leads ahead of a graded one.
+
+    #14073, two more ways a leg names the search (`app.utils.search_matched_outcome`):
+
+    * `stanford march madness` reaches `Men's College Basketball Champion`, and no
+      leg spells "march madness". The title answers a competition's nickname in a
+      venue's wording for it, so those words are not asked of the leg: "Stanford"
+      names what is left.
+    * `named_entities` are the things the search names that the registry ties to
+      the page's options (#13903), each with its names. A leg printed under one of
+      them is the leg meant, though it does not spell the words typed. Asked only
+      after the words found none, and only of this market's own tied things.
+
+    #16865: one option's name can hold another's. `marlow march madness` on a board
+    that lists "Marlow" and "Marlow State" pinned whichever was priced higher,
+    because both names carry `marlow`. Of several matches, an option whose WHOLE
+    name is the words left to an option comes first (`_option_name_is_the_terms`);
+    only when there is none does the board's own order decide, as before. When
+    that option cannot print a number, nothing is pinned: its namesake is not what
+    was searched for.
     """
-    if not query_terms:
-        return None
-    remainder = [
-        (t, e) for t, e in query_terms if not _text_names_every_term(market.name, [(t, e)])
-    ]
+    remainder = _search_terms_left_to_an_option(market, query_terms)
     if not remainder:
         return None
-    matched = next(
-        (
-            o for o in board
-            if o.id not in withheld
-            and _outcome_prints_a_price(o)
-            and _text_names_every_term(o.name, remainder)
-        ),
-        None,
-    )
+    priced = [o for o in board if o.id not in withheld and _outcome_prints_a_price(o)]
+    # #16865: an option whose whole name is the words typed is the one meant.
+    # Asked of every option the market has: the board the card draws has already
+    # dropped the ones with no price, and one of those may be the option meant.
+    drawn = {id(o) for o in board}
+    held = [*board, *(o for o in getattr(market, "outcomes", None) or () if id(o) not in drawn)]
+    wholly = {id(o): _option_name_is_the_terms(o.name, remainder) for o in held}
+    best = max(wholly.values(), default=0)
+    if best:
+        matched = next((o for o in priced if wholly[id(o)] == best), None)
+        if matched is None:
+            return None  # the option meant prints no number: no namesake is pinned for it
+    else:
+        matched = next((o for o in priced if _text_names_every_term(o.name, remainder)), None)
+    if matched is None and named_entities:
+        matched = search_matched_outcome.option_of_entity(
+            market, priced, named_entities, unanswered=[t for t, _e in remainder]
+        )
     if matched is None or (top and top[0] is matched):
         return None
     return matched
@@ -37770,6 +38357,7 @@ def _build_search_top_outcomes(
     withheld: Optional[set[int]] = None,
     query_terms: Optional[list[tuple[str, str | None]]] = None,
     verified=None,
+    named_entities=(),
 ) -> list[dict]:
     """Top-N real outcomes for search surfaces, normalized (#23). Shared by the
     full search formatter and the typeahead futures branch.
@@ -37981,7 +38569,9 @@ def _build_search_top_outcomes(
         # first, since #10279, because the dropdown prints two rows and the
         # iPhone row one. Not on the ladder window above: a threshold rung is
         # never a player or a team.
-        pinned = _search_query_matched_leg(market, real, top, query_terms, _withheld_ids)
+        pinned = _search_query_matched_leg(
+            market, real, top, query_terms, _withheld_ids, named_entities
+        )
         if pinned is not None and any(o is pinned for o in top):
             top = [pinned] + [o for o in top if o is not pinned]
         elif pinned is not None:
@@ -39934,8 +40524,15 @@ def _format_futures_for_search(
     withheld: Optional[set[int]] = None,
     query_terms: Optional[list[tuple[str, str | None]]] = None,
     verified=None,
+    named_entities=(),
 ) -> dict:
     """Format a futures market for search results (answer-first, #23-normalized).
+
+    ``named_entities`` (#14073) are the things the search names among those the
+    registry ties to the page's options; with ``query_terms`` they decide which
+    option the card leads with. This formatter also makes the cards of a collection
+    page, so it adds no Search-only field: ``matched_outcome`` is stamped by the
+    Search route (``routes/search.py::_search_future_card``).
 
     ``withheld`` is #6993's refusal set for THIS market, computed by the async
     caller (this formatter is sync and runs inside the format-once dict
@@ -39951,6 +40548,7 @@ def _format_futures_for_search(
         withheld=withheld,
         query_terms=query_terms,  # #8842
         verified=verified,  # #12335
+        named_entities=named_entities,  # #14073
     )
     # #6585: COUNT THE LEGS THE LADDER DRAWS FROM, not the rows behind it.
     #

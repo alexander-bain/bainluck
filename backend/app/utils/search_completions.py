@@ -11,6 +11,8 @@ from dataclasses import dataclass
 import re
 from typing import Optional, Sequence
 
+from app.utils.team_search_dedupe import school_sport_rank
+
 _SPACE_RE = re.compile(r"\s+")
 _WORD_SEP_RE = re.compile(r"[^a-z0-9]+")
 
@@ -66,8 +68,15 @@ def rank_catalog_completions(
     *,
     limit: int = 8,
 ) -> list[dict]:
-    """Filter, rank, and deduplicate catalog title completions for `query`."""
-    scored: dict[str, tuple[tuple[int, int, int, str], CompletionCandidate]] = {}
+    """Filter, rank, and deduplicate catalog title completions for `query`.
+
+    A title is offered once. When several team rows carry it (a school has one row per
+    sport), the completion leads to the school's football row, else men's basketball,
+    else women's basketball (#14073): it used to lead to whichever row the read returned
+    first, which could be the lacrosse row. Rows that are not a college's tie as before,
+    and the first one read still wins.
+    """
+    scored: dict[str, tuple[tuple[int, int, int, str, int], CompletionCandidate]] = {}
     kind_order = {"team": 0, "futures": 1, "event": 2}
     for cand in candidates:
         title = _SPACE_RE.sub(" ", (cand.text or "").strip())
@@ -84,6 +93,7 @@ def rank_catalog_completions(
             kind_order.get(cand.kind, 3),
             len(title),
             title.lower(),
+            school_sport_rank(cand.sport_key) if cand.kind == "team" else 0,
         )
         normalized_cand = CompletionCandidate(
             text=title,

@@ -18,6 +18,7 @@ import { usePlayChances } from "@/hooks/usePlayChances";
 import { preloadFirebaseAuth } from "@/lib/firebase";
 import { resolveWebFunnelCampaign } from "@/lib/funnelCount";
 import { trackGuessStartDoorTap } from "@/lib/guess/analytics";
+import { captureDailyFunnelAttribution, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { type GuessFirstScreenExample } from "@/lib/guess/examples";
 import { askAboutDay } from "@/lib/guess/playChances";
 import { hasEverFinishedAnyDaily, hasPlayedTodayGame, pacificTodayPackId } from "@/lib/guess/storage";
@@ -77,6 +78,8 @@ export default function StartPageClient({
   // campaign link here, or the game counts everyone it brought under "none" (#15273).
   useEffect(() => {
     resolveWebFunnelCampaign();
+    captureDailyFunnelAttribution();
+    recordDailyFunnelStep("landing", { roundKey: pacificTodayPackId() });
   }, []);
 
   // Read after the first paint, so the server's page and the browser's first
