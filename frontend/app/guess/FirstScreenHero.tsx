@@ -25,13 +25,13 @@ interface FirstScreenHeroProps {
  * Call 247 (#15230): draw a solid danger-color line at least 3pt tall (scaling with
  * text size) across ordinary-ink words, wrapping cleanly across lines at 200% text.
  */
-function CrossedOutWords({ text }: { text: string }) {
+function CrossedOutWords({ text, className = "text-lg" }: { text: string; className?: string }) {
   const words = text.split(" ");
   return (
     <span
       aria-hidden="true"
       data-testid="identity-word"
-      className="inline-flex flex-wrap text-lg font-medium text-text-primary"
+      className={`inline-flex flex-wrap font-medium text-text-primary ${className}`}
     >
       {words.map((word, idx) => (
         <span key={`${word}-${idx}`} className="relative inline-block whitespace-pre">
@@ -45,6 +45,81 @@ function CrossedOutWords({ text }: { text: string }) {
         </span>
       ))}
     </span>
+  );
+}
+
+const MARK_CLASS = "inline-flex h-[1.15em] w-[1.15em] shrink-0 items-center justify-center rounded-full text-white";
+
+function CrossMark({ className }: { className: string }) {
+  return (
+    <span aria-hidden="true" data-testid="identity-mark" className={`${MARK_CLASS} bg-accent-danger ${className}`}>
+      <svg
+        viewBox="0 0 16 16"
+        className="h-[0.62em] w-[0.62em]"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        aria-hidden="true"
+      >
+        <path d="M4 4l8 8M12 4l-8 8" />
+      </svg>
+    </span>
+  );
+}
+
+function TickMark({ className }: { className: string }) {
+  return (
+    <span aria-hidden="true" data-testid="identity-mark" className={`${MARK_CLASS} bg-accent-brand ${className}`}>
+      <svg
+        viewBox="0 0 16 16"
+        className="h-[0.65em] w-[0.65em]"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M3.5 8.5l3 3 6-7" />
+      </svg>
+    </span>
+  );
+}
+
+/**
+ * The first screen's message, short enough to stand above an ad visitor's first card (#15273).
+ * They land on the card and never see the hero below. A short phone drops the last line, so
+ * both answers still show.
+ */
+export function AdVisitorIdentity() {
+  return (
+    <div className="text-center" data-testid="ad-visitor-identity">
+      <ul className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+        <li className="flex items-center gap-1.5" data-testid="identity-row-not-gambling">
+          <CrossMark className="text-sm" />
+          <CrossedOutWords text="Gambling" className="text-sm" />
+          <span className="sr-only">Not gambling</span>
+        </li>
+        <li className="flex items-center gap-1.5" data-testid="identity-row-not-market">
+          <CrossMark className="text-sm" />
+          <CrossedOutWords text="A prediction market" className="text-sm" />
+          <span className="sr-only">Not a prediction market</span>
+        </li>
+        <li className="flex basis-full items-center justify-center gap-2" data-testid="identity-row-guessing-game">
+          <TickMark className="text-base" />
+          <span data-testid="identity-word" className="text-lg font-black leading-tight text-text-primary">
+            A free daily guessing game
+          </span>
+        </li>
+      </ul>
+      <p
+        className="mt-0.5 text-sm leading-tight text-text-primary [@media(max-height:599px)]:hidden"
+        data-testid="ad-visitor-tagline"
+      >
+        Guess what the world thinks will happen.
+      </p>
+    </div>
   );
 }
 
@@ -69,68 +144,19 @@ export default function FirstScreenHero({
         data-testid="first-screen-identity"
       >
         <li className="flex items-start gap-2.5" data-testid="identity-row-not-gambling">
-          <span
-            aria-hidden="true"
-            data-testid="identity-mark"
-            className="mt-[0.15em] inline-flex h-[1.15em] w-[1.15em] shrink-0 items-center justify-center rounded-full bg-accent-danger text-lg text-white"
-          >
-            <svg
-              viewBox="0 0 16 16"
-              className="h-[0.62em] w-[0.62em]"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              aria-hidden="true"
-            >
-              <path d="M4 4l8 8M12 4l-8 8" />
-            </svg>
-          </span>
+          <CrossMark className="mt-[0.15em] text-lg" />
           <CrossedOutWords text="Gambling" />
           <span className="sr-only">Not gambling</span>
         </li>
 
         <li className="flex items-start gap-2.5" data-testid="identity-row-not-market">
-          <span
-            aria-hidden="true"
-            data-testid="identity-mark"
-            className="mt-[0.15em] inline-flex h-[1.15em] w-[1.15em] shrink-0 items-center justify-center rounded-full bg-accent-danger text-lg text-white"
-          >
-            <svg
-              viewBox="0 0 16 16"
-              className="h-[0.62em] w-[0.62em]"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              aria-hidden="true"
-            >
-              <path d="M4 4l8 8M12 4l-8 8" />
-            </svg>
-          </span>
+          <CrossMark className="mt-[0.15em] text-lg" />
           <CrossedOutWords text="A prediction market" />
           <span className="sr-only">Not a prediction market</span>
         </li>
 
         <li className="flex items-start gap-2.5" data-testid="identity-row-guessing-game">
-          <span
-            aria-hidden="true"
-            data-testid="identity-mark"
-            className="mt-[0.2em] inline-flex h-[1.15em] w-[1.15em] shrink-0 items-center justify-center rounded-full bg-accent-brand text-lg text-white"
-          >
-            <svg
-              viewBox="0 0 16 16"
-              className="h-[0.65em] w-[0.65em]"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.75"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M3.5 8.5l3 3 6-7" />
-            </svg>
-          </span>
+          <TickMark className="mt-[0.2em] text-lg" />
           <span data-testid="identity-word" className="text-xl font-black leading-tight text-text-primary sm:leading-normal">
             A free daily guessing game
           </span>
