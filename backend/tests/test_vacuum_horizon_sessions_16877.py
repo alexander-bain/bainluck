@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import importlib
+import logging
 import pathlib
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -440,6 +441,7 @@ class _TxnHarness:
         self.get_step = 0.0
         self.sql_step = 0.0
         self.last_op = None
+        self.sleeps: list[float] = []
 
     def cursor(self) -> int | None:
         v = self.store.get(self.OFFSET_KEY)
@@ -566,6 +568,7 @@ class _TxnHarness:
                 return None
 
         async def _no_sleep(_s):
+            h.sleeps.append(_s)
             return None
 
         import time as _time
@@ -605,8 +608,10 @@ def test_phase_b_deadline_and_rollback_retries_match_control(monkeypatch):
         )
     )
     assert run1["errors"] == []
-    assert run1["completed"] > 0
+    assert 0 < len(dl.persisted) < 20
     assert run1["completed"] == len(dl.persisted)
+    assert run1["markets_checked"] == len(dl.persisted)
+    assert run1["winners_set"] + run1["losers_set"] == len(dl.persisted)
     assert dl.cursor() == len(dl.persisted)
     assert run1["deadline_hit"] == "phase_b_inner"
 
@@ -639,6 +644,9 @@ def test_phase_b_deadline_and_rollback_retries_match_control(monkeypatch):
     assert sql_fail.rollback_count == 1
     assert len(sql_fail.persisted) == 20
     assert sf1["completed"] == 20
+    assert sf1["markets_checked"] == 20
+    assert sf1["winners_set"] == 10
+    assert sf1["losers_set"] == 10
     assert sql_fail.cursor() == 20
 
     sql_fail.raise_on_sql_call = None
@@ -669,6 +677,9 @@ def test_phase_b_deadline_and_rollback_retries_match_control(monkeypatch):
     assert cm_fail.rollback_count == 1
     assert len(cm_fail.persisted) == 20
     assert cf1["completed"] == 20
+    assert cf1["markets_checked"] == 20
+    assert cf1["winners_set"] == 10
+    assert cf1["losers_set"] == 10
     assert cm_fail.cursor() == 20
 
     cm_fail.raise_on_commit_call = None
@@ -680,3 +691,315 @@ def test_phase_b_deadline_and_rollback_retries_match_control(monkeypatch):
     assert cf2["errors"] == []
     assert cf2["cursor_op"] == "delete"
     assert cm_fail.persisted == ctrl.persisted
+
+
+def test_phase_b_batch_size_20_multi_batch_parity_and_200_event_cadence(
+    monkeypatch, caplog
+):
+    """Verify batch_size=20 settles >200 events identically with 200-event pacing."""
+    h = _TxnHarness(420)
+    h.install(monkeypatch)
+    with caplog.at_level(logging.INFO, logger=bw_mod.logger.name):
+        stats = asyncio.run(
+            bw_mod._backfill_polymarket_winners_from_api(
+                limit=5000, deadline=1000.0, recency_head=True
+            )
+        )
+
+    assert stats["errors"] == []
+    assert stats["completed"] == 420
+    assert stats["markets_checked"] == 420
+    assert stats["winners_set"] == 210
+    assert stats["losers_set"] == 210
+    assert stats["cursor_op"] == "delete"
+    assert len(h.persisted) == 420
+    assert h.persisted == {i: bool(i % 2) for i in range(1, 421)}
+    # Bounded 20-event write transactions: 420 / 20 == 21 commits.
+    assert h.commit_count == 21
+    # Log/sleep cadence preserved at every 200 events (sleep skipped on final batch).
+    assert h.sleeps == [0.3, 0.3]
+    progress_msgs = [
+        r.getMessage()
+        for r in caplog.records
+        if "Polymarket API backfill:" in r.getMessage()
+        and "/420 events" in r.getMessage()
+    ]
+    assert len(progress_msgs) == 3
+    assert "200/420 events" in progress_msgs[0]
+    assert "400/420 events" in progress_msgs[1]
+    assert "420/420 events" in progress_msgs[2]
+
+
+class _PhaseATxnHarness:
+    """Transactional in-memory harness for Polymarket Phase A condition-ID loop."""
+
+    OFFSET_KEY = "bainluck:pm_winner_backfill_offset"
+
+    def __init__(self, count: int = 5):
+        self.universe = [
+            SimpleNamespace(
+                id=i,
+                external_id=str(555000 + i),
+                group_type="polymarket_single",
+                poly_event_id=None,
+            )
+            for i in range(1, count + 1)
+        ]
+        self.persisted: dict[str, bool] = {}
+        self.store: dict[str, str] = {}
+        self.clock = 0.0
+        self.write_sessions_opened = 0
+        self.sql_calls = 0
+        self.commit_count = 0
+        self.rollback_count = 0
+        self.raise_on_sql_call: int | None = None
+        self.raise_on_commit = False
+        self.expire_on_fetch = False
+        self.expire_on_sql_call: int | None = None
+        self.deadline_val = 1000.0
+
+    def cursor(self) -> int | None:
+        v = self.store.get(self.OFFSET_KEY)
+        return int(v) if v is not None else None
+
+    def install(self, monkeypatch):
+        h = self
+
+        class _Redis:
+            def get(self, k):
+                return h.store.get(k)
+
+            def setex(self, k, _ttl, v):
+                h.store[k] = str(v)
+
+            def delete(self, k):
+                h.store.pop(k, None)
+
+            def smembers(self, _k):
+                return set()
+
+            def sadd(self, _k, *_v):
+                return None
+
+            def expire(self, _k, _ttl):
+                return True
+
+        class _Result:
+            def __init__(self, rows):
+                self._rows = list(rows)
+
+            def all(self):
+                return self._rows
+
+        class _Session:
+            def __init__(self):
+                self.staged: dict[str, bool] = {}
+
+            async def execute(self, stmt, params=None):
+                sql = str(getattr(stmt, "text", stmt))
+                p = params or {}
+                if "head_hours" in p:
+                    return _Result([])
+                if "FROM futures_markets fm" in sql:
+                    last_id = p.get("last_id") or 0
+                    lim = p.get("limit") or len(h.universe)
+                    rows = [r for r in h.universe if r.id > last_id][:lim]
+                    return _Result(rows)
+                if "UPDATE futures_outcomes" in sql:
+                    h.sql_calls += 1
+                    if (
+                        h.raise_on_sql_call is not None
+                        and h.sql_calls == h.raise_on_sql_call
+                    ):
+                        raise RuntimeError("phase a sql boom")
+                    self.staged[str(p["cid"])] = bool(p["won"])
+                    if (
+                        h.expire_on_sql_call is not None
+                        and h.sql_calls == h.expire_on_sql_call
+                    ):
+                        h.clock = h.deadline_val + 1.0
+                    return MagicMock(rowcount=1)
+                return MagicMock(rowcount=0)
+
+            async def commit(self):
+                h.commit_count += 1
+                if h.raise_on_commit:
+                    raise RuntimeError("phase a commit boom")
+                h.persisted.update(self.staged)
+                self.staged.clear()
+
+            async def rollback(self):
+                h.rollback_count += 1
+                self.staged.clear()
+
+        class _CM:
+            def __init__(self, **kwargs):
+                if kwargs.get("idle_in_transaction_session_timeout_ms") is not None:
+                    h.write_sessions_opened += 1
+                self._s = _Session()
+
+            async def __aenter__(self):
+                return self._s
+
+            async def __aexit__(self, exc_type, _exc, _tb):
+                if exc_type is not None:
+                    await self._s.rollback()
+                return False
+
+        class _Svc:
+            async def get_market_by_condition(self, cid):
+                if h.expire_on_fetch:
+                    h.clock = h.deadline_val + 1.0
+                idx = int(str(cid)) - 555000
+                return {
+                    "closed": True,
+                    "outcomePrices": ["1", "0"] if idx % 2 else ["0", "1"],
+                }
+
+            async def get_event_by_id(self, _eid):
+                return None
+
+            async def close(self):
+                return None
+
+        import time as _time
+
+        monkeypatch.setattr(redis_state, "get_redis_client", lambda *a, **k: _Redis())
+        monkeypatch.setattr(bw_mod, "get_task_session", _CM)
+        monkeypatch.setattr(poly_api_mod, "PolymarketAPIService", _Svc)
+        monkeypatch.setattr(_time, "monotonic", lambda: h.clock)
+
+
+def test_phase_a_post_commit_cursor_deadline_and_stats_restore(monkeypatch):
+    # Uninterrupted control: 5 numeric condition rows -> 10 outcome writes.
+    ctrl = _PhaseATxnHarness(5)
+    ctrl.install(monkeypatch)
+    ctrl_stats = asyncio.run(
+        bw_mod._backfill_polymarket_winners_from_api(
+            limit=5000, deadline=ctrl.deadline_val, recency_head=False
+        )
+    )
+    assert ctrl_stats["errors"] == []
+    assert ctrl_stats["completed"] == 5
+    assert ctrl_stats["markets_checked"] == 5
+    assert ctrl_stats["prices_synced"] == 5
+    assert ctrl_stats["winners_set"] == 5
+    assert ctrl_stats["losers_set"] == 5
+    assert ctrl_stats["cursor_op"] == "delete"
+    assert len(ctrl.persisted) == 10
+    assert ctrl.write_sessions_opened == 1
+
+    # 1) Statement exception mid-loop rolls back, restores stats, holds cursor at 0.
+    sql_err = _PhaseATxnHarness(5)
+    sql_err.raise_on_sql_call = 3
+    sql_err.install(monkeypatch)
+    se1 = asyncio.run(
+        bw_mod._backfill_polymarket_winners_from_api(
+            limit=5000, deadline=sql_err.deadline_val, recency_head=False
+        )
+    )
+    assert se1["errors"]
+    assert sql_err.rollback_count == 1
+    assert sql_err.persisted == {}
+    assert se1["completed"] == 0
+    assert se1["markets_checked"] == 0
+    assert se1["prices_synced"] == 0
+    assert se1["winners_set"] == 0
+    assert se1["losers_set"] == 0
+    assert sql_err.cursor() == 0
+
+    sql_err.raise_on_sql_call = None
+    se2 = asyncio.run(
+        bw_mod._backfill_polymarket_winners_from_api(
+            limit=5000, deadline=sql_err.deadline_val, recency_head=False
+        )
+    )
+    assert se2["errors"] == []
+    assert se2["cursor_op"] == "delete"
+    assert sql_err.persisted == ctrl.persisted
+
+    # 2) Commit exception rolls back, restores stats, holds cursor at 0.
+    cm_err = _PhaseATxnHarness(5)
+    cm_err.raise_on_commit = True
+    cm_err.install(monkeypatch)
+    ce1 = asyncio.run(
+        bw_mod._backfill_polymarket_winners_from_api(
+            limit=5000, deadline=cm_err.deadline_val, recency_head=False
+        )
+    )
+    assert ce1["errors"]
+    assert cm_err.rollback_count == 1
+    assert cm_err.persisted == {}
+    assert ce1["completed"] == 0
+    assert ce1["markets_checked"] == 0
+    assert ce1["prices_synced"] == 0
+    assert ce1["winners_set"] == 0
+    assert ce1["losers_set"] == 0
+    assert cm_err.cursor() == 0
+
+    cm_err.raise_on_commit = False
+    ce2 = asyncio.run(
+        bw_mod._backfill_polymarket_winners_from_api(
+            limit=5000, deadline=cm_err.deadline_val, recency_head=False
+        )
+    )
+    assert ce2["errors"] == []
+    assert ce2["cursor_op"] == "delete"
+    assert cm_err.persisted == ctrl.persisted
+
+    # 3) Pre-session deadline break: sets deadline_hit="phase_a" and never opens write session.
+    pre_dl = _PhaseATxnHarness(5)
+    pre_dl.expire_on_fetch = True
+    pre_dl.install(monkeypatch)
+    pd1 = asyncio.run(
+        bw_mod._backfill_polymarket_winners_from_api(
+            limit=5000, deadline=pre_dl.deadline_val, recency_head=False
+        )
+    )
+    assert pd1["errors"] == []
+    assert pd1["deadline_hit"] == "phase_a"
+    assert pre_dl.write_sessions_opened == 0
+    assert pre_dl.persisted == {}
+    assert pd1["completed"] == 0
+    assert pre_dl.cursor() == 0
+
+    pre_dl.expire_on_fetch = False
+    pre_dl.clock = 0.0
+    pd2 = asyncio.run(
+        bw_mod._backfill_polymarket_winners_from_api(
+            limit=5000, deadline=pre_dl.deadline_val, recency_head=False
+        )
+    )
+    assert pd2["errors"] == []
+    assert pd2["cursor_op"] == "delete"
+    assert pre_dl.persisted == ctrl.persisted
+
+    # 4) Mid-loop deadline break: commits first 2 markets, advances cursor to 2, retry finishes all 5.
+    mid_dl = _PhaseATxnHarness(5)
+    mid_dl.expire_on_sql_call = 4  # end of market 2 (2 SQL statements per market)
+    mid_dl.install(monkeypatch)
+    md1 = asyncio.run(
+        bw_mod._backfill_polymarket_winners_from_api(
+            limit=5000, deadline=mid_dl.deadline_val, recency_head=False
+        )
+    )
+    assert md1["errors"] == []
+    assert md1["deadline_hit"] == "phase_a"
+    assert md1["completed"] == 2
+    assert md1["markets_checked"] == 2
+    assert md1["prices_synced"] == 2
+    assert md1["winners_set"] == 2
+    assert md1["losers_set"] == 2
+    assert len(mid_dl.persisted) == 4
+    assert mid_dl.cursor() == 2
+
+    mid_dl.expire_on_sql_call = None
+    mid_dl.clock = 0.0
+    md2 = asyncio.run(
+        bw_mod._backfill_polymarket_winners_from_api(
+            limit=5000, deadline=mid_dl.deadline_val, recency_head=False
+        )
+    )
+    assert md2["errors"] == []
+    assert md2["cursor_op"] == "delete"
+    assert mid_dl.persisted == ctrl.persisted
