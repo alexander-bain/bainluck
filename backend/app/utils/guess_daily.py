@@ -21,12 +21,13 @@ import re
 import statistics
 import unicodedata
 from collections import Counter
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import lru_cache
 from itertools import chain, permutations
 from pathlib import Path
-from typing import Any, Collection, Mapping, Optional, Sequence
+from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -36,6 +37,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import (
+    FuturesMarket,
     GuessDailyEdition,
     GuessGroupEntry,
     GuessUserAnswer,
@@ -57,6 +59,7 @@ from app.utils.guess_day_rules import (
     selection_faults,
 )
 from app.utils.guess_sheet_v3_pairings import validate_daily_versus_reveal
+from app.utils.guess_story_clusters import story_clusters
 from app.utils.live_taste_model import (
     is_live_taste_scoring_enabled,
     score_daily_card_taste,
@@ -1642,6 +1645,10 @@ def _resolve_with_step_fit(
     return card, prov
 
 
+class _EasySidesError(GuessEditionUnavailableError):
+    """Only changes in the first step can repair a one-sided set."""
+
+
 class _TopicFloorError(GuessEditionUnavailableError):
     """Keep the missing topic private, including in the precheck alert."""
 
@@ -1667,7 +1674,7 @@ def _validate_pack_invariants(pack: Mapping[str, Any], day_str: str) -> None:
 
     sides = [c for c in cards[:5] if c.get("kind") == "side"]
     if len(sides) < 2 or len({full_guess(c) for c in sides}) != 2:
-        raise GuessEditionUnavailableError(f"Pack {day_str} Easy step must have both <50 and >50 sides.")
+        raise _EasySidesError(f"Pack {day_str} Easy step must have both <50 and >50 sides.")
 
 
 def _rematch_four_slots(
@@ -1743,6 +1750,13 @@ def build_daily_pack(
         id(t): template_family_key(t, market_details)
         for t in chain((slot[3] for slot in slots), *spare_pools)
     }
+    clusters = {
+        id(t): story_clusters(t, market_details)
+        for t in chain((slot[3] for slot in slots), *spare_pools)
+    }
+    used_clusters: set[str] = set()
+    blocked_clusters: set[str] = set()
+    recent = set(schedule_day.get("_recent_clusters") or ())
     used_families: set[str] = set()
     blocked_families: set[str] = set()
     kept_fours: list[tuple[dict[str, Any], int | None]] = []
@@ -1770,6 +1784,7 @@ def build_daily_pack(
     first_writing_fault: str | None = None
     first_short_step: Optional[str] = None
     invariant_attempts = 0
+    retry_easy = False
     max_invariant_attempts = 64
     # The orders of the spares grow without end when no set exists. About ten seconds' worth of
     # them, a hundred times what a day needs, and the search says that there is none (#16635).
@@ -1777,7 +1792,7 @@ def build_daily_pack(
     max_cards_looked_at = 50_000
 
     def _finish_pack() -> Optional[tuple[dict[str, Any], list[dict[str, Any]]]]:
-        nonlocal invariant_attempts, last_invariant_error
+        nonlocal invariant_attempts, last_invariant_error, retry_easy
         if invariant_attempts >= max_invariant_attempts:
             return None
         invariant_attempts += 1
@@ -1790,6 +1805,7 @@ def build_daily_pack(
             return None
         except GuessEditionUnavailableError as exc:
             last_invariant_error = exc
+            retry_easy = isinstance(exc, _EasySidesError)
             return None
         if selected_out is not None:
             # Rendered choices no longer carry all the references precheck needs.
@@ -1831,7 +1847,7 @@ def build_daily_pack(
         return True
 
     def _search(depth: int) -> Optional[tuple[dict[str, Any], list[dict[str, Any]]]]:
-        nonlocal first_short_step, cards_looked_at
+        nonlocal first_short_step, cards_looked_at, retry_easy
         if depth == len(slots):
             return _finish_pack()
         if invariant_attempts >= max_invariant_attempts or cards_looked_at >= max_cards_looked_at:
@@ -1847,17 +1863,25 @@ def build_daily_pack(
         indices = sorted(
             range(len(pool)),
             key=lambda i: (
+                not clusters[id(pool[i])].isdisjoint(recent),
                 pool[i].get("topic") != tmpl.get("topic"),
                 pool[i].get("kind") != tmpl.get("kind"),
             ),
         )
-        for s_idx in chain((None,), indices):
+        # A title may only become available at freeze. Try fresh stock spares
+        # before a recent primary, leaving the primary available if none fit.
+        order = [None, *indices]
+        if not clusters[id(tmpl)].isdisjoint(recent):
+            order.sort(key=lambda i: i is None or not clusters[id(pool[i])].isdisjoint(recent))
+        for s_idx in order:
             if cards_looked_at >= max_cards_looked_at or invariant_attempts >= max_invariant_attempts:
                 break
             if s_idx is not None and s_idx in consumed_by_step[step_idx]:
                 continue
             candidate = tmpl if s_idx is None else pool[s_idx]
             reason = primary_refusals[0] if primary_refusals else "step_fit_rejected"
+            if s_idx is not None and not primary_refusals and not clusters[id(tmpl)].isdisjoint(recent):
+                reason = "recent_story_cluster"
             if s_idx is not None and primary_playable:
                 # After a floor failure, another step may promote a spare
                 # in its own difficulty, replacing a healthy donor slot.
@@ -1871,6 +1895,12 @@ def build_daily_pack(
                 else:
                     continue
             cards_looked_at += 1
+            keys = clusters[id(candidate)]
+            if not keys.isdisjoint(used_clusters):
+                blocked_clusters.update(keys & used_clusters)
+                if s_idx is None:
+                    primary_refusals.append("repeated_story_cluster")
+                continue
             family = families[id(candidate)]
             if family and family in used_families:
                 blocked_families.add(family)
@@ -1931,6 +1961,8 @@ def build_daily_pack(
             if family:
                 used_families.add(family)
                 blocked_families.discard(family)
+            used_clusters.update(keys)
+            blocked_clusters.difference_update(keys)
             if is_four:
                 kept_fours.append((card, candidate.get("answer_slot")))
             added_id = card["id"] not in used_ids
@@ -1949,6 +1981,7 @@ def build_daily_pack(
 
             if family:
                 used_families.remove(family)
+            used_clusters.difference_update(keys)
             if is_four:
                 kept_fours.pop()
                 for (earlier, _), options in zip(kept_fours, original_options):
@@ -1962,6 +1995,15 @@ def build_daily_pack(
                 used_ids.discard(card["id"])
             if s_idx is not None:
                 consumed_by_step[step_idx].discard(s_idx)
+            if retry_easy and step_idx > 0:
+                # Trying different Medium or Hard spares would consume the
+                # entire search budget without changing the Easy answers.
+                return None
+            retry_easy = False
+            if s_idx is not None:
+                continue
+            if not keys.isdisjoint(blocked_clusters):
+                primary_refusals.append("repeated_story_cluster")
             elif family and family in blocked_families:
                 primary_refusals.append("repeated_template_family")
             elif needed_topics or tmpl["id"] in writing_conflicts:
@@ -2108,6 +2150,19 @@ def _scheduled_primary_fps(day_obj: Mapping[str, Any]) -> set[str]:
     return fps
 
 
+def _primary_clusters(
+    entry: Mapping[str, Any],
+    details: Mapping[int, Mapping[str, Any]] | None = None,
+) -> set[str]:
+    return {
+        key
+        for cards in (entry.get("step_cards") or {}).values()
+        for card in cards or ()
+        if isinstance(card, Mapping)
+        for key in story_clusters(card, details)
+    }
+
+
 def _deterministic_rank(day_str: str, fp: str) -> str:
     return hashlib.sha256(f"{day_str}:{fp}".encode("utf-8")).hexdigest()
 
@@ -2168,6 +2223,19 @@ def _promote_best_easy_opener(
     return reordered
 
 
+def _has_story_capacity(
+    pool: Iterable[frozenset[str]], taken: set[str], needed: int
+) -> bool:
+    occupied = taken.copy()
+    for keys in pool:
+        if keys.isdisjoint(occupied):
+            occupied.update(keys)
+            needed -= 1
+            if not needed:
+                return True
+    return False
+
+
 def _pick_step_primaries(
     day_str: str,
     step_key: str,
@@ -2183,10 +2251,18 @@ def _pick_step_primaries(
     rules: Mapping[str, CardRules] | None = None,
     earlier: Sequence[CardRules] = (),
     reserved_awards: int = 0,
+    clusters_by_fp: Mapping[str, frozenset[str]] | None = None,
+    used_clusters: set[str] | None = None,
+    recent_clusters: Collection[str] = (),
+    later_clusters: Sequence[Sequence[frozenset[str]]] = (),
 ) -> Optional[list[tuple[str, dict[str, Any]]]]:
     """Select 5 primaries for ``step_key``, preferring non-recent cards and balanced topics."""
     if used_families is None:
         used_families = set()
+    if used_clusters is None:
+        used_clusters = set()
+    if clusters_by_fp is None:
+        clusters_by_fp = {fp: story_clusters(card) for fp, card in pool}
     used_fps: set[str] = set()
     chosen: list[tuple[str, dict[str, Any]]] = []
     if rules is None:
@@ -2215,6 +2291,7 @@ def _pick_step_primaries(
             (fp, tmpl)
             for fp, tmpl in pool
             if fp not in used_fps
+            and clusters_by_fp[fp].isdisjoint(used_clusters)
             and family_by_fp[fp] not in used_families
             and tmpl.get("kind") in allowed_kinds
             and not rules[fp].faults
@@ -2244,21 +2321,43 @@ def _pick_step_primaries(
             )
 
         ranked = sorted(
-            eligible, key=lambda item: (item[1]["kind"] != target_kind, _sort_key(item))
-        )
-        # If a subject conflict needs an earlier slot to change, defer the
-        # swap to the bounded live search. The aggregate cap still holds.
-        picked_fp, picked_tmpl = next(
-            (
-                item
-                for item in ranked
-                if not selection_faults((*selected_rules, rules[item[0]]))
+            eligible,
+            key=lambda item: (
+                not clusters_by_fp[item[0]].isdisjoint(recent_clusters),
+                item[1]["kind"] != target_kind,
+                _sort_key(item),
             ),
-            ranked[0],
+        )
+
+        def _leaves_room(fp: str) -> bool:
+            # A single pair can take two remaining options. Two venue
+            # aliases can fill only one slot.
+            after = used_clusters | clusters_by_fp[fp]
+            left = len(positions) - len(chosen) - 1
+            remaining = (clusters_by_fp[k] for k, _ in eligible if k != fp)
+            if left and not _has_story_capacity(remaining, after, left):
+                return False
+            if not later_clusters:
+                return True
+            # Two different steps may both depend on the same last board.
+            return all(_has_story_capacity(later, after, 5) for later in later_clusters) and (
+                len(later_clusters) == 1
+                or _has_story_capacity(chain(*later_clusters), after, 5 * len(later_clusters))
+            )
+
+        # Preserve room for later slots before optimizing writing preferences.
+        # A preview cannot see every conflict; keep the bounded live repair.
+        viable = (item for item in ranked if _leaves_room(item[0]))
+        first = next(viable, ranked[0])
+        picked_fp, picked_tmpl = next(
+            (item for item in chain((first,), viable)
+             if not selection_faults((*selected_rules, rules[item[0]]))),
+            first,
         )
         selected_rules.append(rules[picked_fp])
         awards_left -= int(rules[picked_fp].awards)
         used_fps.add(picked_fp)
+        used_clusters.update(clusters_by_fp[picked_fp])
         if family := family_by_fp[picked_fp]:
             used_families.add(family)
         chosen.append((picked_fp, picked_tmpl))
@@ -2297,10 +2396,11 @@ def _fill_short_slots_from_bank(
 
     recent_fps: set[str] = set(extra_recent_fps or ())
     days_map = sched.get("days") or {}
-    for offset in range(1, _BANK_NO_REPEAT_WINDOW_DAYS):
+    for offset in range(1, _BANK_NO_REPEAT_WINDOW_DAYS + 1):
         prior_obj = days_map.get((day_pt - timedelta(days=offset)).isoformat())
         if isinstance(prior_obj, Mapping):
             recent_fps.update(_scheduled_primary_fps(prior_obj))
+            recent_fps.update(_primary_clusters(prior_obj))
 
     day_str = day_pt.isoformat()
     day_topics = set(augmented.get("topics") or ())
@@ -2315,7 +2415,8 @@ def _fill_short_slots_from_bank(
         pool.sort(
             key=lambda item: (
                 0 if item[1].get("topic") in day_topics else 1,
-                1 if item[0] in recent_fps else 0,
+                not story_clusters(item[1]).isdisjoint(recent_fps),
+                item[0] in recent_fps,
                 _daily_taste_bucket(item[1]),
                 _deterministic_rank(day_str, item[0]),
             )
@@ -2335,6 +2436,7 @@ def synthesize_daily_schedule_day(
     *,
     extra_recent_fps: Optional[set[str]] = None,
     allow_scheduled_target: bool = False,
+    market_details: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> Optional[dict[str, Any]]:
     """Deterministically build a day's 15-card + spare bank entry when unscheduled (#14358)."""
     bank, ref_meta = _extract_schedule_bank(sched, before_day=day_pt)
@@ -2379,9 +2481,15 @@ def synthesize_daily_schedule_day(
             lookback_start = first_after_sched
     # Include the last scheduled week just before lookback_start so Day 1 unscheduled avoids it too.
     history_fps: dict[date, set[str]] = {
-        d: _scheduled_primary_fps(v) for d, v in parsed_sched.items()
+        d: _scheduled_primary_fps(v) | _primary_clusters(v, market_details)
+        for d, v in parsed_sched.items() if d < day_pt
     }
 
+    clusters_by_fp = {
+        fp: story_clusters(card, market_details)
+        for pool in bank.values() for fp, card in pool
+    }
+    step_clusters = [[clusters_by_fp[fp] for fp, _ in bank[step]] for step in _STEP_KEYS]
     family_by_fp = {fp: rule.family for fp, rule in rules.items()}
     step_families = [[family_by_fp[fp] for fp, _ in bank[step]] for step in _STEP_KEYS]
     last_primaries: Optional[dict[str, list[tuple[str, dict[str, Any]]]]] = None
@@ -2392,7 +2500,7 @@ def synthesize_daily_schedule_day(
             cur += timedelta(days=1)
             continue
         recent_fps: set[str] = set()
-        for offset in range(1, _BANK_NO_REPEAT_WINDOW_DAYS):
+        for offset in range(1, _BANK_NO_REPEAT_WINDOW_DAYS + 1):
             recent_fps.update(history_fps.get(cur - timedelta(days=offset), ()))
         if cur == day_pt and extra_recent_fps:
             recent_fps.update(extra_recent_fps)
@@ -2401,6 +2509,7 @@ def synthesize_daily_schedule_day(
         picked_for_day: dict[str, list[tuple[str, dict[str, Any]]]] = {}
         day_fps: set[str] = set()
         used_families: set[str] = set()
+        used_clusters: set[str] = set()
         for step_index, step_key in enumerate(_STEP_KEYS):
             chosen = _pick_step_primaries(
                 cur_str,
@@ -2412,6 +2521,10 @@ def synthesize_daily_schedule_day(
                 topics=topics,
                 used_families=used_families,
                 family_by_fp=family_by_fp,
+                clusters_by_fp=clusters_by_fp,
+                used_clusters=used_clusters,
+                recent_clusters=recent_fps,
+                later_clusters=step_clusters[step_index + 1:],
                 later_steps=step_families[step_index + 1:],
                 rules=rules,
                 earlier=[rules[fp] for fp in day_fps],
@@ -2421,6 +2534,8 @@ def synthesize_daily_schedule_day(
                 return None
             picked_for_day[step_key] = chosen
             day_fps.update(fp for fp, _ in chosen)
+        # Simulated days rotate exact templates only. They were never served
+        # and cannot put every story in a small bank on cooldown.
         history_fps[cur] = day_fps
         last_primaries = picked_for_day
         last_recent = recent_fps
@@ -2439,7 +2554,8 @@ def synthesize_daily_schedule_day(
         remaining = [(fp, tmpl) for fp, tmpl in bank[step_key] if fp not in chosen_fps]
         remaining.sort(
             key=lambda item: (
-                1 if item[0] in last_recent else 0,
+                not clusters_by_fp[item[0]].isdisjoint(last_recent),
+                item[0] in last_recent,
                 _daily_taste_bucket(item[1]),
                 _deterministic_rank(day_str, item[0]),
             )
@@ -2448,6 +2564,7 @@ def synthesize_daily_schedule_day(
 
     return {
         "_check_writing": True,
+        "_recent_clusters": sorted(key for key in last_recent if ":" in key),
         "steps": steps,
         "topics": topics,
         "step_cards": step_cards_out,
@@ -2599,20 +2716,83 @@ def _is_writer_or_fallback_frozen(edition: GuessDailyEdition) -> bool:
     return bool(meta.get("draft_used") is True or meta.get("fallback_used") is True)
 
 
-async def _recent_frozen_bank_fps(db: AsyncSession, day: date) -> set[str]:
-    """Return bank fingerprints from already-frozen editions in the preceding 6 days."""
-    window_start = day - timedelta(days=_BANK_NO_REPEAT_WINDOW_DAYS - 1)
+async def recent_story_clusters(
+    db: AsyncSession,
+    target_day: date,
+    schedule: Mapping[str, Any],
+    editions: Sequence[GuessDailyEdition],
+    *,
+    market_details: Mapping[int, Mapping[str, Any]] | None = None,
+) -> set[str]:
+    """Use only scheduled primaries and served cards in the seven prior PT dates."""
+    start = target_day - timedelta(days=_BANK_NO_REPEAT_WINDOW_DAYS)
+    scheduled = schedule.get("days") or {}
+    keys: set[str] = set()
+    for offset in range(_BANK_NO_REPEAT_WINDOW_DAYS):
+        entry = scheduled.get((start + timedelta(days=offset)).isoformat())
+        if isinstance(entry, Mapping):
+            keys.update(_primary_clusters(entry, market_details))
+
+    for edition in editions:
+        if not start <= edition.day_pt < target_day or _is_draft_edition(edition):
+            continue
+        if not isinstance(edition.pack_json, Mapping):
+            continue
+        for card in edition.pack_json.get("cards") or ():
+            if isinstance(card, Mapping):
+                keys.update(story_clusters(card, market_details, provenance=edition.source_snapshot))
+
+    if market_details is not None:
+        return keys
+    # Old snapshots carry IDs, but may have no board title. Read only the
+    # identifying columns in one batch, without repricing prior cards.
+    ids = {
+        int(mid) for key in keys
+        if key.startswith("market:") and (mid := key.removeprefix("market:")).isdecimal()
+    }
+    if not ids:
+        return keys
+    try:
+        # Isolate this optional lookup so a failed read cannot poison freeze.
+        async with getattr(db, "begin_nested", nullcontext)():
+            rows = await db.execute(
+                select(
+                    FuturesMarket.id,
+                    FuturesMarket.name,
+                    FuturesMarket.external_id,
+                    FuturesMarket.event_id,
+                    FuturesMarket.group_id,
+                    FuturesMarket.market_metadata["event_title"].as_string().label("group_title"),
+                    FuturesMarket.market_metadata["canonical_market_id"].as_string().label("canonical_market_id"),
+                ).where(FuturesMarket.id.in_(ids))
+            )
+            for row in rows:
+                keys.update(story_clusters({"market_id": row.id}, {row.id: row}))
+    except (OperationalError, ProgrammingError):
+        logger.warning("Daily story history: market_metadata_unavailable")
+    return keys
+
+
+async def _recent_frozen_bank_fps(
+    db: AsyncSession, day: date, *, schedule: Mapping[str, Any] | None = None,
+    market_details: Mapping[int, Mapping[str, Any]] | None = None,
+) -> set[str]:
+    """Recent bank content hashes and disjoint, namespaced story keys."""
+    window_start = day - timedelta(days=_BANK_NO_REPEAT_WINDOW_DAYS)
     window_end = day - timedelta(days=1)
     rows = (
         await db.scalars(
-            select(GuessDailyEdition.pack_json).where(
+            select(GuessDailyEdition).where(
                 GuessDailyEdition.day_pt >= window_start,
                 GuessDailyEdition.day_pt <= window_end,
             )
         )
     ).all()
-    fps: set[str] = set()
-    for pack in rows:
+    fps = await recent_story_clusters(
+        db, day, schedule or {}, rows, market_details=market_details
+    )
+    for row in rows:
+        pack = row.pack_json
         if not isinstance(pack, Mapping) or pack.get("status") == "draft":
             continue
         for card in pack.get("cards") or ():
@@ -2808,25 +2988,49 @@ async def _build_stock_pack(
     a few spares are nearly always enough; the rest is read only when no valid day comes out.
     """
     known: Mapping[int, Mapping[str, Any]] = market_details or {}
+    recent = set(bank_entry.get("_recent_clusters") or ())
+    best = None
+    best_repeats = 0
     asked: set[int] = set()
     for count in (*_STOCK_SPARES_READ_FIRST, None):
+        if best and count is None and market_details is None:
+            # Never reprice the entire bank just to improve a playable pack.
+            break
         spares = {k: list(v or ())[:count] for k, v in (bank_entry.get("spares") or {}).items()}
         entry = {**bank_entry, "spares": spares, "_check_writing": True}
         unread = [mid for mid in _schedule_market_ids(entry) if mid not in asked]
         if market_details is None and unread:
             asked.update(unread)
             known = {**known, **await load_site_market_details(db, unread)}
+        picks: dict[str, list[Mapping[str, Any]]] = {}
         try:
-            return build_daily_pack(day, entry, known, now, selected_out)
+            built = build_daily_pack(day, entry, known, now, picks)
         except GuessEditionUnavailableError as exc:
             refusal = exc
-        if count is None:
+            if count is None:
+                break
+            repaired = _repair_auto_bank_entry(day, entry, known, now)
+            if not repaired:
+                continue
+            try:
+                built = build_daily_pack(day, repaired, known, now, picks)
+            except GuessEditionUnavailableError:
+                continue
+
+        repeated = [
+            step for step, cards in picks.items() for card in cards
+            if recent and not story_clusters(card, known).isdisjoint(recent)
+        ]
+        if best is None or len(repeated) < best_repeats:
+            best, best_repeats = built, len(repeated)
+            if selected_out is not None:
+                selected_out.update(picks)
+        if count is None or not any(
+            len(bank_entry["spares"].get(step, ())) > count for step in repeated
+        ):
             break
-        repaired = _repair_auto_bank_entry(day, entry, known, now)
-        try:
-            return build_daily_pack(day, repaired or entry, known, now, selected_out)
-        except GuessEditionUnavailableError:
-            continue
+    if best is not None:
+        return best
     return _repair_or_raise_auto_bank_pack(
         day, entry, known, now, refusal, selected_out
     )
@@ -2874,7 +3078,9 @@ async def _repair_written_pack(
         day,
         entry,
         schedule,
-        extra_recent_fps=await _recent_frozen_bank_fps(db, day),
+        extra_recent_fps=await _recent_frozen_bank_fps(
+            db, day, schedule=schedule, market_details=None if load_missing else details
+        ),
         only_topics=threatened,
     )
     if not added:
@@ -3106,9 +3312,11 @@ async def get_or_freeze_daily_edition(
 
     is_auto_bank = not has_scheduled_day
     if is_auto_bank:
-        extra_recent = await _recent_frozen_bank_fps(db, day)
+        extra_recent = await _recent_frozen_bank_fps(
+            db, day, schedule=sched, market_details=market_details
+        )
         day_entry = synthesize_daily_schedule_day(
-            day, sched, extra_recent_fps=extra_recent
+            day, sched, extra_recent_fps=extra_recent, market_details=market_details
         )
         if not fallback_used:
             fallback_used = True
@@ -3172,7 +3380,9 @@ async def get_or_freeze_daily_edition(
                 day.isoformat(),
                 exc,
             )
-            extra_recent = await _recent_frozen_bank_fps(db, day)
+            extra_recent = await _recent_frozen_bank_fps(
+                db, day, schedule=sched, market_details=market_details
+            )
             day_str_pt = day.isoformat()
             all_steps_have_written = all(
                 any(
@@ -3232,6 +3442,7 @@ async def get_or_freeze_daily_edition(
                     sched,
                     extra_recent_fps=extra_recent,
                     allow_scheduled_target=True,
+                    market_details=market_details,
                 )
                 if not isinstance(bank_entry, Mapping):
                     logger.warning(
