@@ -141,6 +141,14 @@ function formatCardPercent(percent: number): string {
   return percent < 1 ? BELOW_ONE_PERCENT : `${percent}%`;
 }
 
+/**
+ * #12288 — a whole 100 is a result. An open market can round to it too, and its row then
+ * brings the words to print. The number still fills the bar.
+ */
+function rowText({ percent, display_value }: Pick<ReaderCardRow, "percent" | "display_value">): string {
+  return display_value ?? (typeof percent === "number" ? formatCardPercent(percent) : "");
+}
+
 export default function UnifiedLabelCard({
   kind,
   prompt,
@@ -669,9 +677,7 @@ function PlayableGameLabelCard({
                         {row.label}
                       </span>
                       <span className="shrink-0 font-black tabular-nums text-text-primary">
-                        {row.percent !== null
-                          ? formatCardPercent(row.percent)
-                          : (row.display_value ?? "")}
+                        {rowText(row)}
                       </span>
                     </div>
                     {row.percent !== null && (
@@ -761,7 +767,7 @@ function DiscoverFaceLabelCard({
                 <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
                     <span className="text-2xl font-black tabular-nums text-text-primary">
-                      {formatCardPercent(firstRow.percent)}
+                      {rowText(firstRow)}
                     </span>
                     <span className="min-w-0 break-words text-sm font-semibold text-text-secondary-strong [overflow-wrap:anywhere]">
                       {firstRow.label}
@@ -769,7 +775,7 @@ function DiscoverFaceLabelCard({
                   </div>
                   {secondRow && typeof secondRow.percent === "number" && (
                     <span className="min-w-0 break-words text-sm font-semibold tabular-nums text-text-secondary [overflow-wrap:anywhere]">
-                      {secondRow.label} {formatCardPercent(secondRow.percent)}
+                      {secondRow.label} {rowText(secondRow)}
                     </span>
                   )}
                 </div>
@@ -809,7 +815,7 @@ function DiscoverFaceLabelCard({
                 {typeof r.percent === "number" ? (
                   <QuietFillPercentBox percent={r.percent} tone="emerald">
                     <span className="text-xs font-semibold tabular-nums text-text-primary">
-                      {formatCardPercent(r.percent)}
+                      {rowText(r)}
                     </span>
                   </QuietFillPercentBox>
                 ) : (
@@ -1001,11 +1007,11 @@ function DiscoverReaderCard({
             <>
               <div className="flex items-center justify-between text-xs font-semibold text-text-primary">
                 <span>
-                  {firstRow.label} {formatCardPercent(firstRow.percent)}
+                  {firstRow.label} {rowText(firstRow)}
                 </span>
                 {secondRow && typeof secondRow.percent === "number" && (
                   <span className="text-text-secondary-strong">
-                    {secondRow.label} {formatCardPercent(secondRow.percent)}
+                    {secondRow.label} {rowText(secondRow)}
                   </span>
                 )}
               </div>
@@ -1045,7 +1051,7 @@ function DiscoverReaderCard({
               {typeof r.percent === "number" ? (
                 <QuietFillPercentBox percent={r.percent} tone="emerald">
                   <span className="text-xs font-semibold tabular-nums text-text-primary">
-                    {formatCardPercent(r.percent)}
+                    {rowText(r)}
                   </span>
                 </QuietFillPercentBox>
               ) : (
