@@ -344,7 +344,7 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     await open(AD);
     await play(5);
     expect(moved()).toEqual([]);
-    layout = { ...layout, "five-card-score": [140, 190], "round-button": [350, 402], "five-card-share-share": [438, 482] };
+    layout = { ...layout, "five-card-score": [140, 190], "round-button": [350, 402], "ask-a-friend-send": [438, 482] };
     await click(find("next-button"));
     expect(find("five-card-score")).not.toBeNull();
     expect(moved()).toEqual([482 + VIEW_MARGIN_PX - 446]);
@@ -363,7 +363,7 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     for (const wait of [0, 200, 299]) {
       jest.setSystemTime(Date.now() + wait);
       await click(find("round-button"));
-      await click(find("five-card-share-share"));
+      await click(find("ask-a-friend-send"));
       await settle(() => false);
       expect(find("five-card-score")).not.toBeNull();
       expect(find("card")).toBeNull();
@@ -375,7 +375,7 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     jest.setSystemTime(Date.now() + 1);
     await act(async () => root?.render(<GuessPageClient />));
     expect(find("five-card-score")).not.toBeNull();
-    await click(find("five-card-share-share"));
+    await click(find("ask-a-friend-send"));
     await settle(() => steps().includes("five_card_share"));
     expect(steps().filter((step) => step === "five_card_share")).toHaveLength(1);
     await click(find("round-button"));
