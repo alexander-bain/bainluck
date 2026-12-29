@@ -27,6 +27,11 @@ Privacy & safety invariants:
   server log with that campaign row's running totals for the Pacific day. It
   holds the same aggregate values as the snapshot and nothing else, so a
   scheduled report can read them without an admin sign-in.
+- ``five_card_result`` is a paid-ad visitor reaching the result shown after five
+  cards; ``five_card_share`` is a completed share or copy from that screen. Neither
+  is a finish: ``card_15_finish`` still means all fifteen cards. A friend who opens
+  that link lands on their own row, ``utm_source=share`` ``utm_content=five_card``.
+  A row stored before these two steps existed never tracks them as a zero.
 """
 
 from __future__ import annotations
@@ -67,6 +72,8 @@ DAILY_FUNNEL_STEPS: Tuple[str, ...] = (
     "card_3",
     "card_4",
     "card_5",
+    "five_card_result",
+    "five_card_share",
     "card_10",
     "card_15_finish",
     "board_posted",
@@ -90,6 +97,8 @@ DailyFunnelStep = Literal[
     "card_3",
     "card_4",
     "card_5",
+    "five_card_result",
+    "five_card_share",
     "card_10",
     "card_15_finish",
     "board_posted",
