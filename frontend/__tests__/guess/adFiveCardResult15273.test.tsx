@@ -260,7 +260,10 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     await play(5);
     await click(find("next-button"));
     await settle(() => find("five-card-streak") !== null);
-    expect(find("five-card-streak")?.textContent).toBe("3-day streak on your account.");
+    expect(find("five-card-streak")?.textContent).toBe("3-day streak.");
+    // In the place of the line that was there, so the buttons under it stay where they were.
+    expect(find("five-card-stop-note")).toBeNull();
+    expect(find("five-card-streak")?.parentElement).toBe(find("five-card-played")?.parentElement);
     await close();
 
     signIn("p2");
