@@ -32560,8 +32560,9 @@ async def get_event_odds_history(
                     "updated_at": result.updated_at,
                 }
 
-        # Also include sportsbook spread/total from the odds history
-        if history:
+        # Also include sportsbook spread/total from the odds history. All draws prices
+        # that were over before the window opened. They forecast nothing (#16831).
+        if history and _rows_of_the_window:
             latest = history[-1]
             sb_ou = latest.get("over_under")
             sb_home = latest.get("projected_home_score")

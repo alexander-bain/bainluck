@@ -103,6 +103,16 @@ def _book(book, at, prob, until=None):
     )
 
 
+def _forecast(row):
+    """The same price with a spread and a total, which is what a forecast is made of.
+    They agree with the price, or the route would withhold the forecast."""
+    margin = round(40 * (row.home_win_probability - 0.5), 2)
+    row.home_spread, row.over_under = -margin, 220.0
+    row.projected_home_score = 110 + margin / 2
+    row.projected_away_score = 110 - margin / 2
+    return row
+
+
 def _venue(at, prob):
     return WinProbSnapshot(
         event_id=EVENT_ID,
@@ -735,14 +745,34 @@ def _random_game(seed):
                     rows += _of(record, [_venue(at, price)])
                 else:
                     end = draw.choice([until, until, at + timedelta(minutes=20)])
-                    rows += _of(record, [_book(source, at, price, end)])
+                    row = _forecast(_book(source, at, price, end))
+                    rows += _of(record, [row])
     return records[1:], rows, read
 
 
+def _had_every_book_stopped(rows, read, opens):
+    """The same game, with no sportsbook price left once the window opens."""
+    kept = [
+        row
+        for row in rows
+        if isinstance(row, WinProbSnapshot) or row.captured_at < opens
+    ]
+    for row in kept:
+        if isinstance(row, OddsSnapshot):
+            end = min(row.valid_until or opens, opens - timedelta(minutes=1))
+            row.valid_until = max(row.captured_at, end)
+    for source in ("draftkings", "fanduel"):
+        read[source] = {pair for pair in read[source] if pair[1] < opens}
+    return kept
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["as drawn", "books stopped"])
 @pytest.mark.parametrize("seed", range(24))
-async def test_the_rule_holds_for_games_nobody_thought_of(seed):
+async def test_the_rule_holds_for_games_nobody_thought_of(seed, stopped):
     status, hours = ("live", "scheduled")[seed % 2], (24, 48, WEEK)[seed % 3]
     duplicates, rows, read = _random_game(seed)
+    if stopped:
+        rows = _had_every_book_stopped(rows, read, NOW - timedelta(hours=hours))
     engine, maker = await _rig(status, rows, duplicates)
     window = await _read(maker, hours=hours)
     whole = await _read(maker, "all", hours=hours)
@@ -757,6 +787,7 @@ async def test_the_rule_holds_for_games_nobody_thought_of(seed):
     # before it. Where it stands now is one number, once the window has a line at all.
     if window["aggregate_line"]:
         assert whole["aggregate_line"][-1] == window["aggregate_line"][-1]
+    assert whole["pm_spread_data"] == window["pm_spread_data"]
     for source, pairs in read.items():
         name = "venue:polymarket" if source == "polymarket" else f"book:{source}"
         if len(pairs) < 4:
@@ -772,36 +803,75 @@ async def test_the_rule_holds_for_games_nobody_thought_of(seed):
 # ── What the page says about now ─────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("switch", ["", "1"])
-@pytest.mark.parametrize("duplicates", [(), (TWIN,)])
-async def test_older_prices_say_nothing_about_now(monkeypatch, switch, duplicates):
-    """A book that dropped out weeks ago is history. The projected final of a live
-    game counts each book's latest price, so it must not find that one."""
-    monkeypatch.setenv(PROJECTED_FINAL_BLEND_ENV, switch)
-    rows = [
-        *_books(),
-        *_venues(),
-        _book("dropped", NOW - timedelta(days=19), 0.95, NOW - timedelta(days=18)),
-    ]
-    for row in rows:
-        if isinstance(row, OddsSnapshot):
-            far = row.bookmaker == "dropped"
-            row.home_spread, row.over_under = (-25.5, 180.5) if far else (-3.5, 220.5)
-            row.projected_home_score = 103.0 if far else 112.0
-            row.projected_away_score = 77.5 if far else 108.5
-    if duplicates:
-        rows += _of(TWIN, _both(_every(5, timedelta(days=40), timedelta(days=8)), 0.4))
-    engine, maker = await _rig("live", rows, duplicates)
-    window, whole = await _read(maker), await _read(maker, "all")
-    await engine.dispose()
-
+def _says_the_same_about_now(whole, window):
+    """Every field but the lines themselves and what counts or dates their points."""
     lines = {"history", "bookmaker_history", "win_prob_history", "espn_history"}
     lines |= {"aggregate_line", "time_domain"}
     counts = {"points", "snapshot_count", "bookmaker_count", "win_prob_sources"}
     refill = {"on_demand_backfill"}
-    assert "dropped" in whole["bookmaker_history"]
     for field in window.keys() - lines - counts - refill:
         assert whole[field] == window[field], field
+
+
+@pytest.mark.parametrize("switch", ["", "1"])
+@pytest.mark.parametrize("duplicates", [(), (TWIN,)])
+@pytest.mark.parametrize("status", ["live", "scheduled"])
+async def test_older_prices_say_nothing_about_now(
+    monkeypatch, status, switch, duplicates
+):
+    """A book that dropped out weeks ago is history. The projected final counts each
+    book's latest price, so it must not find that one."""
+    monkeypatch.setenv(PROJECTED_FINAL_BLEND_ENV, switch)
+    rows = [_forecast(row) for row in _books()] + _venues()
+    dropped = _book("dropped", NOW - timedelta(days=19), 0.95, NOW - timedelta(days=18))
+    rows.append(_forecast(dropped))
+    if duplicates:
+        rows += _of(TWIN, _both(_every(5, timedelta(days=40), timedelta(days=8)), 0.4))
+    engine, maker = await _rig(status, rows, duplicates)
+    window, whole = await _read(maker), await _read(maker, "all")
+    await engine.dispose()
+
+    assert "dropped" in whole["bookmaker_history"]
+    assert window["pm_spread_data"]["projected_final"], "a forecast to compare"
+    _says_the_same_about_now(whole, window)
+
+
+@pytest.mark.parametrize("switch", ["", "1"])
+@pytest.mark.parametrize("hours", [48, WEEK])
+@pytest.mark.parametrize("status", ["live", "scheduled"])
+async def test_books_that_all_stopped_forecast_nothing(
+    monkeypatch, status, hours, switch
+):
+    """Coordinator's case. Every book's last price ran out ten days ago and a venue goes
+    on. The window has no book left to forecast with. All draws the old prices, and has
+    none either, on the first answer and on the stored one."""
+    monkeypatch.setenv(PROJECTED_FINAL_BLEND_ENV, switch)
+    monkeypatch.setattr(ehc.time, "time", lambda: 1_000.0)
+    set_at = [NOW - timedelta(days=12), NOW - timedelta(days=11)]
+    over = [set_at[1], NOW - timedelta(days=10)]
+    rows = [
+        _forecast(_book(book, at, 0.55, until))
+        for book in BOOKS
+        for at, until in zip(set_at, over)
+    ]
+    engine, maker = await _rig(status, [*rows, *_venues()])
+    window = await _read(maker, hours=hours)
+    wholes = [await _read(maker, word, hours=hours) for word in ("all", "full")]
+    async with _client(maker) as client:
+        asked = [f"hours={hours}&range={w}" for w in ("all", "all", "full")]
+        answers = [
+            await client.get(f"/api/events/{EVENT_ID}/history?{q}") for q in asked
+        ]
+    await engine.dispose()
+
+    assert window["history"] == [] and not window["bookmaker_history"]
+    assert window["pm_spread_data"]["projected_final"] is None
+    stored = "hit" if status == "scheduled" else "miss"  # a live answer never is
+    assert [a.headers["x-feed-cache"] for a in answers] == ["miss", stored, stored]
+    for whole in [*wholes, *(json.loads(a.content) for a in answers)]:
+        for book in BOOKS:
+            assert [at for at, _ in _readings(whole, f"book:{book}")] == set_at
+        _says_the_same_about_now(whole, window)
 
 
 # ── Over the wire, through the cache ─────────────────────────────────────────
