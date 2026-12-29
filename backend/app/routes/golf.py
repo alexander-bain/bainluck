@@ -5141,6 +5141,11 @@ def _build_graded_tournament(
         "schedule_status": "completed",
         "champion": winner.name.strip(),
         "winner_market_id": market.id,
+        **(
+            {"settled_at": _ensure_utc(market.settled_at).isoformat()}
+            if getattr(market, "settled_at", None) is not None
+            else {}
+        ),
         "market_ids": market_ids,
         "market_names": names,
         "market_sources": sources,
@@ -5376,11 +5381,27 @@ async def _build_completed_tournament(
         if edition_winner_res_dates
         else (max(edition_all_res_dates).isoformat() if edition_all_res_dates else None)
     )
+    verified_settled_times: list[datetime] = []
+    for m in edition_markets:
+        if _tournament_market_type(getattr(m, "name", "") or "")[0] != "winner":
+            continue
+        m_settled_at = getattr(m, "settled_at", None)
+        if m_settled_at is None:
+            continue
+        m_winners = [o for o in getattr(m, "outcomes", ()) if getattr(o, "is_winner", None) is True]
+        if len(m_winners) != 1:
+            continue
+        if futures_outcome_source_mark(m, m_winners[0], {}, served_settled=True)["state"] == "settled":
+            verified_settled_times.append(_ensure_utc(m_settled_at))
+    fallback_settled_at = (
+        min(verified_settled_times).isoformat() if verified_settled_times else None
+    )
     graded = _build_graded_tournament(
         key, tournament_markets, {"start_date": graded_start, "end_date": graded_end}
     )
     if graded:
         actual_res = graded.get("resolution_date") or fallback_actual_res
+        graded_settled_at = graded.get("settled_at") or fallback_settled_at
         return {
             **graded,
             "slug": slug,
@@ -5388,6 +5409,7 @@ async def _build_completed_tournament(
             "end_date": end_date or graded.get("end_date"),
             "venue": venue,
             **({"actual_resolution_date": actual_res} if actual_res else {}),
+            **({"settled_at": graded_settled_at} if graded_settled_at else {}),
             "resolution_date": end_date or graded.get("resolution_date"),
             **({"_live_metadata": completed_live_meta} if completed_live_meta else {}),
         }
@@ -5407,6 +5429,7 @@ async def _build_completed_tournament(
         "schedule_status": schedule_status,
         "commence_time": start_date,
         **({"actual_resolution_date": fallback_actual_res} if fallback_actual_res else {}),
+        **({"settled_at": fallback_settled_at} if fallback_settled_at else {}),
         "resolution_date": end_date or fallback_actual_res,
         "golfers": golfers,
         "market_ids": market_ids,
@@ -6514,6 +6537,11 @@ async def _load_golf_expectation_context(
         # Scheduled end_date is stored as midnight UTC at the START of the final day;
         # extend through the end of that day so final-round readings are included.
         end_dt = end_dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+    # A verified settlement timestamp is an exact upper bound (even at 00:00:00 UTC —
+    # never expand a real settled_at to 23:59:59.999999).
+    settled_dt = _parse_dt(tournament.get("settled_at"))
+    if settled_dt is not None:
+        end_dt = min(end_dt, settled_dt) if end_dt is not None else settled_dt
 
     try:
         outcome_rows = (
@@ -6618,6 +6646,57 @@ async def _load_golf_expectation_context(
             champ_norm = _norm_lb_name(champion)
             champ_oids = [oid for oid, n in oid_to_norm.items() if n == champ_norm]
             if champ_oids:
+                if settled_dt is None:
+                    m_rows = (
+                        await db.execute(
+                            select(
+                                FuturesMarket.id,
+                                FuturesMarket.settled_at,
+                                FuturesMarket.source,
+                                FuturesMarket.status,
+                            ).where(
+                                FuturesMarket.id.in_(winner_market_ids),
+                                FuturesMarket.status == "resolved",
+                                FuturesMarket.settled_at.isnot(None),
+                            )
+                        )
+                    ).all()
+                    if m_rows:
+                        w_rows = (
+                            await db.execute(
+                                select(
+                                    FuturesOutcome.market_id,
+                                    FuturesOutcome.is_winner,
+                                    FuturesOutcome.resolution_source,
+                                ).where(FuturesOutcome.market_id.in_([r[0] for r in m_rows]))
+                            )
+                        ).all()
+                        by_mid: dict[int, list[tuple[bool | None, str | None]]] = {}
+                        for wmid, w_is_win, w_src in w_rows:
+                            by_mid.setdefault(int(wmid), []).append((w_is_win, w_src))
+                        verified_times: list[datetime] = []
+                        for mid, m_settled, m_source, m_status in m_rows:
+                            winners = [o for o in by_mid.get(int(mid), []) if o[0] is True]
+                            if len(winners) != 1:
+                                continue
+                            win_stub = SimpleNamespace(
+                                is_winner=winners[0][0],
+                                resolution_source=winners[0][1],
+                                current_probability=1.0,
+                            )
+                            mkt_stub = SimpleNamespace(source=m_source, status=m_status)
+                            if (
+                                futures_outcome_source_mark(
+                                    mkt_stub, win_stub, {}, served_settled=True
+                                )["state"]
+                                == "settled"
+                            ):
+                                parsed_s = _parse_dt(m_settled)
+                                if parsed_s is not None:
+                                    verified_times.append(parsed_s)
+                        if verified_times:
+                            settled_dt = min(verified_times)
+                            end_dt = min(end_dt, settled_dt) if end_dt is not None else settled_dt
                 clauses = [
                     FuturesOddsSnapshot.outcome_id.in_(champ_oids),
                     FuturesOddsSnapshot.captured_at >= commence_dt,
