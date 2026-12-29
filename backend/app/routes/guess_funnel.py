@@ -257,6 +257,132 @@ def _matched_rates_for_days(
     }
 
 
+# --- one row for each ad (#15273, ruling 916) -----------------------------------------------------
+#
+# An ad's link carries its campaign in ``utm_campaign`` and the ad itself (the "creative") in
+# ``utm_content``. The rows above keep those apart but also split each ad by device, and their
+# rates are measured from the landing. To compare ads the owner's rule is narrower: each step
+# against the step before it, over only the Pacific days that measured both.
+#
+# ``PAID_FLOW_SINCE`` is the first whole Pacific day on the paid flow as it is now. On Mon
+# Dec 28, 2026 PT two changes to what a paid visitor sees merged and deployed: both answers
+# clear on card 2 (#16866, 1:05 PM) and the result after five cards (#16872, 6:10 PM). A window
+# that reaches back before this day mixes the old flow with the new one, and the page says so.
+PAID_FLOW_SINCE = date(2026, 12, 29)
+
+#: A paid visitor's steps in the order they happen. Counts are stored for every one of them.
+PAID_AD_SEQUENCE: Tuple[str, ...] = (
+    "landing",
+    "card_1_tap",
+    "card_1",
+    "card_2",
+    "card_3",
+    "card_4",
+    "card_5",
+    "five_card_result",
+    "five_card_share",
+)
+
+
+def _adjacent_transitions(
+    day_records: List[Dict[str, Any]],
+    sequence: Tuple[str, ...] = PAID_AD_SEQUENCE,
+) -> List[Dict[str, Any]]:
+    """Each step of ``sequence`` against the one before it, on the days that measured both.
+
+    A day on which either step was not yet counted is left out of that pair on both sides,
+    so a step that started being counted later is never read as a drop. A pair that no day
+    measured is ``available: False`` with no numbers. These are event counts, not people.
+    """
+    out: List[Dict[str, Any]] = []
+    for from_step, to_step in zip(sequence, sequence[1:]):
+        active = [
+            rec
+            for rec in day_records
+            if rec["counts"].get(from_step, 0) > 0 or rec["counts"].get(to_step, 0) > 0
+        ]
+        both = [
+            rec
+            for rec in day_records
+            if from_step in rec["tracked_steps"] and to_step in rec["tracked_steps"]
+        ]
+        measured = [rec for rec in active if rec in both]
+        excluded_days = len(active) - len(measured)
+        if not both:
+            out.append(
+                {
+                    "from_step": from_step,
+                    "to_step": to_step,
+                    "from_count": 0,
+                    "to_count": 0,
+                    "retain_pct": None,
+                    "available": False,
+                    "measured_days": 0,
+                    "excluded_days": excluded_days,
+                }
+            )
+            continue
+        from_count = sum(max(0, int(rec["counts"].get(from_step, 0) or 0)) for rec in both)
+        to_count = sum(max(0, int(rec["counts"].get(to_step, 0) or 0)) for rec in both)
+        out.append(
+            {
+                "from_step": from_step,
+                "to_step": to_step,
+                "from_count": from_count,
+                "to_count": to_count,
+                "retain_pct": _pct(to_count, from_count),
+                "available": True,
+                "measured_days": len(measured),
+                "excluded_days": excluded_days,
+            }
+        )
+    return out
+
+
+def _creative_rows(
+    creative_days: Dict[Tuple[str, str, str, str], Dict[str, Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """One row for each ad: its counts over the window and each step against the one before."""
+    rows: List[Dict[str, Any]] = []
+    for (src, med, camp, content), by_day in creative_days.items():
+        records = [by_day[day] for day in sorted(by_day)]
+        counts = {step: 0 for step in DAILY_FUNNEL_STEPS}
+        for rec in records:
+            for step in DAILY_FUNNEL_STEPS:
+                counts[step] += max(0, int(rec["counts"].get(step, 0) or 0))
+        active_days = sorted(
+            rec["day_pt"]
+            for rec in records
+            if any(rec["counts"].get(step, 0) > 0 for step in DAILY_FUNNEL_STEPS)
+        )
+        rows.append(
+            {
+                "utm_source": src,
+                "utm_medium": med,
+                "utm_campaign": camp,
+                "utm_content": content,
+                "counts": counts,
+                "transitions": _adjacent_transitions(records),
+                "active_days": len(active_days),
+                "first_day": active_days[0] if active_days else None,
+                "last_day": active_days[-1] if active_days else None,
+                "days_before_paid_flow": sum(
+                    1 for day in active_days if day < PAID_FLOW_SINCE.isoformat()
+                ),
+            }
+        )
+    rows.sort(
+        key=lambda r: (
+            -r["counts"]["landing"],
+            -r["counts"]["card_5"],
+            r["utm_source"],
+            r["utm_campaign"],
+            r["utm_content"],
+        )
+    )
+    return rows
+
+
 def _transition_entry(
     from_step: str,
     to_step: str,
@@ -728,6 +854,7 @@ async def get_daily_funnel_summary(
     end_day: Optional[date] = Query(default=None),
     utm_source: Optional[str] = Query(default=None, max_length=60),
     utm_campaign: Optional[str] = Query(default=None, max_length=60),
+    utm_content: Optional[str] = Query(default=None, max_length=60),
     device_class: Optional[str] = Query(default=None, max_length=20),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
@@ -745,14 +872,19 @@ async def get_daily_funnel_summary(
 
     src_filter = sanitize_utm_tag(utm_source, "") if utm_source else ""
     camp_filter = sanitize_utm_tag(utm_campaign, "") if utm_campaign else ""
+    # One ad (#15273). A value that is not a tag matches nothing, never everything.
+    content_filter = sanitize_utm_tag(utm_content, "\x00") if utm_content else ""
     dev_filter = device_class.strip().lower() if device_class else ""
     if dev_filter and dev_filter not in DAILY_FUNNEL_DEVICES:
         dev_filter = ""
 
     available_sources: set[str] = set()
     available_campaigns: set[str] = set()
+    available_contents: set[str] = set()
     available_devices: set[str] = set()
     capped_days: List[str] = []
+    # (source, medium, campaign, content) -> day -> that ad's counts on every device that day.
+    creative_days: Dict[Tuple[str, str, str, str], Dict[str, Dict[str, Any]]] = defaultdict(dict)
 
     summary_totals = _empty_step_counts()
     grouped_rows: Dict[Tuple[str, str, str, str, str], Dict[str, int]] = defaultdict(
@@ -820,10 +952,19 @@ async def get_daily_funnel_summary(
                 if camp != DEFAULT_TAG:
                     available_campaigns.add(camp)
                 available_devices.add(dev)
+                # The ads to choose from are the ones of the source and campaign chosen.
+                if (
+                    content != DEFAULT_TAG
+                    and (not src_filter or src == src_filter)
+                    and (not camp_filter or camp == camp_filter)
+                ):
+                    available_contents.add(content)
 
                 if src_filter and src != src_filter:
                     continue
                 if camp_filter and camp != camp_filter:
+                    continue
+                if content_filter and content != content_filter:
                     continue
                 if dev_filter and dev != dev_filter:
                     continue
@@ -856,6 +997,19 @@ async def get_daily_funnel_summary(
                         "tracked_steps": row_tracked,
                     }
                 )
+                # The same ad on another device that day is the same ad: add the counts, and
+                # call a step measured only where every one of its rows measured it.
+                ad_day = creative_days[(src, med, camp, content)].get(day.isoformat())
+                if ad_day is None:
+                    creative_days[(src, med, camp, content)][day.isoformat()] = {
+                        "day_pt": day.isoformat(),
+                        "counts": dict(row_day_counts),
+                        "tracked_steps": set(row_tracked),
+                    }
+                else:
+                    for step, val in row_day_counts.items():
+                        ad_day["counts"][step] += val
+                    ad_day["tracked_steps"].intersection_update(row_tracked)
 
         resolved_day_tracked = day_tracked_steps if day_tracked_steps is not None else set()
         day_records.append(
@@ -908,10 +1062,15 @@ async def get_daily_funnel_summary(
             summary_totals, day_records=day_records
         ),
         "rows": rows_payload,
+        "creatives": _creative_rows(creative_days),
+        "paid_sequence": list(PAID_AD_SEQUENCE),
+        "paid_flow_since": PAID_FLOW_SINCE.isoformat(),
+        "days_before_paid_flow": sum(1 for day in ordered_days if day < PAID_FLOW_SINCE),
         "by_day": by_day_rows,
         "filters": {
             "utm_sources": sorted(available_sources),
             "utm_campaigns": sorted(available_campaigns),
+            "utm_contents": sorted(available_contents),
             "device_classes": [
                 d for d in DAILY_FUNNEL_DEVICES if d in available_devices
             ] or list(DAILY_FUNNEL_DEVICES),

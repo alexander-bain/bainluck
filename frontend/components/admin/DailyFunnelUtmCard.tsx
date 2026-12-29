@@ -2,6 +2,8 @@
 
 import React from "react";
 
+import DailyFunnelCreativeTable, { type DailyFunnelCreativeRow } from "./DailyFunnelCreativeTable";
+
 export interface DailyFunnelStepCounts {
   landing: number;
   /** First tap on a card 1 answer, before Lock in. A server from before this step leaves it out. */
@@ -82,14 +84,64 @@ export interface DailyFunnelUtmData {
   conversion_rates: DailyFunnelConversionRates;
   per_card_dropoff?: DailyFunnelPerCardDropoff;
   rows: DailyFunnelCampaignRow[];
+  /** One row for each ad, all devices together (#15273). A server from before it leaves it out. */
+  creatives?: DailyFunnelCreativeRow[];
+  /** The first whole Pacific day on the paid flow as it is now. */
+  paid_flow_since?: string;
+  /** How many days of this window are from before that day. */
+  days_before_paid_flow?: number;
   by_day: DailyFunnelDayRow[];
   filters: {
     utm_sources: string[];
     utm_campaigns: string[];
+    /** The ads (`utm_content`) of the source and campaign chosen. */
+    utm_contents?: string[];
     device_classes: string[];
   };
   capped_days: string[];
   max_distinct_keys_per_day: number;
+}
+
+/** The first whole Pacific day on the paid flow as it is now; the server says the same (#16866, #16872). */
+export const PAID_FLOW_SINCE = "2026-12-29";
+
+/** The server reads at most this many days. */
+export const DAILY_FUNNEL_MAX_DAYS = 30;
+
+const WINDOW_PRESETS: ReadonlyArray<{ days: number; label: string }> = [
+  { days: 1, label: "Today (PT)" },
+  { days: 7, label: "Last 7 PT days" },
+  { days: 14, label: "Last 14 PT days" },
+];
+
+/** Today's date in Pacific Time, as YYYY-MM-DD. */
+export function pacificToday(now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+/**
+ * How many days back the window must reach to start on `since` and end on `today`, both
+ * YYYY-MM-DD. Null when `since` is still to come, or farther back than the server reads.
+ */
+export function daysSince(since: string, today: string): number | null {
+  const from = Date.parse(`${since}T00:00:00Z`);
+  const to = Date.parse(`${today}T00:00:00Z`);
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
+  const days = Math.round((to - from) / 86_400_000) + 1;
+  return days >= 1 && days <= DAILY_FUNNEL_MAX_DAYS ? days : null;
+}
+
+function monthDay(day: string): string {
+  const [, month, date] = day.split("-").map(Number);
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return month >= 1 && month <= 12 && date ? `${names[month - 1]} ${date}` : day;
 }
 
 export interface DailyFunnelUtmCardProps {
@@ -104,6 +156,11 @@ export interface DailyFunnelUtmCardProps {
   onUtmCampaignChange: (value: string) => void;
   deviceClass: string;
   onDeviceClassChange: (value: string) => void;
+  /** One ad (`utm_content`). Left out, the card offers no choice of ad. */
+  utmContent?: string;
+  onUtmContentChange?: (value: string) => void;
+  /** For tests: the Pacific day to count "since" from. */
+  todayPt?: string;
 }
 
 const STEP_META: ReadonlyArray<{
@@ -407,7 +464,16 @@ export default function DailyFunnelUtmCard({
   onUtmCampaignChange,
   deviceClass,
   onDeviceClassChange,
+  utmContent = "",
+  onUtmContentChange,
+  todayPt,
 }: DailyFunnelUtmCardProps) {
+  const paidFlowSince = data?.paid_flow_since ?? PAID_FLOW_SINCE;
+  const sinceDays = daysSince(paidFlowSince, todayPt ?? pacificToday());
+  const sinceIsItsOwnChoice = sinceDays !== null && !WINDOW_PRESETS.some((preset) => preset.days === sinceDays);
+  const windowIsListed = WINDOW_PRESETS.some((preset) => preset.days === days) || (sinceIsItsOwnChoice && days === sinceDays);
+  const olderDays = data?.days_before_paid_flow ?? 0;
+  const contents = data?.filters.utm_contents ?? [];
   const totals: DailyFunnelStepCounts = data?.summary_totals ?? {
     landing: 0,
     card_1: 0,
@@ -469,7 +535,7 @@ export default function DailyFunnelUtmCard({
       </div>
 
       {/* Filters */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className={`grid grid-cols-2 gap-2 ${onUtmContentChange ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}>
         <label className="flex min-w-0 flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
           Window
           <select
@@ -478,8 +544,15 @@ export default function DailyFunnelUtmCard({
             onChange={(e) => onDaysChange(Number(e.target.value))}
             className="min-h-[40px] w-full min-w-0 rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
           >
-            <option value="1">Today (PT)</option>
-            <option value="7">Last 7 PT days</option>
+            {WINDOW_PRESETS.map((preset) => (
+              <option key={preset.days} value={String(preset.days)}>
+                {preset.label}
+              </option>
+            ))}
+            {sinceIsItsOwnChoice && sinceDays !== null && (
+              <option value={String(sinceDays)}>Since {monthDay(paidFlowSince)} (paid flow as now)</option>
+            )}
+            {!windowIsListed && <option value={String(days)}>Last {days} PT days</option>}
           </select>
         </label>
         <label className="flex min-w-0 flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
@@ -514,6 +587,25 @@ export default function DailyFunnelUtmCard({
             ))}
           </select>
         </label>
+        {onUtmContentChange && (
+          <label className="flex min-w-0 flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
+            Ad
+            <select
+              aria-label="Filter by utm_content"
+              value={utmContent}
+              onChange={(e) => onUtmContentChange(e.target.value)}
+              className="min-h-[40px] w-full min-w-0 rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
+            >
+              <option value="">All ads</option>
+              {utmContent && !contents.includes(utmContent) && <option value={utmContent}>{utmContent}</option>}
+              {contents.map((content) => (
+                <option key={content} value={content}>
+                  {content}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="flex min-w-0 flex-col gap-1 text-[11px] font-semibold text-text-secondary-strong">
           Device
           <select
@@ -545,6 +637,19 @@ export default function DailyFunnelUtmCard({
         <div className="py-4 text-xs text-text-secondary">
           Loading cookieless Daily funnel counts…
         </div>
+      )}
+
+      {!error && data && olderDays > 0 && (
+        <p
+          data-testid="daily-funnel-older-flow-note"
+          role="note"
+          className="rounded-lg border border-kit-warn/40 bg-surface-elevated px-2.5 py-1.5 text-[11px] text-text-secondary-strong"
+        >
+          {olderDays === 1 ? "1 day" : `${olderDays} days`} of this window {olderDays === 1 ? "is" : "are"} from before{" "}
+          {monthDay(paidFlowSince)} PT, when what a paid visitor sees last changed (both answers clear on card 2, a score
+          after five cards). Ads compared across that day are not on the same flow.
+          {sinceDays !== null && ` Choose a window of ${sinceDays} ${sinceDays === 1 ? "day" : "days"} or fewer to leave those days out.`}
+        </p>
       )}
 
       {!error && data && (
@@ -673,6 +778,8 @@ export default function DailyFunnelUtmCard({
               </p>
             )}
           </div>
+
+          <DailyFunnelCreativeTable creatives={data.creatives} paidFlowSince={paidFlowSince} />
 
           {/* Summary step funnel strip */}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
