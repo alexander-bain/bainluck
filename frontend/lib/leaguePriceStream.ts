@@ -14,7 +14,7 @@ import { marketResolved, type DiscoverPriceCards } from '@/lib/discover/priceRef
 import { sportPricesADraw } from '@/lib/drawPricedWinner';
 import { isFinishedStatus } from '@/lib/eventState';
 import { compareFoldRevision, parseFoldRevision, type FoldRevision } from '@/lib/foldRevision';
-import { withoutSentPercents } from '@/lib/leagueRowPercents';
+import { withoutSentPercents, type LeagueAnswer } from '@/lib/leagueRowPercents';
 import type { FeedEventData, FeedFuturesData } from '@/lib/types';
 
 const PRICED_GAME_STATUSES = new Set(['scheduled', 'live']);
@@ -23,6 +23,8 @@ const STREAMED_MARKET_SOURCES = new Set(['kalshi', 'polymarket']);
 export interface HeldLeagueLeg {
   probability: number | null;
   revision: number | null;
+  /** The whole percent the server sent with this price, as the market's page prints it (#14071). */
+  percent?: number | null;
 }
 
 /** market id -> outcome id -> adopted leg. */
@@ -293,10 +295,10 @@ export function adoptLeagueMarketCards(
       const revision = parseMs((row as { price_revision_at?: unknown }).price_revision_at);
       if (prior) {
         if (prior.revision !== null && (revision === null || revision < prior.revision)) continue;
-        if (prior.probability === row.probability && prior.revision === revision) continue;
+        if (prior.probability === row.probability && prior.revision === revision && prior.percent === row.rendered_percent) continue;
       }
       legs ??= new Map(held ?? []);
-      legs.set(row.id, { probability: row.probability ?? null, revision });
+      legs.set(row.id, { probability: row.probability ?? null, revision, percent: row.rendered_percent });
     }
     if (!legs) continue;
     if (next === book) next = new Map(book);
@@ -312,14 +314,22 @@ export function patchLeagueMarketFromBook(
   const held = book.get(market.id);
   if (!held || !leagueMarketStreamable(market)) return market;
   let changed = false;
-  const nextOutcomes = market.top_outcomes.map((row) => {
+  // Whether every re-priced row came with its own percent. If one did not, none is kept.
+  let percents = true;
+  const nextOutcomes = market.top_outcomes.map((row: LeagueAnswer) => {
     if (row.settled) return row;
     const leg = held.get(row.id);
-    if (!leg || leg.probability === row.probability) return row;
+    if (!leg) return row;
+    const sent = row.rendered_percent != null && leg.percent != null;
+    if (leg.probability === row.probability && (!sent || leg.percent === row.rendered_percent)) return row;
     changed = true;
-    return { ...row, probability: leg.probability };
+    if (!sent) percents = false;
+    return sent
+      ? { ...row, probability: leg.probability, rendered_percent: leg.percent }
+      : { ...row, probability: leg.probability };
   });
-  return changed ? { ...market, top_outcomes: withoutSentPercents(nextOutcomes) } : market;
+  if (!changed) return market;
+  return { ...market, top_outcomes: percents ? nextOutcomes : withoutSentPercents(nextOutcomes) };
 }
 
 export function overlayLeagueMarketPreview(

@@ -24,8 +24,9 @@ export function leagueRowPercents(answers: readonly LeagueAnswer[]): Array<numbe
 }
 
 /**
- * The same answers after a live price, without the percents shared out of the old prices. All
- * of them go, because one card does not print a new number beside an old one (#2279).
+ * The same answers after a live price that came without a percent of its own: the percents
+ * shared out of the old prices go. All of them, because one card does not print a number it
+ * worked out beside one that was sent (#2279).
  */
 export function withoutSentPercents(answers: readonly LeagueAnswer[]): LeagueMarketOutcome[] {
   return answers.map((answer) => {

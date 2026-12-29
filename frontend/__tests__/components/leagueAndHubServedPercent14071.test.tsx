@@ -49,6 +49,7 @@ import {
   adoptLeagueMarketCards,
   overlayLeagueMarketPreview,
   patchLeagueMarketFromBook,
+  type LeagueMarketBook,
 } from "@/lib/leaguePriceStream";
 
 type Answer = {
@@ -232,20 +233,28 @@ test("a market with several winners is sent no percents, and rounds each price a
 
 describe("a live price on a league page", () => {
   const at = "2097-03-01T10:00:30.000000+00:00";
-  const committed = (one: LeagueMarket, prices: number[]) => {
-    const fresh = {
-      items: [{
-        type: "futures",
-        data: {
-          id: one.id, name: one.name, source: one.source, status: "open", outcome_count: prices.length,
-          top_outcomes: one.top_outcomes.map((o, i) => ({ id: o.id, name: o.name, probability: prices[i], rank: null, movement: null, price_revision_at: at })),
-        },
-      }],
-      built_at: 1,
-      dispositions: { [`futures-${one.id}`]: "updated" },
-    } as unknown as DiscoverPriceCards;
-    return patchLeagueMarketFromBook(one, adoptLeagueMarketCards(new Map(), [one], fresh, new Set([one.id])));
+  /** The market after the server's live price answers, one after another. Each prices some answers, as it was sent them. */
+  const after = (one: LeagueMarket, ...sent: Pick<Answer, "id" | "name" | "probability" | "rendered_percent">[][]) => {
+    let book: LeagueMarketBook = new Map();
+    for (const rows of sent) {
+      const fresh = {
+        items: [{
+          type: "futures",
+          data: {
+            id: one.id, name: one.name, source: one.source, status: "open", outcome_count: one.outcome_count,
+            ...(rows.every((row) => row.rendered_percent != null) ? { full_field_rendered: true } : {}),
+            top_outcomes: rows.map((row) => ({ rank: null, movement: null, price_revision_at: at, ...row })),
+          },
+        }],
+        built_at: 1,
+        dispositions: { [`futures-${one.id}`]: "updated" },
+      } as unknown as DiscoverPriceCards;
+      book = adoptLeagueMarketCards(book, [one], fresh, new Set([one.id]));
+    }
+    return patchLeagueMarketFromBook(one, book);
   };
+  const committed = (one: LeagueMarket, prices: number[]) =>
+    after(one, one.top_outcomes.map(({ id, name }, i) => ({ id, name, probability: prices[i] })));
   const previewed = (one: LeagueMarket, prices: number[]) =>
     overlayLeagueMarketPreview(
       one,
@@ -282,8 +291,54 @@ describe("a live price on a league page", () => {
     });
   });
 
-  test("that changes nothing leaves the market as it came", () => {
+  test("brings its own percents, and every card prints them, as the page does", () => {
+    const yesNo = "Will Ashfern win the Harbor League?";
+    let compared = 0;
+    for (let half = 101; half < 200; half += 2) {
+      for (const spare of [0, 1]) {
+        const down = Math.floor(half / 2) + spare;
+        const moved = teams(half / 200, down, 100 - down);
+        const live = after(market(teams(0.515, 52, 48)), moved);
+        const page = onItsPage(moved);
+        const cards = [said(onALeaguePage(live, "series"), moved), said(onALeaguePage(live), moved)];
+        expect([half, spare, ...cards]).toEqual([half, spare, page, page]);
+        const sides = moved.map((answer, i) => ({ ...answer, name: ["Yes", "No"][i] }));
+        const asked = after(market(teams(0.515, 51, 49).map((answer, i) => ({ ...answer, name: sides[i].name })), yesNo), sides);
+        const board = draw(<LeagueBinaryBoard binaries={partitionLeagueMarkets([asked]).binaries} />);
+        expect([half, spare, said(board, sides)]).toEqual([half, spare, onItsPage(sides, yesNo)]);
+        compared += 1;
+      }
+    }
+    expect(compared).toBe(100);
+  });
+
+  test("brings them for a field too, shared out of the new prices", () => {
+    const field = (prices: number[], sent: number[]) => prices.map((probability, i) => ({ ...TOWNS[i], probability, rendered_percent: sent[i] }));
+    const now = field([0.505, 0.255, 0.24], [51, 25, 24]);
+    const live = said(onALeaguePage(after(market(field([0.5, 0.26, 0.24], [50, 26, 24])), now)), now);
+    expect(live).toEqual(onItsPage(now));
+    expect(live).toEqual({ Ashfern: "51%", Pinecrest: "25%", Lakeside: "24%" });
+  });
+
+  test("changes a percent whose price stayed, when another answer's price moved the shares", () => {
+    const names = ["Ashfern", "Pinecrest", "Lakeside", "Hillside", "Riverton"];
+    const field = (prices: number[], sent: number[]): Answer[] =>
+      prices.map((probability, i) => ({ id: 101 + i, name: names[i], probability, rendered_percent: sent[i] }));
+    const before = field([0.305, 0.25, 0.2, 0.125, 0.12], [30, 25, 20, 13, 12]);
+    const now = field([0.305, 0.25, 0.2, 0.13, 0.115], [31, 25, 20, 13, 11]);
+    // A live answer prices the three likeliest. The other two keep what they had.
+    const expected = { ...onItsPage(now), Riverton: "12%" };
+    expect(expected).toEqual({ Ashfern: "31%", Pinecrest: "25%", Lakeside: "20%", Hillside: "13%", Riverton: "12%" });
+    expect(said(onALeaguePage(after(market(before), now.slice(0, 3))), now)).toEqual(expected);
+    // The same when an earlier answer had sent the old shares at the same moment.
+    expect(said(onALeaguePage(after(market(before), before.slice(0, 3), now.slice(0, 3))), now)).toEqual(expected);
+  });
+
+  test("that changes nothing leaves the market as it came, and so does one that brings percents to a market sent none", () => {
     const one = market(TOWNS);
     expect(committed(one, TOWNS.map((answer) => answer.probability as number))).toBe(one);
+    expect(after(one, TOWNS.slice(0, 3))).toBe(one);
+    const none = market(teams(0.515));
+    expect(after(none, teams(0.515, 52, 48))).toBe(none);
   });
 });
