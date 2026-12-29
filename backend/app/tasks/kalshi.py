@@ -6984,7 +6984,10 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
 
         service = KalshiAPIService()
 
-        async with get_task_session() as session:
+        _IDLE_IN_TX_TIMEOUT_MS = 30_000
+        async with get_task_session(
+            idle_in_transaction_session_timeout_ms=_IDLE_IN_TX_TIMEOUT_MS
+        ) as session:
             # Find series that still have outcomes needing better calibration
             sr = await session.execute(text("""
                     SELECT DISTINCT regexp_replace(fm.external_id, '-.*', '') AS prefix
@@ -7022,82 +7025,80 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
             series_list = [r[0] for r in sr.fetchall()]
             stats["series"] = len(series_list)
 
-            # #156 (gotcha #38/#995 playbook): resumable cross-run series cursor.
-            # The old task recomputed series_list in the same order every run and
-            # broke at the deadline — so the oldest series (the api_empty cohort
-            # PAST the ~2-3mo candlestick cliff, gotcha #35) got re-ground first
-            # every single run and later series STARVED (SoftTimeLimit@600s, 0
-            # net successes). Rotating past a Redis cursor makes each run resume
-            # AFTER the last series it finished, cycling through the whole backlog
-            # so every series is reached and partial progress is banked. Bounded +
-            # None-safe (a Redis miss just starts from the top).
-            _cursor_key = "kalshi:candlestick:series_cursor"
-            try:
-                from app.tasks.redis_state import get_redis_client
-                _rc = get_redis_client()
-                _cur = _rc.get(_cursor_key)
-                if isinstance(_cur, bytes):
-                    _cur = _cur.decode()
-            except Exception:
-                _rc = None
-                _cur = None
-            if _cur and _cur in series_list:
-                _i = series_list.index(_cur)
-                series_list = series_list[_i + 1:] + series_list[: _i + 1]
-            logger.info(
-                "Previous-price backfill: %d series to process (resume after %s)",
-                len(series_list), _cur or "<start>",
-            )
+        # #16877: the read session above is now committed and closed so no
+        # backend_xmin snapshot is held across Redis reads, Kalshi HTTP calls,
+        # or backoff sleeps.
+        _cursor_key = "kalshi:candlestick:series_cursor"
+        try:
+            from app.tasks.redis_state import get_redis_client
+            _rc = get_redis_client()
+            _cur = _rc.get(_cursor_key)
+            if isinstance(_cur, bytes):
+                _cur = _cur.decode()
+        except Exception:
+            _rc = None
+            _cur = None
+        if _cur and _cur in series_list:
+            _i = series_list.index(_cur)
+            series_list = series_list[_i + 1:] + series_list[: _i + 1]
+        logger.info(
+            "Previous-price backfill: %d series to process (resume after %s)",
+            len(series_list), _cur or "<start>",
+        )
 
-            import time as _time
+        import time as _time
 
-            _start = _time.monotonic()
+        _start = _time.monotonic()
 
-            for series in series_list:
-                # #107: stop at the cycle deadline (caller's budget) OR the local
-                # 540s cap, whichever comes first — so this never busts the soft wall.
+        for series in series_list:
+            # #107: stop at the cycle deadline (caller's budget) OR the local
+            # 540s cap, whichever comes first — so this never busts the soft wall.
+            if (deadline and _time.monotonic() >= deadline) or (
+                _time.monotonic() - _start
+            ) > 540:
+                logger.info(
+                    "Previous-price backfill: budget/deadline after %d series",
+                    series_list.index(series),
+                )
+                break
+
+            cursor = None
+            for page in range(50):
+                # #107 + #156: finer in-operation check against BOTH the
+                # caller deadline and the local 540s cap — a single deep
+                # series can paginate past the wall between series checks.
                 if (deadline and _time.monotonic() >= deadline) or (
                     _time.monotonic() - _start
                 ) > 540:
-                    logger.info(
-                        "Previous-price backfill: budget/deadline after %d series",
-                        series_list.index(series),
+                    break
+                try:
+                    # #156 (gotcha #38): limit 200 -> 50. A 200-event nested-
+                    # markets page holds the GIL ~67s inside orjson/json (the
+                    # C decoder never releases it), freezing the event loop so
+                    # the deadline timer can't fire -> SIGKILL/SoftTimeLimit
+                    # before anything commits. A 50-event page decodes sub-
+                    # second, so the budget checks above actually get to run.
+                    events, cursor = await service.get_events(
+                        status="settled",
+                        series_ticker=series,
+                        with_nested_markets=True,
+                        limit=50,
+                        cursor=cursor,
                     )
+                except Exception as e:
+                    if "429" in str(e):
+                        await asyncio.sleep(5)
+                        continue
+                    stats["errors"].append(f"{series}: {e}")
                     break
 
-                cursor = None
-                for page in range(50):
-                    # #107 + #156: finer in-operation check against BOTH the
-                    # caller deadline and the local 540s cap — a single deep
-                    # series can paginate past the wall between series checks.
-                    if (deadline and _time.monotonic() >= deadline) or (
-                        _time.monotonic() - _start
-                    ) > 540:
-                        break
-                    try:
-                        # #156 (gotcha #38): limit 200 -> 50. A 200-event nested-
-                        # markets page holds the GIL ~67s inside orjson/json (the
-                        # C decoder never releases it), freezing the event loop so
-                        # the deadline timer can't fire -> SIGKILL/SoftTimeLimit
-                        # before anything commits. A 50-event page decodes sub-
-                        # second, so the budget checks above actually get to run.
-                        events, cursor = await service.get_events(
-                            status="settled",
-                            series_ticker=series,
-                            with_nested_markets=True,
-                            limit=50,
-                            cursor=cursor,
-                        )
-                    except Exception as e:
-                        if "429" in str(e):
-                            await asyncio.sleep(5)
-                            continue
-                        stats["errors"].append(f"{series}: {e}")
-                        break
+                if not events:
+                    break
 
-                    if not events:
-                        break
-
+                # Short write-only transaction per fetched page (#16877).
+                async with get_task_session(
+                    idle_in_transaction_session_timeout_ms=_IDLE_IN_TX_TIMEOUT_MS
+                ) as session:
                     for ev in events:
                         stats["events"] += 1
                         for mkt in ev.get("markets") or []:
@@ -7204,25 +7205,28 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
 
                     await session.commit()
 
-                    if not cursor:
-                        break
-                    await asyncio.sleep(0.5)
+                if not cursor:
+                    break
+                await asyncio.sleep(0.5)
 
-                # #156: advance the resumable cursor only when this series drained
-                # within budget. If we ran out of time mid-series, leave the cursor
-                # where it was so the next run resumes HERE rather than skipping the
-                # series' remaining pages until a full rotation later.
-                _within_budget = not (
-                    (deadline and _time.monotonic() >= deadline)
-                    or (_time.monotonic() - _start) > 540
-                )
-                if _rc is not None and _within_budget:
-                    try:
-                        _rc.set(_cursor_key, series, ex=7 * 86400)
-                    except Exception:
-                        pass
+            # #156: advance the resumable cursor only when this series drained
+            # within budget. If we ran out of time mid-series, leave the cursor
+            # where it was so the next run resumes HERE rather than skipping the
+            # series' remaining pages until a full rotation later.
+            _within_budget = not (
+                (deadline and _time.monotonic() >= deadline)
+                or (_time.monotonic() - _start) > 540
+            )
+            if _rc is not None and _within_budget:
+                try:
+                    _rc.set(_cursor_key, series, ex=7 * 86400)
+                except Exception:
+                    pass
 
-            # Reset cal_prob for outcomes that got new data
+        # Reset cal_prob for outcomes that got new data (short standalone tx, #16877).
+        async with get_task_session(
+            idle_in_transaction_session_timeout_ms=_IDLE_IN_TX_TIMEOUT_MS
+        ) as session:
             await session.execute(text("""
                     UPDATE futures_outcomes fo
                     SET calibration_probability = NULL

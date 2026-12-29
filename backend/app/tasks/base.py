@@ -20,6 +20,7 @@ def _get_task_engine(
     *,
     statement_timeout_ms: int | None = None,
     lock_timeout_ms: int | None = None,
+    idle_in_transaction_session_timeout_ms: int | None = None,
     retain_full_pool: bool = False,
     pool_pre_ping: bool = True,
 ):
@@ -52,6 +53,7 @@ def _get_task_engine(
         DATABASE_URL,
         statement_timeout_ms=statement_timeout_ms,
         lock_timeout_ms=lock_timeout_ms,
+        idle_in_transaction_session_timeout_ms=idle_in_transaction_session_timeout_ms,
     )
 
     # #10090: socket consumers decode JSONB rows on the saturated venue loops,
@@ -92,6 +94,7 @@ async def get_task_session(
     reuse_publication_client: bool = False,
     statement_timeout_ms: int | None = None,
     lock_timeout_ms: int | None = None,
+    idle_in_transaction_session_timeout_ms: int | None = None,
     engine=None,
 ):
     """Create a fresh async session for Celery task execution.
@@ -131,15 +134,19 @@ async def get_task_session(
     """
     owns_engine = engine is None
     if not owns_engine and (
-        statement_timeout_ms is not None or lock_timeout_ms is not None
+        statement_timeout_ms is not None
+        or lock_timeout_ms is not None
+        or idle_in_transaction_session_timeout_ms is not None
     ):
         raise ValueError(
-            "statement/lock budgets are per-engine; they cannot apply to a lent engine"
+            "statement/lock/idle-in-transaction budgets are per-engine; "
+            "they cannot apply to a lent engine"
         )
     if owns_engine:
         engine = _get_task_engine(
             statement_timeout_ms=statement_timeout_ms,
             lock_timeout_ms=lock_timeout_ms,
+            idle_in_transaction_session_timeout_ms=idle_in_transaction_session_timeout_ms,
         )
     session_maker = async_sessionmaker(
         engine,
