@@ -59,6 +59,11 @@ class _Pinned(datetime, metaclass=_RealDatetimesPass):
         return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
 
 
+def _half_a_minute_later(monkeypatch):
+    """The window then opens inside a minute, and one point stands for the whole minute."""
+    monkeypatch.setitem(globals(), "NOW", NOW + timedelta(seconds=30))
+
+
 @pytest.fixture(autouse=True)
 def pinned(monkeypatch):
     monkeypatch.setattr(events_route, "datetime", _Pinned)
@@ -536,9 +541,17 @@ def _drawn(payload, name):
 
 
 def _readings(payload, name):
-    """The same without the point a window opens with, which repeats a reading."""
+    """The same without the point a window opens with, which repeats a reading. Each at
+    the second it was read, which a point's own minute leaves out."""
     points = [p for p in _series(payload)[name] if p.get("kind") != "synthetic"]
-    return [(_at(p), p["home_probability"]) for p in points if not p.get("live_edge")]
+    return [
+        (
+            datetime.fromisoformat(p.get("observed_at") or p["timestamp"]),
+            p["home_probability"],
+        )
+        for p in points
+        if not p.get("live_edge")
+    ]
 
 
 @pytest.mark.parametrize("status", ["live", "scheduled"])
@@ -750,6 +763,23 @@ def _random_game(seed):
     return records[1:], rows, read
 
 
+def _crowd_the_minute(seed, duplicates, rows, read, opens):
+    """The same game with readings on both sides of the second its window opens in."""
+    draw = random.Random(seed)
+    for level, record in enumerate([EVENT_ID, *duplicates]):
+        for source in ("draftkings", "fanduel", "betmgm", "polymarket"):
+            for second in sorted(draw.sample(range(60), draw.choice([0, 1, 2]))):
+                at, price = opens.replace(second=second), 0.2 + 0.2 * level
+                read[source].add((record, at))
+                if source == "polymarket":
+                    rows += _of(record, [_venue(at, price)])
+                    continue
+                row = _book(source, at, price, at + timedelta(seconds=9))
+                row.valid_until = draw.choice([None, row.valid_until])
+                rows += _of(record, [draw.choice([_forecast, lambda same: same])(row)])
+    return rows
+
+
 def _had_every_book_stopped(rows, read, opens):
     """The same game, with no sportsbook price left once the window opens."""
     kept = [
@@ -766,13 +796,20 @@ def _had_every_book_stopped(rows, read, opens):
     return kept
 
 
+@pytest.mark.parametrize("crowded", [False, True], ids=["", "opens inside a minute"])
 @pytest.mark.parametrize("stopped", [False, True], ids=["as drawn", "books stopped"])
 @pytest.mark.parametrize("seed", range(24))
-async def test_the_rule_holds_for_games_nobody_thought_of(seed, stopped):
+async def test_the_rule_holds_for_games_nobody_thought_of(
+    monkeypatch, seed, stopped, crowded
+):
     status, hours = ("live", "scheduled")[seed % 2], (24, 48, WEEK)[seed % 3]
+    if crowded:
+        _half_a_minute_later(monkeypatch)
     duplicates, rows, read = _random_game(seed)
     if stopped:
         rows = _had_every_book_stopped(rows, read, NOW - timedelta(hours=hours))
+    if crowded:
+        _crowd_the_minute(seed, duplicates, rows, read, NOW - timedelta(hours=hours))
     engine, maker = await _rig(status, rows, duplicates)
     window = await _read(maker, hours=hours)
     whole = await _read(maker, "all", hours=hours)
@@ -872,6 +909,44 @@ async def test_books_that_all_stopped_forecast_nothing(
         for book in BOOKS:
             assert [at for at, _ in _readings(whole, f"book:{book}")] == set_at
         _says_the_same_about_now(whole, window)
+
+
+@pytest.mark.parametrize("first", ["older", "newer"])
+@pytest.mark.parametrize("both", [False, True], ids=["one forecasts", "both forecast"])
+@pytest.mark.parametrize("prices", [(0.55, 0.55), (0.4, 0.55)])
+@pytest.mark.parametrize("status", ["live", "scheduled"])
+async def test_a_price_over_seconds_before_the_window_opens_says_nothing_about_now(
+    monkeypatch, status, prices, both, first
+):
+    """Checker's case. The window opens half way through a minute. In that minute one
+    book's price ended and another book set one, and no book has moved since. One point
+    stands for the minute, and it is the window's."""
+    monkeypatch.setattr(ehc.time, "time", lambda: 1_000.0)
+    _half_a_minute_later(monkeypatch)
+    opens = NOW - timedelta(hours=24)
+    set_at, over = opens - timedelta(seconds=25), opens - timedelta(seconds=10)
+    older = _forecast(_book("draftkings", set_at, prices[0], over))
+    newer = _book("fanduel", opens + timedelta(seconds=10), prices[1])
+    if both:
+        newer = _forecast(newer)
+    rows = [older, newer] if first == "older" else [newer, older]
+    engine, maker = await _rig(status, [*rows, *_venues()])
+    window = await _read(maker, hours=24)
+    wholes = [await _read(maker, word, hours=24) for word in ("all", "full")]
+    async with _client(maker) as client:
+        for word in ("all", "all", "full"):
+            q = f"hours=24&range={word}"
+            answer = await client.get(f"/api/events/{EVENT_ID}/history?{q}")
+            wholes.append(json.loads(answer.content))
+    await engine.dispose()
+
+    assert [p["bookmaker_count"] for p in window["history"]] == [1]
+    assert bool(window["pm_spread_data"]["projected_final"]) == both
+    for whole in wholes:
+        _says_the_same_about_now(whole, window)
+        _ends_as_the_window(whole, window, 24)
+        kept = _readings(whole, "book:draftkings")
+        assert kept == [(set_at, prices[0])], "the chart loses no reading"
 
 
 # ── Over the wire, through the cache ─────────────────────────────────────────

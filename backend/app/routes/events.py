@@ -31509,6 +31509,17 @@ async def get_event_odds_history(
                 end_key = now.replace(second=0, microsecond=0)
             if end_key != time_key:
                 snapshots_by_time[end_key].append(snap)
+    if _all_of_open_game:
+        # #16831: one point stands for a whole minute, and the window can open inside
+        # one. A minute it draws is its own: a price that was over by then, set in the
+        # same minute, stays on its book's line and has no say in what the books say now.
+        _first_minute = _else_window_cutoff.replace(second=0, microsecond=0)
+        _in_the_window = {id(s) for s in _rows_of_the_window}
+        _its_own = [
+            s for s in snapshots_by_time.get(_first_minute, ()) if id(s) in _in_the_window
+        ]
+        if _its_own:
+            snapshots_by_time[_first_minute] = _its_own
 
     # Aggregate each time bucket (excluding reversed bookmakers)
     #
@@ -31553,8 +31564,10 @@ async def get_event_odds_history(
 
     bookmaker_history = {}
     for bookmaker, bm_snaps in snapshots_by_bookmaker.items():
-        # Sort by time
-        bm_snaps_sorted = sorted(bm_snaps, key=lambda drawn: drawn[0].captured_at)
+        # Sort by time, the readings from before the window (All only) ahead of its own
+        bm_snaps_sorted = sorted(
+            bm_snaps, key=lambda drawn: (drawn[1] is not None, drawn[0].captured_at)
+        )
         bm_points = []
 
         for snap, opens in bm_snaps_sorted:
