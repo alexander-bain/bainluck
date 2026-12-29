@@ -54,7 +54,7 @@ from app.utils.discover_llm_view import get_cu_v2_profile
 from app.utils.durable_state import DurableEnvelope, generation_for
 from app.utils.event_taxonomy import NON_SPORT_CATEGORIES
 from app.utils.fun_flag import _parse_real_arena_market_id
-from app.utils.guess_daily import today_pt
+from app.utils.guess_daily import FIVE_CARD_DAY_KIND, today_pt
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +111,10 @@ async def load_counts(
                 func.count(),
                 func.max(GuessUserGame.day_pt),
             )
-            .where(GuessUserGame.user_id == user_id)
+            .where(
+                GuessUserGame.user_id == user_id,
+                GuessUserGame.game_kind != FIVE_CARD_DAY_KIND,
+            )
             .group_by(GuessUserGame.game_kind)
         )
     ).all()
