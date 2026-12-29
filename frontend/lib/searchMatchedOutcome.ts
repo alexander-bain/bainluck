@@ -49,6 +49,19 @@ function percentOf(probability: number, rendered: number | null | undefined): st
   return formatProbabilityPercent(probability, { rendered: rendered ?? null });
 }
 
+/**
+ * What the market card prints for one of its rows, by option id: the words of the
+ * percent, or null when the card takes no such row or the row has no price.
+ *
+ * For anything drawn beside a `FuturesCard` that states a row's number again: the
+ * line this module words, and the instant answer's strip above the cards.
+ */
+export function cardRowPercentText(market: FuturesMarket, id: number): string | null {
+  const held = (market.top_outcomes || market.outcomes || []).find((o) => o.id === id);
+  if (!held || !printable(held.probability)) return null;
+  return percentOf(held.probability, cardRowPercents(market).get(id));
+}
+
 /** A graded row is a result, not a price to set beside another (#8640). */
 function graded(row: FuturesOutcome): boolean {
   return row.is_winner === true || (row.resolution_source ?? null) !== null;

@@ -111,6 +111,7 @@ from app.utils.search_match_class import (
 )
 from app.utils.settled_hero import is_finished_status
 from app.utils.settled_prematch_batch import attach_settled_prematch_odds
+from app.utils.search_instant_answer import instant_answer
 from app.utils.search_instant_page import (
     side_market_board_first_in_the_dropdown,
     winner_board_first_in_the_dropdown,
@@ -517,6 +518,54 @@ def _search_future_card(market, withheld, *, query_terms, verified, named_entiti
         market, card["top_outcomes"], named_entities
     )
     return card
+
+
+def _search_named_leaders(markets, cards, query_terms, withheld_by_market, named_entities) -> dict:
+    """market id -> the option at the head of its card that the search names, unmarked.
+
+    #14073. A card marks the option the search names (``query_match``) only when it had
+    to move it to the head. An option that already leads on price is left exactly as it
+    was, which is right for the card and tells the instant answer nothing: a leader may
+    be the school typed or only the favourite. This asks the card's own rule
+    (``_search_query_matched_leg``) which option the search names, with nothing said to
+    lead, and keeps the cards where that option is the one at the head.
+
+    The rule takes the first of several equal matches in the board's order. The head is
+    put first here, and that is the true order as far as it matters: had the rule taken
+    any other option on the real board, the card would have moved and marked it, and
+    such a card is skipped. Reads rows already loaded for the cards: no statement.
+
+    Each entry is ``{"outcome_id", "entity_id"}``; the entity is the registry's thing
+    behind the option when the search named one, as ``matched_outcome`` carries it.
+    """
+    by_id = {market.id: market for market in markets}
+    out: dict = {}
+    for card in cards:
+        market = by_id.get(card.get("id"))
+        top = card.get("top_outcomes") or []
+        lead = top[0] if top else None
+        if market is None or not isinstance(lead, dict) or lead.get("query_match"):
+            continue
+        legs = list(getattr(market, "outcomes", None) or ())
+        head = next((leg for leg in legs if leg.id == lead.get("id")), None)
+        if head is None:
+            continue
+        named = _events_module._search_query_matched_leg(
+            market,
+            [head, *(leg for leg in legs if leg is not head)],
+            [],
+            query_terms,
+            set(withheld_by_market.get(market.id) or ()),
+            named_entities,
+        )
+        if named is head:
+            out[market.id] = {
+                "outcome_id": head.id,
+                "entity_id": search_matched_outcome.entity_of_option(
+                    market, (lead.get("name"), getattr(head, "name", None)), named_entities
+                ),
+            }
+    return out
 
 
 #: How many team cards `/search` shows (#8756's cap, the default of `_team_card_keyed`).
@@ -5116,6 +5165,22 @@ async def search_events(
                              "futures_arm_ms": _futures_arm_ms}}
            if debug_timing else {}),
     }
+
+    # #14073: the instant answer. A search that names a thing and what about it
+    # ("stanford march madness") gets that thing's own numbers from the first cards of
+    # this page, set side by side above them. Read off the cards just built: no
+    # statement, no model, nothing to wait on. Page one of a plain search only, and
+    # absent whenever there is none (`search_instant_answer`).
+    if page == 1 and not sport and not tags and _number_intent is None:
+        _instant_answer = instant_answer(
+            formatted_futures,
+            [t for t, _e in expanded],
+            leads=_search_named_leaders(
+                futures_markets, formatted_futures, expanded, _withheld_by_market, _named_entities
+            ),
+        )
+        if _instant_answer is not None:
+            _payload["instant_answer"] = _instant_answer
 
     #: How the corrected search came out, when one was asked (`_typo_page_health`).
     _typo_health: dict = {}

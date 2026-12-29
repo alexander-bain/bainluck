@@ -554,7 +554,15 @@ export interface SearchResultClickParams extends FunnelDimensions {
   query: string;
   // #993 L2-42: family_headline/family_member for composed family rows
   // #999 L2-65: event_concept for tournament concept pages
-  result_type: 'event' | 'futures' | 'team' | 'family_headline' | 'family_member' | 'event_concept';
+  // #14073: instant_answer for a row of the strip above the cards (result_id is its market)
+  result_type:
+    | 'event'
+    | 'futures'
+    | 'team'
+    | 'family_headline'
+    | 'family_member'
+    | 'event_concept'
+    | 'instant_answer';
   result_id: number | string;
   /** 0-indexed rank of the result within its section (the funnel "rank" dim). */
   position: number;
