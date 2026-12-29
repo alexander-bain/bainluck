@@ -131,7 +131,9 @@ function settle(message: FirstDayGroup, answer: "stored" | "refused" | "no answe
     const group = readGroup();
     if (!group || group.day !== message.day) return;
     if (answer === "stored") {
-      if (message.returned || (message.day !== pacificTodayString(now) && !group.returned)) {
+      // A first-day save that lands the next day is not a return, and one may still come that day.
+      const daysOn = diffPacificDays(message.day, pacificTodayString(now));
+      if (message.returned || daysOn === LAST_DAY_ON) {
         forget();
         return;
       }

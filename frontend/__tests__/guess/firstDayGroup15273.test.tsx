@@ -127,6 +127,25 @@ describe("#15273: a new browser's first-day group", () => {
     expect(kept()).toBeNull();
   });
 
+  it("still counts the return when a refused first-day save lands the next day", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"], now: DAY_ONE });
+    try {
+      await open(AD_LINK, DAY_ONE);
+      jest.mocked(globalThis.fetch).mockImplementationOnce(reply(409));
+      await reach("card_1", DAY_ONE);
+      // The tab sleeps overnight, and its retry runs when it wakes.
+      jest.setSystemTime(DAY_TWO);
+      jest.advanceTimersByTime(5_000);
+      await answers();
+      expect(messages()).toEqual([">visit", "visit>card_1", "visit>card_1"]);
+      await open("?from=start", DAY_TWO);
+      expect(messages().slice(3)).toEqual(["card_1>card_1 back"]);
+      expect(kept()).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("sends one message at a time, and says it is unsure after one that got no answer", async () => {
     let answer: (response: Response) => void = () => {};
     jest.mocked(globalThis.fetch).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
