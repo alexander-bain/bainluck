@@ -81,6 +81,8 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
 
   /** Tap the first choice on the card in play and wait for its result. */
   async function answer(): Promise<void> {
+    // A tap in the first moment of a new card is ignored as half of a double tap.
+    jest.setSystemTime(Date.now() + 1000);
     await click(find("tap-0"));
     if (find("lock-button")) await click(find("lock-button"));
     jest.setSystemTime(Date.now() + 1000);
