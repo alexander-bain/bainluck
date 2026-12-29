@@ -59,20 +59,33 @@ function dealKeySlot(userId: number | null | undefined, freePlay: boolean): stri
   return `${userId ?? "unknown"}:${freePlay ? "practice" : "wave"}`;
 }
 
-function keepDealKey(slot: string): string {
+function keepDealKey(slot: string, fallback?: Map<string, string>): string {
   const stored = readStoredKeys(PENDING_DEAL_KEYS_STORAGE);
-  if (stored[slot]) return stored[slot];
+  if (stored[slot]) {
+    fallback?.set(slot, stored[slot]);
+    return stored[slot];
+  }
+  const inMemory = fallback?.get(slot);
+  if (inMemory) {
+    writeStoredKeys(PENDING_DEAL_KEYS_STORAGE, { ...stored, [slot]: inMemory });
+    return inMemory;
+  }
   const requestId =
     typeof globalThis.crypto?.randomUUID === "function"
       ? `next-${globalThis.crypto.randomUUID()}`
       : `next-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  fallback?.set(slot, requestId);
   writeStoredKeys(PENDING_DEAL_KEYS_STORAGE, { ...stored, [slot]: requestId });
   return requestId;
 }
 
-function dropDealKey(slot: string): void {
+function dropDealKey(slot: string, expectedKey?: string, fallback?: Map<string, string>): void {
+  if (!expectedKey || fallback?.get(slot) === expectedKey) {
+    fallback?.delete(slot);
+  }
   const stored = readStoredKeys(PENDING_DEAL_KEYS_STORAGE);
   if (!stored[slot]) return;
+  if (expectedKey && stored[slot] !== expectedKey) return;
   delete stored[slot];
   writeStoredKeys(PENDING_DEAL_KEYS_STORAGE, stored);
 }
@@ -176,11 +189,14 @@ function TasteArenaShell() {
   const [loadingNext, setLoadingNext] = useState(false);
   const [undoing, setUndoing] = useState(false);
   const [nextLoadFailed, setNextLoadFailed] = useState(false);
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   const [freePlayMode, setFreePlayMode] = useState(false);
   const nextDuelGenRef = useRef(0);
   const sessionGenRef = useRef(0);
   const submitGenRef = useRef(0);
   const overviewGenRef = useRef(0);
+  const initialLoadGenRef = useRef(0);
+  const mountedRef = useRef(true);
   const freePlayIntentRef = useRef(false);
   const stashedNextDuelRef = useRef<StashedDuelSnapshot | null>(null);
   const pendingNextRequestIdRef = useRef<{
@@ -196,8 +212,22 @@ function TasteArenaShell() {
     promise: Promise<NextDuelResponse>;
   } | null>(null);
   const lastUserIdRef = useRef<number | null>(null);
+  const resolvedAccountRef = useRef<{
+    mode: string;
+    accessLevel: string;
+    userId: number;
+  } | null>(null);
+  const initialLoadPartialRef = useRef<{
+    identityKey: string;
+    stateRes: ArenaStateResponse | null;
+    duelRes: NextDuelResponse | null;
+    dealSlot: string | null;
+    requestId: string | null;
+  } | null>(null);
+  // In-memory backup for deal keys when sessionStorage is blocked in this mount.
+  const pendingDealKeysRef = useRef<Map<string, string>>(new Map());
   // The pair that belongs to the stored key, until an open page has drawn it.
-  const keyedPairRef = useRef<{ slot: string; duelId: string } | null>(null);
+  const keyedPairRef = useRef<{ slot: string; duelId: string; requestId?: string } | null>(null);
 
   const updateStashedNextDuel = useCallback((next: StashedDuelSnapshot | null) => {
     stashedNextDuelRef.current = next;
@@ -211,13 +241,23 @@ function TasteArenaShell() {
     activeDuelIdRef.current = duel?.duel_id ?? null;
   }, [duel]);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      initialLoadGenRef.current += 1;
+    };
+  }, []);
+
   // An effect runs only on a page that is still open and has drawn the pair, so a
   // reply that lands after the page was left never lets go of the key.
   useEffect(() => {
     const keyed = keyedPairRef.current;
     if (!duel || keyed?.duelId !== duel.duel_id) return;
     keyedPairRef.current = null;
-    if ((duel.deck?.mode ?? "live_pool") === "live_pool") dropDealKey(keyed.slot);
+    if ((duel.deck?.mode ?? "live_pool") === "live_pool") {
+      dropDealKey(keyed.slot, keyed.requestId, pendingDealKeysRef.current);
+    }
   }, [duel]);
 
   const isOwner = Boolean(arena?.is_owner || accessLevel === "owner");
@@ -244,7 +284,13 @@ function TasteArenaShell() {
       pendingNextRequestIdRef.current = null;
     }
     const stashed = stashedNextDuelRef.current;
-    const dealSlot = dealKeySlot(userId, useFreePlay);
+    const effectiveUserId =
+      typeof userId === "number"
+        ? userId
+        : typeof arena?.user_id === "number"
+          ? arena.user_id
+          : lastUserIdRef.current;
+    const dealSlot = dealKeySlot(effectiveUserId, useFreePlay);
     if (stashed && Boolean(stashed.freePlay) === useFreePlay) {
       updateStashedNextDuel(null);
       keyedPairRef.current = { slot: dealSlot, duelId: stashed.duel.duel_id };
@@ -295,7 +341,7 @@ function TasteArenaShell() {
       ) {
         requestId = existingReq.requestId;
       } else {
-        requestId = keepDealKey(dealSlot);
+        requestId = keepDealKey(dealSlot, pendingDealKeysRef.current);
         pendingNextRequestIdRef.current = {
           sessionGen: reqSessionGen,
           useFreePlay,
@@ -373,7 +419,7 @@ function TasteArenaShell() {
       if (stashedNextDuelRef.current?.duel.duel_id === next.duel_id) {
         updateStashedNextDuel(null);
       }
-      keyedPairRef.current = { slot: dealSlot, duelId: next.duel_id };
+      keyedPairRef.current = { slot: dealSlot, duelId: next.duel_id, requestId: offerRef.requestId };
       setDuel(next);
       activeDuelIdRef.current = next.duel_id;
       setGuessA(null);
@@ -402,15 +448,17 @@ function TasteArenaShell() {
         setLoadingNext(false);
       }
     }
-  }, [freePlayMode, submitting, undoing, updateStashedNextDuel, userId]);
+  }, [arena?.user_id, freePlayMode, submitting, undoing, updateStashedNextDuel, userId]);
 
   const resetSessionState = useCallback(() => {
     sessionGenRef.current += 1;
     nextDuelGenRef.current += 1;
     submitGenRef.current += 1;
     overviewGenRef.current += 1;
+    initialLoadGenRef.current += 1;
     pendingNextRequestIdRef.current = null;
     pendingNextOfferRef.current = null;
+    initialLoadPartialRef.current = null;
     keyedPairRef.current = null;
     activeDuelIdRef.current = null;
     elapsedMsSoFarRef.current = 0;
@@ -427,6 +475,7 @@ function TasteArenaShell() {
     setIsRevising(false);
     setPriorVerdict(null);
     setNextLoadFailed(false);
+    setInitialLoadFailed(false);
     setFreePlayMode(false);
     setLoadingNext(false);
     setUndoing(false);
@@ -440,31 +489,132 @@ function TasteArenaShell() {
     setOverviewLoading(false);
     setOverviewError(null);
     setError(null);
-  }, []);
+  }, [updateStashedNextDuel]);
 
-  useEffect(() => {
-    let cancelled = false;
-    // Atomically reset ALL session state whenever the signed-in account changes
-    // (same-account token refresh keeps identityKey unchanged, so active duels survive).
-    resetSessionState();
-    lastUserIdRef.current = userId !== undefined && userId !== null ? userId : null;
-    setLoading(true);
-    // If this reply is lost, or the state read beside it fails, the next opening
-    // asks for the same pair (#16313).
-    const dealSlot = dealKeySlot(userId, false);
-    const firstRequestId = keepDealKey(dealSlot);
-    Promise.all([
-      adminFetchJSON<ArenaStateResponse>("/api/admin/taste-arena/state", secretRef.current, {
-        cache: "no-store",
-      }),
-      adminFetchJSON<NextDuelResponse>(
-        `/api/admin/taste-arena/next-duel?client_request_id=${encodeURIComponent(firstRequestId)}`,
-        secretRef.current,
-        { cache: "no-store" },
-      ),
-    ])
-      .then(([stateRes, duelRes]) => {
-        if (cancelled) return;
+  const runInitialLoad = useCallback(
+    async (opts?: { isRetry?: boolean }) => {
+      const reqGen = ++initialLoadGenRef.current;
+      const reqIdentity = identityKeyRef.current;
+      const existingPartial =
+        opts?.isRetry && initialLoadPartialRef.current?.identityKey === reqIdentity
+          ? initialLoadPartialRef.current
+          : null;
+      let stateRes: ArenaStateResponse | null = existingPartial?.stateRes ?? null;
+      let duelRes: NextDuelResponse | null = existingPartial?.duelRes ?? null;
+      let dealSlot: string | null = existingPartial?.dealSlot ?? null;
+      let firstRequestId: string | null = existingPartial?.requestId ?? null;
+      let firstErr: unknown = null;
+
+      setLoading(true);
+      setInitialLoadFailed(false);
+      setError(null);
+
+      try {
+        const knownUid =
+          typeof userId === "number"
+            ? userId
+            : typeof stateRes?.user_id === "number"
+              ? stateRes.user_id
+              : null;
+
+        if (knownUid !== null) {
+          // Fast path when grader identity is already known: fetch in parallel,
+          // skipping whichever half already succeeded before an in-page retry.
+          dealSlot = dealSlot ?? dealKeySlot(knownUid, false);
+          firstRequestId =
+            firstRequestId ?? keepDealKey(dealSlot, pendingDealKeysRef.current);
+          const statePromise = stateRes
+            ? Promise.resolve(stateRes)
+            : adminFetchJSON<ArenaStateResponse>("/api/admin/taste-arena/state", secretRef.current, {
+                cache: "no-store",
+              });
+          const duelPromise = duelRes
+            ? Promise.resolve(duelRes)
+            : adminFetchJSON<NextDuelResponse>(
+                `/api/admin/taste-arena/next-duel?client_request_id=${encodeURIComponent(firstRequestId)}`,
+                secretRef.current,
+                { cache: "no-store" },
+              );
+          const [stateOutcome, duelOutcome] = await Promise.allSettled([
+            statePromise,
+            duelPromise,
+          ]);
+          if (!mountedRef.current || reqGen !== initialLoadGenRef.current) return;
+          if (stateOutcome.status === "fulfilled") {
+            stateRes = stateOutcome.value;
+          } else {
+            firstErr = stateOutcome.reason;
+          }
+          if (duelOutcome.status === "fulfilled") {
+            duelRes = duelOutcome.value;
+          } else if (firstErr === null) {
+            firstErr = duelOutcome.reason;
+          }
+        } else {
+          // When auth has not yet supplied userId, resolve /state first so we
+          // never deal or strand a wave offer under the shared "unknown" slot.
+          if (!stateRes) {
+            try {
+              stateRes = await adminFetchJSON<ArenaStateResponse>(
+                "/api/admin/taste-arena/state",
+                secretRef.current,
+                { cache: "no-store" },
+              );
+            } catch (err) {
+              if (!mountedRef.current || reqGen !== initialLoadGenRef.current) return;
+              firstErr = err;
+            }
+          }
+          if (!mountedRef.current || reqGen !== initialLoadGenRef.current) return;
+          if (stateRes) {
+            const resolvedUid =
+              typeof stateRes.user_id === "number" ? stateRes.user_id : null;
+            if (typeof stateRes.user_id === "number") {
+              resolvedAccountRef.current = {
+                mode: mode ?? "",
+                accessLevel: accessLevel ?? "",
+                userId: stateRes.user_id,
+              };
+            }
+            if (!duelRes) {
+              dealSlot = dealSlot ?? dealKeySlot(resolvedUid, false);
+              firstRequestId =
+                firstRequestId ?? keepDealKey(dealSlot, pendingDealKeysRef.current);
+              try {
+                duelRes = await adminFetchJSON<NextDuelResponse>(
+                  `/api/admin/taste-arena/next-duel?client_request_id=${encodeURIComponent(firstRequestId)}`,
+                  secretRef.current,
+                  { cache: "no-store" },
+                );
+              } catch (err) {
+                if (!mountedRef.current || reqGen !== initialLoadGenRef.current) return;
+                firstErr = err;
+              }
+            }
+          }
+        }
+
+        if (!mountedRef.current || reqGen !== initialLoadGenRef.current) return;
+        if (!stateRes || !duelRes) {
+          initialLoadPartialRef.current = {
+            identityKey: reqIdentity,
+            stateRes,
+            duelRes,
+            dealSlot,
+            requestId: firstRequestId,
+          };
+          if (stateRes) {
+            setArena(stateRes);
+            setHasPreviousDuel(Boolean(stateRes.has_previous_duel));
+          }
+          setInitialLoadFailed(true);
+          setError(
+            firstErr instanceof Error ? firstErr.message : "Could not load Taste Arena.",
+          );
+          return;
+        }
+
+        initialLoadPartialRef.current = null;
         if (
           typeof stateRes.user_id === "number" &&
           lastUserIdRef.current !== null &&
@@ -474,26 +624,59 @@ function TasteArenaShell() {
         }
         if (typeof stateRes.user_id === "number") {
           lastUserIdRef.current = stateRes.user_id;
+          resolvedAccountRef.current = {
+            mode: mode ?? "",
+            accessLevel: accessLevel ?? "",
+            userId: stateRes.user_id,
+          };
         }
         setArena(stateRes);
         setHasPreviousDuel(Boolean(stateRes.has_previous_duel));
-        keyedPairRef.current = { slot: dealSlot, duelId: duelRes.duel_id };
+        keyedPairRef.current = {
+          slot: dealSlot ?? dealKeySlot(stateRes.user_id ?? userId, false),
+          duelId: duelRes.duel_id,
+          requestId: firstRequestId ?? undefined,
+        };
         setDuel(duelRes);
         activeDuelIdRef.current = duelRes.duel_id;
         elapsedMsSoFarRef.current = 0;
         duelStartRef.current = Date.now();
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Could not load Taste Arena.");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [identityKey, resetSessionState, userId]);
+        setInitialLoadFailed(false);
+        setError(null);
+      } finally {
+        if (mountedRef.current && reqGen === initialLoadGenRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [accessLevel, mode, resetSessionState, userId],
+  );
+
+  useEffect(() => {
+    const resolved = resolvedAccountRef.current;
+    // If useAdminAuth().userId simply finished hydrating to the exact userId
+    // already resolved by /state for the same mode and role, preserve the
+    // active duel and in-flight offer instead of resetting and re-dealing.
+    if (
+      resolved &&
+      typeof userId === "number" &&
+      resolved.userId === userId &&
+      resolved.mode === (mode ?? "") &&
+      resolved.accessLevel === (accessLevel ?? "")
+    ) {
+      lastUserIdRef.current = userId;
+      if (initialLoadPartialRef.current) {
+        initialLoadPartialRef.current.identityKey = identityKey;
+      }
+      return;
+    }
+    resolvedAccountRef.current = null;
+    // Atomically reset ALL session state whenever the signed-in account changes
+    // (same-account token refresh keeps identityKey unchanged, so active duels survive).
+    resetSessionState();
+    lastUserIdRef.current = userId !== undefined && userId !== null ? userId : null;
+    void runInitialLoad();
+  }, [accessLevel, identityKey, mode, resetSessionState, runInitialLoad, userId]);
 
   const handleToggleTag = (tag: IssueTag) => {
     setSelectedTags((prev) =>
@@ -572,6 +755,7 @@ function TasteArenaShell() {
         setStageUp(res.stage_up);
         setWalletPulse(res.earned_cents > 0 ? res.earned_cents : null);
         setArena((prev) => ({
+          ...(typeof prev?.user_id === "number" ? { user_id: prev.user_id } : {}),
           clover: res.clover_state,
           wallet: res.wallet,
           is_owner: prev?.is_owner ?? false,
@@ -1000,8 +1184,29 @@ function TasteArenaShell() {
         )}
 
         {error && (
-          <div className="rounded-card border border-accent-danger/30 bg-accent-danger/10 px-4 py-3 text-sm text-accent-danger">
-            {error}
+          <div
+            data-testid="arena-error-banner"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-accent-danger/30 bg-accent-danger/10 px-4 py-3 text-sm text-accent-danger"
+          >
+            <span>{error}</span>
+            {initialLoadFailed && !loading && !duel && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="initial-load-retry-btn"
+                  onClick={() => void runInitialLoad({ isRetry: true })}
+                  className="rounded-full bg-accent-brand px-3.5 py-1.5 text-xs font-semibold text-text-inverse transition-opacity hover:opacity-90"
+                >
+                  Try again
+                </button>
+                <Link
+                  href="/grade/label"
+                  className="rounded-full border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-semibold text-text-primary transition-colors hover:border-accent-brand"
+                >
+                  Classic Inbox
+                </Link>
+              </div>
+            )}
           </div>
         )}
 

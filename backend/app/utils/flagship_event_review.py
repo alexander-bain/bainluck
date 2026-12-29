@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, PositiveInt
 from app.services.private_card_drafts import Batch, Card, Draft, Line
 from app.utils import event_hubs
 from app.utils.event_relations import event_groups
+from app.utils.kit_container_page_builder import _pct_display
 
 # One postseason edition. Never pool college and professional markets.
 _FLAGSHIPS = {
@@ -92,6 +93,18 @@ def _preview_pages(snapshot: Snapshot, now: datetime) -> list[dict]:
     return [by_slot[slot] for slot in _FLAGSHIPS]
 
 
+def _row(member: dict) -> Line:
+    """The number the preview prints for this member, so the grade is about that number.
+
+    A whole 100 cannot say that an open market is nearly certain and not over. The preview
+    prints ">99%" there, so the row carries those words beside its number.
+    """
+    percent = member["rendered_percent"]
+    printed = _pct_display(member["probability"], percent)
+    words = printed if percent == 100 and printed != "100%" else None
+    return Line(label=member["name"], percent=percent, display_value=words)
+
+
 def flagship_review_batch(snapshot: Snapshot) -> Batch:
     """Return the ungraded owner inbox request. Bind every key to the exact replay."""
     captured = datetime.fromisoformat(snapshot.captured_at)
@@ -120,10 +133,7 @@ def flagship_review_batch(snapshot: Snapshot) -> Batch:
                 date_line=date_line,
                 prompt_text=page["title"],
                 sub_text=caption,
-                preview_rows=[
-                    Line(label=member["name"], percent=member["rendered_percent"])
-                    for member in members[start:stop]
-                ],
+                preview_rows=[_row(member) for member in members[start:stop]],
             )
             labels = [line.label for line in card.preview_rows]
             if len(set(labels)) != len(labels) or any(
