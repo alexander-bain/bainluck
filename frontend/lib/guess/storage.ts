@@ -47,6 +47,8 @@ export interface SavedGame {
   packChanged?: boolean;
   /** Started from an ad, so it has no bet check (#15273). Named for when the check stood before card 2. */
   betCheckBeforeCardTwo?: boolean;
+  /** Started from one question a friend sent (#15273), so card 2 still owes the no-betting note. */
+  fromFriendQuestion?: boolean;
   groupCode?: string | null;
   joinedGroups?: string[];
   groupEntries?: Record<string, SavedGroupBoardEntry>;
@@ -627,6 +629,7 @@ export function loadGame(pack: GamePack): SavedGame | null {
       ...(packVersion ? { packVersion } : {}),
       ...(packChanged ? { packChanged: true } : {}),
       ...(raw.betCheckBeforeCardTwo === true ? { betCheckBeforeCardTwo: true } : {}),
+      ...(raw.fromFriendQuestion === true ? { fromFriendQuestion: true } : {}),
       groupCode,
       joinedGroups,
       ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),

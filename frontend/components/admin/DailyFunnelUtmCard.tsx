@@ -15,6 +15,8 @@ export interface DailyFunnelStepCounts {
   board_posted: number;
   /** Completed share or link copy from Daily results, separate from board_posted. */
   share?: number;
+  /** Card 1 sent to a friend on its own. */
+  question_share?: number;
 }
 
 export interface DailyFunnelConversionRates {
@@ -136,6 +138,7 @@ const STEP_META: ReadonlyArray<{
     shortLabel: "Share",
     fromPrevKey: "finish_to_share",
   },
+  { key: "question_share", label: "Question Sent", shortLabel: "Ask" },
 ];
 
 const PER_CARD_SEQUENCE: ReadonlyArray<keyof DailyFunnelStepCounts> = [
