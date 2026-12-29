@@ -5381,6 +5381,17 @@ async def _build_completed_tournament(
         if edition_winner_res_dates
         else (max(edition_all_res_dates).isoformat() if edition_all_res_dates else None)
     )
+    edition_winner_comm_dates = [
+        m.commence_time
+        for m in edition_markets
+        if _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+        and getattr(m, "commence_time", None) is not None
+    ]
+    fallback_commence_time = (
+        min(edition_winner_comm_dates).isoformat()
+        if edition_winner_comm_dates
+        else start_date
+    )
     verified_settled_times: list[datetime] = []
     for m in edition_markets:
         if _tournament_market_type(getattr(m, "name", "") or "")[0] != "winner":
@@ -5427,7 +5438,7 @@ async def _build_completed_tournament(
             "venue": venue,
             "location": None,
             "schedule_status": schedule_status,
-            "commence_time": start_date,
+            "commence_time": fallback_commence_time,
             **({"actual_resolution_date": fallback_actual_res} if fallback_actual_res else {}),
             **({"settled_at": fallback_settled_at} if fallback_settled_at else {}),
             "resolution_date": end_date or fallback_actual_res,
@@ -6530,6 +6541,31 @@ async def _load_golf_expectation_context(
         now=datetime.now(timezone.utc),
         is_completed=(live_state == "settled"),
     )
+    # Checker #8188802635 / Coordinator #8192160724: keep the documented Pregame
+    # midnight-UTC date fallback separate from evidence that play had started.
+    # Lowest Live Win % only admits readings from an established play-start instant
+    # (recorded first-play store timestamp, or same-day non-midnight commence_time);
+    # with only a date-only cutoff, withhold Lowest Live Win % (None).
+    def _is_non_midnight(dt: datetime | None) -> bool:
+        return dt is not None and (
+            dt.hour != 0 or dt.minute != 0 or dt.second != 0 or dt.microsecond != 0
+        )
+
+    pregame_dt = _parse_dt(tournament.get("pregame_as_of"))
+    pregame_basis = str(tournament.get("pregame_cutoff_basis") or "").strip().lower() or None
+    raw_comm_dt = _parse_dt(tournament.get("commence_time"))
+    raw_start_dt = _parse_dt(tournament.get("start_date"))
+    live_start_dt: datetime | None = None
+    if (
+        pregame_dt is not None
+        and pregame_basis != "start_date"
+        and (pregame_basis is not None or _is_non_midnight(pregame_dt))
+    ):
+        live_start_dt = pregame_dt
+    elif _is_non_midnight(raw_comm_dt) and (
+        raw_start_dt is None or raw_comm_dt.date() == raw_start_dt.date()
+    ):
+        live_start_dt = raw_comm_dt
     actual_end_dt = _parse_dt(tournament.get("actual_resolution_date"))
     end_dt = _parse_dt(tournament.get("resolution_date"))
     if end_dt is None and tournament.get("end_date"):
@@ -6655,7 +6691,7 @@ async def _load_golf_expectation_context(
 
         champ_low: float | None = None
         champion = str(tournament.get("champion") or "").strip()
-        if live_state == "settled" and champion and commence_dt is not None:
+        if live_state == "settled" and champion and live_start_dt is not None:
             champ_norm = _norm_lb_name(champion)
             champ_oids = [oid for oid, n in oid_to_norm.items() if n == champ_norm]
             if champ_oids:
@@ -6712,7 +6748,7 @@ async def _load_golf_expectation_context(
                             end_dt = min(end_dt, settled_dt) if end_dt is not None else settled_dt
                 clauses = [
                     FuturesOddsSnapshot.outcome_id.in_(champ_oids),
-                    FuturesOddsSnapshot.captured_at >= commence_dt,
+                    FuturesOddsSnapshot.captured_at >= live_start_dt,
                     FuturesOddsSnapshot.probability.isnot(None),
                     FuturesOddsSnapshot.probability > 0.0,
                     FuturesOddsSnapshot.probability < 1.0,
