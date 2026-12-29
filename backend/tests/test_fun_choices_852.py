@@ -1486,3 +1486,44 @@ async def test_comparison_answers_endpoint_and_guards(owner_db):
     for role in ("reader", "other"):
         async with client(role) as c:
             assert (await c.post(COMPARE_ANSWERS, json=body)).status_code == 403
+
+
+def test_grade_sorting_handles_mixed_naive_and_utc_timestamps():
+    """Mixed offset-naive and UTC-aware graded_at rows sort cleanly by UTC instant."""
+    early_naive = datetime(2025, 3, 9, 9, 0, 0)  # naive -> treated as 09:00Z
+    late_aware = datetime(2025, 3, 9, 9, 5, 0, tzinfo=timezone.utc)
+    mid_aware = datetime(2025, 3, 9, 9, 2, 0, tzinfo=timezone.utc)
+
+    def _row(rid: int, item_key: str, grade: str, graded_at: datetime, *, is_check: bool = False):
+        return SimpleNamespace(
+            id=rid,
+            slate_id="slate-mixed-ts",
+            surface=SURFACE_LABEL_TRIAGE,
+            grader="user:1",
+            expert=True,
+            position=1,
+            item_key=item_key,
+            grade=grade,
+            note=None,
+            graded_at=graded_at,
+            served_card_json={"is_check": True, "check_kind": "planted"} if is_check else None,
+        )
+
+    real_rows = [
+        _row(1, "item-1", "great", late_aware),
+        _row(2, "item-1", "interesting", early_naive),
+    ]
+    check_rows = [
+        _row(3, "chk-1", "dull", mid_aware, is_check=True),
+        _row(4, "chk-1", "shareable", early_naive, is_check=True),
+    ]
+
+    # _decode_grade_row decodes SURFACE_LABEL_TRIAGE DB codes:
+    # "interesting" -> "fix", "shareable" -> "keep".
+    assert [r["grade"] for r in routes.first_grades(real_rows)] == ["fix"]
+    assert [r["grade"] for r in routes.latest_grades(real_rows)] == ["great"]
+    scored = {
+        r["item_key"]: r["grade"]
+        for r in routes.grades_for_label_scoring(real_rows + check_rows)
+    }
+    assert scored == {"item-1": "great", "chk-1": "keep"}

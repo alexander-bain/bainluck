@@ -32,7 +32,12 @@ from app.models.models import (
     User,
 )
 from app.services.database import get_db, get_db_rw
-from app.utils.guess_daily import _acquire_advisory_lock, today_pt
+from app.utils.guess_daily import (
+    FIVE_CARD_DAY_KIND,
+    _acquire_advisory_lock,
+    load_five_card_days,
+    today_pt,
+)
 from app.utils.guess_served_cards import with_bank_card_markets
 
 router = APIRouter(prefix="/api/guess/me", tags=["guess"])
@@ -84,6 +89,12 @@ class GuessUserGameSaveIn(BaseModel):
     meta_json: dict[str, Any] = Field(default_factory=dict)
     completed_at: Optional[datetime] = None
     answers: list[GuessUserAnswerIn] = Field(default_factory=list, max_length=200)
+
+
+class GuessFiveCardDayIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    day_pt: date
 
 
 class GuessCarryInRequest(BaseModel):
@@ -918,6 +929,64 @@ async def carry_in_my_guess_games(
     }
 
 
+@router.post("/five-card-day", status_code=200)
+async def save_my_five_card_day(
+    body: GuessFiveCardDayIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Count the first five Daily cards as playing that day, for the streak (570: A, #15273).
+
+    Only the day is kept. The Daily itself stays open: the board, the score and
+    ``daily_played`` still need all fifteen.
+    """
+    uid = int(current_user.id)
+    today = today_pt()
+    yesterday = today - timedelta(days=1)
+    # Yesterday too, for a fifth card answered just before midnight.
+    if body.day_pt not in (today, yesterday):
+        raise HTTPException(status_code=422, detail="day_pt out of range")
+
+    client_game_id = f"daily-five-{body.day_pt.isoformat()}"
+    await _acquire_advisory_lock(db, _DAILY_ACCOUNT_LOCK_NS, uid)
+    existing = await _find_existing_game(
+        db,
+        user_id=uid,
+        game_kind=FIVE_CARD_DAY_KIND,
+        day_pt=body.day_pt,
+        client_game_id=client_game_id,
+    )
+    if existing is None:
+        db.add(
+            GuessUserGame(
+                user_id=uid,
+                game_kind=FIVE_CARD_DAY_KIND,
+                day_pt=body.day_pt,
+                client_game_id=client_game_id,
+                cards_count=5,
+                completed_at=datetime.now(timezone.utc),
+            )
+        )
+    await db.commit()
+
+    days = set(
+        (
+            await db.scalars(
+                select(GuessUserGame.day_pt)
+                .where(
+                    GuessUserGame.user_id == uid,
+                    GuessUserGame.game_kind.in_(("daily", FIVE_CARD_DAY_KIND)),
+                )
+                .distinct()
+            )
+        ).all()
+    )
+    return {
+        "day_pt": body.day_pt.isoformat(),
+        "streak": _compute_daily_streak(days, anchor_day=today),
+    }
+
+
 @router.get("/games", status_code=200)
 async def get_my_guess_games(
     day: Optional[date] = Query(default=None),
@@ -946,10 +1015,12 @@ async def get_my_guess_games(
             )
         ).all()
     )
+    daily_days |= await load_five_card_days(db, user_id=uid, today=anchor_today)
 
     stmt = select(GuessUserGame).where(
         GuessUserGame.user_id == uid,
         GuessUserGame.day_pt == target_day,
+        GuessUserGame.game_kind != FIVE_CARD_DAY_KIND,
     )
     if game_kind is not None:
         stmt = stmt.where(GuessUserGame.game_kind == game_kind)

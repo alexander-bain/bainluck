@@ -934,7 +934,28 @@ struct FuturesDetailView: View {
 
     // MARK: - Outcomes
 
+    @ViewBuilder
     private func outcomesSection(_ market: FuturesMarketDetail) -> some View {
+        if let emptyOptionsMessage = FuturesAtlasPresentation11666.emptyOptionsMessage(for: market) {
+            Text(emptyOptionsMessage)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(DS.cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(DS.border, lineWidth: 0.5)
+                )
+                .accessibilityIdentifier("futures-no-options-note-legacy-13916")
+        } else {
+            outcomesListSection(market)
+        }
+    }
+
+    private func outcomesListSection(_ market: FuturesMarketDetail) -> some View {
         let color = categoryColor(market)
         let isNumerical = NumericalMarketScaleOrder228.isNumericalScale(
             labels: market.outcomes.map(\.name),
