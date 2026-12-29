@@ -33,6 +33,7 @@ class _Store:
         self.held = {}
         self.misses = 0
         self.read_status = None
+        self.lose_confirmation = False
 
     async def read(self, _db, identity, **_kwargs):
         if self.read_status is not None:
@@ -48,6 +49,8 @@ class _Store:
             self.misses = max(0, self.misses - 1)
             return {"status": STATUS_CAS_MISS}
         self.held[envelope.identity] = envelope
+        if self.lose_confirmation:
+            return {"status": "error"}
         return {"status": "ok"}
 
 
@@ -117,7 +120,7 @@ def test_a_refused_save_is_made_good_by_the_next_message(store, send, caplog):
     send("card_1", "visit")
     store.read_status = "unavailable"
     with caplog.at_level("WARNING", logger=guess_first_day.logger.name):
-        assert send("card_1", "visit").status_code == 503
+        assert send("card_1", "visit").status_code == 409
     assert "guess_first_day_refused first_day=2025-06-15 status=unavailable" in caplog.text
     store.read_status = None
     assert send("card_5", "visit").status_code == 202
@@ -136,10 +139,13 @@ def test_a_return_by_a_second_ad_tap_is_told_apart(store, send):
     assert _row(store) == {"visit": 2, "back_visit": 2, "back_by_ad": 1}
 
 
-def test_a_browser_that_may_be_counted_twice_is_marked(store, send):
+def test_a_save_that_may_have_landed_is_not_called_refused(store, send):
     send("visit")
-    send("card_5", unsure=True)
-    assert _row(store) == {"visit": 2, "card_1": 1, "card_5": 1, "unsure": 1}
+    store.lose_confirmation = True
+    assert send("card_1", "visit").status_code == 503
+    store.lose_confirmation = False
+    send("card_5", "visit", unsure=True)
+    assert _row(store) == {"visit": 1, "card_1": 2, "card_5": 1, "unsure": 1}
 
 
 def test_links_keep_their_own_rows_and_unsafe_tags_are_dropped(store, send):
@@ -183,7 +189,7 @@ def test_a_lost_race_is_tried_again_and_an_unreadable_day_is_left_alone(store, s
 
     for status in ("unavailable", "corrupt"):
         store.read_status = status
-        assert send("visit").status_code == 503
+        assert send("visit").status_code == 409
     assert _rows(store) == before
 
 

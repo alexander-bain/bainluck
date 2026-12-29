@@ -9,8 +9,8 @@
  *
  * One message carries everything the server hasn't confirmed yet, and the server stores all of it
  * or none. So a refused save can't leave a browser counted at card 5 but not at card 1: the next
- * message brings both. If no answer came back, the browser asks again and says it is unsure, so
- * the totals show how many may have been counted twice.
+ * message brings both. If the browser can't tell whether a message was stored, it asks again and
+ * says it is unsure, so the totals show how many may have been counted twice.
  *
  * Only a browser opening the game for the first time gets a group. One that played before this
  * shipped, or that can't keep anything, is in none, so it is left out of both halves of a rate.
@@ -38,11 +38,11 @@ interface FirstDayGroup {
   told: FirstDayStage | null;
   /** It opened the game again the next day, and the server hasn't confirmed that yet. */
   returned?: boolean;
-  /** That return came through a paid ad link again. */
+  /** That return opened on a paid ad's link: a new tap on an ad, or the ad's page reopened. */
   returnedByAd?: boolean;
   /** A message went out and no answer has come. */
   asking?: boolean;
-  /** An earlier message got no answer, so what is sent next may already be counted. */
+  /** An earlier message may have been stored, so what is sent next may already be counted. */
   unsure?: boolean;
 }
 
@@ -118,7 +118,9 @@ function tell(now: Date): void {
       credentials: "omit",
     }),
   ).then(
-    (response) => settle(message, response?.ok ? "stored" : "refused", now),
+    // Only a 4xx says that nothing was stored.
+    (response) =>
+      settle(message, response?.ok ? "stored" : response?.status < 500 ? "refused" : "no answer", now),
     () => settle(message, "no answer", now),
   );
 }
@@ -169,8 +171,9 @@ export function noteGameOpened(now: Date = new Date()): void {
         return;
       }
       if (daysOn === 1 && !group.returned) {
-        const { utm_medium } = getCurrentDailyFunnelAttribution() ?? captureDailyFunnelAttribution();
-        keep({ ...group, returned: true, returnedByAd: isPaidAdLink(new URLSearchParams({ utm_medium })) });
+        // The address itself: a page left open overnight still holds yesterday's tags in memory.
+        const returnedByAd = isPaidAdLink(new URLSearchParams(window.location.search));
+        keep({ ...group, returned: true, returnedByAd });
       }
     } else {
       if (window.localStorage.getItem(`${FIRST_OPEN_PREFIX}_G`)) return;

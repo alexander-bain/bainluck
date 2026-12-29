@@ -9,8 +9,8 @@ odds of coming back.
   visit after that day, once its counts are stored.
 - One message carries every stage the browser has reached that was not confirmed yet, and
   all of it is stored or none. A refused save can't leave a browser at card 5 but not at
-  card 1. A browser that got no answer asks again with ``unsure`` set, so ``unsure`` is
-  how many browsers may be counted twice.
+  card 1. A browser asks again after a failure, and sets ``unsure`` unless it was told
+  that nothing was stored. So ``unsure`` is how many browsers may be counted twice.
 - The server keeps only totals, one row per first day and link, in the existing
   ``durable_snapshots`` table: no cookie, no person, device, session or address, and not
   even the coarse device class the Daily funnel has (608: A).
@@ -19,8 +19,8 @@ odds of coming back.
   new browser. ``back_*`` is exact: a browser that got to card 5 and stopped adds one to
   ``back_card_5`` only. So the group that stopped at card 5 is ``card_5 - finish``
   players, and ``back_card_5`` of them returned.
-- ``back_by_ad`` is how many of a row's returns came through a paid ad link again. The
-  rest came back without a new ad tap.
+- ``back_by_ad`` is how many of a row's returns opened on a paid ad's link: a new tap on
+  an ad, or the ad's page reopened. The rest came back without a new tap.
 - Both halves are stored under the first day, so one row holds a rate's two halves. A first day
   is closed once the Pacific day after it is over.
 - Each stored count writes one ``guess_first_day_group`` line with the row's running
@@ -81,7 +81,7 @@ class FirstDayEventIn(BaseModel):
     after: Optional[Stage] = None
     reached: Stage
     returned: bool = False
-    # The return came through a paid ad link again, so it was paid for twice.
+    # The return opened on a paid ad's link: a new tap on an ad, or the ad's page reopened.
     returned_by_ad: bool = False
     unsure: bool = False
 
@@ -158,6 +158,7 @@ async def record_first_day_event(
     counts = body.counts()
     identity = snapshot_identity(body.first_day)
     status = "error"
+    sure = True
     for _ in range(MAX_CAS_RETRIES):
         read = await read_snapshot(
             db, identity, expected_version=SCHEMA_VERSION, max_age_s=float("inf")
@@ -192,8 +193,13 @@ async def record_first_day_event(
             )
             return {"accepted": True}
         if status != STATUS_CAS_MISS:
+            # The write may have landed before its confirmation was lost.
+            sure = False
             break
     logger.warning(
         "guess_first_day_refused first_day=%s status=%s", body.first_day.isoformat(), status
     )
-    raise HTTPException(status_code=503, detail="Could not store this count right now.")
+    # 409 only when nothing was stored. The browser treats any other failure as unsure.
+    if sure:
+        raise HTTPException(status_code=409, detail="Nothing was stored. Send it again.")
+    raise HTTPException(status_code=503, detail="This count may not have been stored.")

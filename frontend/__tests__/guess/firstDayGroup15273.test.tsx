@@ -101,17 +101,25 @@ describe("#15273: a new browser's first-day group", () => {
       await open(link, DAY_TWO);
       expect(sent().at(-1)).toMatchObject({ returned: true, returned_by_ad: byAd });
     }
+
+    // The ad's page stays open overnight, and Play opens the game again without the ad's link.
+    window.localStorage.clear();
+    await open(AD_LINK, DAY_ONE);
+    window.history.replaceState(null, "", "/guess?from=start");
+    noteGameOpened(DAY_TWO);
+    expect(sent().at(-1)).toMatchObject({ ...AD_TAGS, returned: true, returned_by_ad: false });
+    await answers();
   });
 
   it("brings a refused stage with the next one, and a refused return at the next opening", async () => {
     await open(AD_LINK, DAY_ONE);
-    jest.mocked(globalThis.fetch).mockImplementation(reply(503));
+    jest.mocked(globalThis.fetch).mockImplementation(reply(409));
     await reach("card_1", DAY_ONE);
     jest.mocked(globalThis.fetch).mockImplementation(reply(202));
     await reach("card_5", DAY_ONE);
     expect(messages()).toEqual([">visit", "visit>card_1", "visit>card_5"]);
 
-    jest.mocked(globalThis.fetch).mockImplementation(reply(503));
+    jest.mocked(globalThis.fetch).mockImplementation(reply(409));
     await open("", DAY_TWO);
     jest.mocked(globalThis.fetch).mockImplementation(reply(202));
     await open("", DAY_THREE);
@@ -140,6 +148,13 @@ describe("#15273: a new browser's first-day group", () => {
     await open("", DAY_TWO);
     await open("", DAY_TWO);
     expect(messages().slice(4)).toEqual(["finish>finish back", "finish>finish back ?"]);
+
+    // The server lost its own confirmation.
+    window.localStorage.clear();
+    jest.mocked(globalThis.fetch).mockImplementationOnce(reply(503));
+    await open(AD_LINK, DAY_ONE);
+    await reach("card_1", DAY_ONE);
+    expect(messages().slice(6)).toEqual([">visit", ">card_1 ?"]);
   });
 
   it("keeps a named campaign, so test visits stay out of the players' groups", async () => {
@@ -207,6 +222,9 @@ describe("#15273: the game tells it what happened", () => {
     });
     window.scrollTo = jest.fn();
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("2025-01-02")) {
+        return { ok: false, status: 404, json: async () => ({ detail: "No game that day" }) } as unknown as Response;
+      }
       const day = new Date().toISOString().slice(0, 10);
       const body = String(input).includes("/api/guess/today")
         ? { day, today_day: day, is_today: true, edition_code: PACK.code, pack: { ...PACK, id: day } }
@@ -234,8 +252,14 @@ describe("#15273: the game tells it what happened", () => {
 
     await act(async () => root?.unmount());
     jest.setSystemTime(DAY_TWO);
-    await openPage("/guess");
+    await openPage("/guess?from=start");
     expect(messages()).toEqual([">visit", "visit>card_1", "card_1>card_1 back"]);
     expect(sent()[2]).toMatchObject({ first_day: "2025-11-18", ...AD_TAGS });
+  });
+
+  it("counts someone whose link was to a day that is gone and who gets today's cards", async () => {
+    await openPage("/guess?day=2025-01-02&utm_source=share&utm_content=old_link");
+    expect(messages()).toEqual([">visit"]);
+    expect(sent()[0]).toMatchObject({ utm_source: "share", utm_content: "old_link" });
   });
 });
