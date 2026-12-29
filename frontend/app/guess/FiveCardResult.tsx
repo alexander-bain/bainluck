@@ -42,9 +42,10 @@ export function fiveCardResult(daily: Daily) {
 
   return (
     <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="step-end-screen">
-      <div className="mx-auto max-w-md space-y-3" data-testid="five-card-result">
+      {/* On a short phone both buttons have to clear the privacy banner with the score still on screen. */}
+      <div className="mx-auto max-w-md space-y-3 [@media(max-height:599px)]:space-y-2" data-testid="five-card-result">
         <Header pack={pack} right="" />
-        <section className={`${PANEL} space-y-2.5 text-center`}>
+        <section className={`${PANEL} space-y-2.5 text-center [@media(max-height:599px)]:pb-3`}>
           <h2 className="text-4xl font-black leading-tight text-text-primary" data-testid="five-card-score">
             You got {right} of {cards}
           </h2>
@@ -73,19 +74,21 @@ export function fiveCardResult(daily: Daily) {
         </section>
 
         <div className="text-center text-sm text-text-primary">
-          <p className="text-base font-semibold leading-snug" data-testid="five-card-played">
-            You&apos;ve played {dayPossessive} game.
+          <p>
+            <span className="font-semibold" data-testid="five-card-played">
+              You&apos;ve played {dayPossessive} game.
+            </span>{" "}
+            <span data-testid="five-card-stop-note">You can stop here.</span>
           </p>
           {fiveCardStreak > 0 && (
             <p className="font-semibold" data-testid="five-card-streak">
               {fiveCardStreak}-day streak on your account.
             </p>
           )}
-          <p data-testid="five-card-stop-note">You can stop here.</p>
         </div>
 
         {/* A double tap on "See your score" must not press either of these. */}
-        <FirstMomentShield className="space-y-3">
+        <FirstMomentShield className="space-y-3 [@media(max-height:599px)]:space-y-2">
         <div>
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
             Play {total - cards} more to rank

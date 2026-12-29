@@ -344,10 +344,17 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     await open(AD);
     await play(5);
     expect(moved()).toEqual([]);
-    layout = { ...layout, "five-card-score": [140, 190], "round-button": [350, 402], "ask-a-friend-send": [438, 482] };
+    // The privacy banner is up and the line over the second button wraps: the tallest this screen gets.
+    layout = { ...layout, "five-card-score": [141, 186], "round-button": [334, 386], "ask-a-friend-send": [460, 504] };
     await click(find("next-button"));
     expect(find("five-card-score")).not.toBeNull();
-    expect(moved()).toEqual([482 + VIEW_MARGIN_PX - 446]);
+    expect(moved()).toEqual([504 + VIEW_MARGIN_PX - 446]);
+    // All of the second button clears the banner, and the score stays under the header.
+    expect(504 - moved()[0]).toBeLessThanOrEqual(446 - VIEW_MARGIN_PX);
+    expect(141 - moved()[0]).toBeGreaterThanOrEqual(57 + VIEW_MARGIN_PX);
+    // What keeps it that short: one line where there were two, and closer rows on a short phone.
+    expect(find("five-card-stop-note")?.parentElement).toBe(find("five-card-played")?.parentElement);
+    expect(find("five-card-result")?.className).toContain("[@media(max-height:599px)]:space-y-2");
   });
 
   it("a double tap on See your score presses nothing on the score screen", async () => {
