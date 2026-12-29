@@ -6192,6 +6192,29 @@ async def test_a_sportsbook_board_dated_to_another_seasons_game_is_counted_by_it
     assert family_markers_unmet(page, dict(GOLD_FAMILY)["super bowl"]) == []
 
 
+@pytest.mark.parametrize("typed", _NIGHTLY_SUPER_BOWL)
+@pytest.mark.parametrize("copy", [True, False])
+async def test_the_dropdown_counts_a_rolled_board_by_its_words_as_the_page_does(
+    super_bowl, typeahead, typed, copy
+):
+    """The same board must not lose its standing on the page and keep it in the
+    dropdown. Rolled to another season's game it is one board among the narrower ones
+    on both, whether or not a venue's copy of this season is in reach."""
+    from app.utils.futures_verified_title import NFL_TITLE
+
+    next_seasons = NFL_TITLE.games[0].game_at + timedelta(days=364)
+    page = await super_bowl(typed, *_narrower_boards(), kickoff=next_seasons, copy=copy)
+    rows = [row for row in (await typeahead(typed))["suggestions"] if row["type"] == "futures"]
+    texts = [row["text"] for row in rows]
+    assert texts, typed
+    if copy:
+        assert texts[0] == "2027 NFL Champion", texts
+        assert _titles(page)[0] == "2027 NFL Champion", _titles(page)
+    else:
+        assert texts[0] != _REVIEWED, texts
+        assert _titles(page)[0] != _REVIEWED, _titles(page)
+
+
 async def test_last_seasons_settled_board_does_not_lead_the_reviewed_one(super_bowl):
     old = _board("old", "2029 Pro Football Champion", tier=1, volume=999_999, settled=True)
     page = await super_bowl("super bowl winner", old, *_narrower_boards())

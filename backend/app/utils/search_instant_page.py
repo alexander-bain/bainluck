@@ -23,7 +23,6 @@ import unicodedata
 from datetime import UTC, datetime
 
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
-from app.utils.futures_verified_title import SUPER_BOWL_2027_BOARD_ID
 from app.utils.instant_answer_ranking import _SHORT, Candidate, rank_instant_answers
 from app.utils.market_label_normalization import rewrite_venue_league_vocabulary
 from app.utils.search_side_markets import SIDE_MARKET_ALIASES, lead_rows_first, lead_wordings
@@ -784,12 +783,21 @@ def _leads_a_winner_question(title: str, raw_query: str, ctx: dict) -> bool:
 
 
 def winner_board_first_in_the_dropdown(
-    rows: list[dict], raw_query: str, expanded: list[tuple[str, str | None]]
+    rows: list[dict],
+    raw_query: str,
+    expanded: list[tuple[str, str | None]],
+    *,
+    reviewed_board: int | None = None,
 ) -> list[dict]:
     """#14073: the dropdown of a winner question lists the board that says who wins
     ahead of its other market rows ("NBA Finals MVP Winner" holds every typed word of
     "nba finals winner", and the scorer reads that as the better match). Teams, games
-    and tournament pages keep their places. Only a board that made the list is moved."""
+    and tournament pages keep their places. Only a board that made the list is moved.
+
+    ``reviewed_board`` (#16893) is the number of the market a review named the event's
+    own board, when the caller knows one. It is counted as the event itself, whatever
+    league word its title carries; with none given every board is counted by its words.
+    """
     wordings = event_wordings(
         expanded, raw_query, synonyms=_SEARCH_TERM_SYNONYMS, other_wordings=_other_wordings
     )
@@ -801,8 +809,9 @@ def winner_board_first_in_the_dropdown(
         is_market=lambda row: row.get("type") == "futures",
         title_of=lambda row: row.get("text"),
         is_decided=lambda row: _decided_band(row) != 0,
-        # #16893: the reviewed title board is the event's own, whatever its league word.
-        review_leads=lambda row: row.get("market_id") == SUPER_BOWL_2027_BOARD_ID,
+        review_leads=lambda row: (
+            reviewed_board is not None and row.get("market_id") == reviewed_board
+        ),
     )
 
 

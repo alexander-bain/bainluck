@@ -536,6 +536,56 @@ def test_the_routes_pass_counts_the_reviewed_title_board_as_the_events_own(monke
     assert events_route._winner_boards_first(markets, more, "super bowl halftime") is markets
 
 
+def test_the_dropdown_and_the_page_decide_the_reviewed_board_the_same_way(monkeypatch):
+    """#16893. One board, three states: this season's title, the same number once the
+    sportsbook has dated it to another season's game, and the same title under another
+    number. With no venue copy in reach, in every order the boards can come in, the
+    dropdown leads with it exactly when the page does."""
+    from datetime import timedelta
+    from itertools import permutations
+
+    from app.utils.futures_verified_title import NFL_TITLE, SUPER_BOWL_2027_BOARD_ID
+
+    monkeypatch.setattr(events_route, "futures_reader_name", lambda m: m.shown)
+    monkeypatch.setattr(events_route, "_search_board_is_decided", lambda m: m.decided)
+    game = NFL_TITLE.games[0].game_at
+    boards = {
+        "current": _sportsbook_board(SUPER_BOWL_2027_BOARD_ID, game),
+        "rolled": _sportsbook_board(SUPER_BOWL_2027_BOARD_ID, game + timedelta(days=364)),
+        "another number": _sportsbook_board(SUPER_BOWL_2027_BOARD_ID + 1, game),
+    }
+    others = [
+        SimpleNamespace(**vars(board), id=number)
+        for number, board in enumerate((MVP_WINNER, NFC, AD), 1)
+    ]
+    plain = [("super", None), ("bowl", None)]
+    led = {state: 0 for state in boards}
+    for state, board in boards.items():
+        # what the route keeps while it builds the dropdown's market rows
+        told = board.id if events_route._is_the_reviewed_title_board(board) else None
+        assert (told is not None) == (state == "current")
+        for typed, expanded in (
+            ("super bowl", plain),
+            ("super bowl winner", [*plain, ("winner", "champion")]),
+            ("who will win the super bowl", [("win", None), *plain]),
+        ):
+            for order in permutations([*others, board]):
+                page = events_route._winner_boards_first(list(order), expanded, typed)
+                rows = [{**suggestion("futures", m.shown), "market_id": m.id} for m in order]
+                dropdown = page_rules.winner_board_first_in_the_dropdown(
+                    rows, typed, expanded, reviewed_board=told
+                )
+                assert [row["market_id"] for row in dropdown] == [m.id for m in page], (
+                    state,
+                    typed,
+                )
+                # did it pass a board one word narrower that came before it?
+                narrower = [m for m in order[: order.index(board)] if m is not others[2]]
+                led[state] += any(page.index(board) < page.index(m) for m in narrower)
+    # 3 searches x the 16 orders of 24 in which a narrower board came before it
+    assert led == {"current": 48, "rolled": 0, "another number": 0}
+
+
 # --- the statement --------------------------------------------------------------------------------------
 
 
@@ -643,17 +693,23 @@ def test_the_dropdown_lists_the_reviewed_title_board_ahead_of_the_boards_one_wor
     nfc = {**suggestion("futures", "NFL: 2030 NFC Champion"), "market_id": 2}
     mvp = {**suggestion("futures", "Super Bowl LXV MVP Winner"), "market_id": 3}
     ad = {**AD_ROW, "market_id": 4}
+
+    def dropdown(rows, board=SUPER_BOWL_2027_BOARD_ID):
+        return page_rules.winner_board_first_in_the_dropdown(
+            rows, "super bowl winner", ASKED, reviewed_board=board
+        )
+
     rows = [TEAM, mvp, ad, nfc, reviewed]
-    out = page_rules.winner_board_first_in_the_dropdown(rows, "super bowl winner", ASKED)
+    out = dropdown(rows)
     assert out == [TEAM, reviewed, mvp, ad, nfc]
     # with a venue's own copy beside it, both lead in the order they came
     copy = {**BOARD_ROW, "market_id": 5}
-    out = page_rules.winner_board_first_in_the_dropdown([ad, copy, mvp, reviewed], "super bowl winner", ASKED)
+    out = dropdown([ad, copy, mvp, reviewed])
     assert out == [copy, reviewed, ad, mvp]
     # the same title under another number is counted by its words, like any board
     same_title = {**reviewed, "market_id": SUPER_BOWL_2027_BOARD_ID + 1}
     rows = [mvp, ad, same_title]
-    assert page_rules.winner_board_first_in_the_dropdown(rows, "super bowl winner", ASKED) == [
+    assert dropdown(rows) == [
         mvp,
         same_title,
         ad,
@@ -661,7 +717,19 @@ def test_the_dropdown_lists_the_reviewed_title_board_ahead_of_the_boards_one_wor
     # and a reviewed board with nothing left to ask leads nothing
     settled = {**reviewed, "top_outcomes": [{"name": "Marlow", "probability": 0.99}]}
     rows = [ad, settled]
-    assert page_rules.winner_board_first_in_the_dropdown(rows, "super bowl winner", ASKED) is rows
+    assert dropdown(rows) is rows
+    # told of no reviewed board, or of another one, it is counted by its words
+    rows = [mvp, ad, reviewed]
+    assert dropdown(rows, None) == [mvp, reviewed, ad]
+    assert dropdown(rows, SUPER_BOWL_2027_BOARD_ID + 1) == [mvp, reviewed, ad]
+    assert page_rules.winner_board_first_in_the_dropdown(rows, "super bowl winner", ASKED) == [
+        mvp,
+        reviewed,
+        ad,
+    ]
+    # and a row with no market number is never the reviewed board
+    numberless = suggestion("futures", "NFL Super Bowl Winner")
+    assert dropdown([mvp, ad, numberless]) == [mvp, numberless, ad]
 
 
 def test_a_served_title_is_matched_as_a_reader_is_shown_it():
@@ -685,8 +753,20 @@ def test_the_dropdown_has_the_same_three_wirings_and_skips_a_word_still_being_ty
     assert "case((or_(*_ta_winner_arms), 0), else_=1).asc()" in src
     promote = src.index("suggestions = promote_answering_rows(suggestions, _ta_intent)")
     mine = src.index(
-        "suggestions = winner_board_first_in_the_dropdown(suggestions, q, ta_expanded)"
+        "suggestions = winner_board_first_in_the_dropdown(\n"
+        "        suggestions, q, ta_expanded, reviewed_board=_ta_reviewed_board\n"
+        "    )"
     )
+    # #16893: the board's number comes from the page's own current-title rule, asked of
+    # the live row where the dropdown's market rows are built. Never from a constant.
+    assert "    _ta_reviewed_board: int | None = None\n" in src
+    asked = src.index(
+        "        if _is_the_reviewed_title_board(market):\n"
+        "            _ta_reviewed_board = market.id\n"
+    )
+    assert src.index("_ta_market_facts.append(_market_facts(market))") < asked < mine
+    assert src.count("_ta_reviewed_board = ") == 1
+    assert "SUPER_BOWL_2027_BOARD_ID" not in src
     assert promote < mine < src.index("_typeahead_stamp_related_game_listings(suggestions)")
 
 
