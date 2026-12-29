@@ -23,6 +23,7 @@ import unicodedata
 from datetime import UTC, datetime
 
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
+from app.utils.futures_verified_title import SUPER_BOWL_2027_BOARD_ID
 from app.utils.instant_answer_ranking import _SHORT, Candidate, rank_instant_answers
 from app.utils.market_label_normalization import rewrite_venue_league_vocabulary
 from app.utils.search_side_markets import SIDE_MARKET_ALIASES, lead_rows_first, lead_wordings
@@ -800,6 +801,8 @@ def winner_board_first_in_the_dropdown(
         is_market=lambda row: row.get("type") == "futures",
         title_of=lambda row: row.get("text"),
         is_decided=lambda row: _decided_band(row) != 0,
+        # #16893: the reviewed title board is the event's own, whatever its league word.
+        review_leads=lambda row: row.get("market_id") == SUPER_BOWL_2027_BOARD_ID,
     )
 
 

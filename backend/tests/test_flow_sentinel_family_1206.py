@@ -145,10 +145,40 @@ def test_a_miss_on_first_says_which_market_the_page_opened_with():
     assert family_markers_noted(PAGE, ("first:college basketball champion",)) == []
 
 
+def test_first_is_met_by_either_of_two_wordings():
+    """#16893. The champion's board is served under the title its prices are blended on
+    ("NFL Super Bowl Winner"), or under a venue's own while that board is not current
+    ("2027 NFL Champion"). Either is the page opening with the champion's board."""
+    marker = "first:harbor champion|harbor bowl winner"
+    for title in ("2031 Harbor Champion", "Harbor Bowl Winner", "HARBOR bowl WINNER?"):
+        assert unmet(marker, page={"futures": [_card(1, title)]}) == [], title
+    for title in ("Harbor Bowl coin toss", "Harbor Bowl", "Bowl Winner", "Champion"):
+        assert unmet(marker, page={"futures": [_card(1, title)]}) == [marker], title
+    # every word of ONE wording: the two may not be pieced together
+    pieced = {"futures": [_card(1, "Harbor Winner")]}
+    assert unmet(marker, page=pieced) == [marker]
+    assert unmet("first:|", page={"futures": [_card(1, "Harbor Champion")]}) == ["first:|"]
+    assert family_markers_noted({"futures": [_card(1, "Harbor Bowl coin toss")]}, (marker,)) == [
+        f"{marker}: the page opens with 'Harbor Bowl coin toss'"
+    ]
+
+
+def test_first_reads_a_title_by_its_whole_words():
+    """#16893. "WNBA Champion" held "nba champion" letter for letter, so the women's
+    board at the head of an "nba finals" page met the men's marker."""
+    womens = {"futures": [_card(1, "WHBL Champion")]}
+    assert unmet("first:hbl champion", page=womens) == ["first:hbl champion"]
+    assert unmet("first:whbl champion", page=womens) == []
+    assert unmet("first:hbl champion", page={"futures": [_card(1, "2031 HBL Champion")]}) == []
+    # punctuation and case are not part of a word
+    assert unmet("first:hbl champion", page={"futures": [_card(1, "HBL: 2031 Champion?")]}) == []
+    assert unmet("first:champ", page={"futures": [_card(1, "HBL Champion")]}) == ["first:champ"]
+
+
 def test_the_winner_questions_ask_for_the_winner_board_first():
     asked = dict(GOLD_FAMILY)
     for query in ("who will win the super bowl", "super bowl winner"):
-        assert asked[query] == ("first:nfl champion",)
+        assert asked[query] == ("first:nfl champion|nfl super bowl winner",)
     assert asked["who will win march madness"] == ("first:college basketball champion",)
     assert asked["world series winner"] == ("first:mlb champion",)
 
@@ -167,7 +197,7 @@ def test_the_bare_names_of_the_marquee_championships_ask_for_it_first_too():
     """Ruled by the owner: "super bowl" alone opens with the champion's board. Asked nightly
     for the four whose board's title was read on the catalog copy."""
     asked = dict(GOLD_FAMILY)
-    assert "first:nfl champion" in asked["super bowl"]
+    assert "first:nfl champion|nfl super bowl winner" in asked["super bowl"]
     assert "first:college basketball champion" in asked["march madness"]
     assert "first:nba champion" in asked["nba finals"]
     assert "first:mlb champion" in asked["world series"]
@@ -440,12 +470,12 @@ async def test_a_miss_on_the_first_market_names_the_market_that_led():
     assert result["failures"] == [
         {
             "query": "super bowl",
-            "detail": "'super bowl' does not show: first:nfl champion "
-            "(first:nfl champion: the page opens with 'Harbor Bowl coin toss')",
+            "detail": "'super bowl' does not show: first:nfl champion|nfl super bowl winner "
+            "(first:nfl champion|nfl super bowl winner: the page opens with 'Harbor Bowl coin toss')",
         }
     ]
     [read] = [r for r in result["evidence"]["per_entity"] if r["query"] == "super bowl"]
-    assert read["noted"] == ["first:nfl champion: the page opens with 'Harbor Bowl coin toss'"]
+    assert read["noted"] == ["first:nfl champion|nfl super bowl winner: the page opens with 'Harbor Bowl coin toss'"]
 
 
 async def test_an_option_named_with_no_price_files_nothing_and_is_in_the_evidence():

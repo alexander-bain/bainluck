@@ -5922,3 +5922,293 @@ async def test_a_bare_name_has_no_instant_answer(tied_page):
     assert {_HOOPS, seeds} <= set(_titles(after))
     assert "instant_answer" not in after
 
+
+
+# ---- the Super Bowl's reviewed board (#16893) ----
+#
+# The night #16893 was filed, three Super Bowl searches missed "the first market is the
+# NFL champion's". The page had opened with the champion's board each time. Three venues
+# list that question; one title is reviewed as the board their prices are blended on, the
+# sportsbook's "NFL Super Bowl Winner", and a card of any of the three is served under
+# that title once the blend is held. The check asked for a title holding "champion".
+#
+# What was wrong in the order: counted by its words the reviewed board has one beyond the
+# event ("NFL"). A venue's own copy ("2027 Pro Football Champion", none) was listed ahead
+# of it, in the dropdown and on a page built before the blend was held. And with no copy
+# in reach it tied with every board one word narrower, a most-valuable-player market
+# among them, and the order they came in decided which led.
+
+_REVIEWED = "NFL Super Bowl Winner"
+_CLUBS = (
+    ("Marlow Herons", "MRH", 0.30),
+    ("Lakeside Gulls", "LKG", 0.25),
+    ("Hillside Otters", "HSO", 0.20),
+    ("Eastmere Terns", "EMT", 0.15),
+)
+
+
+def _narrower_boards():
+    """Every one ahead of the champion's boards by tier and by volume: the ad and
+    attendance markets that hold the typed words, and the boards one word narrower."""
+    return (
+        *[
+            _board(f"ad{i}", f"Will Brand {i} run an Ad during Super Bowl LXV?", _YES_NO, tier=1, volume=900_000 - i)
+            for i in range(8)
+        ],
+        *[
+            _board(f"seen{i}", f"Will Person {i} attend Super Bowl LXV?", _YES_NO, tier=1, volume=800_000 - i)
+            for i in range(6)
+        ],
+        _board("mvpwinner", "Super Bowl LXV MVP Winner", tier=1, volume=990_000),
+        _board("nfc", "Pro Football: 2030 NFC Champion", tier=1, volume=980_000),
+        _board("afc", "Pro Football: 2030 AFC Champion", tier=1, volume=970_000),
+        _board("toss", "Super Bowl LXV Coin Toss Winner", ("Heads", "Tails"), tier=1, volume=960_000),
+        _board("mvp", "Pro Football Championship MVP?", tier=1, volume=950_000),
+    )
+
+
+@pytest.fixture
+async def super_bowl(tied_page, entity_board, monkeypatch):
+    """``await super_bowl(query, *markets, held=True, copy=True, kickoff=None)``: the
+    page of a search over the Super Bowl as three venues list it, on real PostgreSQL.
+
+    The sportsbook's board is the reviewed one while its anchor names the reviewed game
+    (``kickoff``, that game unless given). ``copy``: Kalshi's own board of the question
+    is listed too. ``held``: the blend of the three is in hand when the page is built,
+    composed by the route's own resolver from these rows; without it the page is built
+    as it is when the blend passes its bound.
+    """
+    from sqlalchemy import select
+
+    from app.models.models import FuturesMarket, FuturesOutcome, Sport, Team
+    from app.routes import events as events_route
+    from app.routes import futures as futures_route
+    from app.routes import search as route
+    from app.utils.futures_verified_title import (
+        NFL_TITLE,
+        SUPER_BOWL_2027_ALIAS_ID,
+        SUPER_BOWL_2027_BOARD_ID,
+        Composition,
+    )
+
+    _engine, maker, _ids = entity_board
+    game = NFL_TITLE.games[0]
+
+    def _priced_option(market_id, key, name, chance):
+        return FuturesOutcome(
+            market_id=market_id,
+            external_id=key,
+            name=name,
+            rank=1,
+            current_probability=chance,
+            current_yes_bid=chance - 0.01,
+            current_yes_ask=chance + 0.01,
+            last_updated=datetime.now(timezone.utc),
+        )
+
+    async def _seed_the_venues(session, copy, kickoff) -> None:
+        nfl = await session.scalar(select(Sport).where(Sport.key == NFL_TITLE.team_sport_key))
+        for name, code, _chance in _CLUBS:
+            session.add(Team(sport_id=nfl.id, name=name, abbreviation=code))
+        key = NFL_TITLE.odds_api_sport_key
+        boards = [
+            FuturesMarket(
+                id=SUPER_BOWL_2027_BOARD_ID,
+                source="odds_api",
+                external_id=key,
+                name=_REVIEWED,
+                market_tier=5,
+                market_metadata={
+                    "odds_api_current_event": {
+                        "scope": "current_quotes_only",
+                        "sport_key": key,
+                        "event_id": "an-event",
+                        "commence_time": (kickoff or game.game_at).isoformat(),
+                        "polled_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                },
+            ),
+            FuturesMarket(
+                id=SUPER_BOWL_2027_ALIAS_ID,
+                source="polymarket",
+                external_id="PM-EVENT",
+                name=f"Pro Football: {game.edition} Champion",
+                market_tier=5,
+                volume=2,
+                resolution_date=game.game_at + timedelta(days=45),
+                market_metadata={
+                    "polymarket_event_id": "PM-EVENT",
+                    "polymarket_event_slug": NFL_TITLE.polymarket_slug_stem(game.edition),
+                },
+            ),
+        ]
+        ticker = NFL_TITLE.kalshi_event_ticker(game.edition)
+        if copy:
+            boards.append(
+                FuturesMarket(
+                    source="kalshi",
+                    external_id=ticker,
+                    name=f"{game.edition} Pro Football Champion",
+                    market_tier=5,
+                    volume=1,
+                    resolution_date=game.game_at,
+                )
+            )
+        for board in boards:
+            board.status, board.market_type, board.mutually_exclusive = "open", "field", True
+            board.sport_id = nfl.id
+            session.add(board)
+            await session.flush()
+            for place, (name, code, chance) in enumerate(_CLUBS):
+                # Each venue words a club its own way, and prices it a little apart.
+                if board.source == "kalshi":
+                    option = _priced_option(board.id, f"{ticker}-{code}", name.split()[0], chance + 0.02)
+                elif board.source == "polymarket":
+                    option = _priced_option(board.id, f"PM-{code}", name, chance - 0.02)
+                else:
+                    option = _priced_option(board.id, f"BOOK-{code}", name, chance)
+                option.rank = place + 1
+                session.add(option)
+        await session.commit()
+
+    async def _blend(_db, markets, _deadline, *, missed=None, started=None):
+        """The route's own resolver over these rows, with no bound to pass."""
+        out = {}
+        async with maker() as session:
+            for market in markets:
+                if market.id in out or not events_route._is_verified_search_market(market):
+                    continue
+                row = (
+                    await session.execute(
+                        futures_route._verified_title_market_stmt().where(FuturesMarket.id == market.id)
+                    )
+                ).unique().scalar_one()
+                verdict = await futures_route._compose_verified_title(session, row)
+                if isinstance(verdict, Composition):
+                    out[market.id] = verdict
+        return out
+
+    async def _not_in_time(_db, markets, _deadline, *, missed=None, started=None):
+        if missed is not None:
+            missed.extend(m.id for m in markets if events_route._is_verified_search_market(m))
+        return {}
+
+    async def _page(query, *markets, held=True, copy=True, kickoff=None):
+        async with maker() as session:
+            await _seed_the_venues(session, copy, kickoff)
+        monkeypatch.setattr(route, "_search_verified_titles", _blend if held else _not_in_time)
+        _before, after = await tied_page(query, *markets)
+        return after
+
+    return _page
+
+
+def _ids(payload: dict) -> list[int]:
+    return [row["id"] for row in payload["futures"]]
+
+
+_NIGHTLY_SUPER_BOWL = ("super bowl", "who will win the super bowl", "super bowl winner")
+
+
+@pytest.mark.parametrize("typed", [*_NIGHTLY_SUPER_BOWL, "Super Bowl champion", "superbowl"])
+async def test_a_super_bowl_search_opens_with_the_one_board_its_prices_are_blended_on(super_bowl, typed):
+    from app.utils.futures_verified_title import SUPER_BOWL_2027_BOARD_ID
+    from app.utils.search_results_page import first_market
+
+    page = await super_bowl(typed, *_narrower_boards())
+    assert _titles(page)[0] == _REVIEWED and _ids(page)[0] == SUPER_BOWL_2027_BOARD_ID, _titles(page)
+    assert first_market(page)["id"] == SUPER_BOWL_2027_BOARD_ID
+    # one card for the question: the venues' own copies are that card
+    assert _ids(page).count(SUPER_BOWL_2027_BOARD_ID) == 1
+    assert not [title for title in _titles(page) if title.endswith("NFL Champion") or title == "NFL: 2027 Champion"]
+    # and it states the blend of the three venues, not one venue's price
+    lead = page["futures"][0]["top_outcomes"][0]
+    assert lead["name"] == "Marlow Herons" and lead["probability"] not in (0.30, 0.32, 0.28)
+
+
+@pytest.mark.parametrize("typed", _NIGHTLY_SUPER_BOWL)
+async def test_the_nightly_check_takes_the_reviewed_board_for_the_champions(super_bowl, typed):
+    """What the three searches of #16893 missed. The page is the page production served:
+    it opens with the champion's board, under the title that holds no "champion"."""
+    from app.tasks.flow_sentinel import GOLD_FAMILY, family_markers_noted, family_markers_unmet
+
+    page = await super_bowl(typed, *_narrower_boards())
+    asked = dict(GOLD_FAMILY)[typed]
+    assert family_markers_unmet(page, asked) == [] and family_markers_noted(page, asked) == []
+    as_it_was_asked = ("first:nfl champion",)
+    assert family_markers_unmet(page, as_it_was_asked) == ["first:nfl champion"]
+    assert family_markers_noted(page, as_it_was_asked) == [
+        f"first:nfl champion: the page opens with '{_REVIEWED}'"
+    ]
+
+
+@pytest.mark.parametrize("typed", _NIGHTLY_SUPER_BOWL)
+@pytest.mark.parametrize("held", [True, False])
+async def test_with_no_venues_copy_in_reach_the_reviewed_board_still_leads_the_narrower_ones(
+    super_bowl, typed, held
+):
+    """A most-valuable-player market and the conference boards have one word beyond the
+    event, as the reviewed board has by its words, and each is ahead of it by tier and by
+    volume. A market that is not the champion's opened the page."""
+    page = await super_bowl(typed, *_narrower_boards(), held=held, copy=False)
+    assert _titles(page)[0] == _REVIEWED, _titles(page)
+    assert "Super Bowl LXV MVP Winner" in _titles(page)[1:]
+
+
+@pytest.mark.parametrize("typed", _NIGHTLY_SUPER_BOWL)
+async def test_before_the_blend_is_held_the_reviewed_board_is_first_and_the_venues_copy_after_it(
+    super_bowl, typed
+):
+    """Two cards for one question until the blend is in hand, which is as it was. The
+    reviewed board is the first of the two now; the venue's copy was."""
+    from app.tasks.flow_sentinel import GOLD_FAMILY, family_markers_unmet
+
+    page = await super_bowl(typed, *_narrower_boards(), held=False)
+    assert _titles(page)[:2] == [_REVIEWED, "2027 NFL Champion"], _titles(page)
+    assert "verified_title" in (page.get("degraded") or [])
+    assert family_markers_unmet(page, dict(GOLD_FAMILY)[typed]) == []
+
+
+@pytest.mark.parametrize("typed", _NIGHTLY_SUPER_BOWL)
+async def test_the_dropdown_lists_the_reviewed_board_first(super_bowl, typeahead, typed):
+    from app.tasks.flow_sentinel import dropdown_row_matches
+
+    await super_bowl(typed, *_narrower_boards())
+    rows = [row for row in (await typeahead(typed))["suggestions"] if row["type"] == "futures"]
+    assert rows and rows[0]["text"] == _REVIEWED, [row["text"] for row in rows]
+    assert dropdown_row_matches(rows[0], "says:super bowl")
+    assert "Super Bowl LXV MVP Winner" not in [row["text"] for row in rows[:1]]
+
+
+async def test_a_sportsbook_board_dated_to_another_seasons_game_is_counted_by_its_words(super_bowl):
+    """Once the sportsbook rolls its board to the next game it is no longer the reviewed
+    one. The venue's own board of this season has no word beyond the event and leads."""
+    from app.tasks.flow_sentinel import GOLD_FAMILY, family_markers_unmet
+    from app.utils.futures_verified_title import NFL_TITLE
+
+    next_seasons = NFL_TITLE.games[0].game_at + timedelta(days=364)
+    page = await super_bowl("super bowl", *_narrower_boards(), kickoff=next_seasons)
+    assert _titles(page)[0] == "2027 NFL Champion", _titles(page)
+    assert family_markers_unmet(page, dict(GOLD_FAMILY)["super bowl"]) == []
+
+
+async def test_last_seasons_settled_board_does_not_lead_the_reviewed_one(super_bowl):
+    old = _board("old", "2029 Pro Football Champion", tier=1, volume=999_999, settled=True)
+    page = await super_bowl("super bowl winner", old, *_narrower_boards())
+    assert _titles(page)[0] == _REVIEWED, _titles(page)
+    assert "2029 NFL Champion" not in _titles(page)[:1]
+
+
+async def test_the_game_itself_leads_beside_the_reviewed_board(super_bowl):
+    game = "Super Bowl LXV Winner"
+    page = await super_bowl(
+        "super bowl", _board("game", game, ("Marlow", "Lakeside"), tier=5, volume=2), *_narrower_boards()
+    )
+    assert sorted(_titles(page)[:2]) == sorted([_REVIEWED, game]), _titles(page)
+
+
+@pytest.mark.parametrize("typed", ["super bowl ad", "super bowl attend"])
+async def test_a_search_for_more_than_the_name_does_not_open_with_the_reviewed_board(super_bowl, typed):
+    page = await super_bowl(typed, *_narrower_boards())
+    assert _titles(page) and _titles(page)[0] != _REVIEWED, _titles(page)
+    assert "Super Bowl" in _titles(page)[0]

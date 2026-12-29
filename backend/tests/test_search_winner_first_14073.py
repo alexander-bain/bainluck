@@ -400,6 +400,142 @@ def test_the_routes_pass_moves_nothing_for_a_search_that_does_not_ask(monkeypatc
     ]
 
 
+# --- the board a review named the event's own (#16893) -------------------------------------------------
+#
+# The title every venue's price of the Super Bowl is blended on is the sportsbook board,
+# "NFL Super Bowl Winner". Counted by its words it has one beyond the event ("NFL"), so a
+# venue's own copy of the question led it, and with no copy in reach it tied with every
+# board one word narrower and the order they came in decided which led.
+
+REVIEWED = market("NFL Super Bowl Winner")
+MVP_WINNER = market("Super Bowl LXV MVP Winner")
+
+
+def reviewed_first(markets, wordings_, reviewed=(REVIEWED,)):
+    return rules.winner_boards_first(
+        markets,
+        titles_of=lambda m: (m.name, m.shown),
+        wordings=wordings_,
+        names_it=rules.names_every_word,
+        is_decided=lambda m: m.decided,
+        review_leads=lambda m: any(m is one for one in reviewed),
+    )
+
+
+def test_counted_by_its_words_the_reviewed_board_is_one_word_narrower_than_a_venues_copy():
+    assert rules.fewest_other_words([REVIEWED.name], BOTH) == 1
+    assert rules.fewest_other_words([CHAMPION.name, CHAMPION.shown], BOTH) == 0
+    # so, with no review, the venue's copy leads it, wherever the two came
+    assert first([AD, REVIEWED, CHAMPION], BOTH) == [CHAMPION, AD, REVIEWED]
+
+
+def test_without_a_venues_copy_it_tied_with_every_board_one_word_narrower():
+    """The fault a reader could meet: a most-valuable-player market and a conference's
+    board each have one word beyond the event too, and whichever came first led."""
+    assert rules.fewest_other_words([MVP_WINNER.name], BOTH) == 1
+    assert rules.fewest_other_words([NFC.name, NFC.shown], BOTH) == 1
+    assert first([MVP_WINNER, NFC, REVIEWED, AD], BOTH) == [MVP_WINNER, NFC, REVIEWED, AD]
+
+
+def test_the_reviewed_board_leads_the_boards_one_word_narrower():
+    assert reviewed_first([MVP_WINNER, NFC, REVIEWED, AD], BOTH) == [REVIEWED, MVP_WINNER, NFC, AD]
+    assert reviewed_first([AD, NFC, TOSS, REVIEWED], BOTH) == [REVIEWED, AD, NFC, TOSS]
+
+
+def test_the_reviewed_board_and_a_venues_copy_both_lead_in_the_order_they_came():
+    assert reviewed_first([AD, REVIEWED, NFC, CHAMPION], BOTH) == [REVIEWED, CHAMPION, AD, NFC]
+    assert reviewed_first([AD, CHAMPION, NFC, REVIEWED], BOTH) == [CHAMPION, REVIEWED, AD, NFC]
+    already = [REVIEWED, CHAMPION, AD]
+    assert reviewed_first(already, BOTH) is already
+
+
+def test_a_review_does_not_make_a_board_a_candidate():
+    """It only counts a candidate's words. A reviewed board that is decided, that does not
+    say who wins, or that is not of the searched event, leads nothing."""
+    settled = market("NFL Super Bowl Winner", decided=True)
+    assert reviewed_first([AD, settled, CHAMPION], BOTH, (settled,)) == [CHAMPION, AD, settled]
+    assert reviewed_first([AD, settled], BOTH, (settled,)) == [AD, settled]
+    not_a_winner_board = market("NFL Super Bowl MVP")
+    markets = [AD, not_a_winner_board]
+    assert reviewed_first(markets, BOTH, (not_a_winner_board,)) is markets
+    another_event = market("NHL Harbor Cup Winner")
+    assert reviewed_first([AD, another_event, CHAMPION], BOTH, (another_event,)) == [
+        CHAMPION,
+        AD,
+        another_event,
+    ]
+
+
+def test_no_review_and_a_review_of_no_board_are_the_same_order():
+    markets = [MVP_WINNER, NFC, REVIEWED, AD, CHAMPION]
+    assert reviewed_first(markets, BOTH, ()) == first(markets, BOTH)
+
+
+def _sportsbook_board(number, kickoff):
+    """The sportsbook's Super Bowl board as stored, dated to a game by its own anchor."""
+    from datetime import datetime, timezone
+
+    from app.utils.futures_verified_title import NFL_TITLE
+
+    key = NFL_TITLE.odds_api_sport_key
+    anchor = {
+        "scope": "current_quotes_only",
+        "sport_key": key,
+        "event_id": "an-event",
+        "commence_time": kickoff.isoformat(),
+        "polled_at": datetime.now(timezone.utc).isoformat(),
+    }
+    return SimpleNamespace(
+        **vars(REVIEWED),
+        id=number,
+        source="odds_api",
+        external_id=key,
+        status="open",
+        mutually_exclusive=True,
+        resolution_date=None,
+        market_metadata={"odds_api_current_event": anchor},
+    )
+
+
+def test_the_routes_pass_counts_the_reviewed_title_board_as_the_events_own(monkeypatch):
+    from datetime import timedelta
+
+    from app.utils.futures_verified_title import NFL_TITLE, SUPER_BOWL_2027_BOARD_ID
+
+    monkeypatch.setattr(events_route, "futures_reader_name", lambda m: m.shown)
+    monkeypatch.setattr(events_route, "_search_board_is_decided", lambda m: m.decided)
+
+    def numbered(board, number):
+        return SimpleNamespace(**vars(board), id=number)
+
+    game = NFL_TITLE.games[0].game_at
+    reviewed = _sportsbook_board(SUPER_BOWL_2027_BOARD_ID, game)
+    # the same board once the sportsbook has dated it to another season's game
+    rolled = _sportsbook_board(SUPER_BOWL_2027_BOARD_ID, game + timedelta(days=364))
+    # and the same title and anchor under another market's number
+    same_title = _sportsbook_board(SUPER_BOWL_2027_BOARD_ID + 1, game)
+    mvp, nfc, ad = numbered(MVP_WINNER, 1), numbered(NFC, 2), numbered(AD, 3)
+    plain = [("super", None), ("bowl", None)]
+    for typed, expanded in (
+        ("super bowl", plain),
+        ("super bowl winner", [*plain, ("winner", "champion")]),
+        ("who will win the super bowl", [("win", None), *plain]),
+    ):
+        assert events_route._winner_boards_first([mvp, nfc, reviewed, ad], expanded, typed) == [
+            reviewed,
+            mvp,
+            nfc,
+            ad,
+        ], typed
+        for counted_by_its_words in (rolled, same_title):
+            markets = [mvp, nfc, counted_by_its_words, ad]
+            assert events_route._winner_boards_first(markets, expanded, typed) is markets, typed
+    # a search that asks for no winner is left alone
+    more = [*plain, ("halftime", None)]
+    markets = [mvp, reviewed]
+    assert events_route._winner_boards_first(markets, more, "super bowl halftime") is markets
+
+
 # --- the statement --------------------------------------------------------------------------------------
 
 
@@ -496,6 +632,36 @@ def test_a_board_with_nothing_left_to_ask_or_a_narrower_one_does_not_lead_the_dr
     rows = [MVP_ROW, toss]
     assert page_rules.winner_board_first_in_the_dropdown(rows, "super bowl winner", ASKED) is rows
     assert rules.MOST_OTHER_WORDS == 1
+
+
+def test_the_dropdown_lists_the_reviewed_title_board_ahead_of_the_boards_one_word_narrower():
+    """#16893. As rows, "NFL Super Bowl Winner", "NFL: 2030 NFC Champion" and a
+    most-valuable-player market each have one word beyond the event."""
+    from app.utils.futures_verified_title import SUPER_BOWL_2027_BOARD_ID
+
+    reviewed = {**suggestion("futures", "NFL Super Bowl Winner"), "market_id": SUPER_BOWL_2027_BOARD_ID}
+    nfc = {**suggestion("futures", "NFL: 2030 NFC Champion"), "market_id": 2}
+    mvp = {**suggestion("futures", "Super Bowl LXV MVP Winner"), "market_id": 3}
+    ad = {**AD_ROW, "market_id": 4}
+    rows = [TEAM, mvp, ad, nfc, reviewed]
+    out = page_rules.winner_board_first_in_the_dropdown(rows, "super bowl winner", ASKED)
+    assert out == [TEAM, reviewed, mvp, ad, nfc]
+    # with a venue's own copy beside it, both lead in the order they came
+    copy = {**BOARD_ROW, "market_id": 5}
+    out = page_rules.winner_board_first_in_the_dropdown([ad, copy, mvp, reviewed], "super bowl winner", ASKED)
+    assert out == [copy, reviewed, ad, mvp]
+    # the same title under another number is counted by its words, like any board
+    same_title = {**reviewed, "market_id": SUPER_BOWL_2027_BOARD_ID + 1}
+    rows = [mvp, ad, same_title]
+    assert page_rules.winner_board_first_in_the_dropdown(rows, "super bowl winner", ASKED) == [
+        mvp,
+        same_title,
+        ad,
+    ]
+    # and a reviewed board with nothing left to ask leads nothing
+    settled = {**reviewed, "top_outcomes": [{"name": "Marlow", "probability": 0.99}]}
+    rows = [ad, settled]
+    assert page_rules.winner_board_first_in_the_dropdown(rows, "super bowl winner", ASKED) is rows
 
 
 def test_a_served_title_is_matched_as_a_reader_is_shown_it():
