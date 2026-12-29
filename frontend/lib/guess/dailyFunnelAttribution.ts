@@ -12,7 +12,6 @@
  *   gameplay latency is 0 ms and cross-origin CORS sends zero credentials.
  */
 
-import { isPaidAdLink } from "./adLink";
 import { countVersionStep } from "./versions";
 
 export const DAILY_FUNNEL_STEPS = [
@@ -183,8 +182,8 @@ export function recordDailyFunnelStep(
   }
 
   firedSteps.add(dedupKey);
-  // Only ad visitors are shown versions of a screen, and `versions.ts` keeps theirs for the tab.
-  if (isPaidAdLink(new URLSearchParams({ utm_medium: utm.utm_medium }))) countVersionStep(step, roundKey, utm);
+  // For a visit that drew a version of a screen. Everyone else has drawn none, so this does nothing.
+  countVersionStep(step, roundKey, utm);
 
   if (typeof fetch !== "function") return false;
 

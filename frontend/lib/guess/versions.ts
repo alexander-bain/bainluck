@@ -35,17 +35,22 @@ const COUNTED = new Set([
   "card_15_finish",
 ]);
 
-interface Drawn {
-  round: string;
-  version: string;
-  /** Reached and not yet stored. */
-  owed: string[];
-  told: string[];
-}
-
 interface AdTags {
   utm_source: string;
   utm_content: string;
+}
+
+interface Drawn {
+  round: string;
+  version: string;
+  /** Reached, and not sent or refused. */
+  owed: string[];
+  /** Sent. A step whose answer never came stays here, so a reload can't count it twice. */
+  told: string[];
+  /** The ad the visit's first step came from. Every later step goes to the same ad. */
+  tags?: AdTags;
+  /** This tab was shown a version by `look`, so nothing more of it counts. */
+  out?: boolean;
 }
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -83,19 +88,30 @@ function keep(): void {
   }
 }
 
-/** `?look=b` on an ad's link shows one version, for a picture or a check. It is not counted. */
-function lookAsked(versions: readonly string[]): string | null {
+/** `?look=b` on an ad's link shows one version, for a picture or a check. */
+function lookAsked(): string | null {
   const params = new URLSearchParams(window.location.search);
-  const look = params.get("look");
-  return look !== null && isPaidAdLink(params) && versions.includes(look) ? look : null;
+  return isPaidAdLink(params) ? params.get("look") : null;
+}
+
+/** A tab that has used `look` stops counting for good, also for a version it drew before. */
+function isLooking(): boolean {
+  const rows = Object.values(all());
+  if (lookAsked() !== null && rows.some((one) => !one.out)) {
+    for (const one of rows) one.out = true;
+    keep();
+  }
+  return lookAsked() !== null || rows.some((one) => one.out);
 }
 
 /** Draws this visit's version of a test, once. Call it before the visit's landing is counted. */
 export function drawVersion(test: string, versions: readonly string[], round: string): void {
-  if (typeof window === "undefined" || lookAsked(versions) !== null) return;
+  if (typeof window === "undefined") return;
+  const looking = isLooking();
   const mine = all();
   if (mine[test]?.round === round) return;
   mine[test] = { round, version: versions[Math.floor(Math.random() * versions.length)], owed: [], told: [] };
+  if (looking) mine[test].out = true;
   keep();
 }
 
@@ -103,34 +119,50 @@ export function drawVersion(test: string, versions: readonly string[], round: st
 export function cardOneVersion(round: string): CardOneVersion {
   if (typeof window === "undefined") return "a";
   const mine = all()[CARD_ONE_TEST];
-  const version = lookAsked(CARD_ONE_VERSIONS) ?? (mine?.round === round ? mine.version : "a");
+  const version = lookAsked() ?? (mine?.round === round ? mine.version : "a");
   return (CARD_ONE_VERSIONS as readonly string[]).includes(version) ? (version as CardOneVersion) : "a";
 }
 
-/** Counts a step for every test this visit is in. Each step counts once a visit, reloads included. */
+/**
+ * Counts a step for every test this visit is in, once a visit, reloads included. The visit keeps the
+ * version and the ad it began with, whatever link this tab opens next, so that every answer has its
+ * own landing in the same row.
+ */
 export function countVersionStep(step: string, round: string, tags: AdTags): void {
-  if (typeof window === "undefined" || !COUNTED.has(step)) return;
-  for (const [test, one] of Object.entries(all())) {
-    if (one.round !== round || one.owed.includes(step) || one.told.includes(step)) continue;
+  if (typeof window === "undefined" || !COUNTED.has(step) || isLooking()) return;
+  const rows = Object.entries(all()).filter(([, one]) => one.round === round);
+  const first = rows.find(([, one]) => one.tags)?.[1].tags ?? {
+    utm_source: tags.utm_source,
+    utm_content: tags.utm_content,
+  };
+  for (const [test, one] of rows) {
+    if (one.owed.includes(step) || one.told.includes(step)) continue;
+    one.tags ??= first;
     one.owed.push(step);
     keep();
-    tell(test, one, tags);
+    tell(test, one);
   }
 }
 
-function tell(test: string, one: Drawn, tags: AdTags): void {
+function tell(test: string, one: Drawn): void {
   if (busy.has(test) || one.owed.length === 0 || typeof fetch !== "function") return;
-  const steps = [...one.owed];
+  const steps = one.owed;
   busy.add(test);
+  // Written down as sent before the answer comes, in case the page is reloaded in between.
+  one.owed = [];
+  one.told.push(...steps);
+  keep();
   const settle = (nothingStored: boolean) => {
     busy.delete(test);
-    // A refused step goes out again with the next one. After any other failure it may have been
-    // stored, so it isn't sent twice. Both happen to every version alike.
-    if (nothingStored) return;
-    one.owed = one.owed.filter((step) => !steps.includes(step));
-    one.told.push(...steps);
-    keep();
-    tell(test, one, tags);
+    if (nothingStored) {
+      // A refused step goes out again with the next one. After any other failure it may have been
+      // stored, so it isn't sent twice. Both happen to every version alike.
+      one.told = one.told.filter((step) => !steps.includes(step));
+      one.owed = [...steps, ...one.owed];
+      keep();
+      return;
+    }
+    tell(test, one);
   };
   try {
     Promise.resolve(
@@ -141,8 +173,7 @@ function tell(test: string, one: Drawn, tags: AdTags): void {
           test,
           version: one.version,
           steps,
-          utm_source: tags.utm_source,
-          utm_content: tags.utm_content,
+          ...one.tags,
         }),
         keepalive: true,
         credentials: "omit",
@@ -152,6 +183,6 @@ function tell(test: string, one: Drawn, tags: AdTags): void {
       () => settle(false),
     );
   } catch {
-    busy.delete(test);
+    settle(true);
   }
 }

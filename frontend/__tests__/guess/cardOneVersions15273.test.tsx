@@ -120,15 +120,70 @@ describe("#15273: versions of a screen", () => {
     expect(sent()).toHaveLength(1);
   });
 
-  it("shows the version an ad's link asks for, without counting it", async () => {
-    window.history.replaceState(null, "", `/guess${AD}&look=b`);
+  it("doesn't send a step again when the page is reloaded before its answer comes", async () => {
+    draw(0.4);
     drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
-    expect(cardOneVersion(DAY)).toBe("b");
+    jest.mocked(globalThis.fetch).mockImplementation(() => new Promise<Response>(() => {}));
     countVersionStep("landing", DAY, TAGS);
     await settle();
-    expect(sent()).toEqual([]);
+    resetVersionsForTests();
+    countVersionStep("landing", DAY, TAGS);
+    countVersionStep("card_1", DAY, TAGS);
+    await settle();
+    expect(sent().map((message) => message.steps)).toEqual([["landing"], ["card_1"]]);
+  });
+
+  it("keeps the answer with the ad the landing came from, whatever link the tab opens next", async () => {
+    draw(0.4);
+    drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
+    countVersionStep("landing", DAY, TAGS);
+    await settle();
+    resetVersionsForTests();
+    const other = { utm_source: "meta", utm_content: "ad_b" };
+    drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
+    countVersionStep("landing", DAY, other);
+    countVersionStep("card_1", DAY, other);
+    await settle();
+    expect(sent().map((message) => [message.utm_content, message.version, message.steps])).toEqual([
+      ["ad_a", "b", ["landing"]],
+      ["ad_a", "b", ["card_1"]],
+    ]);
+  });
+
+  it("shows the version an ad's link asks for, and counts nothing in that tab from then on", async () => {
+    draw(0.9);
+    drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
+    countVersionStep("landing", DAY, TAGS);
+    await settle();
+    expect(sent()).toHaveLength(1);
+
+    resetVersionsForTests();
+    window.history.replaceState(null, "", `/guess${AD}&look=b`);
+    expect(cardOneVersion(DAY)).toBe("b");
+    countVersionStep("card_1", DAY, TAGS);
+    // The same tab goes back to the plain link, and to another day.
+    window.history.replaceState(null, "", `/guess${AD}`);
+    countVersionStep("card_1", DAY, TAGS);
+    drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, "2025-11-19");
+    countVersionStep("landing", "2025-11-19", TAGS);
+    await settle();
+    expect(sent()).toHaveLength(1);
+
+    // On a link that isn't an ad's, `look` means nothing.
+    window.sessionStorage.clear();
+    resetVersionsForTests();
     window.history.replaceState(null, "", "/guess?look=b");
     expect(cardOneVersion(DAY)).toBe("a");
+  });
+
+  it("counts nothing on a fresh tab that opens with a version asked for", async () => {
+    window.history.replaceState(null, "", `/guess${AD}&look=b`);
+    drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
+    countVersionStep("landing", DAY, TAGS);
+    window.history.replaceState(null, "", "/guess");
+    countVersionStep("card_1", DAY, TAGS);
+    await settle();
+    expect(sent()).toEqual([]);
   });
 });
 
