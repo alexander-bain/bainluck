@@ -33,6 +33,11 @@ jest.mock("@/hooks", () => ({
 jest.mock("@/components/Analytics", () => ({
   useAnalyticsContext: () => ({ track: () => {} }),
 }));
+/** Share's button, with the sentence the page hands it written out. */
+jest.mock("@/components/PageShareControl", () => ({
+  __esModule: true,
+  default: ({ shareSentence }: { shareSentence: string }) => <p data-testid="shared">{shareSentence}</p>,
+}));
 
 import FuturesDetailPage from "@/app/futures/[id]/page";
 
@@ -90,6 +95,9 @@ function rungs(drawn: DocumentFragment): Record<string, string> {
   return said;
 }
 
+/** The sentence that Share and Copy send from the page. */
+const shared = (drawn: DocumentFragment) => drawn.querySelector('[data-testid="shared"]')?.textContent;
+
 /** The large number, with the "<" or ">" that is drawn beside it. */
 const top = (drawn: DocumentFragment) =>
   ["hero-percent-marker", "hero-percent"]
@@ -119,11 +127,13 @@ describe("a ladder made of the market's own answers", () => {
     expect(rungs(drawn)).toEqual({ "Above 10": "88%", "Above 20": "79%", "Above 30": "62%" });
   });
 
-  test("agrees with the top whichever answer the server puts there", () => {
+  test("agrees with the top and with Share, whichever answer the server puts there", () => {
     for (const answer of SERVED) {
       const drawn = page(SERVED, { lead_outcome_id: answer.id });
-      expect([answer.name, top(drawn)]).toEqual([answer.name, `${answer.rendered_percent}%`]);
-      expect(rungs(drawn)[answer.name]).toBe(top(drawn));
+      const says = `${answer.rendered_percent}%`;
+      expect([answer.name, top(drawn)]).toEqual([answer.name, says]);
+      expect([answer.name, rungs(drawn)[answer.name]]).toEqual([answer.name, says]);
+      expect(shared(drawn)).toBe(`How many bridges will Ashfern open in 2097? ${answer.name}, ${says} chance.`);
     }
   });
 
