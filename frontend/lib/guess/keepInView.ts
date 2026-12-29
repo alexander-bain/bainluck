@@ -94,12 +94,18 @@ export function clearArea(doc: Document, viewportHeight: number, anchorTop: numb
 
 /** Measure the page and say how far to move it. `targets` and `anchor` are CSS selectors. */
 export function scrollToShowOnPage(doc: Document, viewportHeight: number, targets: string, anchor: string): number {
-  const anchorSpan = spanOf(doc.querySelector(anchor));
+  // `anchor` may name several things that must stay on screen: the highest one drawn decides.
+  let anchorSpan: Span | null = null;
+  doc.querySelectorAll(anchor).forEach((el) => {
+    const span = spanOf(el);
+    if (span && (anchorSpan === null || span.top < anchorSpan.top)) anchorSpan = span;
+  });
   if (!anchorSpan) return 0;
+  const anchorTop = (anchorSpan as Span).top;
   const spans: Span[] = [];
   doc.querySelectorAll(targets).forEach((el) => {
     const span = spanOf(el);
     if (span) spans.push(span);
   });
-  return scrollToShow(spans, anchorSpan.top, clearArea(doc, viewportHeight, anchorSpan.top));
+  return scrollToShow(spans, anchorTop, clearArea(doc, viewportHeight, anchorTop));
 }

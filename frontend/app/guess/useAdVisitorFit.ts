@@ -7,9 +7,10 @@
 //     the card's words fill the screen and the answers sit under the bars at the bottom. For an
 //     ad visitor a tap is the answer, so the page moves just far enough to show them. The same
 //     goes for the slider on the last five cards, and for the two buttons under the five-card
-//     score. The card's own words never leave the screen for it. What is above the card can:
-//     on a short phone that is the board's marks, and on card 2 the line that says there is no
-//     betting here. (`lib/guess/keepInView.ts`)
+//     score. The card's own words never leave the screen for it, and neither does the box on
+//     card 2 that says there is no betting here (ruling 912): where that box and both answers
+//     do not fit together, the box stays and the answers show in part. What is above them can
+//     go under the board: on a short phone that is the fifteen marks. (`lib/guess/keepInView.ts`)
 //
 //  2. A RELOAD GOES BACK TO THE CARD. Reloading the ad's link in the middle of a game used to
 //     show "Your game is waiting on this phone" and a Carry on button. In-app browsers reload
@@ -27,6 +28,11 @@ const useBeforePaint = typeof window === "undefined" ? useEffect : useLayoutEffe
 const CARD = '[data-testid="card"]';
 /** The card's own words. The two small labels over them may go under the board; these never do. */
 const PROMPT = `${CARD} [data-testid="prompt"]`;
+/**
+ * What the page never moves off the screen: the box over card 2 that says there is no betting
+ * here (ruling 912), and the card's words. The box is drawn on no later card.
+ */
+const STAYS = `[data-testid="card1-intro-box"], ${PROMPT}`;
 
 /** What has to be reachable on the screen now up, and what must stay above it. Null: leave the page be. */
 export function adScreenToFit(daily: Pick<Daily, "adGame" | "adFiveCards" | "game" | "card">): {
@@ -39,7 +45,7 @@ export function adScreenToFit(daily: Pick<Daily, "adGame" | "adFiveCards" | "gam
   // Card 1 is left as it arrives: it is the screen the ad opens on, with its own lines above it.
   if (game.phase === "play" && game.index > 0) {
     const targets = isTap(card) ? `${CARD} [data-testid^="tap-"]` : `${CARD} [data-testid="guess-number-slider"]`;
-    return { key: `play:${game.index}:${game.turn}`, targets, anchor: PROMPT };
+    return { key: `play:${game.index}:${game.turn}`, targets, anchor: STAYS };
   }
   if (game.phase === "round" && adFiveCards) {
     return {

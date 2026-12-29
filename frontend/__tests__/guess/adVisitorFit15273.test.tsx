@@ -293,6 +293,32 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     expect(moved()).toEqual([161, 240 - VIEW_MARGIN_PX - 57]);
   });
 
+  it("never moves the no-betting box of card 2 off the screen (ruling 912)", async () => {
+    shortPhone();
+    await open(AD);
+    // Card 2 with its no-betting box drawn above the card: the box and both answers do not fit.
+    layout = {
+      ...layout,
+      "card1-intro-box": [200, 248],
+      card: [285, 620],
+      prompt: [330, 370],
+      "tap-0": [441, 505],
+      "tap-1": [535, 599],
+    };
+    await answer();
+    await click(find("next-button"));
+    expect(find("no-betting-note")).not.toBeNull();
+    // Both answers want 161; the box allows 200 - 8 - 57, and the box wins.
+    expect(moved()).toEqual([200 - VIEW_MARGIN_PX - 57]);
+
+    // Card 3 has no such box: its own words decide again.
+    layout = { ...layout, "card1-intro-box": [0, 0], card: [200, 900], prompt: [240, 420], "tap-0": [700, 764], "tap-1": [790, 854] };
+    await answer();
+    await click(find("next-button"));
+    expect(find("no-betting-note")).toBeNull();
+    expect(moved()).toEqual([135, 240 - VIEW_MARGIN_PX - 57]);
+  });
+
   it("moves nothing on a phone where the answers already show", async () => {
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
     layout = { card: [285, 620], prompt: [330, 370], "tap-0": [441, 505], "tap-1": [535, 599] };
@@ -364,7 +390,7 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     const sliderCard = PACK.cards[10];
     const game = { phase: "play" as const, index: 0, turn: 0, here: [you], link: [] };
     const ad = { adGame: true, adFiveCards: false, game, card: tapCard };
-    const words = '[data-testid="card"] [data-testid="prompt"]';
+    const words = '[data-testid="card1-intro-box"], [data-testid="card"] [data-testid="prompt"]';
     // The first card is the screen the ad opens on: it is never moved.
     expect(adScreenToFit(ad)).toBeNull();
     expect(adScreenToFit({ ...ad, game: { ...game, index: 1 } })).toEqual({

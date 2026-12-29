@@ -173,4 +173,24 @@ describe("#15273: what part of the screen is clear, measured on the page", () =>
     expect(scrollToShowOnPage(document, 553, '[data-testid^="tap-"]', '[data-testid="nope"]')).toBe(0);
     expect(scrollToShowOnPage(document, 553, '[data-testid="nope"]', '[data-testid="card"]')).toBe(0);
   });
+
+  it("keeps the highest of several named things on screen, and ignores one that is not drawn", () => {
+    phone();
+    const note = put('<p data-testid="note"></p>');
+    const card = put('<section data-testid="card"><h2 data-testid="prompt"></h2><button data-testid="tap-0"></button></section>');
+    at(card, 285, 620);
+    at(card.querySelector('[data-testid="prompt"]')!, 330, 370);
+    at(card.querySelector('[data-testid="tap-0"]')!, 535, 599);
+    const both = '[data-testid="note"], [data-testid="prompt"]';
+    // The note is in the page but not drawn: the card's words decide, and the answer gets all it wants.
+    expect(scrollToShowOnPage(document, 553, '[data-testid^="tap-"]', both)).toBe(599 + VIEW_MARGIN_PX - 446);
+    // Drawn above the card, the note decides: the page stops when it reaches the header.
+    at(note, 180, 228);
+    expect(scrollToShowOnPage(document, 553, '[data-testid^="tap-"]', both)).toBe(180 - VIEW_MARGIN_PX - 57);
+    // Whichever is written first, the higher one decides.
+    expect(scrollToShowOnPage(document, 553, '[data-testid^="tap-"]', '[data-testid="prompt"], [data-testid="note"]')).toBe(180 - VIEW_MARGIN_PX - 57);
+    // Drawn below the words, it changes nothing.
+    at(note, 400, 430);
+    expect(scrollToShowOnPage(document, 553, '[data-testid^="tap-"]', both)).toBe(599 + VIEW_MARGIN_PX - 446);
+  });
 });
