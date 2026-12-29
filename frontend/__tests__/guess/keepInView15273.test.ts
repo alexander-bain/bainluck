@@ -192,5 +192,8 @@ describe("#15273: what part of the screen is clear, measured on the page", () =>
     // Drawn below the words, it changes nothing.
     at(note, 400, 430);
     expect(scrollToShowOnPage(document, 553, '[data-testid^="tap-"]', both)).toBe(599 + VIEW_MARGIN_PX - 446);
+    // First in the page but drawn lower: the words, higher on the screen, still decide.
+    at(card.querySelector('[data-testid="prompt"]')!, 100, 140);
+    expect(scrollToShowOnPage(document, 553, '[data-testid^="tap-"]', both)).toBe(100 - VIEW_MARGIN_PX - 57);
   });
 });
