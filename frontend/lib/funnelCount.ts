@@ -139,7 +139,7 @@ export interface FunnelCountPayloadItem {
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const WEB_APP_VERSION = "web";
-const FIRST_OPEN_PREFIX = "bl_608a_first_open_day_pt";
+export const FIRST_OPEN_PREFIX = "bl_608a_first_open_day_pt";
 const D1_FACTS_STORE = "bl_608a_d1_facts_G";
 const RETURN_BUCKETS_PREFIX = "bl_608a_sent_return_buckets";
 const FIRST_FOLLOW_FLAG = "bl_608a_first_follow_sent";
@@ -234,7 +234,7 @@ export function pacificTodayString(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
-function diffPacificDays(earlierDay: string, currentDay: string): number | null {
+export function diffPacificDays(earlierDay: string, currentDay: string): number | null {
   const m1 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(earlierDay);
   const m2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(currentDay);
   if (!m1 || !m2) return null;

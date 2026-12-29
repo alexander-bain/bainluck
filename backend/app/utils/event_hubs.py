@@ -67,8 +67,17 @@ INDEX_KEY = "containers:event-hubs:v1"
 INDEX_TTL = 26 * 3600
 MAX_HUBS = 6
 MAX_MEMBERS = 32
+# Empty by default (fail-closed): matches Rodeo's OWNER_RELEASED_DERIVED_IDS pattern
+# so enabling AUTO_EVENT_HUBS_ENABLED with a licence never publishes unapproved
+# editions without exact per-edition owner clearance (#12288, Call 594).
+OWNER_RELEASED_EVENT_HUB_SLUGS: frozenset[str] = frozenset()
 Market = dict[str, Any]
 Feedback = tuple[frozenset[str], dict[str, frozenset[int]], bool, bool]
+
+
+def is_edition_released(slug: str) -> bool:
+    """Return True only when this exact event hub slug is cleared for release."""
+    return isinstance(slug, str) and slug in OWNER_RELEASED_EVENT_HUB_SLUGS
 
 
 def _now() -> datetime:
@@ -262,7 +271,11 @@ def propose_event_hubs(
 
 def write_index(redis: Any, pages: list[dict], *, now: datetime, complete: bool) -> int:
     """One atomic replacement, including withdrawals. No reuse of a preview deck."""
-    selected = pages if complete and enabled() else []
+    selected = (
+        [page for page in pages if is_edition_released(page["slug"])]
+        if complete and enabled()
+        else []
+    )
     index = {page["slug"]: page["covered_market_ids"] for page in selected}
     redis.set(INDEX_KEY, json.dumps({"at": now.isoformat(), "hubs": index}), ex=INDEX_TTL)
     return len(index)
@@ -312,6 +325,8 @@ async def _live_pages(db: Any, now: datetime, slug: str | None) -> list[dict]:
     # from A to B can withdraw A, but cannot join B until the next worker pass.
     pages = []
     for address, group in hubs.items():
+        if not is_edition_released(address):
+            continue
         member_ids = set(group)
         members = [market for market in markets if market["id"] in member_ids]
         if len(members) != len(group):
