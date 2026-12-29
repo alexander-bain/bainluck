@@ -6,6 +6,7 @@
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { stepScore } from "@/lib/guess/engine";
+import { afterFiveVersion } from "@/lib/guess/versions";
 import { FIVE_CARD_QUESTION_TAG, pickInWords, questionShareText } from "@/lib/guess/oneQuestion";
 import { recordFunnelStep } from "@/lib/funnelCount";
 
@@ -35,6 +36,9 @@ export function fiveCardResult(daily: Daily) {
   const me = game.here[0];
   const { right, cards } = stepScore(pack, me, 0);
   const pureLuck = stepScore(pack, coin, 0).right;
+  // Three ways on from here run at the same time (`lib/guess/versions.ts`).
+  const wayOn = isToday ? afterFiveVersion(pack.id) : "a";
+  const nextFew = Math.min(pack.perRound, total - cards);
   // One question is easier to send than five. It is card 1, the day's lead question, which is always
   // a tap where this screen shows (`stepIsTaps`).
   const lead = pack.cards[0];
@@ -92,12 +96,21 @@ export function fiveCardResult(daily: Daily) {
         {/* A double tap on "See your score" must not press either of these. */}
         <FirstMomentShield className="space-y-3 [@media(max-height:599px)]:space-y-2">
         <div>
+          {wayOn === "b" && (
+            <p className="mb-2 text-center text-lg font-black leading-snug text-text-primary" data-testid="five-card-next-question">
+              {pack.cards[cards].prompt}
+            </p>
+          )}
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
-            Play {total - cards} more to rank
+            {wayOn === "b" ? `Answer card ${cards + 1}` : wayOn === "c" ? `Play ${nextFew} more` : `Play ${total - cards} more to rank`}
           </button>
-          <p className="mt-1 text-center text-sm text-text-primary" data-testid="five-card-rank-note">
-            Finish all {total} to get on {dayPossessive} leaderboard.
-          </p>
+          {wayOn !== "b" && (
+            <p className="mt-1 text-center text-sm text-text-primary" data-testid="five-card-rank-note">
+              {wayOn === "c"
+                ? `Then you get your next score. All ${total} put you on ${dayPossessive} leaderboard.`
+                : `Finish all ${total} to get on ${dayPossessive} leaderboard.`}
+            </p>
+          )}
         </div>
 
         {leadPick !== null && (

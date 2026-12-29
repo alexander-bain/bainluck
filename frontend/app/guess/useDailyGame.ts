@@ -8,7 +8,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
-import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, drawVersion } from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
@@ -2355,6 +2356,8 @@ export function useDailyGame({
         recordDailyFunnelStep("card_4", { roundKey: pack.id });
       } else if (game.index === 4 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_5", { roundKey: pack.id });
+      } else if (game.index === 5 && !isLegacyPack && isToday) {
+        recordCardSixForVersions(pack.id);
       } else if (game.index === 9 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_10", { roundKey: pack.id });
       }
@@ -2481,6 +2484,7 @@ export function useDailyGame({
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
       }
       if (adFiveCards && isToday) {
+        drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
         recordDailyFunnelStep("five_card_result", { roundKey: pack.id });
       }
       if (game.index + 1 >= total) {

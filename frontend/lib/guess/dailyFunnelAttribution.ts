@@ -160,6 +160,12 @@ export function captureDailyFunnelAttribution(
   return inMemoryUtm;
 }
 
+/** Card 6 counts only for the versions of what comes before it. The Daily funnel has no such step. */
+export function recordCardSixForVersions(roundKey: string): void {
+  const utm = inMemoryUtm ?? captureDailyFunnelAttribution();
+  if (isPaidAdLink(new URLSearchParams({ utm_medium: utm.utm_medium }))) countVersionStep("card_6", roundKey, utm);
+}
+
 /**
  * Record one cookieless funnel step non-blockingly. Deduplicates strictly in
  * memory by `(roundKey, step)` within the current page load.

@@ -23,6 +23,7 @@ import { friendPickFrom, pickInWords, questionShareText } from "@/lib/guess/oneQ
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
+import { AFTER_FIVE_TEST, resetVersionsForTests, VERSIONS_STORE } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -140,6 +141,12 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     window.sessionStorage.clear();
     resetDailyFunnelAttributionForTests();
     saveBetCheckAnswer("no");
+    // This file is about version a of the way on. `afterFiveVersions15273` has the other two.
+    resetVersionsForTests();
+    window.sessionStorage.setItem(
+      VERSIONS_STORE,
+      JSON.stringify({ [AFTER_FIVE_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
+    );
     window.scrollTo = jest.fn();
     mockAuth = null;
     fiveCardDayReply = () => reply(200, { day_pt: DAY, streak: 3 });

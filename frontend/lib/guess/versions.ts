@@ -8,7 +8,7 @@
  *
  * A test is `card_one_N`, `after_five_N` or `share_N`; the server refuses any other name. To start a new
  * one, take the next number, so its counts never mix with an earlier one's.
- * To end one, take its draw out of `GuessPageClient.tsx` and keep the winner's look.
+ * To end one, take out its `drawVersion` call and keep the winner's look.
  */
 
 import { isPaidAdLink } from "./adLink";
@@ -17,6 +17,11 @@ import { isPaidAdLink } from "./adLink";
 export const CARD_ONE_TEST = "card_one_1";
 export const CARD_ONE_VERSIONS = ["a", "b", "c"] as const;
 export type CardOneVersion = (typeof CARD_ONE_VERSIONS)[number];
+
+/** The way on from the five-card score. a: ten more to rank. b: card 6's question. c: five more. */
+export const AFTER_FIVE_TEST = "after_five_1";
+export const AFTER_FIVE_VERSIONS = ["a", "b", "c"] as const;
+export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 
 export const VERSIONS_STORE = "bl_guess_versions";
 
@@ -99,13 +104,16 @@ export function drawVersion(test: string, versions: readonly string[], round: st
   keep();
 }
 
-/** The version of card 1 to show. Anyone who isn't in the test sees `a`, the card as it was. */
-export function cardOneVersion(round: string): CardOneVersion {
+/** The version to show. Anyone who isn't in the test sees `a`, the screen as it was. */
+function versionOf<V extends string>(test: string, versions: readonly V[], round: string): V | "a" {
   if (typeof window === "undefined") return "a";
-  const mine = all()[CARD_ONE_TEST];
-  const version = lookAsked(CARD_ONE_VERSIONS) ?? (mine?.round === round ? mine.version : "a");
-  return (CARD_ONE_VERSIONS as readonly string[]).includes(version) ? (version as CardOneVersion) : "a";
+  const mine = all()[test];
+  const version = lookAsked(versions) ?? (mine?.round === round ? mine.version : "a");
+  return versions.find((one) => one === version) ?? "a";
 }
+
+export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
+export const afterFiveVersion = (round: string): AfterFiveVersion => versionOf(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, round);
 
 /** Counts a step for every test this visit is in. Each step counts once a visit, reloads included. */
 export function countVersionStep(step: string, round: string, tags: AdTags): void {
