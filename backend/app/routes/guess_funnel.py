@@ -35,6 +35,12 @@ Privacy & safety invariants:
   is a finish: ``card_15_finish`` still means all fifteen cards. A friend who opens
   that link lands on their own row, ``utm_source=share`` ``utm_content=five_card``.
   A row stored before these two steps existed never tracks them as a zero.
+- ``five_card_app_seen`` is the small "Get the app" line under that same result coming
+  on screen; ``five_card_app_tap`` is a tap on it. The line is drawn only where the App
+  Store link is reported to open (an Apple device, not inside Instagram's browser), so set
+  taps against ``five_card_app_seen`` and not against ``five_card_result``. A reload of
+  the result counts it as seen again. Neither says the app was installed: App Store
+  Connect counts that, under the campaign ``web-five-card-get-the-app``.
 """
 
 from __future__ import annotations
@@ -82,6 +88,8 @@ DAILY_FUNNEL_STEPS: Tuple[str, ...] = (
     "board_posted",
     "share",
     "question_share",
+    "five_card_app_seen",
+    "five_card_app_tap",
 )
 DAILY_FUNNEL_DEVICES: Tuple[str, ...] = ("mobile", "tablet", "desktop", "unknown")
 PER_CARD_DROPOFF_SEQUENCE: Tuple[str, ...] = (
@@ -108,6 +116,8 @@ DailyFunnelStep = Literal[
     "board_posted",
     "share",
     "question_share",
+    "five_card_app_seen",
+    "five_card_app_tap",
 ]
 DailyFunnelDevice = Literal["mobile", "tablet", "desktop", "unknown"]
 
