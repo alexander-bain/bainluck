@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from app.utils.container_member_rendered_percent import yes_percent_on_its_page
 from app.utils.container_presentation import MEMBER_MARKET, market_destination
 from app.utils.field_band import _iso_utc, _validate_narrative_copy, parse_market_ref
 from app.utils.futures_liveness import leg_is_graded
@@ -35,7 +36,6 @@ from app.utils.same_deadline_board import (
     _build_binary_member_card,
     _effective_category,
     _excluded_class_reason,
-    _half_up_percent,
     _orm_market_to_dict,
     _parse_deadline_date,
 )
@@ -442,10 +442,6 @@ def _qualify_yardstick_member(
     if not math.isfinite(prob) or prob <= 0.0 or prob >= 1.0:
         return None, "missing_probability"
 
-    pct = _half_up_percent(prob)
-    if pct < MIN_YARDSTICK_PERCENT or pct > MAX_YARDSTICK_PERCENT:
-        return None, f"outside_probability_band:{pct}"
-
     no_prob: Optional[float] = None
     if no_outcome is not None:
         np_raw = (
@@ -460,6 +456,10 @@ def _qualify_yardstick_member(
                     no_prob = np_val
             except (TypeError, ValueError):
                 no_prob = None
+
+    pct = yes_percent_on_its_page(prob, no_prob)
+    if pct < MIN_YARDSTICK_PERCENT or pct > MAX_YARDSTICK_PERCENT:
+        return None, f"outside_probability_band:{pct}"
 
     market_observed = _iso_utc(
         market.get("prices_updated_at")

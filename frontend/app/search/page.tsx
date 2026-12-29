@@ -22,6 +22,8 @@ import { patchSearchFamilies, searchAnswerMarkets } from "@/lib/searchFuturesStr
 import EventCard from "@/components/EventCard";
 import FuturesCard from "@/components/FuturesCard";
 import SearchFamilyCard from "@/components/SearchFamilyCard";
+import SearchInstantAnswerStrip from "@/components/SearchInstantAnswerStrip";
+import { drawnSearchMarkets } from "@/lib/searchInstantAnswer";
 import SearchMatchedOutcomeLine from "@/components/SearchMatchedOutcomeLine";
 import SearchTeamCard from "@/components/SearchTeamCard";
 import DiscoverCollectionCard from "@/components/discover/DiscoverCollectionCard";
@@ -675,6 +677,10 @@ function SearchContent() {
   const hasEventConcepts = eventConcepts.length > 0;
 
   const markets = marketResults(liveFutures, liveFamilies, Date.now());
+  // #14073: the strip prints each row's number off the card that draws it, re-priced
+  // live: a market on a card of its own by that card's rule, a market drawn as a row
+  // of a group by the group's. Read off `marketResults`, which decides which it is.
+  const instantAnswerDrawn = drawnSearchMarkets(markets);
 
   // #2239: an empty answer is two different facts and they had one rendering.
   // `/api/events/search` sheds stages against its 20,000 ms deadline and names
@@ -1039,6 +1045,19 @@ function SearchContent() {
         <div className="mb-4 text-sm text-text-secondary">
           Showing results for <span className="font-medium text-text-primary">{results.did_you_mean}</span>
         </div>
+      )}
+
+      {/* #14073: the searched thing's own numbers, before anything is scrolled. */}
+      {currentPage === 1 && !sportFilter && !numberSearchSummary && (
+        <SearchInstantAnswerStrip
+          answer={results.instant_answer}
+          markets={instantAnswerDrawn.flat}
+          grouped={instantAnswerDrawn.grouped}
+          onRowClick={(result_id, position) => {
+            track("search_result_click", { query, result_type: "instant_answer", result_id, position, surface: "search" });
+            markSearchDestination({ query, result_type: "instant_answer", result_id, rank: position });
+          }}
+        />
       )}
 
       {/* Sport filters */}

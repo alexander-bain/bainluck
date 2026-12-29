@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Optional, Sequence
 
 from sqlalchemy import select
@@ -82,6 +82,7 @@ EVENING_WRITER_MAX_RECOVERY_DISPATCHES = 2
 EVENING_WRITER_RECOVERY_DELAY_S = 60.0
 EVENING_WRITER_RECOVERY_COOLDOWN_S = 1200
 EVENING_WRITER_FREEZE_GUARD = timedelta(minutes=35)
+_FIRST_PRECHECK_UTC = time(3, 25, tzinfo=timezone.utc)
 
 
 def _recovery_keys(target_day: date) -> tuple[str, str]:
@@ -733,7 +734,7 @@ async def run_precheck_tomorrow_guess_daily(
     file_issues: bool = True,
     enqueue_recovery: Optional[bool] = None,
 ) -> dict[str, Any]:
-    """Night-before live-market precheck for tomorrow's PT /guess set (c7737226608 item 3)."""
+    """Check tomorrow during the nightly window, or recheck an explicit PT date."""
     from app.utils.guess_daily_precheck import precheck_tomorrow_daily_pack
 
     now = now_utc or datetime.now(timezone.utc)
@@ -741,6 +742,15 @@ async def run_precheck_tomorrow_guess_daily(
         now = now.replace(tzinfo=timezone.utc)
     day = target_day or (today_pt(now) + timedelta(days=1))
     del enqueue_recovery
+
+    # Both UTC beats fall on the target date. At PT midnight the inferred day
+    # advances. Skip a late delivery before it can file for the next night (#16900).
+    if target_day is None and now < datetime.combine(day, _FIRST_PRECHECK_UTC):
+        return {
+            "terminal": "skipped",
+            "status": "skipped",
+            "reason": "precheck_before_window",
+        }
 
     async with get_task_session() as db:
         return await precheck_tomorrow_daily_pack(

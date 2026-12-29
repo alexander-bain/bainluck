@@ -30,10 +30,10 @@
  *   search row carries `rendered_percent`, the whole number the server rounded
  *   its price to, and the card may carry `matched_outcome` with the named
  *   option's number and place. Each was true of the served price. A re-priced
- *   card drops every row's `rendered_percent`, so each row prints from the price
- *   it now holds (all of them: a card never prints a derived number beside a
- *   served one, #2279), and `matchedOutcomeRepriced` brings the named option's
- *   number and place in step.
+ *   card keeps no row's old `rendered_percent`: it prints the whole numbers that
+ *   came with the newest answer (`shared`, #14071), or rounds the prices it now
+ *   holds. `matchedOutcomeRepriced` brings the named option's number and place in
+ *   step.
  *
  * Provisional `market_preview` moves are not shown here yet.
  */
@@ -46,6 +46,8 @@ import { matchedOutcomeRepriced } from '@/lib/searchMatchedOutcome';
 export interface HeldLeg {
   probability: number | null;
   revision: number | null;
+  /** The whole percent sent with this price, if the newest answer sent it (#14071). */
+  percent?: number | null;
   /**
    * #14073: true when an answer dated this option later than the price held for
    * it and did not send the newer price (the option left the answer's top
@@ -103,10 +105,11 @@ export function adoptSearchPriceCards(
       const revision = revisionMs((row as { price_revision_at?: unknown }).price_revision_at);
       if (prior) {
         if (prior.revision !== null && (revision === null || revision < prior.revision)) continue;
-        if (prior.probability === row.probability && prior.revision === revision && !prior.unpriced) continue;
+        if (prior.probability === row.probability && prior.revision === revision &&
+          prior.percent === row.rendered_percent && !prior.unpriced) continue;
       }
       legs ??= new Map(held ?? []);
-      legs.set(row.id, { probability: row.probability ?? null, revision });
+      legs.set(row.id, { probability: row.probability ?? null, revision, percent: row.rendered_percent });
     }
     // #14073: the answer dates EVERY option (`outcome_revision_at`) and prices
     // only its top ones. An option held at a price from an earlier answer, that
@@ -119,6 +122,10 @@ export function adoptSearchPriceCards(
     const clocks = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
     const priced = new Set((fresh.top_outcomes ?? []).map((row) => row.id));
     const shown = shownRows(market);
+    // #14071: one answer's whole percents are shares of one hundred. An option it leaves out keeps none.
+    for (const [id, leg] of legs ?? []) {
+      if (!priced.has(id) && leg.percent != null) legs?.set(id, { ...leg, percent: null });
+    }
     if (clocks && (legs ?? held)) {
       for (const [id, leg] of legs ?? held ?? []) {
         if (priced.has(id) || leg.revision === null) continue;
@@ -195,10 +202,19 @@ function lowestOfTopList(rows: FeedFuturesData['top_outcomes'] | undefined): num
 
 type Rows = FuturesMarket['outcomes'];
 
-/** Rows without the whole numbers the server rounded from prices since replaced. */
+/**
+ * Rows without the whole numbers the server rounded from prices since replaced.
+ * The field goes, it is not left empty: beside an empty one a two-answer row rounds
+ * the side it names first, a point off the market's own card (#14071).
+ */
 function withoutServedPercents(rows: Rows): Rows {
   if (!rows || !rows.some((row) => row.rendered_percent != null)) return rows;
-  return rows.map((row) => (row.rendered_percent != null ? { ...row, rendered_percent: null } : row));
+  return rows.map((row) => {
+    if (row.rendered_percent == null) return row;
+    const bare = { ...row };
+    delete bare.rendered_percent;
+    return bare;
+  });
 }
 
 /**
@@ -246,6 +262,25 @@ function unlistedPrices(
 }
 
 /**
+ * Re-priced rows with the whole percents of the newest answer, `sent` (#14071): the numbers
+ * the market's page prints now. An answer prices the likeliest three, and its percents are
+ * shares of one hundred over the whole field. When it leaves out one row, and the prices now
+ * on the card add up to one, that row has what is left of one hundred. Any other row left
+ * out is rounded from its price, as every row is when no percents came. (An answer nobody
+ * bids on has no share: with one on the card, the prices do not add up.)
+ */
+function shared(rows: NonNullable<Rows>, sent: (number | null)[]): NonNullable<Rows> {
+  const total = rows.reduce((sum, row) => sum + (row.probability ?? 0), 0);
+  const one = sent.filter((percent) => percent === null).length === 1 && Math.abs(total - 1) < 0.0025;
+  const rest = one ? 100 - sent.reduce<number>((sum, percent) => sum + (percent ?? 0), 0) : null;
+  return rows.map((row, i) => {
+    const next: NonNullable<Rows>[number] = { ...row, rendered_percent: sent[i] ?? rest };
+    if (next.rendered_percent === null) delete next.rendered_percent;
+    return next;
+  });
+}
+
+/**
  * The search card with its shown rows re-priced from the book. Returns
  * `market` itself when nothing changed, so memoised children do not re-render.
  */
@@ -259,13 +294,16 @@ export function patchSearchFutures(market: FuturesMarket, book: SearchPriceBook)
   const patchRows = (rows: FuturesMarket['outcomes']) => {
     if (!rows) return rows;
     let changed = false;
-    const next = rows.map((row) => {
+    // A row that was served no percent is not given one.
+    const sent = rows.map((row) => (row.rendered_percent == null ? null : legs.get(row.id)?.percent ?? null));
+    const next = rows.map((row, i) => {
       const leg = legs.get(row.id);
+      if (sent[i] !== null && sent[i] !== row.rendered_percent) changed = true;
       if (!leg || leg.probability === row.probability) return row;
       changed = true;
       return { ...row, probability: leg.probability };
     });
-    return changed ? next : rows;
+    return changed ? shared(next, sent) : rows;
   };
   const top = patchRows(market.top_outcomes);
   const all = patchRows(market.outcomes);
@@ -275,7 +313,7 @@ export function patchSearchFutures(market: FuturesMarket, book: SearchPriceBook)
     // recounted; the rows keep everything they hold.
     return counted === market ? market : matchedOutcomeRepriced(market, counted);
   }
-  return repricedCard(counted, top, all, market);
+  return matchedOutcomeRepriced(market, { ...counted, top_outcomes: top, outcomes: all });
 }
 
 /**

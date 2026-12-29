@@ -18,7 +18,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import and_, case, cast, false, func, or_, select, String, text, union
@@ -111,6 +111,7 @@ from app.utils.search_match_class import (
 )
 from app.utils.settled_hero import is_finished_status
 from app.utils.settled_prematch_batch import attach_settled_prematch_odds
+from app.utils.search_instant_answer import instant_answer
 from app.utils.search_instant_page import (
     side_market_board_first_in_the_dropdown,
     winner_board_first_in_the_dropdown,
@@ -519,6 +520,54 @@ def _search_future_card(market, withheld, *, query_terms, verified, named_entiti
     return card
 
 
+def _search_named_leaders(markets, cards, query_terms, withheld_by_market, named_entities) -> dict:
+    """market id -> the option at the head of its card that the search names, unmarked.
+
+    #14073. A card marks the option the search names (``query_match``) only when it had
+    to move it to the head. An option that already leads on price is left exactly as it
+    was, which is right for the card and tells the instant answer nothing: a leader may
+    be the school typed or only the favourite. This asks the card's own rule
+    (``_search_query_matched_leg``) which option the search names, with nothing said to
+    lead, and keeps the cards where that option is the one at the head.
+
+    The rule takes the first of several equal matches in the board's order. The head is
+    put first here, and that is the true order as far as it matters: had the rule taken
+    any other option on the real board, the card would have moved and marked it, and
+    such a card is skipped. Reads rows already loaded for the cards: no statement.
+
+    Each entry is ``{"outcome_id", "entity_id"}``; the entity is the registry's thing
+    behind the option when the search named one, as ``matched_outcome`` carries it.
+    """
+    by_id = {market.id: market for market in markets}
+    out: dict = {}
+    for card in cards:
+        market = by_id.get(card.get("id"))
+        top = card.get("top_outcomes") or []
+        lead = top[0] if top else None
+        if market is None or not isinstance(lead, dict) or lead.get("query_match"):
+            continue
+        legs = list(getattr(market, "outcomes", None) or ())
+        head = next((leg for leg in legs if leg.id == lead.get("id")), None)
+        if head is None:
+            continue
+        named = _events_module._search_query_matched_leg(
+            market,
+            [head, *(leg for leg in legs if leg is not head)],
+            [],
+            query_terms,
+            set(withheld_by_market.get(market.id) or ()),
+            named_entities,
+        )
+        if named is head:
+            out[market.id] = {
+                "outcome_id": head.id,
+                "entity_id": search_matched_outcome.entity_of_option(
+                    market, (lead.get("name"), getattr(head, "name", None)), named_entities
+                ),
+            }
+    return out
+
+
 #: How many team cards `/search` shows (#8756's cap, the default of `_team_card_keyed`).
 _SEARCH_TEAM_CARDS = 5
 
@@ -762,21 +811,33 @@ def _typo_page_health(
     return merged, out
 
 
-async def _search_typo_names(
-    db: AsyncSession, word: str, deadline: float | None
-) -> tuple[list[str], bool] | None:
-    """Names that hold a word like this one, and whether an open market's title holds it.
+class _TypoWord(NamedTuple):
+    """What the reads of one typed word came back with (#16893)."""
 
-    One bounded statement in a savepoint that is always rolled back: the read changes
-    nothing, and rolling back takes pg_trgm's floor with it. ``None`` when the read was
-    shed, cut off or failed. A failure here is logged and costs only itself, because the
-    page it would have improved is the empty one the reader gets today.
+    #: The names that hold a word like it, from every name read that answered.
+    names: list[str]
+    #: An open market's title holds the word as typed. None: that read gave no answer.
+    in_title: bool | None
+    #: Every read that was asked answered.
+    whole: bool
+
+
+async def _search_typo_read(
+    db: AsyncSession, part: str, statement: str, values: dict, deadline: float | None
+) -> list | None:
+    """The rows of one bounded read of the typo look-up, or None.
+
+    One statement in a savepoint that is always rolled back: the read changes nothing,
+    and rolling back takes the read's own settings (pg_trgm's floor, the plan mode) with
+    it. ``None`` when the read was shed, cut off or failed, said in the log under the
+    read's own name (``part``) and never with the search text. A failure costs only
+    itself: the reads beside it are separate statements.
     """
     left_ms = (
         _SEARCH_DEADLINE_MS if deadline is None else int((deadline - time.monotonic()) * 1000)
     )
     if left_ms < _SEARCH_MIN_STAGE_TIMEOUT_MS:
-        _log_search_partial_part(part="typo_names", reason="shed", elapsed_ms=0)
+        _log_search_partial_part(part=part, reason="shed", elapsed_ms=0)
         return None
     bound_ms = min(left_ms, search_typo_fallback.LOOKUP_BOUND_MS)
     await _apply_search_statement_timeout(db, deadline, bound_ms=bound_ms)
@@ -785,18 +846,10 @@ async def _search_typo_names(
     rows: list | None = None
     failure = None
     try:
-        await db.execute(text(search_typo_fallback.WORD_FLOOR_SQL))
-        rows = (
-            await db.execute(
-                text(search_typo_fallback.NAMES_SQL),
-                {
-                    "word": word,
-                    "contains": search_typo_fallback.like_contains(word),
-                    "limit": search_typo_fallback.CANDIDATES,
-                },
-            )
-        ).all()
-    except Exception as exc:  # noqa: BLE001 - the empty page stands; said in the log
+        for setting in search_typo_fallback.READ_SETTINGS_SQL:
+            await db.execute(text(setting))
+        rows = (await db.execute(text(statement), values)).all()
+    except Exception as exc:  # noqa: BLE001 - the other reads stand; said in the log
         failure = exc
     # Rolled back first, the timeout put back second: the savepoint was opened under the
     # read's own bound, and rolling back to it would bring that bound back.
@@ -804,12 +857,78 @@ async def _search_typo_names(
     await _apply_search_statement_timeout(db, deadline)
     if rows is None:
         _log_search_partial_part(
-            part="typo_names",
+            part=part,
             reason="budget_exceeded" if _is_query_timeout(failure) else "error",
             elapsed_ms=round((time.perf_counter() - started) * 1000),
         )
+    return rows
+
+
+async def _search_typo_names(
+    db: AsyncSession, word: str, deadline: float | None, skipped: set[str] | None = None
+) -> _TypoWord | None:
+    """What is known of one typed word: the names near it, and whether a title holds it.
+
+    Four reads, each bounded and each failing alone (`search_typo_fallback`): the titles
+    of open markets; team names and the option names of open markets; the registry's
+    names that begin with the word's first letter; the registry's names. The registry is
+    not asked for a word the names read so far already hold whole, since a known word is
+    never changed. ``skipped`` holds the reads that gave no answer
+    earlier in this search: they are not asked again, so one read that cannot finish
+    costs a search its bound once and not once a word. ``None`` when no read answered.
+    """
+    skipped = set() if skipped is None else skipped
+    asked = answered = 0
+
+    async def _read(part: str, statement: str, values: dict) -> list | None:
+        nonlocal asked, answered
+        asked += 1
+        if part in skipped:
+            return None
+        rows = await _search_typo_read(db, part, statement, values, deadline)
+        if rows is None:
+            skipped.add(part)
+        else:
+            answered += 1
+        return rows
+
+    near = {"word": word, "limit": search_typo_fallback.CANDIDATES}
+    titled = await _read(
+        search_typo_fallback.READ_TITLED,
+        search_typo_fallback.TITLED_SQL,
+        {"contains": search_typo_fallback.like_contains(word)},
+    )
+    names = [
+        row.name
+        for row in await _read(
+            search_typo_fallback.READ_NAMES, search_typo_fallback.NAMES_SQL, near
+        )
+        or ()
+        if row.name
+    ]
+    first, after = search_typo_fallback.letter_range(word)
+    for part, statement, values in (
+        (
+            search_typo_fallback.READ_ALIAS_NAMES_BY_LETTER,
+            search_typo_fallback.ALIAS_NAMES_BY_LETTER_SQL,
+            {**near, "first": first, "after": after},
+        ),
+        (search_typo_fallback.READ_ALIAS_NAMES, search_typo_fallback.ALIAS_NAMES_SQL, near),
+    ):
+        if search_typo_fallback.holds_word(word, names):
+            break
+        names += [
+            row.name
+            for row in await _read(part, statement, values) or ()
+            if row.name and row.name not in names
+        ]
+    if not answered:
         return None
-    return [row.name for row in rows if row.name], bool(rows and rows[0].in_title)
+    return _TypoWord(
+        names=names,
+        in_title=None if titled is None else bool(titled and titled[0].in_title),
+        whole=answered == asked,
+    )
 
 
 async def _search_typo_correction(
@@ -818,26 +937,30 @@ async def _search_typo_correction(
     """The search to answer in place of ``q`` on an empty page, or None.
 
     The rules are `search_typo_fallback`'s. This reads what they need: at most
-    ``MAX_LOOKUPS`` words, one statement each. A read that was shed, cut off or failed
-    is not "no correction": it is said in ``health`` (``unverified``), so the empty
-    page is not kept as if it were known to be the answer.
+    ``MAX_LOOKUPS`` words, four small reads each. A read that was shed, cut off or
+    failed is not "no correction": it is said in ``health`` (``unverified``), so the
+    empty page is not kept as if it were known to be the answer. It no longer ends the
+    look-up either (#16893). The words the other reads know are still corrected, a
+    misspelled nickname needs no read at all, and a word whose title read gave no answer
+    is kept as typed, because it is not known to be in no title.
     """
     nicknames = tuple(TOPIC_WORDINGS)
     names_for: dict[str, list[str]] = {}
-    titled: set[str] = set()
+    kept: set[str] = set()
+    skipped: set[str] = set()
     for word in search_typo_fallback.words_to_look_up(
         q, nicknames=nicknames, skip=_SEARCH_SCAFFOLDING
     ):
-        read = await _search_typo_names(db, word, deadline)
+        read = await _search_typo_names(db, word, deadline, skipped)
+        if (read is None or not read.whole) and health is not None:
+            health["unverified"] = True
         if read is None:
-            if health is not None:
-                health["unverified"] = True
-            return None
-        names_for[word] = read[0]
-        if read[1]:
-            titled.add(word)
+            continue
+        names_for[word] = read.names
+        if read.in_title is not False:
+            kept.add(word)
     return search_typo_fallback.corrected_search(
-        q, nicknames=nicknames, names_for=names_for, in_a_title=titled
+        q, nicknames=nicknames, names_for=names_for, in_a_title=kept
     )
 
 
@@ -5116,6 +5239,22 @@ async def search_events(
                              "futures_arm_ms": _futures_arm_ms}}
            if debug_timing else {}),
     }
+
+    # #14073: the instant answer. A search that names a thing and what about it
+    # ("stanford march madness") gets that thing's own numbers from the first cards of
+    # this page, set side by side above them. Read off the cards just built: no
+    # statement, no model, nothing to wait on. Page one of a plain search only, and
+    # absent whenever there is none (`search_instant_answer`).
+    if page == 1 and not sport and not tags and _number_intent is None:
+        _instant_answer = instant_answer(
+            formatted_futures,
+            [t for t, _e in expanded],
+            leads=_search_named_leaders(
+                futures_markets, formatted_futures, expanded, _withheld_by_market, _named_entities
+            ),
+        )
+        if _instant_answer is not None:
+            _payload["instant_answer"] = _instant_answer
 
     #: How the corrected search came out, when one was asked (`_typo_page_health`).
     _typo_health: dict = {}

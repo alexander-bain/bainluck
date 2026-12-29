@@ -1331,17 +1331,68 @@ struct EvolutionChartView: View {
                 fetchHours = 24
             }
             let fullRange = EvolutionFullRange.asksForFullHistory(readRange)
-            // #10244: a verified detail draws `/history`'s de-vigged lines, asked
-            // alongside the timeline so the chart costs no extra round trip.
-            async let detailHistory = Self.verifiedHistoryLines(
-                marketId: marketId, hours: fetchHours, fullRange: fullRange,
-                when: VerifiedTitleHistory.drawsSourceHistory(
-                    detail: expectation?.representation, response: nil),
-                fetcher: resolvedHistoryFetcher)
-            let result = try await resolvedTimelineFetcher(
-                marketId, requestedTop, fetchHours, representation, fullRange, useFresh
-            )
-            guard !Task.isCancelled, generation == requestGeneration else { return }
+            // #16831: fullscreen opened without a shared `fullHistory14007` ask
+            // skips `fetchWholeHistory14007`, so retry boundedly when the server
+            // answers with a shorter chart marked `preparing_full_range`.
+            let retriesPreparingFullRange = isPresentedFullscreen192A && fullHistory14007 == nil && fullRange
+            let maxAttempts = retriesPreparingFullRange ? Self.fullRangeRetryLimit14007 : 1
+            var resolvedResult: ProbabilityTimelineResponse?
+            var lines: FuturesHistoryResponse?
+            var lastPreparingFallback: (ProbabilityTimelineResponse, FuturesHistoryResponse?)?
+            for triesLeft in (0..<maxAttempts).reversed() {
+                do {
+                    // #10244: a verified detail draws `/history`'s de-vigged lines, asked
+                    // alongside the timeline so the chart costs no extra round trip.
+                    async let detailHistory = Self.verifiedHistoryLines(
+                        marketId: marketId, hours: fetchHours, fullRange: fullRange,
+                        when: VerifiedTitleHistory.drawsSourceHistory(
+                            detail: expectation?.representation, response: nil),
+                        fetcher: resolvedHistoryFetcher)
+                    let result = try await resolvedTimelineFetcher(
+                        marketId, requestedTop, fetchHours, representation, fullRange, useFresh
+                    )
+                    guard !Task.isCancelled, generation == requestGeneration else { return }
+                    var candidateLines = try await detailHistory
+                    if candidateLines == nil, VerifiedTitleHistory.drawsSourceHistory(
+                        detail: expectation?.representation, response: result.effectiveRepresentation)
+                        || VerifiedTitleHistory.needsCanonicalHistory(for: result) {
+                        if let speculativeHistoryTask {
+                            candidateLines = try await speculativeHistoryTask.value.get()
+                        } else {
+                            // The response is verified, or served raw venue-yes points that need `/history`'s canonical basis (#12633).
+                            candidateLines = try await Self.verifiedHistoryLines(
+                                marketId: marketId, hours: fetchHours, fullRange: fullRange, when: true,
+                                fetcher: resolvedHistoryFetcher)
+                        }
+                    } else {
+                        speculativeHistoryTask?.cancel()
+                    }
+                    guard !Task.isCancelled, generation == requestGeneration else { return }
+                    if retriesPreparingFullRange,
+                       triesLeft > 0,
+                       let delay = Self.preparingFullRangeRetryDelay14007(
+                           for: candidateLines.map { VerifiedTitleHistory.drawing($0, over: result) } ?? result) {
+                        lastPreparingFallback = (result, candidateLines)
+                        try? await Task.sleep(for: delay)
+                        guard !Task.isCancelled, generation == requestGeneration else { return }
+                        continue
+                    }
+                    resolvedResult = result
+                    lines = candidateLines
+                    break
+                } catch let apiError as APIError where apiError.isCancellation {
+                    return
+                } catch {
+                    guard !Task.isCancelled, generation == requestGeneration else { return }
+                    if let fallback = lastPreparingFallback {
+                        resolvedResult = fallback.0
+                        lines = fallback.1
+                        break
+                    }
+                    throw error
+                }
+            }
+            guard let result = resolvedResult else { return }
             let withholds: Bool
             switch agreement.step(result, generation: .init(
                 refreshToken: refreshToken, range: readRange.rawValue, expectation: expectation)) {
@@ -1351,21 +1402,6 @@ struct EvolutionChartView: View {
                 return
             case .adopt(let withholdsCurrentColumn):
                 withholds = withholdsCurrentColumn
-            }
-            var lines = try await detailHistory
-            if lines == nil, VerifiedTitleHistory.drawsSourceHistory(
-                detail: expectation?.representation, response: result.effectiveRepresentation)
-                || VerifiedTitleHistory.needsCanonicalHistory(for: result) {
-                if let speculativeHistoryTask {
-                    lines = try await speculativeHistoryTask.value.get()
-                } else {
-                    // The response is verified, or served raw venue-yes points that need `/history`'s canonical basis (#12633).
-                    lines = try await Self.verifiedHistoryLines(
-                        marketId: marketId, hours: fetchHours, fullRange: fullRange, when: true,
-                        fetcher: resolvedHistoryFetcher)
-                }
-            } else {
-                speculativeHistoryTask?.cancel()
             }
             guard !Task.isCancelled, generation == requestGeneration else { return }
             await giveWholeHistoryItsGrace14007()
@@ -1617,6 +1653,16 @@ struct EvolutionChartView: View {
         return latest.count == 2 && latest.allSatisfy { ($0.timestamp.asDate ?? Date.distantPast) >= cutoff }
     }
 
+    private nonisolated static let fullRangeRetryLimit14007 = 3
+
+    nonisolated static func preparingFullRangeRetryDelay14007(
+        for drawn: ProbabilityTimelineResponse
+    ) -> Duration? {
+        guard !EvolutionFullRange.broughtTheWholeHistory(drawn),
+              drawn.preparingFullRange == true else { return nil }
+        return .seconds(min(max(drawn.retryAfterSeconds ?? 20, 1), 60))
+    }
+
     /// #14007 — one full ask. A server that is still putting the whole history together answers with a
     /// shorter chart and says when to ask again; that is waited for, never drawn as "All". Nil is a
     /// refusal.
@@ -1630,7 +1676,7 @@ struct EvolutionChartView: View {
     ) async -> EvolutionFullHistory14007.Payload? {
         let fullHours = 4320
         do {
-            for triesLeft in (0..<3).reversed() {
+            for triesLeft in (0..<Self.fullRangeRetryLimit14007).reversed() {
                 async let detailHistory = verifiedHistoryLines(
                     marketId: marketId,
                     hours: fullHours,
@@ -1666,8 +1712,10 @@ struct EvolutionChartView: View {
                         settlementResults: lines.map { VerifiedTitleHistory.settlementResults($0, over: result) } ?? []
                     )
                 }
-                guard triesLeft > 0, drawn.preparingFullRange == true else { return nil }
-                try await Task.sleep(for: .seconds(min(max(drawn.retryAfterSeconds ?? 20, 1), 60)))
+                guard triesLeft > 0, let delay = Self.preparingFullRangeRetryDelay14007(for: drawn) else {
+                    return nil
+                }
+                try await Task.sleep(for: delay)
             }
             return nil
         } catch {

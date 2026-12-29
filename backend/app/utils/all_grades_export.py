@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.models import RankingGrade, RankingJudgment, RankingSlateSnapshot, User
 from app.utils import cu_label_inbox as cu_inbox
 from app.utils import fun_choices, game_cards_label_batch as game_cards
+from app.utils.discover_round import reconstruct_discover_judgment_as_of
 from app.utils.ranking_eval import SURFACE_DISCOVER, slate_row_dict
 from app.utils.search_eval_batch import SEARCH_EVAL_SURFACE, decode_search_eval_grade_row
 from app.utils.unified_labeling import (
@@ -625,7 +626,14 @@ async def query_all_grades(
     judgment_filters = _judgment_sql_filter(logical_surface, exact_surface)
     if start_utc is not None:
         grade_filters.append(RankingGrade.graded_at >= start_utc)
-        judgment_filters.append(RankingJudgment.created_at >= start_utc)
+        # Keep revised judgments created before start_utc eligible so a
+        # post-midnight correction appears on its real day (#16314 / 905 A).
+        judgment_filters.append(
+            or_(
+                RankingJudgment.created_at >= start_utc,
+                RankingJudgment.label_metadata.is_not(None),
+            )
+        )
     if end_utc is not None:
         grade_filters.append(RankingGrade.graded_at < end_utc)
         judgment_filters.append(RankingJudgment.created_at < end_utc)
@@ -667,13 +675,30 @@ async def query_all_grades(
                 RankingJudgment.id,
                 RankingJudgment.surface,
                 RankingJudgment.created_at,
+                RankingJudgment.label,
+                RankingJudgment.label_metadata,
             ).where(*judgment_filters)
         )
     ).all()
-    for jid, jsurf, jts in j_rows:
+    judgment_reconstructed: dict[int, dict[str, Any]] = {}
+    for jid, jsurf, jts, jlabel, jmeta in j_rows:
+        reconstructed = reconstruct_discover_judgment_as_of(
+            label=str(jlabel or ""),
+            created_at=jts,
+            label_metadata=jmeta,
+            before=end_utc,
+        )
+        if reconstructed is None:
+            continue
+        eff_ts = _to_utc(reconstructed["effective_at"] or jts)
+        if start_utc is not None and eff_ts < start_utc:
+            continue
+        if end_utc is not None and eff_ts >= end_utc:
+            continue
+        judgment_reconstructed[int(jid)] = reconstructed
         surf_str = str(jsurf or "discover")
         group_name = classify_grade_surface_group(surf_str)
-        index_items.append((_to_utc(jts), "ranking_judgments", int(jid), surf_str, group_name))
+        index_items.append((eff_ts, "ranking_judgments", int(jid), surf_str, group_name))
 
     surface_counts = Counter(item[3] for item in index_items)
     group_counts = Counter(item[4] for item in index_items)
@@ -779,7 +804,23 @@ async def query_all_grades(
             j = judgments_by_id[row_id]
             raw_reviewer = str(j.reviewer or "").strip()
             grader_id = grader_map.get(raw_reviewer, "grader:unknown")
-            meta = j.label_metadata if isinstance(j.label_metadata, Mapping) else {}
+            reconstructed = judgment_reconstructed.get(row_id) or reconstruct_discover_judgment_as_of(
+                label=str(j.label or ""),
+                created_at=j.created_at,
+                label_metadata=j.label_metadata,
+                before=end_utc,
+            )
+            eff_label = reconstructed["label"] if reconstructed else str(j.label)
+            eff_at = (
+                _to_utc(reconstructed["effective_at"] or j.created_at)
+                if reconstructed
+                else _to_utc(j.created_at)
+            )
+            meta = (
+                reconstructed["label_metadata"]
+                if reconstructed
+                else (j.label_metadata if isinstance(j.label_metadata, Mapping) else {})
+            )
             surf = str(j.surface or "discover")
             item_key = (
                 str(meta.get("item_id"))
@@ -804,6 +845,17 @@ async def query_all_grades(
                 detail_j["fixable_interesting"] = True
             if j.repair_type:
                 detail_j["repair_type"] = j.repair_type
+            if isinstance(meta.get("discover_answer"), str):
+                detail_j["discover_answer"] = meta["discover_answer"]
+            if reconstructed and reconstructed.get("revised"):
+                detail_j["first_answered_at"] = (
+                    _to_utc(reconstructed["first_answered_at"]).isoformat()
+                    if reconstructed.get("first_answered_at")
+                    else _to_utc(j.created_at).isoformat()
+                )
+                detail_j["revised_at"] = eff_at.isoformat()
+                if meta.get("earlier_answers"):
+                    detail_j["earlier_answers"] = list(meta["earlier_answers"])
             entry = {
                 "source": "ranking_judgments",
                 "row_id": int(j.id),
@@ -814,14 +866,14 @@ async def query_all_grades(
                 "position": j.rank_seen,
                 "grader_id": grader_id,
                 "expert": _judgment_expert_flag(j),
-                "grade": str(j.label),
-                "raw_grade": str(j.label),
+                "grade": str(eff_label),
+                "raw_grade": str(eff_label),
                 "note": (
                     _redact_email_strings(str(j.notes), forbidden_literals)
                     if j.notes
                     else None
                 ),
-                "graded_at": _to_utc(j.created_at).isoformat(),
+                "graded_at": eff_at.isoformat(),
             }
             if include_shown:
                 entry["shown"] = _sanitize_payload(

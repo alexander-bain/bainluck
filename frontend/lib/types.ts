@@ -13,6 +13,10 @@ import type { PregameProjection, PregameProjectionUnavailable } from "@/lib/fina
 // and the hub's result rows and an event page's settled hero are the SAME fact,
 // so they share the one type (#2443).
 import type { TournamentResult } from "@/lib/tournamentResults";
+import type {
+  GroundedCommentaryPayload,
+  StoryRankedModulesPayload,
+} from "@/lib/storyComposerModules";
 
 /**
  * The `events` table's state vocabulary — ONE definition, because three
@@ -472,6 +476,8 @@ export interface LeagueContextData {
 
 export interface EventDetailResponse extends Event {
   current_odds?: CurrentOdds;
+  story_ranked_modules?: StoryRankedModulesPayload | null;
+  story_commentary?: GroundedCommentaryPayload | null;
   /**
    * #8315 — the pre-game reading the game's CARD prints (Kalshi → Polymarket →
    * sportsbooks, resolved server-side by the same call `/api/feed` uses). Served
@@ -1841,6 +1847,27 @@ export interface SearchCardNumberMeta {
   pool_limit?: number;
 }
 
+/** #14073: the instant answer of a results page. The server's contract is the
+ *  docstring of `backend/app/utils/search_instant_answer.py`. Probabilities only. */
+export interface SearchInstantAnswerRow {
+  /** The card the number was read off: link to that market. */
+  market_id: number;
+  /** The option's row on that card. */
+  outcome_id: number;
+  /** That card's title. */
+  label: string;
+  /** 0 to 1. A fallback: print the card's own row for `outcome_id` when it is held. */
+  probability: number;
+}
+
+export interface SearchInstantAnswer {
+  /** The option the search names, as the cards print it. */
+  label: string;
+  entity_id: number | null;
+  /** 2 to 4, in the page's own order. */
+  rows: SearchInstantAnswerRow[];
+}
+
 export interface SearchResponse {
   game_set?: SearchGameSet;
   results: Event[];
@@ -1853,6 +1880,8 @@ export interface SearchResponse {
   sports: SearchSportFacet[];
   query: string;
   did_you_mean?: string;
+  /** #14073: absent when the search has none (a bare name, one board, a filter). */
+  instant_answer?: SearchInstantAnswer | null;
   number_search?: SearchNumberIntentMeta | null;
   /** #2239: the stages `/api/events/search` had to shed against its 20,000 ms
    *  deadline. ADDITIVE — absent means a complete answer. Present means the

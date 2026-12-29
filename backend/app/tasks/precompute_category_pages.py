@@ -1465,6 +1465,7 @@ def _publish_derived_siblings_from_parent(
                 parent_pb_body,
                 limit=child_limit,
                 offset=child_offset,
+                guest_sports=child_shape.get("mode") == "sports",
             )
             if not isinstance(child_payload, dict):
                 continue

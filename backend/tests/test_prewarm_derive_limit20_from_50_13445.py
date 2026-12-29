@@ -322,6 +322,10 @@ async def test_prewarm_live_feed_shapes_opens_3_sessions_in_1_wave_and_publishes
         {"type": "futures", "id": f"f-{i}", "data": {"id": 100 + i, "status": "open"}}
         for i in range(60)
     ]
+    # Only the Sports sibling should promote this explained row from outside
+    # the child window. The stored parent remains in its original order.
+    full_deck[23]["data"]["name"] = "Harbor league winner"
+    full_deck[23]["reason"] = "The first round ended in a tie."
     # Live item at seat 25 (inside base_50, outside top-20 child_payload) checks page_base liveness enrollment!
     full_deck[25] = {"type": "event", "id": "ev-live-25", "data": {"id": 925, "status": "live"}}
 
@@ -451,6 +455,10 @@ async def test_prewarm_live_feed_shapes_opens_3_sessions_in_1_wave_and_publishes
         exp_pb = feed_page_base_cache_key(**shape)
         assert exp_key in written_keys
         assert exp_pb in written_keys
+        first = json.loads(written_keys[exp_key][1])["items"][0]
+        assert first["data"]["id"] == (123 if derived_lbl == "sports" else 100)
+        assert json.loads(written_keys[exp_pb][1])["items"] == full_deck
+        assert full_deck[0]["data"]["id"] == 100
         assert feed_page_base_last_good_key(exp_pb) in written_keys
         if derived_lbl == "discover":
             assert feed_machinery_page_base_key(exp_pb) in written_keys

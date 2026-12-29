@@ -211,7 +211,7 @@ class TestYardstickPairSelection:
     async def test_for_scale_snow_in_buffalo_live_nov_4_prices_pairs_hegseth_against_buffalo_snow(
         self,
     ) -> None:
-        """Live Nov 4 prices: Pete Hegseth out by Dec 31 (43%) vs Snow in Buffalo by Nov 15 (42%)."""
+        """Live Nov 4 prices: Pete Hegseth out by Dec 31 (42.5%) vs Snow in Buffalo by Nov 15 (42%)."""
         pool = [
             _make_binary_market(
                 60087427,
@@ -247,7 +247,7 @@ class TestYardstickPairSelection:
             (
                 8422080,
                 "Pete Hegseth out as Secretary of Defense by Dec 31",
-                43,
+                42,  # 42.5%, as the market's own page prints it (#14071)
             ),
             (60087427, "Snow in Buffalo by Nov 15", 42),
         ]
@@ -257,7 +257,7 @@ class TestYardstickPairSelection:
         self,
     ) -> None:
         """Catalog §1.4 second worked example: The Iranian regime falls before 2027 (4%)
-        paired against a US recession by end of 2026 (6%).
+        paired against a US recession by end of 2026 (5.5%, printed 5% as on its page).
         """
         pool = [
             _make_binary_market(
@@ -290,7 +290,7 @@ class TestYardstickPairSelection:
             (r["market_id"], r["label"], r["rendered_percent"]) for r in members.rows
         ] == [
             (113200, "The Iranian regime falls before 2027", 4),
-            (113012, "US recession by end of 2026", 6),
+            (113012, "US recession by end of 2026", 5),
         ]
 
     @pytest.mark.asyncio

@@ -737,3 +737,252 @@ async def test_all_grades_email_redaction_paths_newest_order_and_pacific_dst_861
             assert r_nov4.json()["grades"] == []
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_discover_revisions_respect_midnight_pt_boundary_and_unbounded_export(monkeypatch):
+    """905 A (#16314): post-midnight Discover revisions never leak into prior PT days.
+
+    - Prior day (2024-07-10 PT) reconstructs every answer strictly before
+      2024-07-11T07:00:00Z (midnight PT), keeping original timestamps and zero
+      post-midnight metadata.
+    - Correction day (2024-07-11 PT) returns the revised rows (including an edit
+      strictly at midnight PT) with their real revision timestamps and history,
+      and excludes unchanged rows from the prior day.
+    - Unbounded export returns each row once with its current choice and real
+      timestamp (revised_at when revised, created_at when untouched).
+    """
+    session = _build_sqlite_db()
+    # 2024-07-10 PDT is UTC-7: midnight PT separating 2024-07-10 and 2024-07-11 is 2024-07-11T07:00:00Z.
+    day1_1150_pt = datetime(2024, 7, 11, 6, 50, tzinfo=timezone.utc)
+    day1_1155_pt = datetime(2024, 7, 11, 6, 55, tzinfo=timezone.utc)
+    day1_1158_pt = datetime(2024, 7, 11, 6, 58, tzinfo=timezone.utc)
+    day2_midnight_pt = datetime(2024, 7, 11, 7, 0, tzinfo=timezone.utc)
+    day2_1205_pt = datetime(2024, 7, 11, 7, 5, tzinfo=timezone.utc)
+
+    rows = [
+        # A: ranking label changes across midnight (fine -> love)
+        dict(
+            id=901,
+            date=day1_1155_pt.date(),
+            surface="discover",
+            item_type="futures",
+            market_id=901,
+            market_name="Cross Midnight Card A",
+            label="love",
+            reason_tags=None,
+            fixable_interesting=False,
+            reviewer="user:1",
+            created_at=day1_1155_pt,
+            label_metadata={
+                "discover_answer": "great",
+                "revised_at": day2_1205_pt.isoformat(),
+                "earlier_answers": [{"answer": "keep", "at": day1_1155_pt.isoformat()}],
+            },
+        ),
+        # B: button changes across midnight inside same ranking label (bad/fix -> bad/dull)
+        dict(
+            id=902,
+            date=day1_1155_pt.date(),
+            surface="discover",
+            item_type="futures",
+            market_id=902,
+            market_name="Cross Midnight Same Label B",
+            label="bad",
+            reason_tags=None,
+            fixable_interesting=False,
+            reviewer="user:1",
+            created_at=day1_1155_pt,
+            label_metadata={
+                "discover_answer": "dull",
+                "revised_at": day2_1205_pt.isoformat(),
+                "earlier_answers": [{"answer": "fix", "at": day1_1155_pt.isoformat()}],
+            },
+        ),
+        # C: repeated edits spanning both before and after midnight
+        dict(
+            id=903,
+            date=day1_1150_pt.date(),
+            surface="discover",
+            item_type="futures",
+            market_id=903,
+            market_name="Repeated Edit Card C",
+            label="love",
+            reason_tags=None,
+            fixable_interesting=False,
+            reviewer="user:1",
+            created_at=day1_1150_pt,
+            label_metadata={
+                "discover_answer": "great",
+                "revised_at": day2_1205_pt.isoformat(),
+                "earlier_answers": [
+                    {"answer": "keep", "at": day1_1150_pt.isoformat()},
+                    {"answer": "fix", "at": day1_1158_pt.isoformat()},
+                ],
+            },
+        ),
+        # D: unchanged control
+        dict(
+            id=904,
+            date=day1_1155_pt.date(),
+            surface="discover",
+            item_type="futures",
+            market_id=904,
+            market_name="Unchanged Control D",
+            label="fine",
+            reason_tags=None,
+            fixable_interesting=False,
+            reviewer="user:1",
+            created_at=day1_1155_pt,
+            label_metadata={"discover_answer": "keep"},
+        ),
+        # E: second grader untouched row
+        dict(
+            id=905,
+            date=day1_1155_pt.date(),
+            surface="discover",
+            item_type="futures",
+            market_id=905,
+            market_name="Second Grader Untouched E",
+            label="bad",
+            reason_tags=None,
+            fixable_interesting=False,
+            reviewer="user:2",
+            created_at=day1_1155_pt,
+            label_metadata={"discover_answer": "drop"},
+        ),
+        # F: revised strictly at midnight PT boundary (belongs to Day 1 as keep, Day 2 as great)
+        dict(
+            id=906,
+            date=day1_1155_pt.date(),
+            surface="discover",
+            item_type="futures",
+            market_id=906,
+            market_name="Exact Midnight Revision F",
+            label="love",
+            reason_tags=None,
+            fixable_interesting=False,
+            reviewer="user:1",
+            created_at=day1_1155_pt,
+            label_metadata={
+                "discover_answer": "great",
+                "revised_at": day2_midnight_pt.isoformat(),
+                "earlier_answers": [{"answer": "keep", "at": day1_1155_pt.isoformat()}],
+            },
+        ),
+    ]
+    for values in rows:
+        session.execute(RankingJudgment.__table__.insert().values(**values))
+    session.commit()
+
+    async def _fake_db():
+        yield _AsyncSessionShim(session)
+
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", READONLY_TOKEN)
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            headers = {"Authorization": f"Bearer {READONLY_TOKEN}"}
+
+            # Day 1 (2024-07-10 PT): strictly before midnight PT; zero Day 2 leakage.
+            r_day1 = await client.get("/api/admin/ranking/all-grades?date=2024-07-10", headers=headers)
+            assert r_day1.status_code == 200
+            by_key_d1 = {g["item_key"]: g for g in r_day1.json()["grades"]}
+            assert set(by_key_d1) == {
+                "market:901",
+                "market:902",
+                "market:903",
+                "market:904",
+                "market:905",
+                "market:906",
+            }
+            assert by_key_d1["market:901"]["grade"] == "fine"
+            assert by_key_d1["market:901"]["detail"]["discover_answer"] == "keep"
+            assert by_key_d1["market:901"]["graded_at"] == day1_1155_pt.isoformat()
+            assert "revised_at" not in by_key_d1["market:901"]["detail"]
+            assert "earlier_answers" not in by_key_d1["market:901"]["detail"]
+
+            assert by_key_d1["market:902"]["grade"] == "bad"
+            assert by_key_d1["market:902"]["detail"]["discover_answer"] == "fix"
+            assert by_key_d1["market:902"]["graded_at"] == day1_1155_pt.isoformat()
+            assert "earlier_answers" not in by_key_d1["market:902"]["detail"]
+
+            assert by_key_d1["market:903"]["grade"] == "bad"
+            assert by_key_d1["market:903"]["detail"]["discover_answer"] == "fix"
+            assert by_key_d1["market:903"]["graded_at"] == day1_1158_pt.isoformat()
+            assert by_key_d1["market:903"]["detail"]["first_answered_at"] == day1_1150_pt.isoformat()
+            assert by_key_d1["market:903"]["detail"]["revised_at"] == day1_1158_pt.isoformat()
+            assert by_key_d1["market:903"]["detail"]["earlier_answers"] == [
+                {"answer": "keep", "at": day1_1150_pt.isoformat()}
+            ]
+
+            assert by_key_d1["market:904"]["grade"] == "fine"
+            assert by_key_d1["market:904"]["detail"]["discover_answer"] == "keep"
+            assert by_key_d1["market:905"]["grade"] == "bad"
+            assert by_key_d1["market:905"]["detail"]["discover_answer"] == "drop"
+
+            assert by_key_d1["market:906"]["grade"] == "fine"
+            assert by_key_d1["market:906"]["detail"]["discover_answer"] == "keep"
+            assert by_key_d1["market:906"]["graded_at"] == day1_1155_pt.isoformat()
+            assert "revised_at" not in by_key_d1["market:906"]["detail"]
+
+            # Day 2 (2024-07-11 PT): revised rows A, B, C, F only; untouched D and E excluded.
+            r_day2 = await client.get("/api/admin/ranking/all-grades?date=2024-07-11", headers=headers)
+            assert r_day2.status_code == 200
+            by_key_d2 = {g["item_key"]: g for g in r_day2.json()["grades"]}
+            assert set(by_key_d2) == {"market:901", "market:902", "market:903", "market:906"}
+
+            assert by_key_d2["market:901"]["grade"] == "love"
+            assert by_key_d2["market:901"]["detail"]["discover_answer"] == "great"
+            assert by_key_d2["market:901"]["graded_at"] == day2_1205_pt.isoformat()
+            assert by_key_d2["market:901"]["detail"]["first_answered_at"] == day1_1155_pt.isoformat()
+            assert by_key_d2["market:901"]["detail"]["revised_at"] == day2_1205_pt.isoformat()
+            assert by_key_d2["market:901"]["detail"]["earlier_answers"] == [
+                {"answer": "keep", "at": day1_1155_pt.isoformat()}
+            ]
+
+            assert by_key_d2["market:902"]["grade"] == "bad"
+            assert by_key_d2["market:902"]["detail"]["discover_answer"] == "dull"
+            assert by_key_d2["market:902"]["graded_at"] == day2_1205_pt.isoformat()
+
+            assert by_key_d2["market:903"]["grade"] == "love"
+            assert by_key_d2["market:903"]["detail"]["discover_answer"] == "great"
+            assert by_key_d2["market:903"]["graded_at"] == day2_1205_pt.isoformat()
+            assert [e["answer"] for e in by_key_d2["market:903"]["detail"]["earlier_answers"]] == [
+                "keep",
+                "fix",
+            ]
+
+            assert by_key_d2["market:906"]["grade"] == "love"
+            assert by_key_d2["market:906"]["detail"]["discover_answer"] == "great"
+            assert by_key_d2["market:906"]["graded_at"] == day2_midnight_pt.isoformat()
+            assert by_key_d2["market:906"]["detail"]["revised_at"] == day2_midnight_pt.isoformat()
+
+            # Unbounded export: each row appears once with current choice and real timestamp.
+            r_all = await client.get("/api/admin/ranking/all-grades", headers=headers)
+            assert r_all.status_code == 200
+            target_keys = {
+                "market:901",
+                "market:902",
+                "market:903",
+                "market:904",
+                "market:905",
+                "market:906",
+            }
+            all_items = [g for g in r_all.json()["grades"] if g["item_key"] in target_keys]
+            assert len(all_items) == 6
+            by_key_all = {g["item_key"]: g for g in all_items}
+            assert by_key_all["market:901"]["grade"] == "love"
+            assert by_key_all["market:901"]["graded_at"] == day2_1205_pt.isoformat()
+            assert by_key_all["market:902"]["detail"]["discover_answer"] == "dull"
+            assert by_key_all["market:902"]["graded_at"] == day2_1205_pt.isoformat()
+            assert by_key_all["market:903"]["detail"]["discover_answer"] == "great"
+            assert by_key_all["market:903"]["graded_at"] == day2_1205_pt.isoformat()
+            assert by_key_all["market:904"]["grade"] == "fine"
+            assert by_key_all["market:904"]["graded_at"] == day1_1155_pt.isoformat()
+            assert by_key_all["market:905"]["grade"] == "bad"
+            assert by_key_all["market:905"]["graded_at"] == day1_1155_pt.isoformat()
+            assert by_key_all["market:906"]["grade"] == "love"
+            assert by_key_all["market:906"]["graded_at"] == day2_midnight_pt.isoformat()
+    finally:
+        app.dependency_overrides.clear()

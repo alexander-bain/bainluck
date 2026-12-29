@@ -51,6 +51,7 @@ const UTM_SAFE_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
 // Strictly in-memory (cleared on full page reload; NEVER persisted to storage).
 let inMemoryUtm: DailyFunnelUtmTags | null = null;
+let inMemoryDeviceClass: DailyFunnelDeviceClass | null = null;
 const firedSteps = new Set<string>();
 
 function resolveApiBase(): string {
@@ -113,11 +114,14 @@ export function detectDeviceClass(
 }
 
 /**
- * Capture sanitized UTM tags in memory for the current SPA page load.
+ * Capture sanitized UTM tags and the visit's initial coarse device class in
+ * memory for the current SPA page load. Rotating the viewport mid-visit keeps
+ * the pinned device class so funnel steps never split across Mobile and Tablet.
  * Does not touch cookies, localStorage, or sessionStorage.
  */
 export function captureDailyFunnelAttribution(
   search?: string | null,
+  viewportWidth?: number,
 ): DailyFunnelUtmTags {
   const rawSearch =
     search !== undefined
@@ -132,8 +136,23 @@ export function captureDailyFunnelAttribution(
     parsed.utm_campaign !== DEFAULT_TAG ||
     parsed.utm_content !== DEFAULT_TAG;
 
+  const isUtmChanged =
+    inMemoryUtm !== null &&
+    (parsed.utm_source !== inMemoryUtm.utm_source ||
+      parsed.utm_medium !== inMemoryUtm.utm_medium ||
+      parsed.utm_campaign !== inMemoryUtm.utm_campaign ||
+      parsed.utm_content !== inMemoryUtm.utm_content);
+
   if (hasExplicitUtm || inMemoryUtm === null) {
     inMemoryUtm = parsed;
+    if (hasExplicitUtm && isUtmChanged) {
+      inMemoryDeviceClass =
+        typeof viewportWidth === "number" ? detectDeviceClass(viewportWidth) : null;
+    } else if (inMemoryDeviceClass === null && typeof viewportWidth === "number") {
+      inMemoryDeviceClass = detectDeviceClass(viewportWidth);
+    }
+  } else if (inMemoryDeviceClass === null && typeof viewportWidth === "number") {
+    inMemoryDeviceClass = detectDeviceClass(viewportWidth);
   }
   return inMemoryUtm;
 }
@@ -153,8 +172,12 @@ export function recordDailyFunnelStep(
 
   const utm =
     options.search !== undefined
-      ? captureDailyFunnelAttribution(options.search)
-      : inMemoryUtm ?? captureDailyFunnelAttribution();
+      ? captureDailyFunnelAttribution(options.search, options.viewportWidth)
+      : inMemoryUtm ?? captureDailyFunnelAttribution(undefined, options.viewportWidth);
+
+  if (inMemoryDeviceClass === null) {
+    inMemoryDeviceClass = detectDeviceClass(options.viewportWidth);
+  }
 
   firedSteps.add(dedupKey);
 
@@ -166,7 +189,7 @@ export function recordDailyFunnelStep(
     utm_medium: utm.utm_medium,
     utm_campaign: utm.utm_campaign,
     utm_content: utm.utm_content,
-    device_class: detectDeviceClass(options.viewportWidth),
+    device_class: inMemoryDeviceClass,
   };
 
   try {
@@ -190,7 +213,12 @@ export function getCurrentDailyFunnelAttribution(): DailyFunnelUtmTags | null {
   return inMemoryUtm ? { ...inMemoryUtm } : null;
 }
 
+export function getCurrentDailyFunnelDeviceClass(): DailyFunnelDeviceClass | null {
+  return inMemoryDeviceClass;
+}
+
 export function resetDailyFunnelAttributionForTests(): void {
   inMemoryUtm = null;
+  inMemoryDeviceClass = null;
   firedSteps.clear();
 }

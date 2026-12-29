@@ -24,16 +24,19 @@ Privacy & safety invariants:
   share or link copy from the Daily results screen (tracked separately from
   ``board_posted``); ``question_share`` is card 1 sent to a friend on its own.
   Friends who open that link land on ``utm_source=share utm_content=one_question``,
-  or on ``one_question_back`` when they had already answered that card.
+  or on ``one_question_back`` when they had already answered that card. A
+  ``question_share`` on one of those rows is a friend passing it on; whoever opens
+  that link lands on ``one_question_passed_on``.
   Days stored before these steps existed read as 0.
 - Each stored count also writes one ``daily_funnel_count`` line to the private
   server log with that campaign row's running totals for the Pacific day. It
   holds the same aggregate values as the snapshot and nothing else, so a
   scheduled report can read them without an admin sign-in.
 - ``five_card_result`` is a paid-ad visitor reaching the result shown after five
-  cards; ``five_card_share`` is a completed share or copy from that screen. Neither
+  cards; ``five_card_share`` is card 1 sent to a friend from that screen. Neither
   is a finish: ``card_15_finish`` still means all fifteen cards. A friend who opens
-  that link lands on their own row, ``utm_source=share`` ``utm_content=five_card``.
+  that link lands on their own row, ``utm_source=share``
+  ``utm_content=five_card_question`` (``five_card`` while it sent the whole game).
   A row stored before these two steps existed never tracks them as a zero.
 """
 
