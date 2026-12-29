@@ -78,7 +78,8 @@ export function fiveCardResult(daily: Daily) {
           </p>
         </section>
 
-        <div className="text-center text-sm text-text-primary">
+        {/* On a short phone, card 6's question takes this line's room, so the share stays above the banner. */}
+        <div className={`text-center text-sm text-text-primary${wayOn === "b" ? " [@media(max-height:599px)]:hidden" : ""}`}>
           <p>
             <span className="font-semibold" data-testid="five-card-played">
               You&apos;ve played {dayPossessive} game.
@@ -98,7 +99,7 @@ export function fiveCardResult(daily: Daily) {
         <FirstMomentShield className="space-y-3 [@media(max-height:599px)]:space-y-2">
         <div>
           {wayOn === "b" && (
-            <p className="mb-2 text-center text-lg font-black leading-snug text-text-primary" data-testid="five-card-next-question">
+            <p className="mb-2 text-center text-lg font-black leading-snug text-text-primary [@media(max-height:599px)]:mb-1 [@media(max-height:599px)]:text-base [@media(max-height:599px)]:leading-tight" data-testid="five-card-next-question">
               {pack.cards[cards].prompt}
             </p>
           )}

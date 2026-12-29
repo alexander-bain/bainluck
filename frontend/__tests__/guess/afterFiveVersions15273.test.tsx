@@ -122,6 +122,10 @@ describe("#15273: three ways on from an ad visitor's five-card score", () => {
     expect(find("round-button")?.textContent).toBe(button);
     expect(find("five-card-rank-note")?.textContent ?? null).toBe(note);
     expect(find("five-card-next-question")?.textContent ?? null).toBe(question);
+    // On a short phone the question's room comes from the line above it, and only in that version.
+    const line = find("five-card-played")?.closest("div")?.className;
+    if (question === null) expect(line).not.toContain("[@media(max-height:599px)]:hidden");
+    else expect(line).toContain("[@media(max-height:599px)]:hidden");
     expect(counted()).toEqual([[version, "five_card_result"]]);
 
     // Every way on leads to card 6, which only this count has.
