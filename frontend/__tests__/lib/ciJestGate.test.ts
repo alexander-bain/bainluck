@@ -231,6 +231,24 @@ describe("L2-233: the gate cannot report success on nothing", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("a worker that has grown too large starts again between two files", () => {
+    // #16548. One file can leave almost 2 GB behind in its worker, and nothing
+    // frees it. The next file in that worker then hits the 2 GB ceiling: a red
+    // gate with no failed test. Jest only replaces such a worker when it is told
+    // how large is too large.
+    //
+    // The config is LOADED here, not read as text, so its comments cannot pass.
+    const { workerIdleMemoryLimit } = require(path.join(FRONTEND, "jest.config.js"));
+    // Megabytes, never a share: "50%" is half of the MACHINE's memory, which is
+    // far above the ceiling and so would never be reached.
+    expect(workerIdleMemoryLimit).toMatch(/^\d+MB$/);
+    // At most half the ceiling, which leaves the next file the other half.
+    expect(parseInt(workerIdleMemoryLimit, 10)).toBeLessThanOrEqual(1048);
+    // And there have to BE workers: with either flag Jest runs everything in one
+    // process that it cannot replace.
+    expect(pkg.scripts["test:ci"]).not.toMatch(/(^|\s)(-i|--runInBand|--detectOpenHandles)(\s|$)/);
+  });
+
   it("the timezone pin is installed, and it is live in THIS realm", () => {
     // #2462. Three suites assert rendered wall-clock copy, so an unpinned zone
     // makes `npx jest` red for every developer outside UTC while CI stays green
