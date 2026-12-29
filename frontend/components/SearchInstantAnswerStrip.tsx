@@ -21,7 +21,7 @@ export default function SearchInstantAnswerStrip({
   answer: SearchInstantAnswer | null | undefined;
   /** The markets the page draws on a card of their own, so a row prints its card's own number. */
   markets?: readonly FuturesMarket[];
-  /** The markets the page draws as rows of a group, which rounds a two-sided row its own way. */
+  /** The markets the page draws as rows of a group, which reads whole percents served on both sides. */
   grouped?: readonly FuturesMarket[];
   onRowClick?: (marketId: number, position: number) => void;
 }) {

@@ -677,7 +677,7 @@ describe("#14073 — the whole percent rounded from the old price goes with the 
 
   test("every row of a re-priced card prints from its price: no derived number beside a served one", () => {
     const shown = page([stamped()], [], [answer(stamped(), [{ id: 7, p: 0.03 }])]);
-    expect(shown.market(902).top_outcomes!.map((o) => o.rendered_percent)).toEqual([null, null, null, null, null]);
+    expect(shown.market(902).top_outcomes!.filter((o) => "rendered_percent" in o)).toEqual([]);
     // The leader named beside the option reads its own price too.
     const beside = page([], [family(stamped())], [answer(stamped(), [{ id: 1, p: 0.4 }])]);
     expect(beside.card(902)).toContain("Lakeside 40% leads");
