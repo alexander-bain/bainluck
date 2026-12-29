@@ -9,6 +9,7 @@ import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
@@ -2341,6 +2342,8 @@ export function useDailyGame({
     const waited = shownAt.current.at === draftAt ? (Date.now() - shownAt.current.time) / 1000 : 0;
     const seconds = Math.max(0, Math.min(MAX_CARD_SECONDS, Math.round(waited * 10) / 10));
     if (game.turn === game.here.length - 1) {
+      if (game.index === 0) noteFirstDayStage("card_1");
+      if (game.index === 4) noteFirstDayStage("card_5");
       if (game.index === 0) {
         recordFunnelStep("G", "first_card_answered");
         // A friend who opens the question a day late still answered the question they were sent.
@@ -2458,6 +2461,7 @@ export function useDailyGame({
     const totalSeconds = primary ? Math.round(primary.times.reduce((sum, t) => sum + t, 0)) : 0;
     justFinishedRef.current = true;
     recordFunnelStep("G", "all_fifteen_finished", { flushImmediately: true });
+    noteFirstDayStage("finish");
     if (!isLegacyPack && isToday) {
       recordDailyFunnelStep("card_15_finish", { roundKey: pack.id });
     }
