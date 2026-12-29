@@ -16,7 +16,11 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import case, func, or_, delete as sa_delete, select, text, update as sa_update
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.tasks.base import get_task_session, run_async
+from app.tasks.base import (
+    get_task_session,
+    open_task_session_with_idle_timeout,
+    run_async,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -6985,8 +6989,9 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
         service = KalshiAPIService()
 
         _IDLE_IN_TX_TIMEOUT_MS = 30_000
-        async with get_task_session(
-            idle_in_transaction_session_timeout_ms=_IDLE_IN_TX_TIMEOUT_MS
+        async with open_task_session_with_idle_timeout(
+            get_task_session,
+            idle_in_transaction_session_timeout_ms=_IDLE_IN_TX_TIMEOUT_MS,
         ) as session:
             # Find series that still have outcomes needing better calibration
             sr = await session.execute(text("""
@@ -7095,11 +7100,23 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                 if not events:
                     break
 
+                if (deadline and _time.monotonic() >= deadline) or (
+                    _time.monotonic() - _start
+                ) > 540:
+                    break
+
                 # Short write-only transaction per fetched page (#16877).
-                async with get_task_session(
-                    idle_in_transaction_session_timeout_ms=_IDLE_IN_TX_TIMEOUT_MS
+                _page_deadline_hit = False
+                async with open_task_session_with_idle_timeout(
+                    get_task_session,
+                    idle_in_transaction_session_timeout_ms=_IDLE_IN_TX_TIMEOUT_MS,
                 ) as session:
                     for ev in events:
+                        if (deadline and _time.monotonic() >= deadline) or (
+                            _time.monotonic() - _start
+                        ) > 540:
+                            _page_deadline_hit = True
+                            break
                         stats["events"] += 1
                         for mkt in ev.get("markets") or []:
                             ticker = mkt.get("ticker", "")
@@ -7205,7 +7222,7 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
 
                     await session.commit()
 
-                if not cursor:
+                if _page_deadline_hit or not cursor:
                     break
                 await asyncio.sleep(0.5)
 
@@ -7224,8 +7241,9 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                     pass
 
         # Reset cal_prob for outcomes that got new data (short standalone tx, #16877).
-        async with get_task_session(
-            idle_in_transaction_session_timeout_ms=_IDLE_IN_TX_TIMEOUT_MS
+        async with open_task_session_with_idle_timeout(
+            get_task_session,
+            idle_in_transaction_session_timeout_ms=_IDLE_IN_TX_TIMEOUT_MS,
         ) as session:
             await session.execute(text("""
                     UPDATE futures_outcomes fo
