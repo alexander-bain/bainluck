@@ -100,7 +100,7 @@ class Store(dict):
 
 
 @pytest.fixture
-def replay(monkeypatch):
+async def replay(monkeypatch):
     # Use the API's real reader binding, including reads outside a request.
     from app.main import app
 
@@ -151,13 +151,29 @@ def replay(monkeypatch):
             "AUTO_EVENT_HUBS_ENABLED",
         ):
             monkeypatch.setenv(flag, "true")
+        default_released = hubs.OWNER_RELEASED_EVENT_HUB_SLUGS
+        hub_markets = list(fixtures())
+        await hubs.enrich_event_relations(db, hub_markets)
+        fixture_pages = propose(hub_markets)
+        fixture_slugs = frozenset(p["slug"] for p in fixture_pages)
+        assert len(fixture_slugs) == 2
+        monkeypatch.setattr(hubs, "OWNER_RELEASED_EVENT_HUB_SLUGS", fixture_slugs)
 
         async def run():
             return await task.run_nightly_container_proposer(
                 session=db, now=NOW, redis_client=store
             )
 
-        yield SimpleNamespace(db=db, sql=sql, store=store, run=run, licence=licence)
+        yield SimpleNamespace(
+            db=db,
+            sql=sql,
+            store=store,
+            run=run,
+            licence=licence,
+            default_released=default_released,
+            fixture_slugs=fixture_slugs,
+            fixture_pages=fixture_pages,
+        )
     engine.dispose()
 
 
@@ -259,7 +275,7 @@ async def _assert_playoff_publications(replay, pages, visible):
 
 
 @pytest.mark.parametrize("fault", ["settlement", "delete", "price", "stale", "veto", "reassigned"])
-async def test_a_member_change_withdraws_only_its_own_publication(replay, fault):
+async def test_a_member_change_withdraws_only_its_own_publication(replay, fault, monkeypatch):
     from sqlalchemy import delete, update
 
     if fault == "reassigned":
@@ -269,6 +285,15 @@ async def test_a_member_change_withdraws_only_its_own_publication(replay, fault)
             update(FuturesMarket)
             .where(FuturesMarket.category == "awards")
             .values(market_metadata=series_b)
+        )
+        reassigned_rows = [
+            {**row, "market_metadata": series_b} if row["category"] == "awards" else row
+            for row in fixtures()
+        ]
+        monkeypatch.setattr(
+            hubs,
+            "OWNER_RELEASED_EVENT_HUB_SLUGS",
+            replay.fixture_slugs | {p["slug"] for p in propose(reassigned_rows)},
         )
         await replay.run()
         pages = await hubs.published_hubs()
@@ -522,3 +547,73 @@ def test_shared_cache_cannot_replay_withdrawn_hubs(replay):
             )
             == "private, no-store"
         )
+
+
+def test_owner_released_event_hub_slugs_defaults_empty():
+    assert hubs.OWNER_RELEASED_EVENT_HUB_SLUGS == frozenset()
+
+
+async def test_single_edition_approval_publishes_only_approved_hub(replay, monkeypatch):
+    """#12288 / Call 594: approving 1 of 2 staged editions publishes only that 1 edition."""
+    assert replay.default_released == frozenset()
+    pages = replay.fixture_pages
+    assert len(pages) == 2
+    approved, pending = sorted(pages, key=lambda p: p["title"])
+    monkeypatch.setattr(
+        feed_collections, "_stored_collections_fingerprint", AsyncMock(return_value="base")
+    )
+
+    # 1. With switch + test licence ON and empty approval list, 0 editions publish.
+    monkeypatch.setattr(hubs, "OWNER_RELEASED_EVENT_HUB_SLUGS", frozenset())
+    empty_run = await replay.run()
+    assert empty_run["event_hubs_staged"] == 2
+    assert empty_run["event_hubs_published"] == 0
+    assert json.loads(replay.store[hubs.INDEX_KEY])["hubs"] == {}
+    assert await hubs.published_hubs() == []
+
+    # 2. A nonexistent slug approves neither edition.
+    monkeypatch.setattr(
+        hubs, "OWNER_RELEASED_EVENT_HUB_SLUGS", frozenset({"event-" + "0" * 20})
+    )
+    wrong_run = await replay.run()
+    assert wrong_run["event_hubs_staged"] == 2
+    assert wrong_run["event_hubs_published"] == 0
+    assert await hubs.published_hubs() == []
+
+    # 3. Approving only 1 of the 2 staged editions publishes only that 1 edition
+    #    to the index, published_hubs, and detail reader; the pending edition stays 404.
+    monkeypatch.setattr(
+        hubs, "OWNER_RELEASED_EVENT_HUB_SLUGS", frozenset({approved["slug"]})
+    )
+    one_run = await replay.run()
+    assert one_run["event_hubs_staged"] == 2
+    assert one_run["event_hubs_published"] == 1
+    assert set(json.loads(replay.store[hubs.INDEX_KEY])["hubs"]) == {approved["slug"]}
+    visible = await hubs.published_hubs()
+    assert [p["slug"] for p in visible] == [approved["slug"]]
+    assert visible[0]["title"] == approved["title"]
+    assert (await get_container(slug=approved["slug"], db=replay.db))["slug"] == approved["slug"]
+    with pytest.raises(HTTPException) as exc:
+        await get_container(slug=pending["slug"], db=replay.db)
+    assert exc.value.status_code == 404
+
+    # 4. Feed and search expose only the approved edition.
+    pending_anchor = {"type": "futures", "score": 7, "data": {"id": pending["covered_market_ids"][0]}}
+    approved_anchor = {"type": "futures", "score": 7, "data": {"id": approved["covered_market_ids"][0]}}
+    deck = await feed_collections.add_feed_collections(
+        replay.db, [pending_anchor, approved_anchor], rank_key=lambda x: x["score"]
+    )
+    assert [item["data"]["slug"] for item in deck if item["type"] == "collection"] == [
+        approved["slug"]
+    ]
+    pending_search = await search_collections.attach_search_collections(
+        replay.db, {"query": pending["title"][:4]}, titles_only=False
+    )
+    assert pending_search.get("collections", []) == []
+
+    # 5. Revoking the approval withdraws immediately on read before the next worker pass.
+    monkeypatch.setattr(hubs, "OWNER_RELEASED_EVENT_HUB_SLUGS", frozenset())
+    assert await hubs.published_hubs() == []
+    with pytest.raises(HTTPException) as revoked_exc:
+        await get_container(slug=approved["slug"], db=replay.db)
+    assert revoked_exc.value.status_code == 404

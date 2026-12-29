@@ -13,6 +13,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { fetchTodayPack, formatDayLabel, GuessApiError, isValidGroupCode } from "@/lib/guess/api";
 import { captureDailyFunnelAttribution, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { noteGameOpened } from "@/lib/guess/firstDayGroup";
 import type { GuessFirstScreenExample } from "@/lib/guess/examples";
 import { LATEST_PACK, packForHash } from "@/lib/guess/packs";
 import {
@@ -102,8 +103,14 @@ export default function GuessPage({
     const fromPaidAd = plainVisit && isPaidAdLink(params);
     const fromStartDoor = plainVisit && (params.get("from") === "start" || fromPaidAd);
 
+    // Counted before the game shows, which stores the first-open day that tells a new browser from an old one.
+    const show = (next: ResolvedEdition) => {
+      noteGameOpened();
+      setEdition(next);
+    };
+
     if (legacyPack) {
-      setEdition({
+      show({
         pack: legacyPack,
         initialGroupCode: null,
         isLegacyPack: true,
@@ -184,7 +191,7 @@ export default function GuessPage({
       }
       const earlierNotice =
         !isToday ? `You are viewing ${formatDayLabel(resp.day)}'s cards and board.` : null;
-      setEdition({
+      show({
         pack: resp.pack,
         packVersion: typeof resp.pack_version === "string" && resp.pack_version.trim() ? resp.pack_version.trim() : null,
         initialGroupCode: effectiveGroup,
@@ -214,7 +221,7 @@ export default function GuessPage({
             throw new Error("Today's cards were unreadable.");
           }
           const openedLabel = formatDayLabel(todayResp.day || todayResp.pack.id);
-          setEdition({
+          show({
             pack: todayResp.pack,
             packVersion: typeof todayResp.pack_version === "string" && todayResp.pack_version.trim() ? todayResp.pack_version.trim() : null,
             initialGroupCode: null,
@@ -234,7 +241,7 @@ export default function GuessPage({
           return;
         } catch {
           if (activeRequest.current !== request) return;
-          setEdition({
+          show({
             pack: LATEST_PACK,
             initialGroupCode: null,
             isLegacyPack: true,
@@ -252,7 +259,7 @@ export default function GuessPage({
         }
       }
       const unscheduled = err instanceof GuessApiError && err.reason === "unscheduled";
-      setEdition({
+      show({
         pack: LATEST_PACK,
         initialGroupCode: null,
         isLegacyPack: true,
