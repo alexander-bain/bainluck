@@ -194,6 +194,8 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(
       find("round-button")!.compareDocumentPosition(find("ask-a-friend-send")!) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    // The way back tomorrow is an iPhone app, and this browser is not on an Apple device.
+    expect(find("five-card-app")).toBeNull();
     // Nobody is signed in, so there is no streak to keep or to show.
     expect(find("five-card-streak")).toBeNull();
     expect(daysCounted()).toEqual([]);
@@ -216,6 +218,35 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(find("step-headline")?.textContent).toContain("5 cards to go.");
     expect(steps().filter((step) => step === "five_card_result")).toHaveLength(1);
     expect(steps()).not.toContain("card_15_finish");
+  });
+
+  it("ends with the way back tomorrow on an iPhone in Facebook, under both buttons and safe from a double tap", async () => {
+    const agent = jest
+      .spyOn(window.navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 [FBAN/FBIOS]");
+    try {
+      await open(AD);
+      await play(5);
+      expect(find("five-card-app")).toBeNull();
+      await click(find("next-button"));
+      const link = find("five-card-app-link");
+      expect(
+        find("ask-a-friend-send")!.compareDocumentPosition(link!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(find("round-button")?.className).toBe(PRIMARY);
+      // Nothing has a place on the screen here, so it is not seen (`adVisitorFit15273`, `fiveCardAppLink15273`).
+      expect(steps()).not.toContain("five_card_app_seen");
+
+      // The App Store does not open in a test.
+      link!.addEventListener("click", (event) => event.preventDefault());
+      await act(async () => link!.click());
+      expect(steps()).not.toContain("five_card_app_tap");
+      await click(link);
+      expect(steps().filter((step) => step === "five_card_app_tap")).toHaveLength(1);
+      expect(counted().at(-1)).toMatchObject({ step: "five_card_app_tap", utm_source: "meta", utm_content: "card_1" });
+    } finally {
+      agent.mockRestore();
+    }
   });
 
   it("brings the score back, without counting it again, when an ad visitor reopens the game", async () => {

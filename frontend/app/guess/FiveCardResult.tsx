@@ -8,6 +8,7 @@ import { stepScore } from "@/lib/guess/engine";
 import { cardMarkOutcome } from "./CardProgressMarks";
 import { Header } from "./DailyHeader";
 import { FirstMomentShield } from "./FirstMomentShield";
+import { FiveCardAppLink } from "./FiveCardAppLink";
 import { FiveCardShare } from "./FiveCardShare";
 import { PANEL, PRIMARY } from "./playStyles";
 import type { Daily } from "./useDailyGame";
@@ -81,7 +82,7 @@ export function fiveCardResult(daily: Daily) {
           </p>
         </div>
 
-        {/* A double tap on "See your score" must not press either of these. */}
+        {/* A double tap on "See your score" must not press any of these. */}
         <FirstMomentShield className="space-y-3 [@media(max-height:599px)]:space-y-2">
         <div>
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
@@ -93,6 +94,7 @@ export function fiveCardResult(daily: Daily) {
         </div>
 
         <FiveCardShare pack={pack} guesses={me.guesses} isToday={isToday} isLegacyPack={isLegacyPack} />
+        <FiveCardAppLink roundKey={pack.id} isToday={isToday} />
         </FirstMomentShield>
       </div>
     </div>

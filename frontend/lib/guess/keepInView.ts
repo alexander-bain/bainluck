@@ -23,6 +23,12 @@ export const VIEW_MARGIN_PX = 8;
 /** How close to the bars the game's sticking button sits while it is stuck (its own 8px gap, and slack). */
 const STUCK_GAP_PX = 24;
 
+/** Whether enough of it shows between the bars to be seen and tapped. */
+function showsEnough(t: Span, clear: Span): boolean {
+  const visible = Math.min(t.bottom, clear.bottom) - Math.max(t.top, clear.top);
+  return visible >= Math.min(ENOUGH_TO_TAP_PX, t.bottom - t.top);
+}
+
 /**
  * How far down to move the page so the targets can be tapped. 0 when they already can.
  *
@@ -32,11 +38,7 @@ const STUCK_GAP_PX = 24;
 export function scrollToShow(targets: readonly Span[], anchorTop: number, clear: Span): number {
   const shown = targets.filter((t) => t.bottom > t.top);
   if (shown.length === 0 || clear.bottom <= clear.top) return 0;
-  const reachable = shown.every((t) => {
-    const visible = Math.min(t.bottom, clear.bottom) - Math.max(t.top, clear.top);
-    return visible >= Math.min(ENOUGH_TO_TAP_PX, t.bottom - t.top);
-  });
-  if (reachable) return 0;
+  if (shown.every((t) => showsEnough(t, clear))) return 0;
   const lowest = Math.max(...shown.map((t) => t.bottom));
   const wanted = lowest + VIEW_MARGIN_PX - clear.bottom;
   const most = anchorTop - VIEW_MARGIN_PX - clear.top;
@@ -90,6 +92,12 @@ export function clearArea(doc: Document, viewportHeight: number, anchorTop: numb
     if (sitsOnTheBars && ctaSpan.top > top) bottom = ctaSpan.top;
   }
   return { top, bottom };
+}
+
+/** Whether `el` is on the screen now with none of the bars over it. */
+export function isInClearView(el: Element, viewportHeight: number): boolean {
+  const span = spanOf(el);
+  return span !== null && showsEnough(span, clearArea(el.ownerDocument, viewportHeight, span.top));
 }
 
 /** Measure the page and say how far to move it. `targets` and `anchor` are CSS selectors. */

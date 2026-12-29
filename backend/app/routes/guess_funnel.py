@@ -40,6 +40,14 @@ Privacy & safety invariants:
   only, ``five_card`` while it sent the whole game). When it was one of cards 2 to 5
   they answer it before the game, and that answer is their ``card_1``.
   A row stored before these two steps existed never tracks them as a zero.
+- ``five_card_app_seen`` is the small "Get the app" line under that same result, the first
+  time it shows clear of the tab bar and the privacy banner, or is tapped before that;
+  ``five_card_app_tap`` is a tap on it, so no page load has a tap without a sighting.
+  The line is drawn only where the App Store link is reported to open (an Apple device,
+  not inside Instagram's browser), so set taps against ``five_card_app_seen`` and not
+  against ``five_card_result``. A result brought back by a reload is not counted as seen
+  again unless it is tapped there. Neither says the app was installed: App Store Connect
+  counts that, under the campaign ``web-five-card-get-the-app``.
 """
 
 from __future__ import annotations
@@ -87,6 +95,8 @@ DAILY_FUNNEL_STEPS: Tuple[str, ...] = (
     "board_posted",
     "share",
     "question_share",
+    "five_card_app_seen",
+    "five_card_app_tap",
 )
 DAILY_FUNNEL_DEVICES: Tuple[str, ...] = ("mobile", "tablet", "desktop", "unknown")
 PER_CARD_DROPOFF_SEQUENCE: Tuple[str, ...] = (
@@ -113,6 +123,8 @@ DailyFunnelStep = Literal[
     "board_posted",
     "share",
     "question_share",
+    "five_card_app_seen",
+    "five_card_app_tap",
 ]
 DailyFunnelDevice = Literal["mobile", "tablet", "desktop", "unknown"]
 

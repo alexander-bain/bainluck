@@ -263,11 +263,14 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
   const shareOutcome = sharePick.outcome;
   // #14071 — Share and Copy say the number this card shows for the answer they name. They
   // used to round the chance again, and sent 80% from a card that reads 79%.
-  const shareTextAt = (rendered: number | null) =>
+  const shareTextAt = (
+    rendered: number | null,
+    probability: number | null | undefined = shareOutcome?.probability,
+  ) =>
     buildMarketShareSentence({
       name: data.name,
       leaderName: shareOutcome?.name ?? null,
-      percent: formatOpenShareProbability(shareOutcome?.probability, { rendered }),
+      percent: formatOpenShareProbability(probability, { rendered }),
       isBinaryYesNo: sharePick.isBinaryYesNo,
     });
   const shareText = shareTextAt(renderedLeaderPercent(data.top_outcomes, shareOutcome));
@@ -488,6 +491,8 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
     // end, reintroduced by the ship itself.
     const { rows: shownRows, remainingCount, rowPercents: racePairPercents } = board;
     // #14071 — a row's percent can be another than the one served with its answer.
+    // #16896 — and so can its chance: a live price preview moves `top_outcomes` and
+    // leaves these rows alone, so the message takes both from the row it names.
     const sharedRow = shownRows.findIndex((row) => row.label === shareOutcome?.name);
     const anyRowHasPoster = shownRows.some((r) => Boolean(verifiedFilmPosterUrl(r.art)));
     const rowPictureKeys = new Set(
@@ -751,7 +756,11 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
             setLiked={setLiked}
             shareUrl={shareUrl}
             shareTitle={data.name}
-            shareText={sharedRow < 0 ? shareText : shareTextAt(racePairPercents[sharedRow])}
+            shareText={
+              sharedRow < 0
+                ? shareText
+                : shareTextAt(racePairPercents[sharedRow], shownRows[sharedRow].probability)
+            }
             contentType="futures"
             itemId={data.id}
             onShare={onShare}
