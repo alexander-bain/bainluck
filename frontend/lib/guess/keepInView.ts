@@ -1,0 +1,111 @@
+// What a finger can reach when a screen of the game comes up on a short phone (#15273).
+//
+// The game puts a new card at the top of the page. On a short screen the board, the fifteen
+// marks and the card's own words fill it, and the answers sit under the tab bar and the privacy
+// banner, or below the fold. For someone who came from a paid ad a tap IS the answer, so the
+// page moves just far enough that the answers can be tapped, and no farther: the card's own
+// words never go under the site header or the board of scores that sticks beneath it.
+//
+// This file is the arithmetic and the measuring. It moves nothing by itself.
+
+/** The top and bottom of something, in the viewport's own pixels. */
+export interface Span {
+  top: number;
+  bottom: number;
+}
+
+/** Enough of a button to see and tap. */
+export const ENOUGH_TO_TAP_PX = 44;
+
+/** Air kept between what is shown and the edge of the clear area. */
+export const VIEW_MARGIN_PX = 8;
+
+/** How close to the bars the game's sticking button sits while it is stuck (its own 8px gap, and slack). */
+const STUCK_GAP_PX = 24;
+
+/**
+ * How far down to move the page so the targets can be tapped. 0 when they already can.
+ *
+ * `clear` is the part of the screen nothing sticks over. `anchorTop` is the top of what must
+ * stay on screen (the card): the page never moves so far that it would leave the clear area.
+ */
+export function scrollToShow(targets: readonly Span[], anchorTop: number, clear: Span): number {
+  const shown = targets.filter((t) => t.bottom > t.top);
+  if (shown.length === 0 || clear.bottom <= clear.top) return 0;
+  const reachable = shown.every((t) => {
+    const visible = Math.min(t.bottom, clear.bottom) - Math.max(t.top, clear.top);
+    return visible >= Math.min(ENOUGH_TO_TAP_PX, t.bottom - t.top);
+  });
+  if (reachable) return 0;
+  const lowest = Math.max(...shown.map((t) => t.bottom));
+  const wanted = lowest + VIEW_MARGIN_PX - clear.bottom;
+  const most = anchorTop - VIEW_MARGIN_PX - clear.top;
+  if (wanted <= 0 || most <= 0) return 0;
+  return Math.round(Math.min(wanted, most));
+}
+
+function spanOf(el: Element | null): Span | null {
+  if (!el) return null;
+  const rect = el.getBoundingClientRect();
+  if (rect.height <= 0 || rect.width <= 0) return null;
+  return { top: rect.top, bottom: rect.bottom };
+}
+
+/**
+ * The part of the screen with nothing stuck over it once the page has moved: under the site
+ * header and the game's board (which sticks under the header when it is above `anchorTop`),
+ * above the bars at the bottom.
+ */
+export function clearArea(doc: Document, viewportHeight: number, anchorTop: number = Number.POSITIVE_INFINITY): Span {
+  const styleOf = (el: Element) => doc.defaultView?.getComputedStyle(el);
+  let top = 0;
+  const header = doc.querySelector("header");
+  const headerSpan = spanOf(header);
+  if (header && headerSpan) {
+    const position = styleOf(header)?.position;
+    if (position === "sticky" || position === "fixed") top = Math.max(0, headerSpan.bottom);
+  }
+  // The board of scores sticks under the header as soon as the page moves past it.
+  const board = doc.querySelector('[data-testid="board"]');
+  const boardSpan = spanOf(board);
+  if (board && boardSpan && boardSpan.top < anchorTop && styleOf(board)?.position === "sticky") {
+    const sticksAt = Number.parseFloat(styleOf(board)?.top ?? "");
+    top = (Number.isFinite(sticksAt) ? sticksAt : top) + (boardSpan.bottom - boardSpan.top);
+  }
+  let bottom = viewportHeight;
+  // The tab bar and the privacy banner are fixed to the bottom of the screen.
+  for (const selector of ['nav[aria-label="Mobile navigation"]', '[data-testid="consent-banner"]']) {
+    const el = doc.querySelector(selector);
+    const span = spanOf(el);
+    if (!el || !span) continue;
+    if (styleOf(el)?.position !== "fixed") continue;
+    if (span.top < bottom && span.top > top) bottom = span.top;
+  }
+  // The game's own button sticks just above them while it is stuck, and is part of the page
+  // when it is not. It counts only while it sits on top of the bars.
+  const cta = doc.querySelector('[data-testid="lock-button-sticky"]');
+  const ctaSpan = spanOf(cta);
+  if (cta && ctaSpan && styleOf(cta)?.position === "sticky") {
+    const sitsOnTheBars = Math.abs(bottom - ctaSpan.bottom) <= STUCK_GAP_PX;
+    if (sitsOnTheBars && ctaSpan.top > top) bottom = ctaSpan.top;
+  }
+  return { top, bottom };
+}
+
+/** Measure the page and say how far to move it. `targets` and `anchor` are CSS selectors. */
+export function scrollToShowOnPage(doc: Document, viewportHeight: number, targets: string, anchor: string): number {
+  // `anchor` may name several things that must stay on screen: the highest one drawn decides.
+  let anchorSpan: Span | null = null;
+  doc.querySelectorAll(anchor).forEach((el) => {
+    const span = spanOf(el);
+    if (span && (anchorSpan === null || span.top < anchorSpan.top)) anchorSpan = span;
+  });
+  if (!anchorSpan) return 0;
+  const anchorTop = (anchorSpan as Span).top;
+  const spans: Span[] = [];
+  doc.querySelectorAll(targets).forEach((el) => {
+    const span = spanOf(el);
+    if (span) spans.push(span);
+  });
+  return scrollToShow(spans, anchorTop, clearArea(doc, viewportHeight, anchorTop));
+}

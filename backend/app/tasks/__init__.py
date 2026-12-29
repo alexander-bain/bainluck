@@ -896,6 +896,16 @@ celery_app.conf.task_routes = {
     "app.tasks.fill_futures_chart_cache_scope": {"queue": "background"},
     # #13609: one league's championship grid, rebuilt behind a reader.
     "app.tasks.refresh_playoff_grid": {"queue": "background"},
+    # #16744: pin bulk >=360s background jobs explicitly to `background` so no
+    # manual dispatch or schedule refactor can drift onto a priority warmer lane.
+    "app.tasks.backfill_winners": {"queue": "background"},
+    "app.tasks.collapse_snapshots": {"queue": "background"},
+    "app.tasks.audit_canonical_keys": {"queue": "background"},
+    "app.tasks.audit_prediction_market_links": {"queue": "background"},
+    "app.tasks.audit_related_futures": {"queue": "background"},
+    "app.tasks.poll_polymarket_markets": {"queue": "background"},
+    "app.tasks.compute_game_moments": {"queue": "background"},
+    "app.tasks.recategorize_other": {"queue": "background"},
     # --- Everything else routes to background (default queue) ---
     # --- 600s-class grinders route to `heavy` (applied below) ---
 }
@@ -9443,7 +9453,8 @@ celery_app.conf.beat_schedule = {
     "sync-tournament-results": {
         "task": "app.tasks.sync_tournament_results",
         "schedule": 180.0,
-        "options": {"queue": "background"},
+        # #16744: expire stale 3-min ticks so overloaded background never stacks them.
+        "options": {"queue": "background", "expires": 180},
     },
     # Q426. A first-round market can be listed at any hour, and the gap between
     # it being listed and the card showing a number is time the reader spends
@@ -10247,8 +10258,10 @@ celery_app.conf.beat_schedule = {
         # Sentinel, warm the sentinel's 32 gold-set terms through the typeahead
         # route. With the residency pass down to 8 terms, this keeps the pages the
         # sentinel's searches read resident at the one moment it reads them.
+        # #16744: expire after the 5-min window before the 07:10 sentinel so a
+        # delayed fire never runs stale ahead of live Search/Typeahead warmers.
         "schedule": crontab(hour=7, minute=5),
-        "options": {"queue": FRESHNESS_WARMERS_QUEUE},
+        "options": {"queue": FRESHNESS_WARMERS_QUEUE, "expires": 300},
     },
     "rebuild-typeahead-index": {
         "task": "app.tasks.rebuild_typeahead_index",

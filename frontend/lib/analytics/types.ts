@@ -1246,7 +1246,7 @@ export interface GuessBoardOpenParams {
 export interface GuessLinkShareParams {
   guess_day: string;
   share_method: 'native_share' | 'copy';
-  share_surface: 'step_end' | 'results' | 'home' | 'card_reveal';
+  share_surface: 'step_end' | 'results' | 'home' | 'card_reveal' | 'one_question';
   has_group: boolean;
   is_legacy_pack: boolean;
 }

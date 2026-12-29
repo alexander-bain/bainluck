@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 
+import { API_URL } from "@/lib/api";
 import { APP_STORE_CAMPAIGNS, smartAppBannerContent } from "@/lib/brandCopy";
+import { earlyTodayPackScript } from "@/lib/guess/earlyTodayPack";
 import { getSiteUrl } from "@/lib/siteUrl";
 
 import GuessRetryScope from "./GuessRetryScope";
@@ -40,5 +42,11 @@ export const metadata: Metadata = {
 };
 
 export default function GuessLayout({ children }: { children: React.ReactNode }) {
-  return <GuessRetryScope>{children}</GuessRetryScope>;
+  return (
+    <>
+      {/* A paid ad's link asks for today's cards while the page's code is still loading (#15273). */}
+      <script dangerouslySetInnerHTML={{ __html: earlyTodayPackScript(API_URL) }} />
+      <GuessRetryScope>{children}</GuessRetryScope>
+    </>
+  );
 }

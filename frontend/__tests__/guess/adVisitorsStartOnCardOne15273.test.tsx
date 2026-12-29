@@ -9,7 +9,7 @@ jest.mock("@/hooks", () => ({
 }));
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
-import { withoutMarketWord } from "@/app/guess/DailyCard";
+import { withoutClosingMarket, withoutMarketWord } from "@/app/guess/DailyCard";
 import { GAME_STICKY_CTA_CLASS } from "@/app/guess/playStyles";
 import { isPaidAdLink } from "@/lib/guess/adLink";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
@@ -69,7 +69,7 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     window.history.replaceState(null, "", address);
     root = createRoot(host);
     await act(async () => root?.render(<GuessPageClient />));
-    await settle(() => ["card", "bet-check-gate", "guess-home-container"].some((id) => find(id) !== null));
+    await settle(() => ["card", "bet-check-gate", "guess-home-container", "reveal"].some((id) => find(id) !== null));
   }
 
   /** True when the first part comes before the second on the page. */
@@ -240,6 +240,42 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     expect(withoutMarketWord(written)).toBe(shown);
   });
 
+  test.each([
+    [
+      "The Wembanyama MVP and DPOY market closes June 20, 2027, and the Grammy Awards host market closes March 31, 2027.",
+      "The Wembanyama MVP and DPOY guess closes June 20, 2027, and the Grammy Awards host guess closes March 31, 2027.",
+    ],
+    ["The stock market closes December 31, 2026.", "The stock market closes December 31, 2026."],
+    ["The market closes higher on the day.", "The market closes higher on the day."],
+    ["", ""],
+  ])("an ad visitor's card 1 reads %s as %s", (written, shown) => {
+    expect(withoutClosingMarket(written)).toBe(shown);
+  });
+
+  it("changes the closing dates on card 1 for an ad visitor only", async () => {
+    const written = "The host market closes March 31, 2027.";
+    const pack: GamePack = {
+      ...PACK,
+      cards: PACK.cards.map((card, i) => (i === 0 ? { ...card, context: written } : card)),
+    };
+    const served = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes("/api/guess/today")
+        ? reply(200, { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack })
+        : served(input, init),
+    ) as typeof fetch;
+
+    await open(`/guess${META_AD}`);
+    expect(find("context")?.textContent).toBe("The host guess closes March 31, 2027.");
+    await close();
+    window.localStorage.clear();
+
+    await open("/guess?from=start");
+    await settle(() => false);
+    await click(find("bet-check-no"));
+    expect(find("context")?.textContent).toBe(written);
+  });
+
   it("explains Pure Luck to an ad visitor under card 1 and beside its first score", async () => {
     await open(`/guess${META_AD}`);
     expect(find("pure-luck-intro")?.textContent).toBe(AD_PURE_LUCK_LINE);
@@ -381,7 +417,9 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     await close();
 
     await open(address);
-    await click(find("carry-on"));
+    // The ad's own link goes straight back to the game; any other way back offers Carry on.
+    if (address === "/guess") await click(find("carry-on"));
+    else expect(find("carry-on")).toBeNull();
     if (leftAt === "the first answer") {
       expect(find("reveal")).not.toBeNull();
       await click(find("next-button"));
@@ -405,7 +443,8 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
       await close();
 
       await open(address);
-      await click(find("carry-on"));
+      if (address === "/guess") await click(find("carry-on"));
+      else expect(find("carry-on")).toBeNull();
       await click(find("next-button"));
       expect(find("bet-check-gate")).toBeNull();
       expect(find("no-betting-note")).not.toBeNull();

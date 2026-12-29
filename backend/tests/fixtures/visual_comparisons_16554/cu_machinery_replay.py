@@ -11,10 +11,18 @@ from datetime import datetime
 from pathlib import Path
 from zipfile import ZipFile
 
+from app.utils.cu_frame import _is_season, sanitize_cu_frame
 from app.utils.discover_award_counts import build_award_counts
 from app.utils.discover_budget_balances import build_budget_balances
 from app.utils.discover_college_wins import build_college_wins
-from app.utils.discover_cu_machinery import Rejected, _book, build_cu_comparisons
+from app.utils.discover_comparison_inputs import instant
+from app.utils.discover_cu_machinery import (
+    Rejected,
+    _bind,
+    _book,
+    _validated_frame,
+    build_cu_comparisons,
+)
 from app.utils.discover_football_wins import build_football_wins
 from app.utils.discover_joint_fields import build_field_comparisons
 from app.utils.discover_kalshi_ranks import build_kalshi_ranks
@@ -56,7 +64,9 @@ def baseline(rows, now):
     ):
         cards.extend(build(rows, as_of=now))
     ids = [
-        mid for c in cards for mid in (c.get("market_ids") or [r["market_id"] for r in c["rows"]])
+        mid
+        for c in cards
+        for mid in (c.get("market_ids") or [r["market_id"] for r in c["rows"]])
     ]
     if len(cards) != 37 or len(ids) != 125 or len(set(ids)) != 125:
         raise ValueError("Unexpected baseline or repeated market")
@@ -72,24 +82,30 @@ def wave1(links, holders):
         if h["loaded_by"] != BATCH:
             continue
         eid = int(h["entity_id"])
-        entities[eid] = dict(
-            id=eid,
-            kind=h["kind"],
-            canonical_name=h["canonical_name"],
-            source_team_id=int(h["source_team_id"]) if h["source_team_id"] else None,
-            sport_key=h["sport_key"] or None,
-            slug=None,
-            external_ref=h["external_ref"],
-        )
+        entities[eid] = {
+            "id": eid,
+            "kind": h["kind"],
+            "canonical_name": h["canonical_name"],
+            "source_team_id": int(h["source_team_id"]) if h["source_team_id"] else None,
+            "sport_key": h["sport_key"] or None,
+            "slug": None,
+            "external_ref": h["external_ref"],
+        }
         refs[h["kind"], h["external_ref"]] = eid
-    payloads = defaultdict(lambda: dict(title=set(), options=set()))
+    payloads = defaultdict(lambda: {"title": set(), "options": set()})
     for line in gzip.decompress(checked(links, LINKS)).splitlines():
         x = json.loads(line)
         eid = refs.get((x["kind"], x["ref"]))
         if eid is not None:
-            payloads[x["market_id"]][{"title": "title", "option": "options"}[x["role"]]].add(eid)
+            payloads[x["market_id"]][
+                {"title": "title", "option": "options"}[x["role"]]
+            ].add(eid)
     bound = {
-        mid: dict(batch=BATCH, title=sorted(p["title"]), options=sorted(p["options"]))
+        mid: {
+            "batch": BATCH,
+            "title": sorted(p["title"]),
+            "options": sorted(p["options"]),
+        }
         for mid, p in payloads.items()
     }
     ties = sum(len(p["title"]) + len(p["options"]) for p in bound.values())
@@ -98,9 +114,100 @@ def wave1(links, holders):
     return bound, entities, {}
 
 
-def replay(catalog, profiles, bindings):
+def refresh_cu_window(market):
+    """Re-read an explicitly blank v2 window on a copy, before sibling discovery.
+
+    A settlement can disambiguate a literal in the title. It cannot supply a
+    missing date, clear a different refusal, or replace an existing window.
+    """
+    meta = market["market_metadata"]
+    profile = meta.get(DISCOVER_LLM_METADATA_KEY)
+    if (
+        not isinstance(profile, dict)
+        or profile.get("schema_version") != 2
+        or profile.get("frame_drop_reason")
+        or profile.get("frame_slot_drops")
+        not in (None, {}, {"window_date": "invalid_window_date"})
+    ):
+        return market
+    old = profile.get("frame")
+    if (
+        not isinstance(old, dict)
+        or "window_date" not in old
+        or old["window_date"] is not None
+    ):
+        return market
+    stamp = instant(market.get("resolution_date"))
+    if not stamp or not isinstance(market.get("name"), str):
+        return market
+    drops = {}
+    frame, reason = sanitize_cu_frame(
+        old, title=market["name"], settles_on=stamp.date(), slot_drops=drops
+    )
+    if not frame or reason or drops:
+        return market
+    window = frame["window_date"]
+    if not window or window.startswith("--"):
+        return market
+    # A season has the length of a month but cannot prove one.
+    if _is_season(window) and frame.get("horizon_kind") != "annual":
+        return market
+    updated = {**profile, "frame": frame, "frame_slot_drops": {}}
+    return {**market, "market_metadata": {**meta, DISCOVER_LLM_METADATA_KEY: updated}}
+
+
+def _window_counts(market, fresh, entities, book_ok, counts):
+    """Count successive gates on unreserved, linked, windowless frames only."""
+    old = market["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"]
+    if old.get("window_date"):
+        return
+    counts["windowless"] += 1
+    frame = fresh["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"]
+    if not frame.get("window_date"):
+        # The writer also finds yearless dates. Keep them separate from
+        # usable windows, and never give them a year from the settlement.
+        candidate, _ = sanitize_cu_frame(
+            old,
+            title=market["name"],
+            settles_on=datetime.fromisoformat(market["resolution_date"]).date()
+            if market.get("resolution_date")
+            else None,
+        )
+        if candidate:
+            window = candidate.get("window_date") or ""
+            if window.startswith("--"):
+                counts["yearless"] += 1
+            elif _is_season(window) and candidate.get("horizon_kind") != "annual":
+                counts["incompatible_season"] += 1
+        return
+    counts["dated"] += 1
+    try:
+        _validated_frame(frame, market["name"])
+        counts["valid_period"] += 1
+        counts["valid_period_and_book"] += int(book_ok)
+        key, level, subjects = _bind(fresh, entities)
+    except Rejected:
+        return
+    counts["bound"] += 1
+    counts["bound_and_book"] += int(book_ok)
+    # Audit the historical 80-point cohort separately. This never selects
+    # rows for the builder or limits the wider sibling check.
+    if key[4:7] == ("points", "points", "gte") and level == 80 and len(subjects) == 1:
+        counts["points_bound"] += 1
+        exact = entities[subjects[0]]["canonical_name"] in market["name"]
+        counts["points_exact"] += int(exact)
+        counts["points_book"] += int(book_ok)
+        counts["points_exact_and_book"] += int(exact and book_ok)
+        if book_ok and old.get("horizon_kind") == "annual":
+            counts["points_original_valid_period"] += 1
+            counts["points_original_exact"] += int(exact)
+
+
+def replay(catalog, profiles, bindings, *, refresh_windows=False, diagnostics=False):
     with ZipFile(io.BytesIO(checked(catalog, CATALOG))) as z:
-        now = datetime.fromisoformat(json.loads(z.read("manifest.json"))["exported_at_utc"])
+        now = datetime.fromisoformat(
+            json.loads(z.read("manifest.json"))["exported_at_utc"]
+        )
         markets = {m["id"]: m for m in map(json.loads, z.open("markets.jsonl"))}
     reserved = baseline(list(markets.values()), now)
     linked, entities, teams = bindings
@@ -108,6 +215,7 @@ def replay(catalog, profiles, bindings):
     for mid, m in markets.items():
         m["market_metadata"] = {ENTITY_LINKS_METADATA_KEY: linked.get(mid)}
     books = Counter()
+    windows = Counter()
     seen = set()
     frame_entities = set()
     dated = 0
@@ -137,16 +245,29 @@ def replay(catalog, profiles, bindings):
                 frame_entities.update(linked[mid].get(slot, []))
             try:
                 _book(m, now)
-                books["ok"] += 1
+                book = "ok"
             except Rejected as exc:
-                books[str(exc)] += 1
+                book = str(exc)
+            books[book] += 1
+            if refresh_windows:
+                markets[mid] = refresh_cu_window(m)
+                _window_counts(m, markets[mid], entities, book == "ok", windows)
     report = build_cu_comparisons(
         markets.values(), entities, teams, as_of=now, reserved_market_ids=reserved
     )
     added = [mid for card in report.cards for mid in card["market_ids"]]
-    if len(set(added + reserved)) != len(added) + len(reserved):
+    if len(set(map(str, added + reserved))) != len(added) + len(reserved):
         raise ValueError("Repeated market")
+    detail = {}
+    if diagnostics:
+        from tests.fixtures.visual_comparisons_16554.cu_group_audit import audit_groups
+
+        detail["diagnostics"] = audit_groups(
+            markets.values(), entities, now, reserved, report
+        )
     return dict(
+        **detail,
+        **({"window_replay": windows} if refresh_windows else {}),
         markets=len(markets),
         profiles=len(seen),
         linked=len(set(markets) & set(linked)),
@@ -165,7 +286,8 @@ def replay(catalog, profiles, bindings):
         group_rejections=report.group_rejections,
         book_check_on_linked_frames=books,
         artwork={
-            k: dict(shown=report.artwork[k], total=report.displayed[k]) for k in report.displayed
+            k: {"shown": report.artwork[k], "total": report.displayed[k]}
+            for k in report.displayed
         },
     )
 
@@ -181,6 +303,16 @@ if __name__ == "__main__":
         type=Path,
         help="JSON with markets (market_id, cu_entity_links), entities and teams arrays",
     )
+    parser.add_argument(
+        "--refresh-windows",
+        action="store_true",
+        help="Re-sanitize blank v2 windows from the frozen titles, offline only",
+    )
+    parser.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="Check all sibling books and matrix gaps, including groups vetoed before pricing",
+    )
     args = parser.parse_args()
     if args.wave1:
         bindings = wave1(*args.wave1)
@@ -191,4 +323,11 @@ if __name__ == "__main__":
             {e["id"]: e for e in data["entities"]},
             {t["id"]: t for t in data["teams"]},
         )
-    print(json.dumps(replay(args.catalog, args.profiles, bindings), sort_keys=True, indent=2))
+    result = replay(
+        args.catalog,
+        args.profiles,
+        bindings,
+        refresh_windows=args.refresh_windows,
+        diagnostics=args.diagnostics,
+    )
+    print(json.dumps(result, sort_keys=True, indent=2))
