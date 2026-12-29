@@ -83,22 +83,29 @@ def test_yes_only_market_explains_the_calculated_no_without_inventing_a_no_quote
 
 
 def test_complementary_rounding_explains_a_one_point_difference():
+    """The market's page gives the spare point to No, and so does its card (#14071)."""
     result = select(_live_december_31_markets())
     card = result.members[0]["card"]
     yes, no = card["top_outcomes"]
-    assert yes["rendered_percent"] == 89
-    assert no["rendered_percent"] == 11
-    mark = mark_quote(no, "polymarket", 0.115)
-    assert mark["method"] == "Rounded with Yes so the two rows total 100%"
+    assert yes["rendered_percent"] == 88
+    assert no["rendered_percent"] == 12
+    mark = mark_quote(yes, "polymarket", 0.885)
+    assert mark["method"] == "The source gave 88.5%. The card rounds it to 88%."
+    assert "method" not in mark_quote(no, "polymarket", 0.115)
 
 
 def test_conflicting_stored_no_and_displayed_complement_keep_a_refusal_reason():
     rows = _live_december_31_markets()
     rows[0]["outcomes"][1]["probability"] = 0.4
     result = select(rows)
-    no = result.members[0]["card"]["top_outcomes"][1]
+    yes, no = result.members[0]["card"]["top_outcomes"]
+    # Prices of 88.5% and 40% share 100 on the market's page: 69% and 31% (#14071).
+    assert yes["rendered_percent"] == 69
+    assert yes["source_mark"]["method"] == (
+        "The card scales the Yes and No probabilities together to total 100%"
+    )
     assert no["probability"] == 0.4
-    assert no["rendered_percent"] == 11
+    assert no["rendered_percent"] == 31
     assert no["source_mark"] == {
         "state": "none",
         "sources": [],

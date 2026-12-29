@@ -38,6 +38,7 @@ from app.utils.container_presentation import (
     normalize_container_web_href,
 )
 from app.utils.field_band import _validate_narrative_copy
+from app.utils.graded_card import rendered_duel_percents
 from app.utils.grouping_captions import compose_container_caption
 from app.utils.source_mark import no_source_mark
 from app.utils.sport_keys import SPORT_HIERARCHY
@@ -561,8 +562,9 @@ def select_subject_sequence(
             continue
         home_prob, away_prob, observed_iso = g.blend
         team_prob = home_prob if g.is_home else away_prob
+        away_pct, home_pct = rendered_duel_percents(away_prob, home_prob)
         mark_key = "source_mark" if g.is_home else "away_source_mark"
-        rendered_pct = int(math.floor(team_prob * 100.0 + 0.5))
+        rendered_pct = home_pct if g.is_home else away_pct
         ordered.append(
             _SequenceGame(
                 event_id=g.event_id,
