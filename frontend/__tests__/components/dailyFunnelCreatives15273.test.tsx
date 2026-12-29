@@ -378,6 +378,101 @@ describe("#15273: the Daily funnel, ad by ad", () => {
     expect(find("daily-funnel-creatives")?.textContent).not.toContain("No paid visits");
   });
 
+  // --- review of #16897, second round: an answer is labelled with what it was made for -----------
+
+  const appliedTo = (more: Partial<NonNullable<DailyFunnelUtmData["applied"]>> = {}) => ({
+    days: 14,
+    utm_source: null,
+    utm_campaign: null,
+    utm_content: "ad_a",
+    device_class: null,
+    ...more,
+  });
+
+  it("while a new choice loads, labels the numbers still on the card with their own choices", async () => {
+    // The answer on the card is for all devices; mobile has just been chosen and its answer is not in yet.
+    await card({
+      data: data({ creatives: [AD_A], applied: appliedTo() }),
+      loading: true,
+      days: 14,
+      utmContent: "ad_a",
+      onUtmContentChange: jest.fn(),
+      deviceClass: "mobile",
+    });
+    expect(find("daily-funnel-creatives-scope")?.textContent).toContain("all devices together");
+    expect(find("daily-funnel-creatives")?.textContent).not.toContain("mobile only");
+    expect(find("daily-funnel-waiting-for-choice")?.textContent).toBe(
+      "Loading your new choice. The numbers below are still for the last 14 PT days · ad ad_a.",
+    );
+    // The choice itself shows as chosen.
+    expect(select("Filter by device class")?.value).toBe("mobile");
+
+    // The matching answer arrives: the label and the numbers agree, and the notice goes.
+    await card({
+      data: data({ creatives: [], applied: appliedTo({ device_class: "mobile" }) }),
+      loading: false,
+      days: 14,
+      utmContent: "ad_a",
+      onUtmContentChange: jest.fn(),
+      deviceClass: "mobile",
+    });
+    expect(find("daily-funnel-waiting-for-choice")).toBeNull();
+    expect(find("daily-funnel-creatives-scope")?.textContent).toContain("mobile only");
+    expect(find("daily-funnel-creatives-empty")?.textContent).toBe("No paid visits counted for this choice yet: ad ad_a · mobile only.");
+  });
+
+  test.each([
+    ["the window", { days: 1 }, "the last 14 PT days · ad ad_a"],
+    ["the source", { utmSource: "meta" }, "the last 14 PT days · ad ad_a"],
+    ["the campaign", { utmCampaign: "winter_made_up" }, "the last 14 PT days · ad ad_a"],
+    ["the ad", { utmContent: "ad_b" }, "the last 14 PT days · ad ad_a"],
+    ["the device", { deviceClass: "desktop" }, "the last 14 PT days · ad ad_a"],
+  ])("says it is waiting when %s chosen is not what the answer was made for", async (_name, chosen, stillFor) => {
+    await card({ data: data({ applied: appliedTo() }), loading: true, days: 14, utmContent: "ad_a", onUtmContentChange: jest.fn(), ...chosen });
+    expect(find("daily-funnel-waiting-for-choice")?.textContent).toBe(`Loading your new choice. The numbers below are still for ${stillFor}.`);
+  });
+
+  it("says nothing of waiting when the answer is the one asked for, or there is none yet", async () => {
+    // The same choices, even while the page checks for newer counts.
+    await card({ data: data({ applied: appliedTo() }), loading: true, days: 14, utmContent: "ad_a", onUtmContentChange: jest.fn() });
+    expect(find("daily-funnel-waiting-for-choice")).toBeNull();
+    // No answer at all yet: the card's own loading line, not this one.
+    await card({ data: undefined, loading: true, deviceClass: "mobile" });
+    expect(find("daily-funnel-waiting-for-choice")).toBeNull();
+    // Today, all traffic.
+    await card({ data: data({ applied: appliedTo({ days: 1, utm_content: null }) }), loading: true, days: 7 });
+    expect(find("daily-funnel-waiting-for-choice")?.textContent).toBe(
+      "Loading your new choice. The numbers below are still for today · all traffic.",
+    );
+  });
+
+  it("with a server that does not say what its answer was for, says it is waiting whenever one is loading", async () => {
+    await card({ data: data({ creatives: [AD_A] }), loading: true, deviceClass: "mobile" });
+    expect(find("daily-funnel-waiting-for-choice")).not.toBeNull();
+    await card({ data: data({ creatives: [AD_A] }), loading: false, deviceClass: "mobile" });
+    expect(find("daily-funnel-waiting-for-choice")).toBeNull();
+    expect(find("daily-funnel-creatives-scope")?.textContent).toContain("mobile only");
+  });
+
+  it("keeps the device chosen in its list when the window no longer has it", async () => {
+    // Today has desktop only; mobile is still what is chosen and what the answer was made for.
+    const today = data({
+      creatives: [],
+      rows: [],
+      applied: appliedTo({ days: 1, utm_content: null, device_class: "mobile" }),
+      filters: { utm_sources: ["meta"], utm_campaigns: [], utm_contents: [], device_classes: ["desktop"] },
+    });
+    await card({ data: today, days: 1, deviceClass: "mobile" });
+    expect(select("Filter by device class")?.value).toBe("mobile");
+    expect(options("Filter by device class").map(([value]) => value)).toEqual(["", "mobile", "desktop"]);
+    expect(find("daily-funnel-creatives-scope")?.textContent).toContain("mobile only");
+    expect(find("daily-funnel-creatives-empty")?.textContent).toBe("No paid visits counted for this choice yet: mobile only.");
+    expect(find("daily-funnel-waiting-for-choice")).toBeNull();
+    // A device that is in the list is not listed twice.
+    await card({ data: today, days: 1, deviceClass: "desktop" });
+    expect(options("Filter by device class").map(([value]) => value)).toEqual(["", "desktop"]);
+  });
+
   // --- the windows -----------------------------------------------------------------------------
 
   it("offers today, 7 days and 14 days, and the days since the paid flow last changed", async () => {

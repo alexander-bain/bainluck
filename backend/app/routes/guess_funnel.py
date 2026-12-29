@@ -1098,6 +1098,20 @@ async def get_daily_funnel_summary(
 
     return {
         "window_days": days,
+        # The choices this answer was made for, as the server took them: a page that still
+        # shows an earlier answer while a new one loads labels it with these, not with what
+        # is chosen now. A device that is not one of ours is ignored, so it is not echoed.
+        "applied": {
+            "days": days,
+            "utm_source": src_filter or None,
+            "utm_campaign": camp_filter or None,
+            "utm_content": (
+                (utm_content or "").strip().lower()[:60] or None
+                if content_filter
+                else None
+            ),
+            "device_class": dev_filter or None,
+        },
         "start_day": start_day.isoformat(),
         "end_day": target_end.isoformat(),
         "summary_totals": summary_totals,

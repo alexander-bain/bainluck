@@ -722,3 +722,51 @@ def test_the_first_tap_has_counts_and_no_share():
     # Between cards a game carried on can only make a share read high, never as a loss.
     assert carried[("card_2", "card_3")]["retain_pct"] == 200.0
     assert carried[("card_4", "card_5")]["retain_pct"] == 133.3
+
+
+# --- an answer says what it was made for (review of #16897, second round) ----------------------
+
+
+def test_the_read_says_which_choices_it_was_made_for():
+    client = _client(
+        {
+            TODAY: {
+                "meta|paid|winter_made_up|ad_a|mobile": _steps(landing=6),
+                "meta|paid|winter_made_up|ad_a|desktop": _steps(landing=4),
+            }
+        }
+    )
+    plain = client.get(URL, params={"days": 14}).json()
+    assert plain["applied"] == {
+        "days": 14,
+        "utm_source": None,
+        "utm_campaign": None,
+        "utm_content": None,
+        "device_class": None,
+    }
+    narrowed = client.get(
+        URL,
+        params={
+            "days": 1,
+            "utm_source": "Meta",
+            "utm_campaign": "winter_made_up",
+            "utm_content": " AD_A ",
+            "device_class": "Mobile",
+        },
+    ).json()
+    assert narrowed["applied"] == {
+        "days": 1,
+        "utm_source": "meta",
+        "utm_campaign": "winter_made_up",
+        "utm_content": "ad_a",
+        "device_class": "mobile",
+    }
+    assert narrowed["summary_totals"]["landing"] == 6
+    # A device that is not one of ours is ignored, and the answer says so by leaving it out.
+    odd = client.get(URL, params={"days": 1, "device_class": "fridge"}).json()
+    assert odd["applied"]["device_class"] is None
+    assert odd["summary_totals"]["landing"] == 10
+    # An ad tag that is no tag is in force (it matches nothing), so it is said back.
+    no_tag = client.get(URL, params={"days": 1, "utm_content": "not a tag!"}).json()
+    assert no_tag["applied"]["utm_content"] == "not a tag!"
+    assert no_tag["summary_totals"]["landing"] == 0

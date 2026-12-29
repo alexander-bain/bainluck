@@ -90,6 +90,14 @@ export interface DailyFunnelUtmData {
   paid_flow_since?: string;
   /** How many days of this window are from before that day. */
   days_before_paid_flow?: number;
+  /** The choices this answer was made for. A server from before it leaves it out. */
+  applied?: {
+    days: number;
+    utm_source: string | null;
+    utm_campaign: string | null;
+    utm_content: string | null;
+    device_class: string | null;
+  };
   by_day: DailyFunnelDayRow[];
   filters: {
     utm_sources: string[];
@@ -477,12 +485,36 @@ export default function DailyFunnelUtmCard({
   const windowIsListed = WINDOW_PRESETS.some((preset) => preset.days === days) || (sinceIsItsOwnChoice && days === sinceDays);
   const olderDays = data?.days_before_paid_flow ?? 0;
   const contents = data?.filters.utm_contents ?? [];
-  // The choices in force, in the card's own words: said back where they match nothing.
+  // What the numbers on the card are for. While a new choice loads, the page keeps showing the
+  // answer before it, so the labels follow the answer's own choices, never the ones just made.
+  const applied = data?.applied;
+  const shown = applied
+    ? {
+        days: applied.days,
+        source: applied.utm_source ?? "",
+        campaign: applied.utm_campaign ?? "",
+        content: applied.utm_content ?? "",
+        device: applied.device_class ?? "",
+      }
+    : { days, source: utmSource, campaign: utmCampaign, content: utmContent, device: deviceClass };
+  // The answer on the card is not yet the one asked for. An older server does not say what its
+  // answer was for, so any answer still loading counts.
+  const waitingForChoice = Boolean(
+    data &&
+      (applied
+        ? shown.days !== days ||
+          shown.source !== utmSource ||
+          shown.campaign !== utmCampaign ||
+          shown.content !== utmContent ||
+          shown.device !== deviceClass
+        : loading),
+  );
+  // The choices behind the numbers, in the card's own words: said back where they match nothing.
   const scope = [
-    utmSource && `source ${utmSource}`,
-    utmCampaign && `campaign ${utmCampaign}`,
-    utmContent && `ad ${utmContent}`,
-    deviceClass && `${deviceClass} only`,
+    shown.source && `source ${shown.source}`,
+    shown.campaign && `campaign ${shown.campaign}`,
+    shown.content && `ad ${shown.content}`,
+    shown.device && `${shown.device} only`,
   ].filter((part): part is string => Boolean(part));
   const totals: DailyFunnelStepCounts = data?.summary_totals ?? {
     landing: 0,
@@ -628,6 +660,7 @@ export default function DailyFunnelUtmCard({
             className="min-h-[40px] w-full min-w-0 rounded-lg border border-surface-border bg-surface-elevated px-2.5 text-xs font-medium text-text-primary"
           >
             <option value="">All devices</option>
+            {deviceClass && !devices.includes(deviceClass) && <option value={deviceClass}>{deviceClass}</option>}
             {devices.map((dev) => (
               <option key={dev} value={dev}>
                 {dev}
@@ -644,6 +677,20 @@ export default function DailyFunnelUtmCard({
         >
           Could not load cookieless Daily funnel: {error.message}
         </div>
+      )}
+
+      {waitingForChoice && !error && (
+        <p
+          data-testid="daily-funnel-waiting-for-choice"
+          role="status"
+          className="rounded-lg border border-kit-warn/40 bg-surface-elevated px-2.5 py-1.5 text-[11px] font-semibold text-text-secondary-strong"
+        >
+          Loading your new choice. The numbers below are still for{" "}
+          {[`${shown.days === 1 ? "today" : `the last ${shown.days} PT days`}`, ...(scope.length > 0 ? scope : ["all traffic"])].join(
+            " · ",
+          )}
+          .
+        </p>
       )}
 
       {loading && !data && (
@@ -795,7 +842,7 @@ export default function DailyFunnelUtmCard({
           <DailyFunnelCreativeTable
             creatives={data.creatives}
             paidFlowSince={paidFlowSince}
-            deviceClass={deviceClass}
+            deviceClass={shown.device}
             scope={scope}
           />
 
