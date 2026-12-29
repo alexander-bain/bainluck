@@ -141,7 +141,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
       .mockResolvedValue(undefined);
     setSharing(share, undefined);
     await open("/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=card_1");
-    // One of card 1\'s versions takes no tap in its first moment.
+    // One of card 1's versions takes no tap in its first moment.
     jest.setSystemTime(Date.now() + 1000);
     expect(find("ask-a-friend")).toBeNull();
     await click(find("tap-0"));
@@ -180,7 +180,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     const writeText = jest.fn().mockRejectedValueOnce(new Error("blocked")).mockResolvedValue(undefined);
     setSharing(undefined, { writeText });
     await open("/guess?utm_medium=paid");
-    // One of card 1\'s versions takes no tap in its first moment.
+    // One of card 1's versions takes no tap in its first moment.
     jest.setSystemTime(Date.now() + 1000);
     await click(find("tap-1"));
     await click(find("ask-a-friend-send"));
@@ -319,7 +319,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
 
   it("keeps a returning friend's game, compares the answer they had given, and counts them apart", async () => {
     await open("/guess?utm_medium=paid");
-    // One of card 1\'s versions takes no tap in its first moment.
+    // One of card 1's versions takes no tap in its first moment.
     jest.setSystemTime(Date.now() + 1000);
     await click(find("tap-1"));
     jest.setSystemTime(Date.now() + 1000);
