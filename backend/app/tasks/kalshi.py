@@ -19,7 +19,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.tasks.base import (
     get_task_session,
     open_task_session_with_idle_timeout,
-    run_async,
 )
 
 logger = logging.getLogger(__name__)
@@ -7238,6 +7237,9 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                 try:
                     _rc.set(_cursor_key, series, ex=7 * 86400)
                 except Exception:
+                    # Best-effort cursor update: if Redis is unavailable, leave
+                    # the previous cursor in place so the series retries next run
+                    # without aborting committed backfill progress.
                     pass
 
         # Reset cal_prob for outcomes that got new data (short standalone tx, #16877).
