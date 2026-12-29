@@ -99,7 +99,7 @@ export function fiveCardResult(daily: Daily) {
         <FirstMomentShield className="space-y-3 [@media(max-height:599px)]:space-y-2">
         <div>
           {wayOn === "b" && (
-            <p className="mb-2 text-center text-lg font-black leading-snug text-text-primary [@media(max-height:599px)]:mb-1 [@media(max-height:599px)]:text-base [@media(max-height:599px)]:leading-tight" data-testid="five-card-next-question">
+            <p className="mb-2 text-center text-lg font-black leading-snug text-text-primary [@media(max-height:599px)]:mb-1 [@media(max-height:599px)]:line-clamp-2 [@media(max-height:599px)]:text-base [@media(max-height:599px)]:leading-tight" data-testid="five-card-next-question">
               {pack.cards[cards].prompt}
             </p>
           )}
@@ -108,9 +108,14 @@ export function fiveCardResult(daily: Daily) {
           </button>
           {wayOn !== "b" && (
             <p className="mt-1 text-center text-sm text-text-primary" data-testid="five-card-rank-note">
-              {wayOn === "c"
-                ? `Then you get your next score. All ${total} put you on ${dayPossessive} leaderboard.`
-                : `Finish all ${total} to get on ${dayPossessive} leaderboard.`}
+              {wayOn === "c" ? (
+                <>
+                  Then you get your next score.
+                  <span className="[@media(max-height:599px)]:hidden"> All {total} put you on {dayPossessive} leaderboard.</span>
+                </>
+              ) : (
+                `Finish all ${total} to get on ${dayPossessive} leaderboard.`
+              )}
             </p>
           )}
         </div>
