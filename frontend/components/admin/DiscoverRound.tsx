@@ -120,11 +120,14 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
     const currentRound = roundRef.current;
     const currentPast = pastRef.current;
     const currentLast = currentPast.at(-1);
-    if (!currentRound || currentLast?.is !== "held") return;
+    if (!currentRound) return;
     if (working.current) {
+      // Arm deferred unmount flush even when currentLast is not yet "held"
+      // (e.g., goOn saving card 1 or retrying an "unsure" card before recording card 2).
       pendingUnmountFlush.current = true;
       return;
     }
+    if (currentLast?.is !== "held") return;
     const targetCard = currentRound.items[currentPast.length - 1];
     if (!targetCard) return;
     commitPast([...currentPast.slice(0, -1), { ...currentLast, is: "saved" }]);
@@ -249,18 +252,23 @@ function Review({ secret, close, skips }: RoundProps & { secret: string }) {
       if (!label) skips.current.add(currentNext.market_id);
       const flushNow =
         Boolean(label) &&
-        hideWhileWorking.current &&
-        document.visibilityState === "hidden" &&
-        !unmounted.current;
+        ((hideWhileWorking.current &&
+          document.visibilityState === "hidden" &&
+          !unmounted.current) ||
+          (unmounted.current && pendingUnmountFlush.current));
       hideWhileWorking.current = false;
+      pendingUnmountFlush.current = false;
       if (flushNow) {
-        const hiddenSend = await sendLast(entry, nextPast, currentRound);
-        nextPast = hiddenSend.past;
+        const exitSend = await sendLast(entry, nextPast, currentRound);
+        nextPast = exitSend.past;
         commitPast(nextPast);
-        setAgain(ends && !hiddenSend.sure ? nextPast.length - 1 : null);
-        quietUntil.current = Date.now() + DOUBLE_TAP_MS;
+        if (!unmounted.current) {
+          setAgain(ends && !exitSend.sure ? nextPast.length - 1 : null);
+          quietUntil.current = Date.now() + DOUBLE_TAP_MS;
+        }
         return;
       }
+      if (unmounted.current) return;
       // No card comes after the last one to go back from, so its grade stays in sight until it is saved.
       setAgain(ends && Boolean(label) ? nextPast.length - 1 : null);
       if (!label) setNotice("Skipped");

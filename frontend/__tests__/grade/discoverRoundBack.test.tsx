@@ -17,12 +17,21 @@ jest.mock("@/components/admin/AdminAuthProvider", () => ({ useAdminAuth: () => m
 jest.mock("@/lib/adminFetch", () => ({ adminFetch: jest.fn() }));
 
 const ROUND = "/api/admin/ranking-judgments/discover-round";
-const names = ["Inlet City opens the harbor by spring", "A second ferry comes to Port Lark", "Moonberry wins best short film"];
-const cards = names.map((name, i) => ({
-  name, market_id: i + 1, id: i + 1, card_fingerprint: `stamp-${i + 1}`, selection_reason: "random", rank: i + 30,
-  type: "futures", item_type: "futures", category: "News", source: "Archive", hook_description: null, image_url: null,
-  rendered_probability: 0.62, top_outcomes: [{ name: "Yes", probability: 0.62, rendered_percent: 62 }, { name: "No", probability: 0.38, rendered_percent: 38 }],
-}));
+const allNames = [
+  "Inlet City opens the harbor by spring",
+  "A second ferry comes to Port Lark",
+  "Moonberry wins best short film",
+  "Cedar Basin completes trail bridge",
+];
+const makeCards = (count: number) =>
+  allNames.slice(0, count).map((name, i) => ({
+    name, market_id: i + 1, id: i + 1, card_fingerprint: `stamp-${i + 1}`, selection_reason: "random", rank: i + 30,
+    type: "futures", item_type: "futures", category: "News", source: "Archive", hook_description: null, image_url: null,
+    rendered_probability: 0.62, top_outcomes: [{ name: "Yes", probability: 0.62, rendered_percent: 62 }, { name: "No", probability: 0.38, rendered_percent: 38 }],
+  }));
+const names = allNames.slice(0, 3);
+const cards = makeCards(3);
+let activeCards = cards;
 const choices = ["Great", "Keep", "Fix", "Dull", "Drop"].map((label) => ({ label, value: label.toLowerCase(), hint: "A hint" }));
 
 /** What the server has stored: the current grade of each card (updated in place on revise). */
@@ -47,7 +56,7 @@ const counts = () => ({ total: 12 + stored.size, held_back: 3 });
 const labels = () => [...stored].sort(([a], [b]) => a - b).map(([card, label]) => `${card} ${label}`);
 
 function server(init: RequestInit = {}): Response {
-  if (init.method !== "POST") return reply({ choices, items: cards.filter((c) => !stored.has(c.market_id)), ...counts() });
+  if (init.method !== "POST") return reply({ choices, items: activeCards.filter((c) => !stored.has(c.market_id)), ...counts() });
   const { market_id, label, revise } = JSON.parse(String(init.body));
   if (revise && stored.has(market_id)) {
     if (changed.has(market_id)) return reply({ detail: "no" }, 409);
@@ -100,6 +109,7 @@ beforeEach(async () => {
   closed = [];
   trouble = null;
   hold = null;
+  activeCards = cards;
   skips = { current: new Set() };
   jest.mocked(adminFetch).mockReset().mockImplementation(async (path, _secret, init = {}) => {
     expect(path).toBe(ROUND);
@@ -424,7 +434,7 @@ test("while a grade is on its way nothing else can be tapped, and it is sent onc
   const go = hold as () => void;
   hold = null;
   await act(async () => go());
-  expect(sent).toEqual(["1 keep"]);
+  expect(sent).toEqual(["1 keep", "2 dull"]);
   root = createRoot(host);
 });
 
@@ -896,3 +906,84 @@ test.each([
     expect(sentMeta).toHaveLength(3);
   }
 });
+
+const forwardMatrix: Array<[number, string, "unmount" | "hide-then-unmount" | "hide" | "stay"]> = [];
+for (const roundLength of [2, 3, 4]) {
+  for (const choiceLabel of ["Great", "Keep", "Fix", "Dull", "Drop"]) {
+    for (const mode of ["unmount", "hide-then-unmount", "hide", "stay"] as const) {
+      forwardMatrix.push([roundLength, choiceLabel, mode]);
+    }
+  }
+}
+
+test.each(forwardMatrix)(
+  "ordinary forward answers flush card 2 once during card 1 save (len=%i, choice=%s, mode=%s) (#16314)",
+  async (roundLength, choiceLabel, mode) => {
+    const choiceValue = choiceLabel.toLowerCase();
+
+    // Restart with the requested round length (2, 3, or 4 invented cards).
+    await act(async () => {
+      root.unmount();
+    });
+    activeCards = makeCards(roundLength);
+    root = createRoot(host);
+    await mount();
+    await press("Start round");
+
+    // Answer card 1 (held locally), then answer card 2 ~1s later without Back.
+    // The second tap triggers card 1's save while hold keeps it in flight.
+    await press("Keep");
+    expect(labels()).toEqual([]);
+
+    hold = () => {};
+    await press(choiceLabel);
+    expect(sentMeta).toEqual([{ market_id: 1, label: "keep", revise: false }]);
+    expect(labels()).toEqual(["1 keep"]);
+
+    if (mode === "hide-then-unmount" || mode === "hide") {
+      await putAway(true);
+    }
+    if (mode === "unmount" || mode === "hide-then-unmount") {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+
+    // Release card 1's in-flight save reply and settle the follow-up flush.
+    const go = hold as () => void;
+    hold = null;
+    await act(async () => {
+      go();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    if (mode === "stay") {
+      // Staying mounted keeps card 2 held until Finish now is tapped.
+      expect(labels()).toEqual(["1 keep"]);
+      expect(sentMeta).toEqual([{ market_id: 1, label: "keep", revise: false }]);
+      await press("Finish now");
+    }
+
+    expect(labels()).toEqual(["1 keep", `2 ${choiceValue}`]);
+    expect(earlierAnswers.size).toBe(0);
+    expect(sentMeta).toEqual([
+      { market_id: 1, label: "keep", revise: false },
+      { market_id: 2, label: choiceValue, revise: false },
+    ]);
+
+    // Next server draw must omit both saved cards.
+    const nextDraw = await (await server({})).json();
+    expect(nextDraw.items.map((item: { market_id: number }) => item.market_id)).toEqual(
+      Array.from({ length: roundLength - 2 }, (_, idx) => idx + 3),
+    );
+
+    if (mode === "hide") {
+      // Returning visible and hiding again sends zero duplicates.
+      await putAway(false);
+      await putAway(true);
+      expect(sentMeta).toHaveLength(2);
+    }
+  },
+);
