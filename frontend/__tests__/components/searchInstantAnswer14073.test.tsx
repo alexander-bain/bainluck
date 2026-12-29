@@ -87,9 +87,9 @@ describe("#14073 — what the strip prints", () => {
   test("a row prints the number its own card prints, so the two can never disagree", () => {
     const moved = [board(900, CHAMPION, 0.031), CARDS[1], CARDS[2]];
     expect(instantAnswerDisplay(answer(), moved)?.rows[0].percentText).toBe("3%");
-    // A served whole percent the card does not read for a field is not read here.
+    // A served whole percent wins on the card, as on the market's page, and so here (#14071).
     const whole = { ...board(900, CHAMPION, 0.0149), top_outcomes: [row(9000, "Marlow", 0.0149, { rendered_percent: 2 })] };
-    expect(instantAnswerDisplay(answer(), [whole, CARDS[1], CARDS[2]])?.rows[0].percentText).toBe("1%");
+    expect(instantAnswerDisplay(answer(), [whole, CARDS[1], CARDS[2]])?.rows[0].percentText).toBe("2%");
     // A card that carries its rows only as `outcomes` is read the same way.
     const plain = { ...board(900, CHAMPION, 0.031), top_outcomes: undefined, outcomes: [row(9000, "Marlow", 0.031)] };
     expect(instantAnswerDisplay(answer(), [plain as unknown as FuturesMarket, CARDS[1], CARDS[2]])?.rows[0].percentText).toBe("3%");
@@ -131,7 +131,7 @@ describe("#14073 — what the strip prints", () => {
       html.match(new RegExp(`data-testid="search-instant-answer-row-${id}"[\\s\\S]*?tabular-nums[^>]*>([^<]+)</span>`))?.[1];
     const inside = (name: string) =>
       html.match(new RegExp(`data-outcome-label="true"[^>]*>${name}</span>[\\s\\S]*?tabular-nums[^>]*>([^<]+)</span>`))?.[1];
-    expect(inside("Marlow")).toBe("1%");
+    expect(inside("Marlow")).toBe("2%");
     expect(strip(900)).toBe(inside("Marlow"));
     expect(inside("Yes")).toBeDefined();
     expect(strip(905)).toBe(inside("Yes"));
@@ -545,11 +545,17 @@ describe("#14073 — the strip and a group's row print one number for one outcom
     expect(instantAnswerDisplay(stripOf([905]), [champion, head], [])?.rows[1].percentText).toBe("48%");
     expect(groupedRowPercentText(head, 9050)).toBe("48%");
     expect(groupedRowPercentText(head, 9051)).toBe("52%");
-    // Only the group's row reads whole percents served on both sides, so an odd
-    // served pair shows that the strip still follows the card that draws the market.
+    // So does a pair served with whole percents: both print what was served.
     const odd = yesNo(905, MAKES, { p: 0.485, whole: 49 }, { p: 0.515, whole: 51 }, true);
     expect(instantAnswerDisplay(stripOf([905]), [champion], [odd])?.rows[1].percentText).toBe("49%");
-    expect(instantAnswerDisplay(stripOf([905]), [champion, odd], [])?.rows[1].percentText).toBe("48%");
+    expect(instantAnswerDisplay(stripOf([905]), [champion, odd], [])?.rows[1].percentText).toBe("49%");
+    // A percent served on one side only still tells the two apart: the group's row
+    // shares one hundred from it. The strip follows the card that draws the market.
+    const half = yesNo(905, MAKES, { p: 0.485, whole: 49 }, { p: 0.515 }, true);
+    const [first, second] = stripOf([905]).rows;
+    const aboutNo = answer({ rows: [first, { ...second, outcome_id: 9051 }] });
+    expect(instantAnswerDisplay(aboutNo, [champion], [half])?.rows[1].percentText).toBe("51%");
+    expect(instantAnswerDisplay(aboutNo, [champion, half], [])?.rows[1].percentText).toBe("52%");
   });
 
   test("a two-rung ladder in a group leads with its answer rung, and the function reads the same pair", () => {

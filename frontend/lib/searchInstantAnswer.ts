@@ -6,11 +6,12 @@
 // own card prints: when the card is on the page its row is read, live prices and
 // all, and worded by the rule of the surface that draws it, so the strip and the
 // card under it can never disagree. The page draws a market one of two ways. Both
-// decide a pair favourite first (#14071), and each has its reader here:
+// print the whole percents the server sent, and without them decide a pair favourite
+// first, as the market's own page does (#14071). Each has its reader here:
 //
-//   * on its own card (`FuturesCard`): `cardRowPercentText`. A market of two rows
-//     is decided as a pair, favourite first; every other row is rounded from its
-//     price; a served whole percent the card does not read is not read here.
+//   * on its own card (`FuturesCard`): `cardRowPercentText`. A served percent wins
+//     row by row; without one, a market of two rows is decided as a pair and every
+//     other row is rounded from its price.
 //   * as a row of a group (`SearchFamilyCard`): `groupedRowPercentText`. A
 //     two-sided row prints both sides as `twoOutcomePair` decides them, reading
 //     the served whole percents when both are there.
