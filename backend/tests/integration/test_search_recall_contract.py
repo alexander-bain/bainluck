@@ -3979,6 +3979,8 @@ async def tied_page(entity_board, search, monkeypatch):
                         if spec.get("unpriced")
                         else _falling_price(rank)
                         if spec.get("falling")
+                        else _settled_price(rank)
+                        if spec.get("settled")
                         else price
                     ),
                 )
@@ -4792,3 +4794,730 @@ async def test_the_completions_offer_one_title_that_leads_to_the_football_row(sc
     assert teams == [{"text": _GULLS, "type": "team", "sport_key": _NCAAF, "team_slug": "gulls-fb"}]
     herons = await school_routes("search/completions", "pier po")
     assert [c["text"] for c in herons["completions"]] == ["Pier Point Herons (W)"]
+
+
+# ---------------------------------------------------------------------------
+# #14073 / #1206: an empty page for a name one or two letters off
+# ---------------------------------------------------------------------------
+#
+# `stanfrd`, `march madnes`, `wembanyma` and `mahommes` each answered with an empty page.
+# Search now looks, on an EMPTY page only, for the search that was meant (a competition's
+# nickname, a word of a team's or a registry name) and answers that one, saying so in
+# `did_you_mean`. The rules are in `tests/test_search_typo_fallback_14073.py`.
+
+_TYPO_BOARDS = (
+    {"key": "hoops", "title": _HOOPS, "ties": ([], [9]), "options": _FIELD},
+    {
+        "key": "seed",
+        "title": "Men's NCAA Tournament 2030 top seed",
+        "ties": ([], [9]),
+        "options": _FIELD,
+    },
+    {
+        "key": "cup",
+        "title": "Harbor Cup 2031 winner",
+        "ties": ([2], [1]),
+        "options": ("Avery Stone", "Bo Reed"),
+    },
+)
+
+
+def _shows_nothing(answer: dict) -> bool:
+    keys = ("teams", "results", "futures", "futures_families", "event_concepts")
+    return not any(answer.get(key) for key in keys)
+
+
+@pytest.mark.parametrize(
+    "typed, meant",
+    [
+        ("marlow march madnes", "marlow march madness"),
+        ("marlow mrach madness", "marlow march madness"),
+        ("marlow final fuor", "marlow final four"),
+        ("marlw march madnes", "marlow march madness"),
+    ],
+)
+async def test_a_misspelled_nickname_is_answered_as_the_nickname(tied_page, search, typed, meant):
+    _before, right = await tied_page(meant, *_TYPO_BOARDS)
+    assert _titles(right), "the search as meant has an answer"
+
+    answer = await search(typed)
+
+    assert answer["query"] == typed and answer["did_you_mean"] == meant
+    assert _titles(answer) == _titles(right)
+    assert [f.get("matched_outcome") for f in answer["futures"]] == [
+        f.get("matched_outcome") for f in right["futures"]
+    ]
+
+
+@pytest.mark.parametrize("typed", ["avry stone", "avery stnoe", "avery stonne", "averry stone"])
+async def test_a_misspelled_name_the_registry_holds_is_answered_as_the_name(
+    tied_page, search, typed
+):
+    _before, right = await tied_page("avery stone", *_TYPO_BOARDS)
+    assert "Harbor Cup 2031 winner" in _titles(right)
+
+    answer = await search(typed)
+
+    assert answer["query"] == typed and answer["did_you_mean"] == "avery stone"
+    assert _titles(answer) == _titles(right)
+
+
+async def test_a_misspelled_school_is_answered_as_the_school(school_routes):
+    answer = await school_routes("search", "harbr state")
+    assert _team_cards(answer) == [
+        (_GULLS, _NCAAF, "gulls-fb"),
+        (_GULLS, _NCAAB, "gulls-mbb"),
+        (_GULLS, _WNCAAB, "gulls-wbb"),
+    ]
+    assert answer["query"] == "harbr state"
+    assert answer["did_you_mean"] in ("harbor state", _GULLS)
+
+
+@pytest.mark.parametrize("typed", ["zzqx quillfeather", "quillfeather", "avery quillfeather"])
+async def test_a_search_nothing_is_near_keeps_its_empty_page(tied_page, search, typed):
+    await tied_page("avery stone", *_TYPO_BOARDS)
+    answer = await search(typed)
+    assert _shows_nothing(answer) and "did_you_mean" not in answer and answer["query"] == typed
+
+
+async def test_a_corrected_search_that_finds_nothing_leaves_the_empty_page(
+    tied_page, search, monkeypatch
+):
+    """`avry quillfeather` is one letter off "avery", and "avery quillfeather" is empty too."""
+    from app.routes import search as route
+
+    await tied_page("avery stone", *_TYPO_BOARDS)
+    asked: list[str] = []
+    real = route._answer_corrected_search
+
+    async def watched(corrected, typed, **more):
+        asked.append(corrected)
+        return await real(corrected, typed, **more)
+
+    monkeypatch.setattr(route, "_answer_corrected_search", watched)
+    answer = await search("avry quillfeather")
+    assert asked == ["avery quillfeather"], "asked once, and that answer is not corrected again"
+    assert _shows_nothing(answer) and "did_you_mean" not in answer
+
+
+async def test_a_page_with_anything_on_it_is_never_looked_up(tied_page, search, monkeypatch):
+    from app.routes import search as route
+
+    async def never(*_a, **_k):
+        raise AssertionError("a search that found something was looked up for a typo")
+
+    await tied_page("avery stone", *_TYPO_BOARDS)
+    monkeypatch.setattr(route, "_search_typo_names", never)
+    for query in ("avery stone", "marlow march madness", "harbor cup"):
+        answer = await search(query)
+        assert not _shows_nothing(answer) and "did_you_mean" not in answer
+
+
+async def test_only_what_was_typed_is_logged_as_a_search(tied_page, search, monkeypatch):
+    from app.routes import events as events_route
+    from app.routes import search as route
+
+    await tied_page("avery stone", *_TYPO_BOARDS)
+    logged: list[tuple[str, bool, int]] = []
+
+    def record(payload, *, q, request, current_user):
+        logged.append((q, events_route._suppress_search_log.get(), len(payload["futures"])))
+
+    monkeypatch.setattr(route, "_record_search_query", record)
+    answer = await search("avry stone")
+    assert answer["did_you_mean"] == "avery stone"
+    counted = [(q, n) for q, quiet, n in logged if not quiet]
+    assert counted == [("avry stone", len(answer["futures"]))]
+    assert [q for q, quiet, _n in logged if quiet] == ["avery stone"]
+
+
+class _KeptAnswers:
+    """Redis as the route's answer cache uses it: a value, how long it is kept, and a
+    clock a test can move (``now``, in seconds)."""
+
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+        self.ttls: dict[str, int] = {}
+        self.ends: dict[str, float] = {}
+        self.now = 0.0
+
+    def get(self, key: str):
+        if key in self.ends and self.ends[key] <= self.now:
+            for held in (self.store, self.ttls, self.ends):
+                held.pop(key, None)
+        return self.store.get(key)
+
+    def setex(self, key: str, ttl: int, value: str) -> bool:
+        self.store[key] = value
+        self.ttls[key] = ttl
+        self.ends[key] = self.now + ttl
+        return True
+
+    def ttl(self, key: str) -> int:
+        if self.get(key) is None:
+            return -2
+        return int(self.ends[key] - self.now) if key in self.ends else -1
+
+
+class _StatementCutOff(Exception):
+    """What Postgres raises when a statement outruns its bound."""
+
+    sqlstate = "57014"
+
+
+@pytest.fixture
+async def kept_typo(tied_page, search, monkeypatch):
+    """`avry stone` answered as `avery stone`, with the answer cache on and in reach.
+
+    ``kept.fail(how)`` makes the SECOND answer's futures read fail ("cut_off": the
+    statement is cancelled, the stage is lost; "out_of_time": the outcome arm does not
+    merge; "retry": the second answer fails outright) or the names read before it
+    ("names"), and ``kept.mend()`` puts it back. ``kept.age`` is the worker's age in
+    seconds, and ``kept.redis.now`` the cache's clock.
+    """
+    import json
+    from types import SimpleNamespace
+
+    from app.routes import events as events_route
+    from app.routes import search as route
+    from app.utils import search_cache as sc
+
+    _before, right = await tied_page("avery stone", *_TYPO_BOARDS)
+    assert "Harbor Cup 2031 winner" in _titles(right)
+    redis = _KeptAnswers()
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda **_kw: redis)
+    kept = SimpleNamespace(redis=redis, right=right, search=search, age=3600.0, how=None)
+    for module in (events_route, route):
+        if hasattr(module, "_search_worker_age_seconds"):
+            monkeypatch.setattr(module, "_search_worker_age_seconds", lambda: kept.age)
+    real = events_route._fetch_futures_window
+
+    async def window(*args, **kwargs):
+        if kept.how and route._search_typo_retry.get():
+            if kept.how == "cut_off":
+                raise _StatementCutOff("canceling statement due to statement timeout")
+            if kept.how == "retry":
+                raise RuntimeError("the second answer failed")
+            if kept.how == "out_of_time":
+                if kwargs.get("split_report") is not None:
+                    kwargs["split_report"]["state"] = "absent"
+                return [], "budget_exceeded"
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(events_route, "_fetch_futures_window", window)
+    real_names = route._search_typo_names
+
+    async def names(*args, **kwargs):
+        return None if kept.how == "names" else await real_names(*args, **kwargs)
+
+    monkeypatch.setattr(route, "_search_typo_names", names)
+
+    def key(q: str) -> str:
+        return sc.search_response_cache_key(
+            q=q, sport=None, tags=None, page=1, per_page=25, days_back=30, include_upcoming=True
+        )
+
+    def last_complete(q: str) -> list[str] | None:
+        raw = redis.store.get(sc.search_last_good_cache_key(key(q)))
+        return _titles(json.loads(raw)) if raw else None
+
+    def run_out() -> None:
+        """The three minutes pass: the kept answers go, the last complete copies stay."""
+        for q in ("avry stone", "avery stone"):
+            redis.store.pop(key(q), None)
+            redis.ttls.pop(key(q), None)
+
+    kept.key, kept.last_complete, kept.run_out = key, last_complete, run_out
+    kept.fail = lambda how: setattr(kept, "how", how)
+    kept.mend = lambda: setattr(kept, "how", None)
+    return kept
+
+
+async def test_a_corrected_answer_is_kept_under_both_spellings_when_it_was_complete(kept_typo):
+    kept = kept_typo
+    answer = await kept.search("avry stone")
+    assert answer["did_you_mean"] == "avery stone" and _titles(answer) == _titles(kept.right)
+    for q in ("avry stone", "avery stone"):
+        assert kept.redis.ttls[kept.key(q)] == 180, q
+        assert kept.last_complete(q) == _titles(kept.right), q
+
+
+async def test_a_typo_answered_while_the_second_lookup_loses_a_stage_recovers_on_the_next_ask(kept_typo):
+    """Checker's replay on real rows. The market is back the moment the read is."""
+    kept = kept_typo
+    await kept.search("avry stone")
+    kept.run_out()
+
+    kept.fail("cut_off")
+    broken = await kept.search("avry stone")
+    # Whatever the second answer still found is shown, and the page says it stopped early.
+    assert broken.get("degraded"), "a page that lost a stage is not known to be whole"
+    # Nothing is kept under either spelling, and the complete copies from before stand.
+    for q in ("avry stone", "avery stone"):
+        assert kept.key(q) not in kept.redis.store, q
+        assert kept.last_complete(q) == _titles(kept.right), q
+
+    kept.mend()
+    for q in ("avry stone", "avery stone"):
+        recovered = await kept.search(q)
+        assert _titles(recovered) == _titles(kept.right), f"{q!r} did not recover at once"
+        assert kept.redis.ttls[kept.key(q)] == 180, q
+    assert (await kept.search("avry stone"))["did_you_mean"] == "avery stone"
+
+
+async def test_inside_the_restart_window_the_last_complete_copy_stands_in_for_the_lost_stage(kept_typo):
+    kept = kept_typo
+    await kept.search("avry stone")
+    kept.run_out()
+
+    kept.age = 5.0
+    kept.fail("cut_off")
+    answer = await kept.search("avry stone")
+    assert _titles(answer) == _titles(kept.right) and answer["did_you_mean"] == "avery stone"
+    assert kept.last_complete("avry stone") == _titles(kept.right)
+    # The stand-in is kept for the short life only.
+    assert kept.redis.ttls[kept.key("avry stone")] == 30
+
+
+async def test_a_second_answer_whose_arm_ran_out_of_time_is_kept_for_the_short_life_under_both_spellings(
+    kept_typo,
+):
+    kept = kept_typo
+    await kept.search("avry stone")
+    kept.run_out()
+
+    kept.fail("out_of_time")
+    await kept.search("avry stone")
+    for q in ("avry stone", "avery stone"):
+        assert kept.redis.ttls.get(kept.key(q), 30) == 30, f"{q!r} kept a thin page for the full life"
+        assert kept.last_complete(q) == _titles(kept.right), q
+
+    kept.mend()
+    kept.run_out()
+    recovered = await kept.search("avry stone")
+    assert _titles(recovered) == _titles(kept.right) and kept.redis.ttls[kept.key("avry stone")] == 180
+
+
+_NEW_MARKET = "Harbor Cup 2031 winner"
+
+
+def _older_typo_copy(right: dict) -> dict:
+    """The typo's page as it was before the new market appeared: last year's in its place."""
+    cards = [
+        {**card, "id": 1, "name": "Harbor Cup 2030 winner"} if card["name"] == _NEW_MARKET else card
+        for card in right["futures"]
+    ]
+    assert _NEW_MARKET in _titles(right) and _NEW_MARKET not in [card["name"] for card in cards]
+    return {**right, "query": "avry stone", "did_you_mean": "avery stone", "futures": cards}
+
+
+@pytest.mark.parametrize("first", ["avery stone", "avry stone"], ids=["correct first", "typo first"])
+@pytest.mark.parametrize("fault", ["cut_off", "out_of_time", "names", "retry"])
+async def test_after_a_restart_the_older_copy_never_replaces_a_newer_complete_answer(
+    kept_typo, fault, first
+):
+    """Checker's second replay on real rows, in both orders and past every expiry.
+
+    The worker is five seconds old. The typo holds a complete copy from 15 seconds ago,
+    before a market appeared; the corrected spelling holds none. The second lookup fails
+    once, and the old copy stands in: that is the restart protection, and it is expected.
+    Then the fault is gone. Correct spelling first, its fresh complete answer is kept;
+    the typo's second answer is read from that cache and reports no health, and the
+    older copy was put back in its place, every 30 seconds, until 186 seconds."""
+    import json
+
+    from app.utils import search_cache as sc
+
+    kept = kept_typo
+    redis = kept.redis
+    whole = _titles(kept.right)
+    older = _older_typo_copy(kept.right)
+    redis.setex(sc.search_last_good_cache_key(kept.key("avry stone")), 165, json.dumps(older, default=str))
+    second = "avry stone" if first == "avery stone" else "avery stone"
+
+    kept.age = 5.0
+    kept.fail(fault)
+    stood_in = await kept.search("avry stone")
+    assert _titles(stood_in) == _titles(older), "the restart protection: the copy from before"
+
+    kept.mend()
+    for at in (31, 62, 93, 124, 155, 166, 186, 217):
+        redis.now, kept.age = float(at), 5.0 + at
+        for q in (first, second):
+            answer = await kept.search(q)
+            assert _titles(answer) == whole, f"{q!r} at {at}s is missing a market it had"
+        # The typo's own copy is never older than the page it was just given.
+        assert kept.last_complete("avry stone") == whole, at
+
+
+@pytest.mark.parametrize("first", ["avery stone", "avry stone"], ids=["correct first", "typo first"])
+@pytest.mark.parametrize("old_copy, age", [(False, 5.0), (True, 3600.0)], ids=["no older copy", "long up"])
+async def test_recovery_is_the_same_with_no_older_copy_and_outside_the_restart_window(
+    kept_typo, first, old_copy, age
+):
+    import json
+
+    from app.utils import search_cache as sc
+
+    kept = kept_typo
+    redis = kept.redis
+    whole = _titles(kept.right)
+    if old_copy:
+        older = _older_typo_copy(kept.right)
+        redis.setex(sc.search_last_good_cache_key(kept.key("avry stone")), 165, json.dumps(older, default=str))
+    second = "avry stone" if first == "avery stone" else "avery stone"
+    kept.age = age
+    kept.fail("cut_off")
+    await kept.search("avry stone")
+    kept.mend()
+    for at in (31, 62, 166, 186):
+        redis.now, kept.age = float(at), age + at
+        for q in (first, second):
+            assert _titles(await kept.search(q)) == whole, f"{q!r} at {at}s"
+
+
+async def test_the_corrected_spellings_own_stand_in_is_what_the_typo_is_given(kept_typo):
+    """Both spellings hold a copy, the typo's the older. Inside the restart window the
+    second answer loses its stage and serves its own last complete copy: that page, not
+    the typo's older one, is the typo's page, and it is not marked as stopped early."""
+    import json
+
+    from app.utils import search_cache as sc
+
+    kept = kept_typo
+    redis = kept.redis
+    whole = _titles(kept.right)
+    older = _older_typo_copy(kept.right)
+    redis.setex(sc.search_last_good_cache_key(kept.key("avry stone")), 100, json.dumps(older, default=str))
+    redis.setex(sc.search_last_good_cache_key(kept.key("avery stone")), 150, json.dumps(kept.right, default=str))
+
+    kept.age = 5.0
+    kept.fail("cut_off")
+    answer = await kept.search("avry stone")
+    assert _titles(answer) == whole and "degraded" not in answer
+    assert answer["did_you_mean"] == "avery stone" and answer["query"] == "avry stone"
+    assert redis.ttls[kept.key("avry stone")] == 30
+    assert kept.last_complete("avry stone") == whole
+    assert redis.ttl(sc.search_last_good_cache_key(kept.key("avry stone"))) == 150, "the corrected copy's own life"
+
+
+async def test_the_look_up_leaves_the_session_as_it_found_it(entity_board):
+    import time
+
+    from sqlalchemy import text
+
+    from app.routes import search as route
+
+    _engine, maker, _ids = entity_board
+    async with maker() as session:
+        names, in_title = await route._search_typo_names(session, "stnoe", time.monotonic() + 5)
+        assert "avery stone" in names and in_title is False
+        # pg_trgm's own default, once the first read has loaded it: the read's looser
+        # floor went back with its savepoint.
+        floor = (await session.execute(text("SHOW pg_trgm.word_similarity_threshold"))).scalar()
+        assert float(floor) == 0.6
+        assert (await route._search_typo_names(session, "stone", time.monotonic() + 5))[1] is True
+        assert await route._search_typo_names(session, "zzqxv", time.monotonic() + 5) == ([], False)
+        after = (await session.execute(text("SHOW pg_trgm.word_similarity_threshold"))).scalar()
+        assert after == floor, "the floor was set for the read only"
+        assert (await session.execute(text("SHOW statement_timeout"))).scalar() != "150ms"
+
+
+# ---- a winner question opens with the winner board (#14073) ----
+#
+# "who will win the super bowl" opened with a page of "Will <brand> run an Ad during the
+# Super Bowl?" markets. Each holds both typed words, has the better tier and trades more;
+# the board that answers the search is titled "Pro Football Champion" and holds neither.
+
+
+def _settled_price(rank: int) -> dict:
+    """A board with nothing left to ask: its first option at 99%, the rest at next to nothing."""
+    at = 0.99 if rank == 1 else 0.003
+    return {"current_probability": at, "current_yes_bid": at, "current_yes_ask": at}
+
+
+_CHAMPION = "2030 NFL Champion"  # stored "2030 Pro Football Champion"; as a reader is shown it
+_YES_NO = ("Yes", "No")
+
+
+def _super_bowl_boards():
+    """More side markets than a page holds, every one ahead of the champion's board by tier
+    and by volume, and the champion's board with the worst of both."""
+    ads = [
+        _board(f"ad{i}", f"Will Brand {i} run an Ad during Super Bowl LXV?", _YES_NO, tier=1, volume=900_000 - i)
+        for i in range(8)
+    ]
+    seen = [
+        _board(f"seen{i}", f"Will Person {i} attend Super Bowl LXV?", _YES_NO, tier=1, volume=800_000 - i)
+        for i in range(6)
+    ]
+    return (
+        *ads,
+        *seen,
+        _board("half", "Pro Football Championship Halftime Show: Performers", tier=1, volume=950_000),
+        _board("mvp", "Pro Football Championship MVP?", tier=1, volume=940_000),
+        _board("division", "Pro Football Champion: Winning Division", tier=1, volume=930_000),
+        _board("nfc", "Pro Football: 2030 NFC Champion", tier=1, volume=920_000),
+        _board("toss", "Super Bowl LXV Coin Toss Winner", ("Heads", "Tails"), tier=1, volume=910_000),
+        _board("champion", "2030 Pro Football Champion", tier=5, volume=1),
+    )
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "who will win the super bowl",
+        "Who wins the Super Bowl?",
+        "super bowl winner",
+        "super bowl champion",
+        "superbowl winner",
+    ],
+)
+async def test_a_winner_question_opens_with_the_board_that_says_who_wins(tied_page, typed):
+    before, after = await tied_page(typed, *_super_bowl_boards())
+    for page in (before, after):
+        assert _titles(page)[0] == _CHAMPION, _titles(page)
+        assert len(_titles(page)) == len(set(_titles(page))), "one card each"
+
+
+@pytest.mark.parametrize(
+    "typed", ["who will win the super bowl", "super bowl winner", "super bowl champion"]
+)
+async def test_the_dropdown_lists_the_winner_board_ahead_of_its_other_markets(
+    tied_page, typeahead, typed
+):
+    await tied_page(typed, *_super_bowl_boards())
+    rows = (await typeahead(typed))["suggestions"]
+    markets = [row["text"] for row in rows if row["type"] == "futures"]
+    assert markets and markets[0] == _CHAMPION, markets
+
+
+@pytest.mark.parametrize("typed", ["super bowl", "Super Bowl", "the super bowl", "superbowl"])
+async def test_the_bare_name_of_a_marquee_championship_opens_with_its_champion_board(tied_page, typed):
+    """Ruled 2026-12-27: the name alone is a search for the winner too. It opened with the
+    same page of ad and attendance markets that the winner question did."""
+    before, after = await tied_page(typed, *_super_bowl_boards())
+    for page in (before, after):
+        assert _titles(page)[0] == _CHAMPION, _titles(page)
+        assert len(_titles(page)) == len(set(_titles(page))), "one card each"
+        assert len(_titles(page)) == 10 and any("Ad during" in title for title in _titles(page)[1:])
+
+
+async def test_the_game_itself_leads_beside_the_champion_board(tied_page):
+    """"Super Bowl LXV Winner" says who wins as plainly as the season's board does."""
+    game = "Super Bowl LXV Winner"
+    before, _after = await tied_page(
+        "super bowl", _board("game", game, ("Marlow", "Lakeside"), tier=5, volume=2), *_super_bowl_boards()
+    )
+    assert sorted(_titles(before)[:2]) == sorted([_CHAMPION, game]), _titles(before)
+
+
+async def test_the_dropdown_of_the_bare_name_lists_the_champion_board_first_too(tied_page, typeahead):
+    await tied_page("super bowl", *_super_bowl_boards())
+    rows = (await typeahead("super bowl"))["suggestions"]
+    markets = [row["text"] for row in rows if row["type"] == "futures"]
+    assert markets and markets[0] == _CHAMPION, markets
+
+
+@pytest.mark.parametrize("typed", ["super bowl ad", "super bowl attend"])
+async def test_a_search_for_more_than_the_name_keeps_the_page_it_had(tied_page, typed):
+    """"super bowl ad" asks about the ads. Only the name alone is a search for the winner."""
+    before, _after = await tied_page(typed, *_super_bowl_boards())
+    assert _titles(before) and _CHAMPION not in _titles(before)[:1], _titles(before)
+    assert "Super Bowl" in _titles(before)[0]
+
+
+@pytest.mark.parametrize(
+    "typed, stored, shown, crowd",
+    [
+        ("world series", "2030 Pro Baseball Champion", "2030 MLB Champion",
+         "Will Team {i} advance to the World Series in the 2030 MLB Playoffs?"),
+        ("stanley cup", "2030 Pro Hockey Champion", "2030 NHL Champion",
+         "Will Team {i} advance to the Second Round of the 2030 Stanley Cup Playoffs?"),
+        ("nba finals", "2030 Pro Basketball Champion", "2030 NBA Champion",
+         "Will Team {i} advance to the NBA Finals in the 2030 NBA Playoffs?"),
+        ("the masters", "2030 The Masters Champion", "2030 The Masters Champion",
+         "Will Player {i} make the cut at the Masters?"),
+    ],
+)
+async def test_each_marquee_name_opens_with_its_own_board(tied_page, typed, stored, shown, crowd):
+    """The board is at the bottom by tier and by volume, under more side markets than a
+    page holds, each of which holds the typed name."""
+    side = [_board(f"s{i}", crowd.format(i=i), _YES_NO, tier=1, volume=900_000 - i) for i in range(14)]
+    before, after = await tied_page(typed, *side, _board("board", stored, tier=5, volume=1))
+    for page in (before, after):
+        assert _titles(page)[0] == shown, _titles(page)
+
+
+async def test_march_madness_alone_opens_with_both_champion_boards(tied_page):
+    wins = [
+        _board(f"w{i}", f"College Basketball (M): Team {i} Regular Season Wins", ("Over", "Under"), tier=1, volume=900 - i)
+        for i in range(12)
+    ]
+    womens = "Women's 2030 College Basketball Champion"
+    before, _after = await tied_page(
+        "march madness", *wins, _board("hoops", _HOOPS, tier=5, volume=2), _board("womens", womens, tier=5, volume=1)
+    )
+    assert sorted(_titles(before)[:2]) == sorted([_HOOPS, womens]), _titles(before)
+
+
+# ---- the Super Bowl's ad and halftime markets, by what a fan types (#14073) ----
+#
+# "super bowl ads", "super bowl commercials" and "super bowl halftime" found nothing: the
+# venues title those markets "... run an Ad during Super Bowl LXV?", "... advertise during
+# the Big Game?" and "Pro Football Championship Halftime Show: Performers".
+
+_AD_BOARD = "Which brands will advertise during the Big Game?"
+_HALFTIME_BOARD = "NFL Championship Halftime Show: Performers"  # stored "Pro Football ..."
+
+
+def _super_bowl_side_markets():
+    """The ad and halftime markets the way the venues title them, each board of a whole
+    question at the bottom by tier and by volume, under more yes-or-no slices than a page
+    holds, with titles that only hold the letters beside them."""
+    ad_slices = [
+        _board(f"adslice{i}", f"Will Brand {i} run an Ad during Super Bowl LXV?", _YES_NO, tier=1, volume=900_000 - i)
+        for i in range(12)
+    ]
+    song_slices = [
+        _board(f"song{i}", f"Will Song {i} be played at the 2030 Big Game halftime show?", _YES_NO, tier=1, volume=800_000 - i)
+        for i in range(24)
+    ]
+    return (
+        *ad_slices,
+        *song_slices,
+        _board("adsboard", "Which companies will run ads during the 2030 Big Game?", tier=2, volume=700_000),
+        _board("cameo", "Who will appear in a 2030 Big Game commercial?", tier=2, volume=690_000),
+        _board("adboard", _AD_BOARD, tier=5, volume=1),
+        _board("halfboard", "Pro Football Championship Halftime Show: Performers", tier=5, volume=1),
+        # Titles that hold the letters and are about something else.
+        _board("bunny", "Will Bad Bishop attend Super Bowl LXV?", _YES_NO, tier=1, volume=999_000),
+        _board("lady", "Will Lady Marlow attend Super Bowl LXV?", _YES_NO, tier=1, volume=998_000),
+        _board("adam", "Will Adam Reed attend Super Bowl LXV?", _YES_NO, tier=1, volume=997_000),
+        _board("big12", "Big 12 Points Per Game Leader", tier=1, volume=996_000),
+        _board("toss", "Super Bowl LXV Coin Toss Winner", ("Heads", "Tails"), tier=1, volume=995_000),
+        _board("champion", "2030 Pro Football Champion", tier=5, volume=1),
+    )
+
+
+def _is_about_the_ads(title: str) -> bool:
+    import re
+
+    return re.search(r"\b(ad|ads|advertise|commercial)\b", title, re.IGNORECASE) is not None
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "super bowl ads",
+        "super bowl ad",
+        "super bowl commercial",
+        "super bowl commercials",
+        "Super Bowl Ads",
+        "superbowl ads",
+        "superbowl commercials",
+    ],
+)
+async def test_a_search_for_the_super_bowls_ads_finds_them_and_opens_with_the_board(tied_page, typed):
+    before, after = await tied_page(typed, *_super_bowl_side_markets())
+    for page in (before, after):
+        titles = _titles(page)
+        assert titles and titles[0] == _AD_BOARD, titles
+        assert len(titles) == 10 and len(set(titles)) == 10
+        assert all(_is_about_the_ads(title) for title in titles), titles
+        assert any("run an Ad during Super Bowl" in title for title in titles), titles
+
+
+@pytest.mark.parametrize(
+    "typed", ["super bowl halftime", "super bowl halftime show", "superbowl halftime", "Super Bowl Halftime"]
+)
+async def test_a_search_for_the_super_bowls_halftime_finds_it_and_opens_with_the_board(tied_page, typed):
+    before, after = await tied_page(typed, *_super_bowl_side_markets())
+    for page in (before, after):
+        titles = _titles(page)
+        assert titles and titles[0] == _HALFTIME_BOARD, titles
+        assert len(titles) == 10 and all("halftime" in title.lower() for title in titles), titles
+
+
+@pytest.mark.parametrize("typed, board", [("super bowl ads", _AD_BOARD), ("super bowl halftime", _HALFTIME_BOARD)])
+async def test_the_dropdown_lists_the_board_ahead_of_its_slices(tied_page, typeahead, typed, board):
+    await tied_page(typed, *_super_bowl_side_markets())
+    rows = (await typeahead(typed))["suggestions"]
+    markets = [row["text"] for row in rows if row["type"] == "futures"]
+    assert markets and markets[0] == board, markets
+    if "ads" in typed:
+        assert all(_is_about_the_ads(title) for title in markets), markets
+
+
+@pytest.mark.parametrize("typed", ["super bowl", "super bowl winner", "who will win the super bowl"])
+async def test_the_name_and_the_winner_question_still_open_with_the_champion_board(tied_page, typed):
+    """With every ad and halftime market on the board: the champion's board leads them."""
+    before, after = await tied_page(typed, *_super_bowl_side_markets())
+    for page in (before, after):
+        assert _titles(page)[0] == _CHAMPION, _titles(page)
+        assert _AD_BOARD not in _titles(page)[:1] and _HALFTIME_BOARD not in _titles(page)[:1]
+
+
+async def test_a_question_about_one_team_is_not_a_winner_question(tied_page):
+    """"will marlow win the super bowl" asks about Marlow. The champion's board is on its
+    page for Marlow's sake (one of its options), not hoisted over what the search found."""
+    own = "Will Marlow win Super Bowl LXV?"
+    before, _after = await tied_page(
+        "will marlow win the super bowl", _board("own", own, _YES_NO, tier=5, volume=1), *_super_bowl_boards()
+    )
+    assert _titles(before)[0] == own
+
+
+async def test_a_nickname_no_title_holds_is_asked_by_its_other_wording(tied_page):
+    """"win" stayed a typed word, so every title had to hold it, and the champion's board
+    ("... College Basketball Champion") holds neither "win" nor "march madness"."""
+    wins = [
+        _board(f"w{i}", f"College Basketball (M): Team {i} Regular Season Wins", ("Over", "Under"), tier=1, volume=900 - i)
+        for i in range(12)
+    ]
+    womens = "Women's 2030 College Basketball Champion"
+    before, _after = await tied_page(
+        "who will win march madness",
+        *wins,
+        _board("mop", "Men's NCAA Tournament Most Outstanding Player Winner", tier=1, volume=950),
+        _board("hoops", _HOOPS, tier=5, volume=2),
+        _board("womens", womens, tier=5, volume=1),
+    )
+    assert sorted(_titles(before)[:2]) == sorted([_HOOPS, womens]), _titles(before)
+
+
+async def test_a_board_with_nothing_left_to_ask_does_not_lead(tied_page):
+    """Last season's board, still stored open at 99%, is not the answer to who WILL win."""
+    before, _after = await tied_page(
+        "super bowl winner",
+        _board("old", "2029 Pro Football Champion", tier=1, volume=999_999, settled=True),
+        *_super_bowl_boards(),
+    )
+    assert _titles(before)[0] == _CHAMPION, _titles(before)
+
+
+async def test_champions_league_is_an_events_name_not_a_winner_word(tied_page):
+    """"champions" is set aside from no search: with it gone "champions league winner" is
+    any league's winner, and the shortest such title led the page."""
+    boards = (
+        _board("j", "Harbor League: 2030 Winner", tier=1, volume=990),
+        _board("f", "J League Winner", tier=1, volume=980),
+        _board("q", "Will Marlow qualify for the Champions League?", _YES_NO, tier=1, volume=960),
+        _board("cl", "Champions League Winner", tier=5, volume=1),
+    )
+    before, _after = await tied_page("champions league winner", *boards)
+    assert _titles(before)[0] == "Champions League Winner", _titles(before)
+
+
+async def test_a_search_that_asks_for_no_winner_compiles_no_winner_arm():
+    from app.routes import events as events_route
+
+    plain = [("super", None), ("bowl", None)]
+    assert events_route._winner_question_futures_arms([*plain, ("halftime", None)], "super bowl halftime") == []
+    assert events_route._winner_question_futures_arms([*plain, ("ads", None)], "super bowl ads") == []
+    # The bare name of a marquee championship is a search for the winner (ruled 2026-12-27).
+    assert len(events_route._winner_question_futures_arms(plain, "super bowl")) == 2
+    assert events_route._winner_question_futures_arms([("winner", "champion")], "winner") == []
+    arms = events_route._winner_question_futures_arms([*plain, ("winner", "champion")], "super bowl winner")
+    assert len(arms) == 2, "the typed name, and the nickname's other wording"
+

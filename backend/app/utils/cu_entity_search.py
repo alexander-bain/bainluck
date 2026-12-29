@@ -75,6 +75,7 @@ from app.services.entity_registry import normalize_alias
 from app.utils.db_cancellation import is_query_canceled
 from app.utils.futures_liveness import ENTITY_LINKS_METADATA_KEY
 from app.utils.market_label_normalization import rewrite_venue_league_vocabulary
+from app.utils.search_winner_first import CHAMPION_BOARD_WORDINGS
 from app.utils.search_instant_page import (
     _LEAGUE_FULL_PHRASES,
     _LEAGUE_SUPERSETS,
@@ -225,8 +226,7 @@ ORDER BY c.width DESC, c.entity_id, c.name
 #: changes.
 TOPIC_WORDINGS: dict[tuple[str, ...], tuple[tuple[str, ...], ...]] = {
     **_QUERY_PHRASE_ALIASES,
-    ("super", "bowl"): (("pro", "football", "champion"),),
-    ("world", "series"): (("pro", "baseball", "champion"),),
+    **CHAMPION_BOARD_WORDINGS,
     ("oscars",): (("academy", "awards"),),
 }
 _LONGEST_TOPIC = max(map(len, TOPIC_WORDINGS))
