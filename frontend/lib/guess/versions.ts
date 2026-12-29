@@ -115,13 +115,15 @@ export function drawVersion(test: string, versions: readonly string[], round: st
   keep();
 }
 
-/** The version of card 1 to show. Anyone who isn't in the test sees `a`, the card as it was. */
-export function cardOneVersion(round: string): CardOneVersion {
+/** The version to show. Anyone who isn't in the test sees `a`, the screen as it was. */
+export function versionOf<V extends string>(test: string, versions: readonly V[], round: string): V | "a" {
   if (typeof window === "undefined") return "a";
-  const mine = all()[CARD_ONE_TEST];
+  const mine = all()[test];
   const version = lookAsked() ?? (mine?.round === round ? mine.version : "a");
-  return (CARD_ONE_VERSIONS as readonly string[]).includes(version) ? (version as CardOneVersion) : "a";
+  return versions.find((one) => one === version) ?? "a";
 }
+
+export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
 
 /**
  * Counts a step for every test this visit is in, once a visit, reloads included. The visit keeps the
