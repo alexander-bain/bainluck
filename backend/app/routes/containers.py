@@ -1782,6 +1782,22 @@ async def _build_published_payload(
         )
         sections[after_games:after_games] = week_leaders.sections
         result["week_leaders"] = week_leaders.summary
+    if week_page is None and published.state == READ_PUBLISHED:
+        # #16814 / #12288 — additive, backwards-compatible Story Composer summary
+        # derived strictly from already-assembled hub members (zero extra DB queries,
+        # zero venue names, zero causal terms, ruling-138 probability wording).
+        try:
+            from app.utils.hub_story_composer import build_hub_story_stack
+
+            result["story_ranked_modules"], result["story_commentary"] = build_hub_story_stack(
+                result, now=datetime.now(timezone.utc)
+            )
+        except Exception as _hub_story_exc:  # noqa: BLE001 — additive brief never breaks a hub
+            logger.warning(
+                "container %s: hub_story_composer skipped (%s)",
+                published.slug,
+                _hub_story_exc,
+            )
     return result
 
 

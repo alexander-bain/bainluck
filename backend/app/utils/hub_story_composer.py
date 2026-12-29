@@ -1,0 +1,471 @@
+"""Phase-aware Story Composer & grounded commentary for Collection / Event Hubs.
+
+Refs #16814 & #12288. Strictly disjoint from ``events.py``, ``golf.py``,
+``flagship_event_review.py``, and ``story_commentary.py``'s Slice 3 additions.
+
+Hard rules:
+- Pure / zero extra DB queries (reads only already-assembled container payload).
+- Zero venue names in commentary lines or metadata.
+- Zero invented causal claims (filters every emitted line via
+  ``contains_causal_language``).
+- Ruling 138 reader wording: "probability" / "chance", never "price" / "stale".
+- Explicit withholding when timestamps are missing/out of date, status is
+  unrecognized, or settled results are unverified.
+- Uses ``observed_at`` naming (never ``last_updated=`` kwargs) to preserve
+  LIVE-077 touch-stamp provenance.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
+from typing import Any
+
+from app.utils.settled_hero import SETTLED_HERO_SOURCE, resolve_settled_hero
+from app.utils.story_commentary import (
+    ACTIVE_PHASES,
+    DEFAULT_COMMENTARY_MAX_AGE_HOURS,
+    DEFAULT_MAX_MODULES,
+    STORY_COMMENTARY_SCHEMA_VERSION,
+    contains_causal_language,
+    format_probability_pct,
+    rank_hero_modules,
+)
+
+__all__ = [
+    "build_hub_story_stack",
+    "resolve_hub_story_phase",
+]
+
+_PHASE_LABELS: dict[str, str] = {
+    "pre_event": "Pre-game",
+    "in_play": "Live",
+    "intermission": "Intermission",
+    "delayed": "Delayed",
+    "settled": "Final",
+}
+
+_INTERMISSION_MARKERS: tuple[str, ...] = (
+    "halftime",
+    "half time",
+    "half-time",
+    "intermission",
+    "end of",
+    "end 1st",
+    "end 2nd",
+    "end 3rd",
+    "end q",
+)
+
+_LIVE_STATUSES = frozenset({"live", "in_progress", "in_play", "active"})
+_DELAYED_STATUSES = frozenset({"delayed", "rain_delay", "suspended", "postponed"})
+_PRE_STATUSES = frozenset({"pre_event", "scheduled", "upcoming", "open", "pregame"})
+_SETTLED_STATUSES = frozenset({"completed", "closed", "final", "resolved", "settled"})
+
+
+def _parse_utc(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    return None
+
+
+def _valid_prob(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    if f != f or f < 0.0 or f > 1.0:
+        return None
+    return f
+
+
+def _extract_members(sections: Sequence[Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+    events: list[Mapping[str, Any]] = []
+    markets: list[Mapping[str, Any]] = []
+    for section in sections:
+        if not isinstance(section, Mapping):
+            continue
+        raw_members = section.get("members")
+        if not isinstance(raw_members, Sequence) or isinstance(raw_members, (str, bytes)):
+            continue
+        for m in raw_members:
+            if not isinstance(m, Mapping):
+                continue
+            m_type = m.get("type")
+            item = m.get("item")
+            card = item if isinstance(item, Mapping) else {}
+            if m_type == "event":
+                events.append(card)
+            elif m_type == "market":
+                markets.append(card)
+    return events, markets
+
+
+def _event_is_intermission(card: Mapping[str, Any]) -> bool:
+    period = str(card.get("period") or "").strip().lower()
+    clock = str(card.get("game_clock") or "").strip().lower()
+    return any(tok in period for tok in _INTERMISSION_MARKERS) or any(
+        tok in clock for tok in _INTERMISSION_MARKERS
+    )
+
+
+def _event_is_verified_settled(card: Mapping[str, Any]) -> bool:
+    verified = resolve_settled_hero(
+        status=card.get("status"),
+        home_score=card.get("home_score"),
+        away_score=card.get("away_score"),
+        completed_at=card.get("completed_at"),
+    )
+    if verified is None:
+        return False
+    src = card.get("hero_probability_source")
+    if src is not None and str(src).strip().lower() != SETTLED_HERO_SOURCE:
+        return False
+    res = card.get("hero_settled_result")
+    if res is not None and str(res).strip().lower() != verified.result:
+        return False
+    return True
+
+
+def _market_is_verified_settled(card: Mapping[str, Any]) -> bool:
+    outcomes = card.get("outcomes")
+    if not isinstance(outcomes, Sequence) or isinstance(outcomes, (str, bytes)) or len(outcomes) < 2:
+        return False
+    flags = [o.get("is_winner") for o in outcomes if isinstance(o, Mapping)]
+    if len(flags) < 2 or not all(isinstance(f, bool) for f in flags):
+        return False
+    return sum(1 for f in flags if f is True) == 1
+
+
+def resolve_hub_story_phase(
+    events: Sequence[Mapping[str, Any]],
+    markets: Sequence[Mapping[str, Any]],
+) -> tuple[str | None, bool]:
+    """Return ``(canonical_phase, all_verified_settled)`` for a collection hub."""
+    if not events and not markets:
+        return None, False
+
+    if events:
+        live_cards: list[Mapping[str, Any]] = []
+        delayed_count = 0
+        pre_count = 0
+        settled_count = 0
+        verified_settled_count = 0
+        unknown_count = 0
+
+        for ev in events:
+            raw_status = str(ev.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_")
+            if raw_status in _LIVE_STATUSES:
+                live_cards.append(ev)
+            elif raw_status in _DELAYED_STATUSES:
+                delayed_count += 1
+            elif raw_status in _PRE_STATUSES:
+                pre_count += 1
+            elif raw_status in _SETTLED_STATUSES:
+                settled_count += 1
+                if _event_is_verified_settled(ev):
+                    verified_settled_count += 1
+            else:
+                unknown_count += 1
+
+        if live_cards:
+            if all(_event_is_intermission(c) for c in live_cards):
+                return "intermission", False
+            return "in_play", False
+        if delayed_count > 0:
+            return "delayed", False
+        if settled_count > 0 and pre_count == 0 and unknown_count == 0:
+            return "settled", verified_settled_count == settled_count
+        if pre_count > 0:
+            return "pre_event", False
+        return None, False
+
+    # Market-only hub (futures / awards / theme collection)
+    open_count = 0
+    settled_count = 0
+    verified_settled_count = 0
+    for mkt in markets:
+        raw_status = str(mkt.get("status") or "open").strip().lower()
+        if raw_status in _SETTLED_STATUSES:
+            settled_count += 1
+            if _market_is_verified_settled(mkt):
+                verified_settled_count += 1
+        elif raw_status in _PRE_STATUSES or raw_status in _LIVE_STATUSES:
+            open_count += 1
+        else:
+            return None, False
+
+    if open_count > 0:
+        return "pre_event", False
+    if settled_count > 0:
+        return "settled", verified_settled_count == settled_count
+    return None, False
+
+
+def _card_probability(card: Mapping[str, Any]) -> float | None:
+    for key in ("hero_probability", "current_probability", "lead_probability", "probability"):
+        prob = _valid_prob(card.get(key))
+        if prob is not None:
+            return prob
+    outcomes = card.get("outcomes")
+    if isinstance(outcomes, Sequence) and not isinstance(outcomes, (str, bytes)):
+        probs = [_valid_prob(o.get("probability")) for o in outcomes if isinstance(o, Mapping)]
+        clean = [p for p in probs if p is not None]
+        if clean:
+            return max(clean)
+    return None
+
+
+def _card_observed_at(card: Mapping[str, Any]) -> datetime | None:
+    for key in ("hero_probability_observed_at", "observed_at", "as_of", "completed_at"):
+        ts = _parse_utc(card.get(key))
+        if ts is not None:
+            return ts
+    return None
+
+
+def _is_pinned(card: Mapping[str, Any]) -> bool:
+    pin = card.get("live_probability_pinned")
+    return isinstance(pin, Mapping) and bool(pin.get("pinned"))
+
+
+def _plural(count: int, singular: str, plural: str | None = None) -> str:
+    return f"{count} {singular if count == 1 else (plural or f'{singular}s')}"
+
+
+def build_hub_story_stack(
+    hub_payload: Mapping[str, Any],
+    *,
+    now: datetime | None = None,
+    max_age_hours: float = DEFAULT_COMMENTARY_MAX_AGE_HOURS,
+    max_modules: int = DEFAULT_MAX_MODULES,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build ``(story_ranked_modules, story_commentary)`` for a collection/event hub."""
+    clock = _parse_utc(now) if now is not None else datetime.now(timezone.utc)
+    container = hub_payload.get("container") if isinstance(hub_payload.get("container"), Mapping) else {}
+    title = str(container.get("name") or hub_payload.get("title") or "").strip()
+    sections = hub_payload.get("sections")
+    if not isinstance(sections, Sequence) or isinstance(sections, (str, bytes)):
+        sections = ()
+    children = hub_payload.get("children")
+    children_count = len(children) if isinstance(children, Sequence) and not isinstance(children, (str, bytes)) else 0
+    more_sets = hub_payload.get("more_sets")
+    more_sets_count = len(more_sets) if isinstance(more_sets, Sequence) and not isinstance(more_sets, (str, bytes)) else 0
+
+    events, markets = _extract_members(sections)
+    phase, settled_verified = resolve_hub_story_phase(events, markets)
+
+    all_cards = [*events, *markets]
+    active_events = [
+        ev for ev in events
+        if str(ev.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_") in (_LIVE_STATUSES | _DELAYED_STATUSES)
+    ]
+    pre_events = [
+        ev for ev in events
+        if str(ev.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_") in _PRE_STATUSES
+    ]
+
+    # Pick the newest observation timestamp from the displayed members.
+    ts_pool = [t for c in (active_events or all_cards) if (t := _card_observed_at(c)) is not None]
+    newest_ts = max(ts_pool) if ts_pool else None
+    all_active_pinned = bool(active_events) and all(_is_pinned(c) for c in active_events)
+
+    def _withheld(reason: str) -> dict[str, Any]:
+        return {
+            "schema_version": STORY_COMMENTARY_SCHEMA_VERSION,
+            "phase": phase,
+            "phase_label": _PHASE_LABELS[phase] if phase else "Unknown",
+            "status": "withheld",
+            "withheld_reason": reason,
+            "as_of": newest_ts.isoformat() if newest_ts is not None else None,
+            "source_label": None,
+            "lines": [],
+        }
+
+    if not title:
+        commentary = _withheld("missing_subject")
+    elif phase is None:
+        commentary = _withheld("unknown_phase")
+    elif phase == "settled":
+        if not settled_verified:
+            commentary = _withheld("unverified_result")
+        else:
+            count_label = _plural(len(events), "completed event") if events else _plural(len(markets), "resolved market")
+            lines = [
+                {
+                    "kind": "hub_summary",
+                    "text": f"Final: {count_label} recorded for {title}.",
+                    "metrics": {"settled_count": len(events) if events else len(markets)},
+                }
+            ]
+            safe_lines = [ln for ln in lines if not contains_causal_language(ln["text"])]
+            commentary = (
+                {
+                    "schema_version": STORY_COMMENTARY_SCHEMA_VERSION,
+                    "phase": phase,
+                    "phase_label": _PHASE_LABELS[phase],
+                    "status": "ready",
+                    "withheld_reason": None,
+                    "as_of": newest_ts.isoformat() if newest_ts is not None else None,
+                    "source_label": "Final results",
+                    "lines": safe_lines,
+                }
+                if safe_lines
+                else _withheld("filtered_causal_language")
+            )
+    elif phase in ACTIVE_PHASES and all_active_pinned:
+        commentary = _withheld("pinned_quote")
+    elif newest_ts is None:
+        commentary = _withheld("missing_timestamp")
+    else:
+        age_hours = (clock - newest_ts).total_seconds() / 3600.0
+        if age_hours > max_age_hours or age_hours < -0.25:
+            commentary = _withheld("stale_quote")
+        else:
+            lines: list[dict[str, Any]] = []
+            if phase == "in_play":
+                parts = [_plural(len(active_events), "live event")]
+                if pre_events:
+                    parts.append(f"{len(pre_events)} upcoming")
+                lines.append({
+                    "kind": "hub_summary",
+                    "text": f"Live: {' and '.join(parts)} in {title}.",
+                    "metrics": {"live_count": len(active_events), "upcoming_count": len(pre_events)},
+                })
+            elif phase == "intermission":
+                lines.append({
+                    "kind": "hub_summary",
+                    "text": f"Intermission: {_plural(len(active_events), 'active event')} paused in {title}.",
+                    "metrics": {"live_count": len(active_events)},
+                })
+            elif phase == "delayed":
+                lines.append({
+                    "kind": "hub_summary",
+                    "text": f"Delayed: {_plural(len(active_events), 'delayed event')} in {title}.",
+                    "metrics": {"delayed_count": len(active_events)},
+                })
+            else:
+                if events:
+                    lines.append({
+                        "kind": "hub_summary",
+                        "text": f"Pre-game: {_plural(len(events), 'event')} tracked in {title}.",
+                        "metrics": {"event_count": len(events)},
+                    })
+                else:
+                    lines.append({
+                        "kind": "hub_summary",
+                        "text": f"Tracking {_plural(len(markets), 'market')} in {title}.",
+                        "metrics": {"market_count": len(markets)},
+                    })
+
+            probs = [p for c in all_cards if (p := _card_probability(c)) is not None]
+            close_count = sum(1 for p in probs if 0.35 <= p <= 0.65)
+            if close_count > 0:
+                lines.append({
+                    "kind": "close_watch_summary",
+                    "text": f"{_plural(close_count, 'entry', 'entries')} currently between 35% and 65% probability.",
+                    "metrics": {"close_count": close_count},
+                })
+            elif probs:
+                lead_pct = format_probability_pct(max(probs))
+                lines.append({
+                    "kind": "headline_prob",
+                    "text": f"Highest displayed probability: {lead_pct}.",
+                    "metrics": {"current_prob": round(max(probs), 4), "current_pct": lead_pct},
+                })
+
+            safe_lines = [ln for ln in lines if not contains_causal_language(ln["text"])]
+            commentary = (
+                {
+                    "schema_version": STORY_COMMENTARY_SCHEMA_VERSION,
+                    "phase": phase,
+                    "phase_label": _PHASE_LABELS[phase],
+                    "status": "ready",
+                    "withheld_reason": None,
+                    "as_of": newest_ts.isoformat(),
+                    "source_label": "Blended probabilities",
+                    "lines": safe_lines,
+                }
+                if safe_lines
+                else _withheld("filtered_causal_language")
+            )
+
+    fresh_quote = commentary["status"] == "ready"
+    probs_all = [p for c in all_cards if (p := _card_probability(c)) is not None]
+    close_total = sum(1 for p in probs_all if 0.35 <= p <= 0.65)
+
+    candidates: list[dict[str, Any]] = []
+    if pre_events:
+        candidates.append({
+            "kind": "pre_game_outlook",
+            "title": "Upcoming Matchups",
+            "item_count": len(pre_events),
+            "is_fresh": fresh_quote,
+            "grounded": True,
+            "reason": "upcoming_events",
+        })
+    if phase in ACTIVE_PHASES and active_events:
+        candidates.append({
+            "kind": "live_swing",
+            "title": "Live Games",
+            "item_count": len(active_events),
+            "is_fresh": fresh_quote,
+            "grounded": True,
+            "reason": "active_events",
+        })
+    if phase in ACTIVE_PHASES and close_total > 0:
+        candidates.append({
+            "kind": "threshold_sweat",
+            "title": "Close Probability Watch",
+            "item_count": close_total,
+            "is_fresh": fresh_quote,
+            "grounded": True,
+            "reason": "competitive_win_range",
+        })
+    if markets:
+        candidates.append({
+            "kind": "prop_spotlight",
+            "title": "Key Markets",
+            "item_count": len(markets),
+            "is_fresh": True,
+            "grounded": True,
+            "reason": "collection_markets",
+        })
+    if children_count > 0:
+        candidates.append({
+            "kind": "series_picture",
+            "title": "Sub-Collections",
+            "item_count": children_count,
+            "is_fresh": True,
+            "grounded": True,
+            "reason": "child_collections",
+        })
+    if more_sets_count > 0:
+        candidates.append({
+            "kind": "cross_event_ripple",
+            "title": "Related Collections",
+            "item_count": more_sets_count,
+            "is_fresh": True,
+            "grounded": True,
+            "reason": "related_collections",
+        })
+    if phase == "settled":
+        candidates.append({
+            "kind": "final_recap",
+            "title": "Final Recap",
+            "item_count": len(events) if events else len(markets),
+            "is_fresh": True,
+            "grounded": settled_verified,
+            "reason": "hub_settled" if settled_verified else "unverified_result",
+        })
+
+    ranked = rank_hero_modules(phase, candidates, max_modules=max_modules)
+    return ranked, commentary

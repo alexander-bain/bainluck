@@ -1,0 +1,238 @@
+"""Unit tests for Collection / Event Hub Story Composer (#16814 & #12288)."""
+
+from __future__ import annotations
+
+import inspect
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from app.utils.hub_story_composer import build_hub_story_stack, resolve_hub_story_phase
+from app.utils.story_commentary import contains_causal_language
+
+class _FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return FIXED_NOW if tz is None else FIXED_NOW.astimezone(tz)
+
+
+FIXED_NOW = _FrozenDatetime(2026, 12, 28, 20, 0, 0, tzinfo=timezone.utc)
+FRESH_ISO = (FIXED_NOW - timedelta(minutes=5)).isoformat()
+AGED_ISO = (FIXED_NOW - timedelta(hours=4)).isoformat()
+
+
+@pytest.fixture(autouse=True)
+def _freeze_hub_story_clock(monkeypatch):
+    import app.utils.hub_story_composer as mod
+
+    monkeypatch.setattr(mod, "datetime", _FrozenDatetime)
+
+_FORBIDDEN_VENUES = (
+    "kalshi",
+    "polymarket",
+    "draftkings",
+    "fanduel",
+    "betmgm",
+    "betrivers",
+    "bovada",
+    "caesars",
+)
+
+
+def _assert_clean_copy(ranked: dict, comm: dict) -> None:
+    text = " ".join(
+        [
+            str(comm.get("source_label") or ""),
+            *(ln["text"] for ln in comm.get("lines", [])),
+            *(m.get("title", "") for m in ranked.get("modules", [])),
+        ]
+    ).lower()
+    for venue in _FORBIDDEN_VENUES:
+        assert venue not in text, f"venue leaked: {venue}"
+    assert "price" not in text
+    assert "stale" not in text
+    assert not contains_causal_language(text)
+
+
+def _hub(name: str, sections: list[dict], *, children: list | None = None, more_sets: list | None = None) -> dict:
+    return {
+        "container": {"name": name},
+        "sections": sections,
+        "children": children or [],
+        "more_sets": more_sets or [],
+    }
+
+
+def test_resolve_hub_story_phase_all_states():
+    assert resolve_hub_story_phase([], []) == (None, False)
+    assert resolve_hub_story_phase([{"status": "live", "period": "Q3"}], []) == ("in_play", False)
+    assert resolve_hub_story_phase([{"status": "live", "period": "Halftime"}], []) == ("intermission", False)
+    assert resolve_hub_story_phase([{"status": "delayed"}], []) == ("delayed", False)
+    assert resolve_hub_story_phase([{"status": "scheduled"}], []) == ("pre_event", False)
+    assert resolve_hub_story_phase(
+        [{"status": "completed", "home_score": 2, "away_score": 1, "completed_at": FRESH_ISO}],
+        [],
+    ) == ("settled", True)
+    # Closed without verified completed_at stays unverified.
+    assert resolve_hub_story_phase(
+        [{"status": "closed", "home_score": 2, "away_score": 1, "completed_at": None}],
+        [],
+    ) == ("settled", False)
+    assert resolve_hub_story_phase([{"status": "mystery_state"}], []) == (None, False)
+
+
+def test_build_hub_story_stack_live_with_upcoming_and_close_watch():
+    payload = _hub(
+        "NFL Week 12",
+        [
+            {
+                "members": [
+                    {
+                        "type": "event",
+                        "item": {
+                            "status": "live",
+                            "period": "Q4",
+                            "hero_probability": 0.58,
+                            "hero_probability_observed_at": FRESH_ISO,
+                        },
+                    },
+                    {
+                        "type": "event",
+                        "item": {
+                            "status": "scheduled",
+                            "hero_probability": 0.72,
+                            "hero_probability_observed_at": FRESH_ISO,
+                        },
+                    },
+                    {
+                        "type": "market",
+                        "item": {
+                            "status": "open",
+                            "current_probability": 0.44,
+                            "observed_at": FRESH_ISO,
+                        },
+                    },
+                ]
+            }
+        ],
+        children=[{"slug": "afc-east"}],
+        more_sets=[{"slug": "nfl-playoffs"}],
+    )
+    ranked, comm = build_hub_story_stack(payload, now=FIXED_NOW)
+    assert ranked["phase"] == "in_play"
+    assert comm["status"] == "ready"
+    assert comm["source_label"] == "Blended probabilities"
+    assert comm["lines"][0]["text"] == "Live: 1 live event and 1 upcoming in NFL Week 12."
+    assert "between 35% and 65% probability" in comm["lines"][1]["text"]
+    kinds = [m["kind"] for m in ranked["modules"]]
+    assert "live_swing" in kinds
+    assert "threshold_sweat" in kinds
+    assert "cross_event_ripple" in kinds
+    assert "series_picture" in kinds
+    _assert_clean_copy(ranked, comm)
+
+
+def test_build_hub_story_stack_withholds_stale_missing_pinned_and_unverified():
+    # Stale timestamp
+    _, comm_stale = build_hub_story_stack(
+        _hub(
+            "NBA Slate",
+            [{"members": [{"type": "event", "item": {"status": "live", "hero_probability": 0.6, "hero_probability_observed_at": AGED_ISO}}]}],
+        ),
+        now=FIXED_NOW,
+    )
+    assert comm_stale["status"] == "withheld"
+    assert comm_stale["withheld_reason"] == "stale_quote"
+
+    # Missing timestamp
+    _, comm_missing = build_hub_story_stack(
+        _hub(
+            "NBA Slate",
+            [{"members": [{"type": "event", "item": {"status": "live", "hero_probability": 0.6}}]}],
+        ),
+        now=FIXED_NOW,
+    )
+    assert comm_missing["status"] == "withheld"
+    assert comm_missing["withheld_reason"] == "missing_timestamp"
+
+    # Pinned live event
+    _, comm_pinned = build_hub_story_stack(
+        _hub(
+            "NBA Slate",
+            [{
+                "members": [{
+                    "type": "event",
+                    "item": {
+                        "status": "live",
+                        "hero_probability": 0.6,
+                        "hero_probability_observed_at": FRESH_ISO,
+                        "live_probability_pinned": {"pinned": True},
+                    },
+                }]
+            }],
+        ),
+        now=FIXED_NOW,
+    )
+    assert comm_pinned["status"] == "withheld"
+    assert comm_pinned["withheld_reason"] == "pinned_quote"
+
+    # Unverified closed event withholds Final Recap and winner
+    ranked_unv, comm_unv = build_hub_story_stack(
+        _hub(
+            "Playoff Hub",
+            [{
+                "members": [{
+                    "type": "event",
+                    "item": {"status": "closed", "home_score": 3, "away_score": 1, "completed_at": None},
+                }]
+            }],
+        ),
+        now=FIXED_NOW,
+    )
+    assert comm_unv["status"] == "withheld"
+    assert comm_unv["withheld_reason"] == "unverified_result"
+    assert "final_recap" not in [m["kind"] for m in ranked_unv["modules"]]
+
+    # Verified completed event passes
+    ranked_ver, comm_ver = build_hub_story_stack(
+        _hub(
+            "Playoff Hub",
+            [{
+                "members": [{
+                    "type": "event",
+                    "item": {
+                        "status": "completed",
+                        "home_score": 3,
+                        "away_score": 1,
+                        "completed_at": FRESH_ISO,
+                        "hero_probability_source": "settled",
+                        "hero_settled_result": "home",
+                    },
+                }]
+            }],
+        ),
+        now=FIXED_NOW,
+    )
+    assert comm_ver["status"] == "ready"
+    assert comm_ver["lines"][0]["text"] == "Final: 1 completed event recorded for Playoff Hub."
+    assert [m["kind"] for m in ranked_ver["modules"]] == ["final_recap"]
+    _assert_clean_copy(ranked_ver, comm_ver)
+
+
+def test_build_hub_story_stack_causal_filter_and_containers_wiring():
+    _, comm_causal = build_hub_story_stack(
+        _hub(
+            "Because Cup",
+            [{"members": [{"type": "event", "item": {"status": "live", "hero_probability": 0.90, "hero_probability_observed_at": FRESH_ISO}}]}],
+        ),
+        now=FIXED_NOW,
+    )
+    assert comm_causal["status"] == "ready"
+    # Causal hub-summary line is stripped while safe probability line survives.
+    assert all(not contains_causal_language(ln["text"]) for ln in comm_causal["lines"])
+
+    from app.routes import containers as containers_route
+
+    src = inspect.getsource(containers_route._build_published_payload)
+    assert "build_hub_story_stack" in src
+    assert 'result["story_ranked_modules"], result["story_commentary"]' in src
