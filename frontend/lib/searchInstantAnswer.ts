@@ -5,15 +5,15 @@
 // and this module turns it into the words of the strip. A row prints the number its
 // own card prints: when the card is on the page its row is read, live prices and
 // all, and worded by the rule of the surface that draws it, so the strip and the
-// card under it can never disagree. The page draws a market one of two ways, and
-// they round a pair differently:
+// card under it can never disagree. The page draws a market one of two ways. Both
+// decide a pair favourite first (#14071), and each has its reader here:
 //
 //   * on its own card (`FuturesCard`): `cardRowPercentText`. A market of two rows
 //     is decided as a pair, favourite first; every other row is rounded from its
 //     price; a served whole percent the card does not read is not read here.
 //   * as a row of a group (`SearchFamilyCard`): `groupedRowPercentText`. A
-//     two-sided row prints both sides as `twoOutcomePair` decides them, the row's
-//     own leader first, reading the served whole percents when both are there.
+//     two-sided row prints both sides as `twoOutcomePair` decides them, reading
+//     the served whole percents when both are there.
 //
 // Probabilities only (D1): no betting price is typed, read or printed.
 
