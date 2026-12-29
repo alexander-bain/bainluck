@@ -48,6 +48,10 @@ Privacy & safety invariants:
   against ``five_card_result``. A result brought back by a reload is not counted as seen
   again unless it is tapped there. Neither says the app was installed: App Store Connect
   counts that, under the campaign ``web-five-card-get-the-app``.
+- ``five_card_remind_seen`` and ``five_card_remind_tap`` are "Remind me tomorrow", which
+  takes that line's place on Android and in Instagram's browser on an iPhone, counted the
+  same way. A tap opens a calendar with the note filled in and does not say it was saved.
+  Someone who opens the game from the note lands on ``utm_source=calendar``.
 """
 
 from __future__ import annotations
@@ -97,6 +101,8 @@ DAILY_FUNNEL_STEPS: Tuple[str, ...] = (
     "question_share",
     "five_card_app_seen",
     "five_card_app_tap",
+    "five_card_remind_seen",
+    "five_card_remind_tap",
 )
 DAILY_FUNNEL_DEVICES: Tuple[str, ...] = ("mobile", "tablet", "desktop", "unknown")
 PER_CARD_DROPOFF_SEQUENCE: Tuple[str, ...] = (
@@ -125,6 +131,8 @@ DailyFunnelStep = Literal[
     "question_share",
     "five_card_app_seen",
     "five_card_app_tap",
+    "five_card_remind_seen",
+    "five_card_remind_tap",
 ]
 DailyFunnelDevice = Literal["mobile", "tablet", "desktop", "unknown"]
 

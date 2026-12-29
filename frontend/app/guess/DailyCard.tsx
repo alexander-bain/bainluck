@@ -15,6 +15,7 @@ import {
 import type { RoastFaceVote } from "@/lib/guess/api";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { shareMessage } from "@/lib/guess/link";
+import { cardOneVersion } from "@/lib/guess/versions";
 import {
   comparePicks,
   ONE_QUESTION_PASSED_ON_TAG,
@@ -27,6 +28,7 @@ import { recordFunnelStep } from "@/lib/funnelCount";
 
 import { BoardErrorBanner } from "./BoardErrors";
 import CardFace, { tintFor } from "./CardFace";
+import CardOneSplit from "./CardOneSplit";
 import { cardMarkOutcome, CardProgressMarks } from "./CardProgressMarks";
 import CardRatingBar from "./CardRatingBar";
 import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
@@ -110,13 +112,17 @@ export function dailyCard(daily: Daily) {
   const opensOnCard = adGame || friendGame;
   const adFirstCard = game.index === 0 && opensOnCard;
   const askedPick = game.index === 0 ? friendPick : null;
+  // Three versions of an ad visitor's card 1 run at the same time (`lib/guess/versions.ts`).
+  const look = adFirstCard && adGame && askedPick === null && card.kind === "versus" && answersInOneTap
+    ? cardOneVersion(pack.id)
+    : "a";
   const firstCardContext = game.index === 0 ? withoutMarketWord(card.context) : card.context;
   const context = game.index === 0 && adGame ? withoutClosingMarket(firstCardContext) : firstCardContext;
   // The play screen has to fit a phone with the answer in view above the Lock in
   // button, so the head is kept short: tags, the place in the step, the sentence.
   const cardHead = (answered: boolean) => (
     <div>
-      {!answered && (
+      {!answered && look === "a" && (
         <div
           className={`mb-2 flex flex-wrap items-center gap-1.5${adFirstCard ? " [@media(max-height:599px)]:hidden" : ""}`}
           data-testid="card-head-row"
@@ -137,9 +143,10 @@ export function dailyCard(daily: Daily) {
         data-testid="prompt"
       >
         {card.prompt}
+        {!answered && look === "c" && " Tap one."}
       </h2>
       {card.sub && !answered && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
-      {context && (
+      {context && (answered || look === "a") && (
         <p className="mt-1.5 text-sm leading-snug text-text-secondary" data-testid="context">
           {context}
         </p>
@@ -266,7 +273,7 @@ export function dailyCard(daily: Daily) {
           ) : (
             aroundCard
           )}
-          <section className={`${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
+          <section className={look === "c" ? "mt-2 space-y-2" : `${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
             {game.index === 0 && game.here.length >= 2 && (
               <p className="rounded-2xl bg-surface-elevated px-3 py-2 text-sm font-bold text-text-primary" data-testid="pass-phone-notice">
                 {isDesktop
@@ -275,9 +282,13 @@ export function dailyCard(daily: Daily) {
               </p>
             )}
             {cardHead(false)}
-            <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} />
+            {look === "c" && card.kind === "versus" ? (
+              <CardOneSplit card={card} onAnswer={answerInOneTap} />
+            ) : (
+              <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} />
+            )}
           </section>
-          {answersInOneTap ? (
+          {look === "c" ? null : answersInOneTap ? (
             <p className="mt-3 text-center text-base font-bold text-text-primary" data-testid="one-tap-hint">
               Tap your answer
             </p>

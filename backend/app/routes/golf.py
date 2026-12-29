@@ -3292,6 +3292,12 @@ def _enrich_with_schedule(
             if sched.get("start_date"):
                 t["start_date"] = sched["start_date"]
             if sched.get("end_date"):
+                # Preserve any non-midnight actual close timestamp before #1077
+                # normalizes `resolution_date` to the DataGolf schedule date, so
+                # `_load_golf_expectation_context` covers the full final round
+                # while still excluding post-close readings.
+                if t.get("resolution_date") and "actual_resolution_date" not in t:
+                    t["actual_resolution_date"] = t["resolution_date"]
                 t["end_date"] = sched["end_date"]
                 # #1077: normalize resolution_date to the DataGolf tournament
                 # end_date. As shipped, resolution_date carried the Kalshi
@@ -5135,6 +5141,11 @@ def _build_graded_tournament(
         "schedule_status": "completed",
         "champion": winner.name.strip(),
         "winner_market_id": market.id,
+        **(
+            {"settled_at": _ensure_utc(market.settled_at).isoformat()}
+            if getattr(market, "settled_at", None) is not None
+            else {}
+        ),
         "market_ids": market_ids,
         "market_names": names,
         "market_sources": sources,
@@ -5353,47 +5364,107 @@ async def _build_completed_tournament(
             graded_end = _as_utc_date(latest_m.resolution_date or latest_m.settled_at)
 
     completed_live_meta = extract_live_metadata_from_markets(tournament_markets)
+    edition_markets = _one_edition(tournament_markets, start_date)
+    edition_winner_res_dates = [
+        m.resolution_date
+        for m in edition_markets
+        if _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+        and getattr(m, "resolution_date", None) is not None
+    ]
+    edition_all_res_dates = [
+        m.resolution_date
+        for m in edition_markets
+        if getattr(m, "resolution_date", None) is not None
+    ]
+    fallback_actual_res = (
+        max(edition_winner_res_dates).isoformat()
+        if edition_winner_res_dates
+        else (max(edition_all_res_dates).isoformat() if edition_all_res_dates else None)
+    )
+    edition_winner_comm_dates = [
+        m.commence_time
+        for m in edition_markets
+        if _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+        and getattr(m, "commence_time", None) is not None
+    ]
+    fallback_commence_time = (
+        min(edition_winner_comm_dates).isoformat()
+        if edition_winner_comm_dates
+        else start_date
+    )
+    verified_settled_times: list[datetime] = []
+    for m in edition_markets:
+        if _tournament_market_type(getattr(m, "name", "") or "")[0] != "winner":
+            continue
+        m_settled_at = getattr(m, "settled_at", None)
+        if m_settled_at is None:
+            continue
+        m_winners = [o for o in getattr(m, "outcomes", ()) if getattr(o, "is_winner", None) is True]
+        if len(m_winners) != 1:
+            continue
+        if futures_outcome_source_mark(m, m_winners[0], {}, served_settled=True)["state"] == "settled":
+            verified_settled_times.append(_ensure_utc(m_settled_at))
+    fallback_settled_at = (
+        min(verified_settled_times).isoformat() if verified_settled_times else None
+    )
     graded = _build_graded_tournament(
         key, tournament_markets, {"start_date": graded_start, "end_date": graded_end}
     )
     if graded:
-        return {
+        actual_res = graded.get("resolution_date") or fallback_actual_res
+        graded_settled_at = graded.get("settled_at") or fallback_settled_at
+        result = {
             **graded,
             "slug": slug,
             "start_date": start_date or graded.get("start_date"),
             "end_date": end_date or graded.get("end_date"),
             "venue": venue,
+            **({"actual_resolution_date": actual_res} if actual_res else {}),
+            **({"settled_at": graded_settled_at} if graded_settled_at else {}),
             "resolution_date": end_date or graded.get("resolution_date"),
             **({"_live_metadata": completed_live_meta} if completed_live_meta else {}),
         }
+    else:
+        result = {
+            "name": display_name,
+            "slug": slug,
+            "key": key,
+            # A key is a major only when it IS one — `"masters" in key` also said yes to
+            # `husqvarna_british_masters_...`, the same substring bug as the fold key.
+            "is_major": key.removesuffix("_womens") in MAJOR_TOURNAMENTS,
+            "is_womens": bool(_WOMENS_RE.search(display_name)),
+            "start_date": start_date,
+            "end_date": end_date,
+            "venue": venue,
+            "location": None,
+            "schedule_status": schedule_status,
+            "commence_time": fallback_commence_time,
+            **({"actual_resolution_date": fallback_actual_res} if fallback_actual_res else {}),
+            **({"settled_at": fallback_settled_at} if fallback_settled_at else {}),
+            "resolution_date": end_date or fallback_actual_res,
+            "golfers": golfers,
+            "market_ids": market_ids,
+            "market_names": market_names,
+            # #225 Item 2: carry the settled tournament's sources so the round-leader
+            # field-membership filter (apply_field_filter) activates — otherwise it
+            # defaults off and Kalshi's speculative round-leader roster (Tiger Woods
+            # et al., who never entered) surfaces on completed rounds.
+            "market_sources": market_sources,
+            "_all_golfers": golfers,
+            "_authoritative_field_applied": authoritative_field_applied,
+            **({"_live_metadata": completed_live_meta} if completed_live_meta else {}),
+        }
 
-    return {
-        "name": display_name,
-        "slug": slug,
-        "key": key,
-        # A key is a major only when it IS one — `"masters" in key` also said yes to
-        # `husqvarna_british_masters_...`, the same substring bug as the fold key.
-        "is_major": key.removesuffix("_womens") in MAJOR_TOURNAMENTS,
-        "is_womens": bool(_WOMENS_RE.search(display_name)),
-        "start_date": start_date,
-        "end_date": end_date,
-        "venue": venue,
-        "location": None,
-        "schedule_status": schedule_status,
-        "commence_time": start_date,
-        "resolution_date": end_date,
-        "golfers": golfers,
-        "market_ids": market_ids,
-        "market_names": market_names,
-        # #225 Item 2: carry the settled tournament's sources so the round-leader
-        # field-membership filter (apply_field_filter) activates — otherwise it
-        # defaults off and Kalshi's speculative round-leader roster (Tiger Woods
-        # et al., who never entered) surfaces on completed rounds.
-        "market_sources": market_sources,
-        "_all_golfers": golfers,
-        "_authoritative_field_applied": authoritative_field_applied,
-        **({"_live_metadata": completed_live_meta} if completed_live_meta else {}),
-    }
+    # #12740 / Checker #8188294973: preserve the recorded first-tee cutoff on
+    # reopened completed recaps so _load_golf_expectation_context matches the listing.
+    try:
+        await _attach_pregame(
+            db, [result], {key: edition_markets}, datetime.now(timezone.utc)
+        )
+    except Exception as e:  # noqa: BLE001 — Pregame must never cost the completed recap
+        logger.warning("Golf completed pregame (#12740) failed: %s", e)
+
+    return result
 
 
 async def _bg_build_golf_tournament(slug: str) -> dict:
@@ -6248,8 +6319,11 @@ async def get_golf_tournament(
         for o in other_outcomes:
             outcomes_by_market[o.market_id].append({
                 "name": o.name,
-                "probability": round(float(o.current_probability), 4) if o.current_probability else None,
+                "probability": round(float(o.current_probability), 4) if o.current_probability is not None else None,
                 "american_odds": o.current_american_odds,
+                # #16771: carry explicit settlement proof so settled prop cards never
+                # mistake an ungraded 0.999/0.001 prediction for a final result.
+                "is_winner": o.is_winner if isinstance(getattr(o, "is_winner", None), bool) else None,
                 # #10248 D5 — `reader_change_24h`.
                 "probability_change_24h": (
                     round(float(chg), 4)
@@ -6364,12 +6438,29 @@ async def get_golf_tournament(
                 norm_placement_sources[_norm_lb_name(g_name)] = dict(
                     placement_sources.get(_match_key(g_name), {})
                 )
+    win_market_ids = [
+        mid
+        for grp in sorted_groups
+        if grp.get("type") in ("winner", "win")
+        for mid in (grp.get("market_ids") or ())
+    ]
+    pre_tournament_baselines, champion_lowest_in_play_prob = (
+        await _load_golf_expectation_context(
+            tournament=tournament,
+            live_state=live_state_preview,
+            live_meta=live_meta,
+            winner_market_ids=win_market_ids,
+            db=db,
+        )
+    )
     live_summary = enrich_tournament_live_payload(
         tournament,
         golfers,
         live_meta=live_meta,
         placement_sources=norm_placement_sources,
         timeline_points=recent_timeline_points,
+        pre_tournament_baselines=pre_tournament_baselines,
+        champion_lowest_in_play_prob=champion_lowest_in_play_prob,
     )
 
     return {
@@ -6393,6 +6484,7 @@ async def get_golf_tournament(
             "leaderboard_updated_at": live_summary["leaderboard_updated_at"],
             "play_status": live_summary["play_status"],
             "delay_reason": live_summary["delay_reason"],
+            "champion_recap": live_summary["champion_recap"],
         },
         "golfers": golfers,
         "markets": sorted_groups,
@@ -6404,6 +6496,285 @@ async def get_golf_tournament(
         "h2h_matchups": tournament.get("h2h_matchups", []),
         "round_top_groups": round_top_groups,
     }
+
+
+async def _load_golf_expectation_context(
+    *,
+    tournament: dict,
+    live_state: str,
+    live_meta: dict,
+    winner_market_ids: list[int],
+    db: AsyncSession,
+) -> tuple[dict[str, float], float | None]:
+    """Load pre-tee-off win baselines and settled champion in-play low (#16771).
+
+    Reads only winner-market snapshots; skips snapshot SQL on live tournaments
+    without live leaderboard rows (matching ``_load_recent_golf_timeline_points``
+    and #13436). Returns ``({}, None)`` gracefully when snapshot history is
+    absent so callers fall back cleanly to ``opening_probability`` or explicit
+    ``None`` (never fabricating ``0.0``).
+
+    Baselines are keyed by normalized name, except for a name that two DataGolf
+    ids share: those players are keyed ``dg:<id>`` and the shared name is no key.
+    The settled champion is known by name only, so a champion whose name two ids
+    share has no in-play low either.
+    """
+    if not winner_market_ids:
+        return {}, None
+    from app.utils.event_concept import (
+        _golf_leaderboard_has_live_rows,
+        _norm_player_name as _norm_lb_name,
+    )
+
+    def _parse_dt(raw: Any) -> datetime | None:
+        if isinstance(raw, datetime):
+            return _ensure_utc(raw)
+        if isinstance(raw, str) and raw.strip():
+            try:
+                return _ensure_utc(datetime.fromisoformat(raw.strip().replace("Z", "+00:00")))
+            except ValueError:
+                return None
+        return None
+
+    def _is_non_midnight(dt: datetime | None) -> bool:
+        return dt is not None and (
+            dt.hour != 0 or dt.minute != 0 or dt.second != 0 or dt.microsecond != 0
+        )
+
+    pregame_dt = _parse_dt(tournament.get("pregame_as_of"))
+    pregame_basis = str(tournament.get("pregame_cutoff_basis") or "").strip().lower() or None
+    raw_comm_dt = _parse_dt(tournament.get("commence_time"))
+    raw_start_dt = _parse_dt(tournament.get("start_date"))
+    has_recorded_first_play = (
+        pregame_dt is not None
+        and pregame_basis != "start_date"
+        and (pregame_basis is not None or _is_non_midnight(pregame_dt))
+    )
+    # Checker #8188802635 / Coordinator #8192160724 / Checker #8198598144:
+    # - Keep the documented Pregame midnight-UTC date fallback separate from
+    #   evidence that play had started.
+    # - When neither a recorded first-play instant nor a matching schedule
+    #   start_date exists, raw market commence_time may be a listing or closing
+    #   time: withhold snapshot-based Pregame (falling back to opening_probability)
+    #   and withhold Lowest Live Win % (None).
+    if has_recorded_first_play or raw_start_dt is not None:
+        commence_dt = _resolve_golf_timeline_commence_dt(
+            tournament,
+            now=datetime.now(timezone.utc),
+            is_completed=(live_state == "settled"),
+        )
+    else:
+        commence_dt = None
+    live_start_dt: datetime | None = None
+    if has_recorded_first_play:
+        live_start_dt = pregame_dt
+    elif (
+        raw_start_dt is not None
+        and _is_non_midnight(raw_comm_dt)
+        and raw_comm_dt.date() == raw_start_dt.date()
+    ):
+        live_start_dt = raw_comm_dt
+    actual_end_dt = _parse_dt(tournament.get("actual_resolution_date"))
+    end_dt = _parse_dt(tournament.get("resolution_date"))
+    if end_dt is None and tournament.get("end_date"):
+        end_dt = _parse_dt(f"{str(tournament['end_date'])[:10]}T23:59:59.999999+00:00")
+    if actual_end_dt is not None and (
+        actual_end_dt.hour != 0
+        or actual_end_dt.minute != 0
+        or actual_end_dt.second != 0
+        or actual_end_dt.microsecond != 0
+    ):
+        end_dt = actual_end_dt
+    elif end_dt is not None and (
+        end_dt.hour == 0
+        and end_dt.minute == 0
+        and end_dt.second == 0
+        and end_dt.microsecond == 0
+    ):
+        # Scheduled end_date is stored as midnight UTC at the START of the final day;
+        # extend through the end of that day so final-round readings are included.
+        end_dt = end_dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+    # A verified settlement timestamp is an exact upper bound (even at 00:00:00 UTC —
+    # never expand a real settled_at to 23:59:59.999999).
+    settled_dt = _parse_dt(tournament.get("settled_at"))
+    if settled_dt is not None:
+        end_dt = min(end_dt, settled_dt) if end_dt is not None else settled_dt
+
+    try:
+        outcome_rows = (
+            await db.execute(
+                select(
+                    FuturesOutcome.id,
+                    FuturesOutcome.name,
+                    FuturesOutcome.opening_probability,
+                    FuturesOutcome.external_id,
+                ).where(FuturesOutcome.market_id.in_(winner_market_ids))
+            )
+        ).all()
+        if not outcome_rows:
+            return {}, None
+
+        # Checker 8137574349: two DataGolf ids can carry one spelling (DataGolf's
+        # names are accent-folded on the way in, and two players can simply share
+        # a name). Filing both under the name averaged a 10% and a 50% opening
+        # into 30% for each of them. A name that two ids share is therefore not a
+        # key at all: each DataGolf row is filed under its own id (`dg:<id>`),
+        # and a row with no id under that name (a venue's) could be either man,
+        # so it is filed nowhere and that baseline stays missing.
+        dg_ids_by_norm: dict[str, set[int]] = {}
+        for _oid, oname, _open_p, ext_id in outcome_rows:
+            row_dg = parse_datagolf_player_id(ext_id)
+            if oname and row_dg is not None:
+                dg_ids_by_norm.setdefault(_norm_lb_name(str(oname)), set()).add(row_dg)
+        shared_norms = {norm for norm, ids in dg_ids_by_norm.items() if len(ids) > 1}
+
+        oid_to_norm: dict[int, str] = {}
+        opening_by_norm: dict[str, list[float]] = {}
+        for oid, oname, open_p, ext_id in outcome_rows:
+            if oid is None or not oname:
+                continue
+            norm = _norm_lb_name(str(oname))
+            if not norm:
+                continue
+            if norm in shared_norms:
+                row_dg = parse_datagolf_player_id(ext_id)
+                if row_dg is None:
+                    continue
+                norm = f"dg:{row_dg}"
+            oid_to_norm[int(oid)] = norm
+            if open_p is not None:
+                try:
+                    val = float(open_p)
+                    if 0.0 <= val <= 1.0:
+                        opening_by_norm.setdefault(norm, []).append(val)
+                except (TypeError, ValueError):
+                    # Skip malformed opening probabilities so unavailable baselines remain None.
+                    logger.debug(
+                        "Skipping non-numeric opening_probability %r for outcome %s",
+                        open_p,
+                        oid,
+                    )
+
+        if not oid_to_norm:
+            return {}, None
+
+        baselines: dict[str, float] = {}
+        can_query_snapshots = live_state in ("pre_tournament", "settled") or (
+            _golf_leaderboard_has_live_rows(live_meta.get("leaderboard"))
+        )
+        if commence_dt is not None and can_query_snapshots:
+            pre_snaps = (
+                await db.execute(
+                    select(
+                        FuturesOddsSnapshot.outcome_id,
+                        FuturesOddsSnapshot.captured_at,
+                        FuturesOddsSnapshot.probability,
+                    )
+                    .where(
+                        FuturesOddsSnapshot.outcome_id.in_(list(oid_to_norm.keys())),
+                        FuturesOddsSnapshot.captured_at <= commence_dt,
+                        FuturesOddsSnapshot.probability.isnot(None),
+                    )
+                    .order_by(FuturesOddsSnapshot.captured_at.desc())
+                    .limit(GOLF_TIMELINE_MAX_SQL_ROWS)
+                )
+            ).all()
+            latest_pre_by_oid: dict[int, float] = {}
+            for oid, _cap, prob in pre_snaps:
+                oid_int = int(oid)
+                if oid_int in latest_pre_by_oid or prob is None:
+                    continue
+                val = float(prob)
+                if 0.0 <= val <= 1.0:
+                    latest_pre_by_oid[oid_int] = val
+            pre_vals_by_norm: dict[str, list[float]] = {}
+            for oid_int, val in latest_pre_by_oid.items():
+                pre_vals_by_norm.setdefault(oid_to_norm[oid_int], []).append(val)
+            for norm, vals in pre_vals_by_norm.items():
+                baselines[norm] = round(sum(vals) / len(vals), 4)
+
+        for norm, vals in opening_by_norm.items():
+            if norm not in baselines and vals:
+                baselines[norm] = round(sum(vals) / len(vals), 4)
+
+        champ_low: float | None = None
+        champion = str(tournament.get("champion") or "").strip()
+        if live_state == "settled" and champion and live_start_dt is not None:
+            champ_norm = _norm_lb_name(champion)
+            champ_oids = [oid for oid, n in oid_to_norm.items() if n == champ_norm]
+            if champ_oids:
+                if settled_dt is None:
+                    m_rows = (
+                        await db.execute(
+                            select(
+                                FuturesMarket.id,
+                                FuturesMarket.settled_at,
+                                FuturesMarket.source,
+                                FuturesMarket.status,
+                            ).where(
+                                FuturesMarket.id.in_(winner_market_ids),
+                                FuturesMarket.status == "resolved",
+                                FuturesMarket.settled_at.isnot(None),
+                            )
+                        )
+                    ).all()
+                    if m_rows:
+                        w_rows = (
+                            await db.execute(
+                                select(
+                                    FuturesOutcome.market_id,
+                                    FuturesOutcome.is_winner,
+                                    FuturesOutcome.resolution_source,
+                                ).where(FuturesOutcome.market_id.in_([r[0] for r in m_rows]))
+                            )
+                        ).all()
+                        by_mid: dict[int, list[tuple[bool | None, str | None]]] = {}
+                        for wmid, w_is_win, w_src in w_rows:
+                            by_mid.setdefault(int(wmid), []).append((w_is_win, w_src))
+                        verified_times: list[datetime] = []
+                        for mid, m_settled, m_source, m_status in m_rows:
+                            winners = [o for o in by_mid.get(int(mid), []) if o[0] is True]
+                            if len(winners) != 1:
+                                continue
+                            win_stub = SimpleNamespace(
+                                is_winner=winners[0][0],
+                                resolution_source=winners[0][1],
+                                current_probability=1.0,
+                            )
+                            mkt_stub = SimpleNamespace(source=m_source, status=m_status)
+                            if (
+                                futures_outcome_source_mark(
+                                    mkt_stub, win_stub, {}, served_settled=True
+                                )["state"]
+                                == "settled"
+                            ):
+                                parsed_s = _parse_dt(m_settled)
+                                if parsed_s is not None:
+                                    verified_times.append(parsed_s)
+                        if verified_times:
+                            settled_dt = min(verified_times)
+                            end_dt = min(end_dt, settled_dt) if end_dt is not None else settled_dt
+                clauses = [
+                    FuturesOddsSnapshot.outcome_id.in_(champ_oids),
+                    FuturesOddsSnapshot.captured_at >= live_start_dt,
+                    FuturesOddsSnapshot.probability.isnot(None),
+                    FuturesOddsSnapshot.probability > 0.0,
+                    FuturesOddsSnapshot.probability < 1.0,
+                ]
+                if end_dt is not None:
+                    clauses.append(FuturesOddsSnapshot.captured_at <= end_dt)
+                min_val = (
+                    await db.execute(
+                        select(sqlfunc.min(FuturesOddsSnapshot.probability)).where(*clauses)
+                    )
+                ).scalar_one_or_none()
+                if min_val is not None and 0.0 < float(min_val) < 1.0:
+                    champ_low = float(min_val)
+
+        return baselines, champ_low
+    except Exception:
+        logger.debug("Golf expectation baseline load skipped", exc_info=True)
+        return {}, None
 
 
 async def _load_recent_golf_timeline_points(
@@ -6715,6 +7086,8 @@ def _resolve_golf_timeline_commence_dt(
 
     if sched_l == "upcoming" and not is_completed:
         if start_dt is not None and start_dt > now:
+            if comm_dt is not None and comm_dt.date() == start_dt.date():
+                return comm_dt
             return start_dt
         if comm_dt is not None and comm_dt <= now:
             return None
