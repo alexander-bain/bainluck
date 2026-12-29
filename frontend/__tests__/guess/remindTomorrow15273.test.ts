@@ -2,11 +2,12 @@
 import { GET } from "@/app/guess/reminder/route";
 import { captureDailyFunnelAttribution, resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { isPaidAdLink } from "@/lib/guess/adLink";
+import { remindDay } from "@/lib/guess/remindDay";
+import { pacificTodayPackId } from "@/lib/guess/storage";
 import {
   googleCalendarUrl,
   remindCalendarFile,
   remindCalendarFileUrl,
-  remindDay,
   remindedGameUrl,
   remindHref,
   remindWay,
@@ -16,7 +17,7 @@ const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebK
 const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15";
 const ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36";
 
-const at = (iso: string) => new Date(iso);
+const HOUR = 60;
 /** The file with its folded lines put back together, as a calendar reads it. */
 const unfold = (file: string) => file.replace(/\r\n /g, "").split("\r\n");
 
@@ -38,15 +39,34 @@ describe("#15273: who is offered the calendar note", () => {
 });
 
 describe("#15273: the day and the words of the calendar note", () => {
-  it("is the day after the game's own, at the next 9 AM still to come", () => {
-    expect(remindDay("2025-11-18", at("2025-11-18T19:00:00"))).toBe("2025-11-19");
-    // Past midnight on the same game: 9 AM is still ahead.
-    expect(remindDay("2025-11-18", at("2025-11-19T01:00:00"))).toBe("2025-11-19");
-    // A phone so far ahead that 9 AM has gone.
-    expect(remindDay("2025-11-18", at("2025-11-19T09:00:00"))).toBe("2025-11-20");
-    expect(remindDay("2025-12-31", at("2025-12-31T12:00:00"))).toBe("2026-01-01");
-    // A set that is not named by its day.
-    expect(remindDay("made-up", at("2025-11-18T19:00:00"))).toBe("2025-11-19");
+  test.each<[string, string, number, string, string | null]>([
+    // where, now (UTC), hours ahead of UTC, the game played, the reminder's day
+    ["Los Angeles, noon", "2025-12-29T20:00:00Z", -8, "2025-12-29", "2025-12-30"],
+    ["Los Angeles, just before the game changes", "2025-12-30T07:59:00Z", -8, "2025-12-29", "2025-12-30"],
+    ["New York, 8 AM: not the 9 AM an hour away", "2025-12-29T13:00:00Z", -5, "2025-12-29", "2025-12-30"],
+    ["New York, 1 AM, still the game of the day before", "2025-12-30T06:00:00Z", -5, "2025-12-29", "2025-12-30"],
+    ["Honolulu, noon", "2025-12-29T22:00:00Z", -10, "2025-12-29", "2025-12-30"],
+    // The next game came out there an hour ago, so tomorrow at 9 AM is still that one.
+    ["Honolulu, 11 PM", "2025-12-30T09:00:00Z", -10, "2025-12-30", null],
+    ["London, evening", "2025-12-29T20:00:00Z", 0, "2025-12-29", "2025-12-30"],
+    ["Berlin: the game changes at exactly 9 AM", "2025-12-29T20:00:00Z", 1, "2025-12-29", "2025-12-30"],
+    // 9 AM tomorrow is 11 PM Pacific today: the game they just finished.
+    ["Athens, evening", "2025-12-29T20:00:00Z", 2, "2025-12-29", null],
+    ["Athens, 11 AM, on the new game", "2025-12-30T09:00:00Z", 2, "2025-12-30", null],
+    ["Sydney, 7 AM: not the 9 AM two hours away", "2025-12-29T20:00:00Z", 11, "2025-12-29", "2025-12-31"],
+    ["Sydney, 3 PM: tomorrow's 9 AM has the next one", "2025-12-30T04:00:00Z", 11, "2025-12-29", "2025-12-31"],
+    ["New York, a set not named by its day", "2025-12-29T20:00:00Z", -5, "made-up", "2025-12-30"],
+  ])("%s", (_where, now, hours, played, day) => {
+    const got = remindDay(played, new Date(now), hours * HOUR);
+    expect(got).toBe(day);
+    if (got === null) return;
+    // At the time in the note, the game that is out is a later one, and it is still to come.
+    const rings = new Date(Date.parse(`${got}T09:00:00Z`) - hours * HOUR * 60_000);
+    expect(pacificTodayPackId(rings)).not.toBe(played);
+    expect(rings.getTime() > Date.parse(now)).toBe(true);
+    // Both links carry that same time.
+    expect(new URL(googleCalendarUrl(got)).searchParams.get("dates")).toMatch(/T090000\/.*T090500$/);
+    expect(remindCalendarFile(got)).toMatch(new RegExp(`DTSTART:${got.replace(/-/g, "")}T090000\\r`));
   });
 
   it("fills in Google Calendar at 9 AM on the phone's own clock, with the game's link", () => {

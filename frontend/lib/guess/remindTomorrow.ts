@@ -11,10 +11,10 @@
 
 import { getSiteUrl } from "@/lib/siteUrl";
 
-/** 9 AM on the phone's own clock, as the app's reminder. Every US time zone has the new game by then. */
-const REMIND_HOUR = 9;
+/** 9 AM on the phone's own clock, as the app's reminder. */
+export const REMIND_HOUR = 9;
 const MINUTES = 5;
-const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const TITLE = "Play today's Bain Luck game";
 
@@ -29,24 +29,13 @@ export function remindWay(nav?: { userAgent?: string }): RemindWay | null {
   return null;
 }
 
-/** The real calendar day named by `YYYY-MM-DD`, or null. */
-function parseDay(day: string): Date | null {
-  const parts = DAY.exec(day);
-  if (!parts) return null;
-  const [year, month, date] = parts.slice(1).map(Number);
-  const at = new Date(year, month - 1, date, REMIND_HOUR);
-  return at.getFullYear() === year && at.getMonth() === month - 1 && at.getDate() === date ? at : null;
-}
-
 const two = (n: number) => String(n).padStart(2, "0");
-const dayOf = (at: Date) => `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
 
-/** The day of the reminder: the day after the game's own, or the next 9 AM still to come. */
-export function remindDay(gameDay: string, now: Date = new Date()): string {
-  const at = parseDay(gameDay) ?? new Date(now.getFullYear(), now.getMonth(), now.getDate(), REMIND_HOUR);
-  at.setDate(at.getDate() + 1);
-  while (at.getTime() <= now.getTime()) at.setDate(at.getDate() + 1);
-  return dayOf(at);
+/** Whether `day` is `YYYY-MM-DD` and a day there is. */
+export function isDay(day: string): boolean {
+  if (!DAY.test(day)) return false;
+  const at = new Date(`${day}T00:00:00Z`);
+  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === day;
 }
 
 /** The game's address in the note, with tags of its own so the people who use it can be counted. */
@@ -80,7 +69,7 @@ function fold(line: string): string {
 
 /** The calendar file for a day, or null when `day` is not one. */
 export function remindCalendarFile(day: string): string | null {
-  if (!parseDay(day)) return null;
+  if (!isDay(day)) return null;
   const { start, end } = times(day);
   return [
     "BEGIN:VCALENDAR",
