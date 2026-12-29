@@ -38,6 +38,7 @@ from app.models.models import (  # noqa: E402
     RankingJudgment,
 )
 from app.utils.discover_reason_tags import canonical_reason_tags  # noqa: E402
+from app.utils.discover_round import reconstruct_discover_judgment_as_of  # noqa: E402
 from app.utils.reviewer_tier import resolve_tiers, tier_filter  # noqa: E402
 
 
@@ -151,7 +152,7 @@ def build_labeled_dataset_statement(
         judgment_filters.append(RankingJudgment.surface == surface)
     if reviewer:
         judgment_filters.append(RankingJudgment.reviewer == reviewer)
-    if labels:
+    if labels and before is None:
         judgment_filters.append(RankingJudgment.label.in_(labels))
 
     outcome_stats = (
@@ -246,11 +247,30 @@ def build_labeled_dataset_statement(
     )
 
 
-def format_labeled_row(row: Any) -> dict[str, Any]:
-    """Flatten a labeled DB row into scalar eval/export fields."""
+def format_labeled_row(
+    row: Any,
+    *,
+    before: datetime | None = None,
+) -> dict[str, Any]:
+    """Flatten a labeled DB row into scalar eval/export fields.
+
+    When ``before`` is provided, reconstructs any in-place Discover revision
+    strictly before ``before`` so later choices and metadata never leak into
+    earlier training windows (#16314 / 905 A).
+    """
 
     data = dict(row._mapping if hasattr(row, "_mapping") else row)
     metadata = data.get("label_metadata") if isinstance(data.get("label_metadata"), dict) else {}
+    if before is not None:
+        reconstructed = reconstruct_discover_judgment_as_of(
+            label=str(data.get("label") or ""),
+            created_at=data.get("created_at"),
+            label_metadata=metadata,
+            before=before,
+        )
+        if reconstructed is not None:
+            data["label"] = reconstructed["label"]
+            metadata = reconstructed["label_metadata"]
     snapshot = metadata.get("card_snapshot") if isinstance(metadata, dict) else {}
     if not isinstance(snapshot, dict):
         snapshot = {}
@@ -350,7 +370,25 @@ async def export_rows(
         before=before,
     )
     result = await session.execute(statement)
-    return [format_labeled_row(row) for row in result.all()]
+    label_set = set(labels) if labels else None
+    out: list[dict[str, Any]] = []
+    for row in result.all():
+        raw = dict(row._mapping if hasattr(row, "_mapping") else row)
+        if before is not None:
+            reconstructed = reconstruct_discover_judgment_as_of(
+                label=str(raw.get("label") or ""),
+                created_at=raw.get("created_at"),
+                label_metadata=raw.get("label_metadata"),
+                before=before,
+            )
+            if reconstructed is None:
+                continue
+            raw["label"] = reconstructed["label"]
+            raw["label_metadata"] = reconstructed["label_metadata"]
+            if label_set and raw["label"] not in label_set:
+                continue
+        out.append(format_labeled_row(raw))
+    return out
 
 
 def write_rows(rows: Iterable[dict[str, Any]], handle: TextIO, *, fmt: str) -> None:

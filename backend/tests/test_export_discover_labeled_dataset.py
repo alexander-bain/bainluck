@@ -187,3 +187,184 @@ def test_write_rows_supports_csv_and_jsonl():
 
     assert "fix_type" in EXPORT_FIELDS
     assert "card_snapshot" in EXPORT_FIELDS
+
+
+def test_format_labeled_row_and_export_rows_reconstruct_revisions_as_of_cutoff():
+    """#16314 / 905 A: edits at or after --before never leak into CSV/JSONL training exports."""
+    import asyncio
+    import csv
+    import json
+    from zoneinfo import ZoneInfo
+
+    from scripts.export_discover_labeled_dataset import export_rows
+
+    pt = ZoneInfo("America/Los_Angeles")
+    t_first = datetime(2024, 7, 10, 16, 59, 0, tzinfo=pt).astimezone(timezone.utc)
+    t_before_edit = datetime(2024, 7, 10, 16, 59, 30, tzinfo=pt).astimezone(timezone.utc)
+    t_cutoff = datetime(2024, 7, 10, 17, 0, 0, tzinfo=pt).astimezone(timezone.utc)
+    t_after_1 = datetime(2024, 7, 10, 17, 0, 30, tzinfo=pt).astimezone(timezone.utc)
+    t_after_2 = datetime(2024, 7, 10, 17, 1, 0, tzinfo=pt).astimezone(timezone.utc)
+
+    def _base(jid: int, mid: int, label: str, meta: dict, created_at: datetime = t_first):
+        return {
+            "judgment_id": jid,
+            "created_at": created_at,
+            "reviewer": "owner@example.invalid",
+            "surface": "discover",
+            "rank_seen": jid,
+            "item_type": "futures",
+            "market_id": mid,
+            "event_id": None,
+            "name": f"Made up market {mid}",
+            "label": label,
+            "label_metadata": meta,
+        }
+
+    # All 20 ordered pairs across the 5 Discover buttons, revised after cutoff.
+    ranking_map = {"great": "love", "keep": "fine", "fix": "bad", "dull": "bad", "drop": "bad"}
+    buttons = ["great", "keep", "fix", "dull", "drop"]
+    rows = []
+    jid = 1
+    for before_ans in buttons:
+        for after_ans in buttons:
+            if before_ans == after_ans:
+                continue
+            rows.append(
+                _base(
+                    jid,
+                    100 + jid,
+                    ranking_map[after_ans],
+                    {
+                        "discover_answer": after_ans,
+                        "revised_at": t_after_2.isoformat(),
+                        "earlier_answers": [{"answer": before_ans, "at": t_first.isoformat()}],
+                    },
+                )
+            )
+            jid += 1
+
+    # Edit strictly AT cutoff (must keep pre-cutoff answer).
+    rows.append(
+        _base(
+            101,
+            201,
+            "love",
+            {
+                "discover_answer": "great",
+                "revised_at": t_cutoff.isoformat(),
+                "earlier_answers": [{"answer": "keep", "at": t_first.isoformat()}],
+            },
+        )
+    )
+    # Repeated edits spanning before and after cutoff.
+    rows.append(
+        _base(
+            102,
+            202,
+            "love",
+            {
+                "discover_answer": "great",
+                "revised_at": t_after_2.isoformat(),
+                "earlier_answers": [
+                    {"answer": "keep", "at": t_first.isoformat()},
+                    {"answer": "fix", "at": t_before_edit.isoformat()},
+                    {"answer": "dull", "at": t_after_1.isoformat()},
+                ],
+            },
+        )
+    )
+    # Unchanged control.
+    rows.append(_base(103, 203, "fine", {"discover_answer": "keep"}))
+    # New row created strictly at cutoff (must be excluded).
+    rows.append(_base(104, 204, "love", {"discover_answer": "great"}, created_at=t_cutoff))
+
+    class _FakeResult:
+        def __init__(self, items):
+            self._items = items
+
+        def all(self):
+            return self._items
+
+    class _FakeSession:
+        async def execute(self, _stmt):
+            return _FakeResult(rows)
+
+    exported = asyncio.run(
+        export_rows(
+            _FakeSession(),
+            since=t_first - timedelta_minutes(10),
+            limit=500,
+            surface="discover",
+            reviewer=None,
+            labels=None,
+            before=t_cutoff,
+        )
+    )
+    by_mid = {r["market_id"]: r for r in exported}
+    assert 204 not in by_mid
+
+    # Verify all 20 button changes round-trip cleanly through both CSV and JSONL.
+    csv_buf = StringIO()
+    write_rows(exported, csv_buf, fmt="csv")
+    csv_by_mid = {int(r["market_id"]): r for r in csv.DictReader(StringIO(csv_buf.getvalue()))}
+    jsonl_buf = StringIO()
+    write_rows(exported, jsonl_buf, fmt="jsonl")
+    jsonl_by_mid = {
+        int(json.loads(line)["market_id"]): json.loads(line)
+        for line in jsonl_buf.getvalue().splitlines()
+    }
+
+    expected_jid = 1
+    for before_ans in buttons:
+        for after_ans in buttons:
+            if before_ans == after_ans:
+                continue
+            mid = 100 + expected_jid
+            for store in (csv_by_mid, jsonl_by_mid):
+                meta = json.loads(store[mid]["label_metadata"])
+                assert store[mid]["label"] == ranking_map[before_ans]
+                assert meta["discover_answer"] == before_ans
+                assert "revised_at" not in meta
+                assert "earlier_answers" not in meta
+            expected_jid += 1
+
+    # Strictly-at-cutoff edit kept the 4:59 PM answer.
+    at_meta = json.loads(by_mid[201]["label_metadata"])
+    assert by_mid[201]["label"] == "fine"
+    assert at_meta == {"discover_answer": "keep"}
+
+    # Repeated edits kept the 4:59:30 PM answer ("fix"), hiding 5:00:30 and 5:01.
+    rep_meta = json.loads(by_mid[202]["label_metadata"])
+    assert by_mid[202]["label"] == "bad"
+    assert rep_meta["discover_answer"] == "fix"
+    assert rep_meta["revised_at"] == t_before_edit.isoformat()
+    assert rep_meta["earlier_answers"] == [{"answer": "keep", "at": t_first.isoformat()}]
+
+    # Unchanged control stays untouched.
+    assert by_mid[203]["label"] == "fine"
+    assert json.loads(by_mid[203]["label_metadata"]) == {"discover_answer": "keep"}
+
+    # Unbounded export preserves the current choice, revised_at, and full history.
+    unbounded = asyncio.run(
+        export_rows(
+            _FakeSession(),
+            since=t_first - timedelta_minutes(10),
+            limit=500,
+            surface="discover",
+            reviewer=None,
+            labels=None,
+            before=None,
+        )
+    )
+    rep_full = next(r for r in unbounded if r["market_id"] == 202)
+    rep_full_meta = json.loads(rep_full["label_metadata"])
+    assert rep_full["label"] == "love"
+    assert rep_full_meta["discover_answer"] == "great"
+    assert rep_full_meta["revised_at"] == t_after_2.isoformat()
+    assert len(rep_full_meta["earlier_answers"]) == 3
+
+
+def timedelta_minutes(n: int):
+    from datetime import timedelta
+
+    return timedelta(minutes=n)
