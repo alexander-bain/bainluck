@@ -14,6 +14,7 @@ import { marketResolved, type DiscoverPriceCards } from '@/lib/discover/priceRef
 import { sportPricesADraw } from '@/lib/drawPricedWinner';
 import { isFinishedStatus } from '@/lib/eventState';
 import { compareFoldRevision, parseFoldRevision, type FoldRevision } from '@/lib/foldRevision';
+import { withoutSentPercents } from '@/lib/leagueRowPercents';
 import type { FeedEventData, FeedFuturesData } from '@/lib/types';
 
 const PRICED_GAME_STATUSES = new Set(['scheduled', 'live']);
@@ -318,7 +319,7 @@ export function patchLeagueMarketFromBook(
     changed = true;
     return { ...row, probability: leg.probability };
   });
-  return changed ? { ...market, top_outcomes: nextOutcomes } : market;
+  return changed ? { ...market, top_outcomes: withoutSentPercents(nextOutcomes) } : market;
 }
 
 export function overlayLeagueMarketPreview(
@@ -345,5 +346,5 @@ export function overlayLeagueMarketPreview(
     changed = true;
     return { ...row, probability: leg.p };
   });
-  return changed ? { ...market, top_outcomes: nextOutcomes } : market;
+  return changed ? { ...market, top_outcomes: withoutSentPercents(nextOutcomes) } : market;
 }
