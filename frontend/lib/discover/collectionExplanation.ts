@@ -6,6 +6,7 @@
  * Mirrors the server checks in `backend/app/utils/comparison_caption.py` and
  * `backend/app/utils/collection_explanation_cache.py`.
  */
+import { FUTURES_STALE_AFTER_MS } from "@/lib/sourceAge";
 import { renderedPercent } from "@/lib/renderedPercent";
 
 export const COLLECTION_EXPLANATION_MAX_FACT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -33,6 +34,8 @@ export interface FeedCollectionExplanationOrder {
   last: readonly (string | number)[];
   only?: readonly (string | number)[] | null;
   holds_over?: number | null;
+  /** Discover field captions bind every displayed outcome, including the tail. */
+  readings?: unknown;
   facts_as_of?: string | null;
 }
 
@@ -106,6 +109,50 @@ function rowHasResult(row: Record<string, unknown>): boolean {
   );
 }
 
+// A card timestamp can be a fallback. Never use it to overrule an
+// explicit missing or older observation on a contributing quote.
+function freshReading(value: unknown, now: number): boolean {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return false;
+  const age = now - Date.parse(value);
+  return age >= 0 && age < FUTURES_STALE_AFTER_MS;
+}
+
+// Compare the displayed bars and the accepted quotes against the same snapshot.
+function matchesReadings(snapshot: unknown, rows: readonly unknown[], nowMs: number): boolean {
+  if (!Array.isArray(snapshot) || snapshot.length !== rows.length ||
+      rows.length < 3 || rows.length > 8 || !Number.isFinite(nowMs)) return false;
+  const remaining = new Map<number, Record<string, unknown>>();
+  for (const raw of snapshot) {
+    const saved = asRecord(raw);
+    const id = saved?.outcome_id;
+    if (!saved || typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0 ||
+        remaining.has(id)) return false;
+    remaining.set(id, saved);
+  }
+  for (const raw of rows) {
+    const row = asRecord(raw);
+    const id = row?.outcome_id;
+    const saved = typeof id === "number" ? remaining.get(id) : undefined;
+    if (!saved || !row || typeof id !== "number" || rowHasResult(row) ||
+        row.is_out || row.field_price_coverage_incomplete || row.event_id != null ||
+        row.market_id !== saved.market_id || (row.label ?? row.name) !== saved.label ||
+        row.secondary_probability != null) return false;
+    remaining.delete(id);
+    const p = row.probability;
+    const shown = typeof p === "number" ? renderedPercent(p) : null;
+    if (shown == null || shown <= 0 || shown >= 100 || shown !== saved.shown ||
+        (row.rendered_percent != null && row.rendered_percent !== shown) ||
+        (row.unfloored_percent != null && row.unfloored_percent !== shown)) return false;
+    const stamp = row.observed_at;
+    if (stamp !== saved.observed_at || !freshReading(stamp, nowMs)) return false;
+    const mark = asRecord(row.source_mark);
+    if (row.source_mark != null && (!mark || !["single", "blend"].includes(String(mark.state)) ||
+        !Array.isArray(mark.sources) || !mark.sources.length ||
+        !mark.sources.every(s => freshReading(asRecord(s)?.observed_at, nowMs)))) return false;
+  }
+  return remaining.size === 0;
+}
+
 function toLiveRows(rows: readonly unknown[]): LiveRow[] {
   const live: LiveRow[] = [];
   for (const raw of rows) {
@@ -140,7 +187,28 @@ function parentSettlementOverlay(parent: Record<string, unknown>): Record<string
 export function mergeLiveItemsIntoExplanationRows(
   contractRows: readonly unknown[],
   liveItems?: readonly unknown[],
+  boundField = false,
 ): unknown[] {
+  if (boundField && liveItems != null) {
+    const marketId = asRecord(contractRows[0])?.market_id;
+    // No partial overlay: a different parent or an empty field must never
+    // quietly fall back to the original contract rows.
+    if (liveItems.length !== 1) return [];
+    const item = asRecord(liveItems[0]);
+    const data = asRecord(item?.data);
+    const outcomes = data?.top_outcomes ?? data?.outcomes;
+    if (!item || item.type !== "futures" || !data || data.id !== marketId ||
+        (item.id != null && item.id !== marketId) || rowHasResult(data) ||
+        data.status !== "open" || data.mutually_exclusive === false ||
+        data.field_price_coverage_incomplete || !Array.isArray(outcomes) ||
+        outcomes.length !== contractRows.length ||
+        data.outcome_count !== outcomes.length) return [];
+    for (const raw of outcomes) {
+      const outcome = asRecord(raw);
+      if (!outcome || (outcome.market_id != null && outcome.market_id !== marketId) ||
+          (outcome.id != null && outcome.outcome_id != null && outcome.id !== outcome.outcome_id)) return [];
+    }
+  }
   if (!Array.isArray(liveItems) || liveItems.length === 0) return [...contractRows];
   const outcomeById = new Map<string, Record<string, unknown>>();
   const marketById = new Map<string, Record<string, unknown>>();
@@ -295,6 +363,7 @@ export function isComparisonOrderStillTrue(
   factsAsOfOverride?: string | null,
 ): boolean {
   if (!order || typeof order !== "object") return false;
+  if ("readings" in order && !matchesReadings(order.readings, rows, nowMs)) return false;
   const leaders = toIdList(order.leaders);
   const last = toIdList(order.last);
   const only = order.only == null ? [] : toIdList(order.only);
@@ -369,7 +438,7 @@ export function isComparisonOrderStillTrue(
 export function admitDiscoverCollectionExplanation(
   caption: FeedCollectionExplanation | null | undefined,
   rows: readonly unknown[],
-  opts?: { enabled?: boolean; nowMs?: number },
+  opts?: { enabled?: boolean; nowMs?: number; displayed?: readonly unknown[] },
 ): string | null {
   const enabled = opts?.enabled ?? isDiscoverCollectionExplanationsEnabled();
   if (!enabled) return null;
@@ -378,6 +447,11 @@ export function admitDiscoverCollectionExplanation(
   const commentary = typeof caption.commentary === "string" ? caption.commentary.trim() : "";
   if (!commentary) return null;
   if (explanationRepeatsCardNumbers(commentary)) return null;
+  // Only a surface that supplies its actual bars may show a field explanation.
+  if (caption.order && typeof caption.order === "object" && "readings" in caption.order &&
+      (!opts?.displayed || !matchesReadings(caption.order.readings, opts.displayed, opts.nowMs ?? Date.now()))) {
+    return null;
+  }
   if (
     caption.order &&
     !isComparisonOrderStillTrue(caption.order, rows, opts?.nowMs ?? Date.now(), caption.facts_as_of)
