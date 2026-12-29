@@ -187,15 +187,24 @@ async def run_refresh_bet_check_yes_pct(
     target_end: Optional[date] = None,
     redis_cli: Any = None,
 ) -> dict[str, Any]:
-    """Celery task entry point opening a task DB session and refreshing Redis."""
+    """Celery task entry point: refresh Redis, then log the daily return totals."""
     from app.tasks.base import get_task_session
+    from app.utils.guess_return_forecast import log_daily_return_counts
 
     async with get_task_session() as db:
-        return await refresh_bet_check_yes_pct_cache(
+        result = await refresh_bet_check_yes_pct_cache(
             db,
             redis_cli=redis_cli,
             target_end=target_end,
         )
+        # Same table, same 15 minutes: also write the next-day return totals to the
+        # private log. It runs last, so a failure here never touches the share above.
+        if result["status"] == "ok":
+            try:
+                await log_daily_return_counts(db, as_of_day=target_end or today_pt())
+            except Exception:
+                logger.warning("Could not log the daily return counts", exc_info=True)
+        return result
 
 
 async def get_cached_bet_check_yes_pct(

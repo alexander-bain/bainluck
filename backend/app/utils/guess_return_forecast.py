@@ -26,6 +26,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import (
+    FunnelStepCounter,
     GuessCardUserRating,
     GuessReturnDailyGrade,
     GuessReturnModelRun,
@@ -34,6 +35,7 @@ from app.models.models import (
     UserPrediction,
 )
 from app.utils.guess_daily import PT_TZ
+from app.utils.log_safe import log_safe
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +110,16 @@ _ALL_OBSERVED_BASIS_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("plain", "arrived", "opened_next_day", "on their first day"),
     *OBSERVED_BASIS_SPECS,
 )
+
+#: How many first days each ``guess_return_day`` pass writes to the private server log.
+RETURN_COUNTS_LOG_DAYS = 14
+#: Log name -> stored step. First-day steps are stored on the day a browser first opened
+#: the game; next-day steps on the day after it.
+_FIRST_DAY_LOG_STEPS = {"arrived": "arrived", "easy_finished": "d1_easy_finished"}
+_NEXT_DAY_LOG_STEPS = {
+    "returned": "opened_next_day",
+    "returned_after_easy": "back_after_easy_finished",
+}
 
 _FORBIDDEN_COHORT_RE = re.compile(r"\bcohorts?\b", re.IGNORECASE)
 
@@ -302,6 +314,67 @@ async def compute_observed_return_bases(
             returned=ret_totals.get(back_step, 0),
         )
     return bases
+
+
+async def log_daily_return_counts(
+    db: AsyncSession,
+    *,
+    as_of_day: date,
+    days: int = RETURN_COUNTS_LOG_DAYS,
+) -> int:
+    """Log each first day's website arrivals and next-day returns; return the lines written.
+
+    Reads only the stored Door G totals (#14566, 608: A), so nothing new is recorded
+    about anyone. The lines go to the private server log, like ``daily_funnel_count``,
+    so a scheduled report can read them without an admin sign-in. ``return_day_over=0``
+    means the next Pacific day has not finished and its return counts can still rise.
+    """
+    first_day = as_of_day - timedelta(days=days - 1)
+    rows = (
+        await db.execute(
+            select(
+                FunnelStepCounter.day_pt,
+                FunnelStepCounter.campaign,
+                FunnelStepCounter.step,
+                func.sum(FunnelStepCounter.count),
+            )
+            .where(
+                FunnelStepCounter.door == "G",
+                FunnelStepCounter.day_pt >= first_day,
+                FunnelStepCounter.day_pt <= as_of_day,
+                FunnelStepCounter.step.in_(
+                    (*_FIRST_DAY_LOG_STEPS.values(), *_NEXT_DAY_LOG_STEPS.values())
+                ),
+            )
+            .group_by(
+                FunnelStepCounter.day_pt, FunnelStepCounter.campaign, FunnelStepCounter.step
+            )
+        )
+    ).all()
+    counts = {(day, campaign, step): int(total or 0) for day, campaign, step, total in rows}
+    first_days = sorted(
+        {(day, campaign) for day, campaign, step in counts if step in _FIRST_DAY_LOG_STEPS.values()}
+    )
+    for day, campaign in first_days:
+        next_day = day + timedelta(days=1)
+        totals = {
+            **{
+                name: counts.get((day, campaign, step), 0)
+                for name, step in _FIRST_DAY_LOG_STEPS.items()
+            },
+            **{
+                name: counts.get((next_day, campaign, step), 0)
+                for name, step in _NEXT_DAY_LOG_STEPS.items()
+            },
+        }
+        logger.info(
+            "guess_return_day first_day=%s campaign=%s return_day_over=%d %s",
+            day.isoformat(),
+            log_safe(campaign),
+            next_day < as_of_day,
+            " ".join(f"{name}={total}" for name, total in totals.items()),
+        )
+    return len(first_days)
 
 
 def normalize_rules(raw: Optional[Mapping[str, Any]]) -> dict[str, Any]:

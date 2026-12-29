@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -262,6 +263,44 @@ async def test_get_today_guess_pack_serves_cached_pct_without_funnel_query(monke
                 assert err.json()["bet_check_yes_pct"] is None
     finally:
         app.dependency_overrides.pop(get_db_rw, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("log_fails", [False, True])
+async def test_refresh_task_also_logs_daily_returns_and_survives_a_log_failure(
+    monkeypatch, log_fails
+):
+    import app.tasks.base as task_base
+    from app.utils import guess_return_forecast
+    from app.utils.guess_bet_check import run_refresh_bet_check_yes_pct
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine, tables=[FunnelStepCounter.__table__])
+    logged_days = []
+
+    async def _log(_db, *, as_of_day):
+        logged_days.append(as_of_day)
+        if log_fails:
+            raise RuntimeError("simulated db read failure")
+        return 1
+
+    monkeypatch.setattr(guess_return_forecast, "log_daily_return_counts", _log)
+    try:
+        with sessionmaker(engine)() as session:
+
+            @asynccontextmanager
+            async def _task_session():
+                yield _LocalAsyncSession(session)
+
+            monkeypatch.setattr(task_base, "get_task_session", _task_session)
+            fake_redis = _FakeSyncRedis()
+            res = await run_refresh_bet_check_yes_pct(target_end=TEST_DAY, redis_cli=fake_redis)
+    finally:
+        engine.dispose()
+
+    assert res["status"] == "ok"
+    assert logged_days == [TEST_DAY]
+    assert BET_CHECK_YES_PCT_CACHE_KEY in fake_redis.store
 
 
 def test_bet_check_yes_pct_beat_and_task_wiring(monkeypatch):
