@@ -7,12 +7,15 @@ import { BoardErrorBanner } from "./BoardErrors";
 import { CardProgressMarks } from "./CardProgressMarks";
 import { buildChartData, GameChartsPair } from "./DailyBoard";
 import { Header } from "./DailyHeader";
+import { fiveCardResult } from "./FiveCardResult";
 import { GAME_STICKY_CTA_CLASS, PRIMARY } from "./playStyles";
 import { ReturnForecastCard } from "./ReturnForecastCard";
 import type { Daily } from "./useDailyGame";
 
 /** After every five cards: how that step went, and what comes next. */
 export function dailyStepEnd(daily: Daily) {
+  if (daily.adFiveCards) return fiveCardResult(daily);
+
   const {
     pack, isLegacyPack, game, groupCode, boardError, returnSelfForecast, total, coin,
     returnForecastSyncPending, liveReturnForecast, effectiveReturnStage, chooseReturnSelfForecast,

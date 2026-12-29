@@ -47,6 +47,25 @@ import SwiftUI
 ///     `SourceLabels.sportsbookChips(for:)` — never venue price-comparison rows.
 enum FuturesAtlasPresentation11666 {
 
+    /// #13916 — Plain-English explanation shown when a market carries zero options.
+    /// Matches `NO_OPTIONS_NOTE` in `backend/app/routes/futures.py` and
+    /// `frontend/lib/futuresDetailDisplay.ts` verbatim.
+    nonisolated static let noOptionsNote = "No options are available for this market."
+    nonisolated static let noLongerOfferedNote = "This market is no longer offered."
+
+    /// Returns the first-screen message for a market with no options, or `nil`
+    /// when the market still carries at least one option (`#13916`).
+    nonisolated static func emptyOptionsMessage(for market: FuturesMarketDetail) -> String? {
+        guard market.outcomes.isEmpty else { return nil }
+        let normalizedStatus = (market.status ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if normalizedStatus == "withdrawn" {
+            return noLongerOfferedNote
+        }
+        return noOptionsNote
+    }
+
     // MARK: - Market Shape (F2)
 
     enum MarketShape: String, Equatable {
@@ -1484,6 +1503,7 @@ struct FuturesAtlasHeadlineCard192A: View {
     }
 
     var body: some View {
+        let emptyOptionsMessage = FuturesAtlasPresentation11666.emptyOptionsMessage(for: market)
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 Text(cleanEyebrow)
@@ -1495,7 +1515,7 @@ struct FuturesAtlasHeadlineCard192A: View {
 
                 Spacer(minLength: 4)
 
-                if !header.isResolved, header.primaryDisplay.asOfText == nil {
+                if !header.isResolved, emptyOptionsMessage == nil, header.primaryDisplay.asOfText == nil {
                     EkgTraceShape(beating: true)
                         .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                         .foregroundStyle(DS.emerald)
@@ -1520,7 +1540,7 @@ struct FuturesAtlasHeadlineCard192A: View {
                         .font(.headline.weight(.bold))
                         .foregroundStyle(DS.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let allFieldLabel {
+                    if emptyOptionsMessage == nil, let allFieldLabel {
                         Button(action: onOpenFullField) {
                             Text(allFieldLabel)
                                 .font(.caption.weight(.semibold))
@@ -1537,7 +1557,7 @@ struct FuturesAtlasHeadlineCard192A: View {
                         .foregroundStyle(DS.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 6)
-                    if let allFieldLabel {
+                    if emptyOptionsMessage == nil, let allFieldLabel {
                         Button(action: onOpenFullField) {
                             Text(allFieldLabel)
                                 .font(.caption.weight(.semibold))
@@ -1550,7 +1570,15 @@ struct FuturesAtlasHeadlineCard192A: View {
                 }
             }
 
-            if !unpricedInPlayRows.isEmpty {
+            if let emptyOptionsMessage {
+                Text(emptyOptionsMessage)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("futures-no-options-note-13916")
+            } else if !unpricedInPlayRows.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(EventAtlasStates11666.noRecentPrice)
                         .font(.subheadline.weight(.semibold))

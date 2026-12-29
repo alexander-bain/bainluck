@@ -77,6 +77,7 @@ from app.utils.guess_daily import (
     build_public_board_snapshot,
     get_or_freeze_daily_edition,
     group_lock_key,
+    load_five_card_days,
     make_entry_rename_key,
     score_answers,
     score_solo_answers,
@@ -1070,6 +1071,7 @@ async def get_my_guess_stats(
                 )
             ).all()
         )
+        five_card_days = await load_five_card_days(db, user_id=uid, today=today)
     except (OperationalError, ProgrammingError) as exc:
         err_text = str(exc)
         if "guess_user_games" in err_text or "guess_user_answers" in err_text:
@@ -1204,6 +1206,7 @@ async def get_my_guess_stats(
             editions_by_day=editions_by_day,
             all_topic_totals=all_topic_totals,
             friend_entries=friend_entries,
+            five_card_days=five_card_days,
         ),
     }
 

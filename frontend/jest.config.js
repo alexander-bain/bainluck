@@ -36,6 +36,12 @@ module.exports = {
   // the CI command are the same command.
   watchman: false,
 
+  // #16548: after each test file, a worker above this size is replaced by a fresh
+  // one. One file can leave almost 2 GB behind that nothing frees, and the next
+  // file then died at the worker's 2 GB ceiling with no failed test. A file is
+  // never stopped halfway, so this does not help one that needs 2 GB by itself.
+  workerIdleMemoryLimit: '1000MB',
+
   // #2462: the timezone pin runs FIRST. Three suites assert rendered wall-clock
   // copy and were green only in UTC, so `npx jest` was red for any developer
   // outside it. Both files explain themselves; neither is optional.
