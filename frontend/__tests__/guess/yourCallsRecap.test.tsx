@@ -1,0 +1,342 @@
+/** @jest-environment jsdom */
+import fs from "fs";
+import path from "path";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+import YourCallsRecapStrip from "@/app/guess/YourCallsRecapStrip";
+import StartPageClient from "@/app/guess/start/StartPageClient";
+import {
+  formatRecapDeltaBadge,
+  formatRecapPlayerCall,
+  formatRecapSummaryPill,
+  type CallsRecapResponse,
+} from "@/lib/guess/callsRecap";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let mockAuthState: {
+  isAuthenticated: boolean;
+  isLoading: boolean;
+  authError: string | null;
+  getToken: jest.Mock<Promise<string | null>, []>;
+  loginWithGoogle: jest.Mock<Promise<void>, []>;
+} | null = null;
+
+jest.mock("@/components/AuthProvider", () => ({
+  useOptionalAuthContext: () => mockAuthState,
+}));
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), prefetch: jest.fn() }),
+  usePathname: () => "/guess/start",
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+jest.mock("@/lib/analytics/core", () => ({
+  trackEvent: jest.fn(),
+}));
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+jest.mock("@/lib/guess/analytics", () => ({
+  trackGuessStartDoorTap: jest.fn(),
+  trackGuessStartScreenView: jest.fn(),
+}));
+
+jest.mock("@/hooks/usePacificGuessDay", () => ({
+  __esModule: true,
+  default: () => "2024-07-15",
+}));
+
+const SAMPLE_RECAP: CallsRecapResponse = {
+  available: true,
+  generated_at: "2024-07-15T18:00:00+00:00",
+  lookback_days: 14,
+  min_swing_pp: 5,
+  checked_count: 5,
+  withheld_count: 1,
+  settled_count: 2,
+  moved_count: 2,
+  items: [
+    {
+      market_id: 9101,
+      outcome_id: 91011,
+      outcome_name: "Yes",
+      title: "Will Harbor City win the autumn pennant?",
+      topic: "Sports",
+      game_kind: "daily",
+      card_kind: "chance",
+      day_pt: "2024-07-12",
+      answered_at: "2024-07-12T19:00:00+00:00",
+      status: "settled",
+      then_pct: 42,
+      then_display: "42%",
+      now_pct: 100,
+      now_display: "100%",
+      delta_pp: 58,
+      you_picked_pct: 71,
+      you_picked_side: null,
+      verdict: "nailed",
+      settled_winner: true,
+      href: "/futures/9101",
+    },
+    {
+      market_id: 9102,
+      outcome_id: 91021,
+      outcome_name: "Yes",
+      title: "Will Riverport pass the transit ballot measure?",
+      topic: "Politics",
+      game_kind: "rodeo",
+      card_kind: "side",
+      day_pt: "2024-07-13",
+      answered_at: "2024-07-13T19:00:00+00:00",
+      status: "settled",
+      then_pct: 64,
+      then_display: "64%",
+      now_pct: 0,
+      now_display: "0%",
+      delta_pp: -64,
+      you_picked_pct: null,
+      you_picked_side: "above_50",
+      verdict: "plot_twist",
+      settled_winner: false,
+      href: "/futures/9102",
+    },
+    {
+      market_id: 9103,
+      outcome_id: 91031,
+      outcome_name: "Yes",
+      title: "Will the Northstar launch reach orbit before autumn?",
+      topic: "Science",
+      game_kind: "daily",
+      card_kind: "four",
+      day_pt: "2024-07-14",
+      answered_at: "2024-07-14T19:00:00+00:00",
+      status: "moved",
+      then_pct: 81,
+      then_display: "81%",
+      now_pct: 99,
+      now_display: ">99%",
+      delta_pp: 18,
+      you_picked_pct: null,
+      you_picked_side: null,
+      verdict: null,
+      settled_winner: null,
+      href: "/futures/9103",
+    },
+  ],
+};
+
+function mockJsonResponse(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as unknown as Response;
+}
+
+async function flushUi(rounds = 3): Promise<void> {
+  for (let i = 0; i < rounds; i++) {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+}
+
+const BANNED_COPY_RE = /—|–|\b(?:bet|bets|betting|wager|wagers|gamble|gambling|profit|profits|payout|payouts|parlay|parlays)\b/i;
+const LOCK_WORD_RE = /\block(?:s|ed|ing)?\b/i;
+
+describe("YourCallsRecapStrip", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    mockAuthState = null;
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    globalThis.fetch = jest.fn();
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    globalThis.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  test("signed-out and incognito zero-storage browsers render null with zero fetch calls", async () => {
+    mockAuthState = {
+      isAuthenticated: false,
+      isLoading: false,
+      authError: null,
+      getToken: jest.fn(async () => null),
+      loginWithGoogle: jest.fn(async () => {}),
+    };
+    const origGetItem = Storage.prototype.getItem;
+    const origSetItem = Storage.prototype.setItem;
+    Storage.prototype.getItem = () => {
+      throw new DOMException("blocked", "SecurityError");
+    };
+    Storage.prototype.setItem = () => {
+      throw new DOMException("blocked", "SecurityError");
+    };
+    try {
+      await act(async () => {
+        root.render(<YourCallsRecapStrip playedToday={false} />);
+      });
+      await flushUi();
+      expect(host.innerHTML).toBe("");
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    } finally {
+      Storage.prototype.getItem = origGetItem;
+      Storage.prototype.setItem = origSetItem;
+    }
+  });
+
+  test("non-200, network failure, unavailable, and empty responses render null cleanly", async () => {
+    mockAuthState = {
+      isAuthenticated: true,
+      isLoading: false,
+      authError: null,
+      getToken: jest.fn(async () => "tok-test"),
+      loginWithGoogle: jest.fn(async () => {}),
+    };
+
+    const cases: Array<() => Promise<Response>> = [
+      async () => mockJsonResponse(503, { detail: "down" }),
+      async () => Promise.reject(new Error("offline")),
+      async () => mockJsonResponse(200, { ...SAMPLE_RECAP, available: false, items: [] }),
+      async () => mockJsonResponse(200, { ...SAMPLE_RECAP, available: true, items: [] }),
+    ];
+
+    for (const impl of cases) {
+      (globalThis.fetch as jest.Mock).mockImplementationOnce(impl);
+      await act(async () => {
+        root.render(<YourCallsRecapStrip playedToday={false} />);
+      });
+      await flushUi();
+      expect(host.querySelector('[data-testid="your-calls-recap-strip"]')).toBeNull();
+    }
+  });
+
+  test("renders server display strings verbatim, links safely, and omits call text for four-cards", async () => {
+    await act(async () => {
+      root.render(<YourCallsRecapStrip playedToday={false} preloaded={SAMPLE_RECAP} />);
+    });
+    const strip = host.querySelector('[data-testid="your-calls-recap-strip"]');
+    expect(strip).not.toBeNull();
+    expect(host.querySelector('[data-testid="your-calls-recap-summary"]')?.textContent).toBe(
+      "2 settled · 2 swings",
+    );
+
+    const item1 = host.querySelector('[data-testid="recap-item-9101"]');
+    expect(item1?.textContent).toContain("You nailed it");
+    expect(item1?.textContent).toContain("Then 42%");
+    expect(item1?.textContent).toContain("Final 100%");
+    expect(item1?.textContent).toContain("Your call 71%");
+    expect(item1?.querySelector("a")?.getAttribute("href")).toBe("/futures/9101");
+
+    const item2 = host.querySelector('[data-testid="recap-item-9102"]');
+    expect(item2?.textContent).toContain("Plot twist");
+    expect(item2?.textContent).toContain("Your call above 50%");
+
+    const item3 = host.querySelector('[data-testid="recap-item-9103"]');
+    expect(item3?.textContent).toContain("+18 pts");
+    expect(item3?.textContent).toContain("Then 81%");
+    expect(item3?.textContent).toContain("Now >99%");
+    expect(item3?.textContent).not.toContain("Final");
+    expect(item3?.textContent).not.toContain("Your call");
+
+    const cta = host.querySelector('[data-testid="your-calls-recap-cta"]') as HTMLAnchorElement;
+    expect(cta.textContent).toBe("Play today's fresh Daily");
+    expect(cta.getAttribute("href")).toBe("/guess?from=start");
+
+    expect(strip?.textContent || "").not.toMatch(BANNED_COPY_RE);
+    expect(strip?.textContent || "").not.toMatch(LOCK_WORD_RE);
+  });
+
+  test("protocol-relative external href falls back safely to /futures/<id>", async () => {
+    const unsafe: CallsRecapResponse = {
+      ...SAMPLE_RECAP,
+      items: [{ ...SAMPLE_RECAP.items[0], href: "//evil.example/phish" }],
+    };
+    await act(async () => {
+      root.render(<YourCallsRecapStrip playedToday={true} preloaded={unsafe} />);
+    });
+    const link = host.querySelector('[data-testid="recap-item-9101"] a');
+    expect(link?.getAttribute("href")).toBe("/futures/9101");
+    const cta = host.querySelector('[data-testid="your-calls-recap-cta"]') as HTMLAnchorElement;
+    expect(cta.textContent).toBe("See today's game");
+    expect(cta.getAttribute("href")).toBe("/guess?view=today");
+  });
+
+  test("StartPageClient mounts recap below existing controls without disturbing signed-out start", async () => {
+    mockAuthState = {
+      isAuthenticated: true,
+      isLoading: false,
+      authError: null,
+      getToken: jest.fn(async () => "tok-start"),
+      loginWithGoogle: jest.fn(async () => {}),
+    };
+    (globalThis.fetch as jest.Mock).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/guess/me/calls-recap")) {
+        return mockJsonResponse(200, SAMPLE_RECAP);
+      }
+      return mockJsonResponse(200, { games: [] });
+    });
+
+    await act(async () => {
+      root.render(<StartPageClient />);
+    });
+    await flushUi(5);
+
+    const playCta = host.querySelector('[data-testid="start-today"]');
+    const freeNote = host.querySelector('[data-testid="start-free-note"]');
+    const strip = host.querySelector('[data-testid="your-calls-recap-strip"]');
+    expect(playCta).not.toBeNull();
+    expect(freeNote).not.toBeNull();
+    expect(strip).not.toBeNull();
+    // Recap must appear strictly AFTER the primary play button and free note in DOM order.
+    if (playCta && strip) {
+      expect(playCta.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    if (freeNote && strip) {
+      expect(freeNote.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+
+  test("helpers and new source files contain no banned copy or dashes", () => {
+    expect(formatRecapSummaryPill(1, 1)).toBe("1 settled · 1 swing");
+    expect(formatRecapSummaryPill(0, 3)).toBe("3 swings");
+    expect(formatRecapDeltaBadge({ ...SAMPLE_RECAP.items[0], verdict: null, settled_winner: false })).toBe(
+      "Settled No",
+    );
+    expect(formatRecapDeltaBadge({ ...SAMPLE_RECAP.items[2], delta_pp: -14 })).toBe("-14 pts");
+    expect(formatRecapPlayerCall({ ...SAMPLE_RECAP.items[1], you_picked_side: "below_50" })).toBe(
+      "Your call below 50%",
+    );
+
+    const rootDir = path.resolve(__dirname, "../..");
+    for (const rel of ["app/guess/YourCallsRecapStrip.tsx", "lib/guess/callsRecap.ts"]) {
+      const src = fs.readFileSync(path.join(rootDir, rel), "utf8");
+      expect(src).not.toMatch(/—|–/);
+      // Ignore comments mentioning banned words; scan quoted strings only.
+      const strings = src.match(/"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/g) || [];
+      for (const s of strings) {
+        expect(s).not.toMatch(BANNED_COPY_RE);
+        expect(s).not.toMatch(LOCK_WORD_RE);
+      }
+    }
+  });
+});
