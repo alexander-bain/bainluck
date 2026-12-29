@@ -13,7 +13,7 @@ import {
 import type { LadderKind } from "@/lib/share";
 import { marketEventKey, eventPath } from "@/lib/eventKey";
 import { printsAPercent } from "@/lib/discover/leaderOrder";
-import { boardRowRanks, futuresBoardRemainderLabel, futuresDistributionBoard, futuresDistributionDatesByLabel } from "@/lib/discover/futuresBoard";
+import { boardRowRanks, futuresBoardRemainderLabel, futuresDistributionBoard, futuresDistributionDatesByLabel, servedPercentFor } from "@/lib/discover/futuresBoard";
 import { hasUnresolvedTitleDateLeg, heroOutcome, titleNamedDateLeg } from "@/lib/discover/heroOutcome";
 import type { HeroCandidate } from "@/lib/discover/heroOutcome";
 import { answerIsBareQuantity, answerIsNegative, captionIsAboutAnotherLeg, captionRepeatsAnswer, rowAnswerLabel } from "@/lib/discover/rowAnswerLabel";
@@ -386,6 +386,7 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
               key: row.key,
               label: row.label,
               probability: row.probability,
+              renderedPercent: row.renderedPercent,
               value: row.sortValue,
               movement: row.movement,
               highlighted: leaderCellKey != null && row.key === leaderCellKey,
@@ -1135,6 +1136,8 @@ type HeatmapRow = {
   key: string;
   label: string;
   probability: number | null;
+  /** #14071 — the percent served with this answer, `null` outside the three highest. */
+  renderedPercent: number | null;
   movement: number | null;
   sortValue: number;
   /**
@@ -1302,6 +1305,7 @@ function buildHeatmapRows(data: FeedFuturesData): HeatmapRow[] {
       key,
       label,
       probability: existing?.probability ?? probability,
+      renderedPercent: servedPercentFor(data, { label, probability: existing?.probability ?? probability }),
       movement: existing?.movement ?? movement,
       sortValue,
       // First writer wins, matching every other field's merge above, so a

@@ -1,0 +1,372 @@
+{
+  "$comment": [
+    "#14071: WHAT EACH SURFACE PRINTS FOR ONE ANSWER.",
+    "",
+    "backend/scripts/audit_served_surfaces.py compares the number a card, a chart or a browser",
+    "title prints with the number on the page it opens. It reads JSON, so it has to know what the",
+    "website makes of that JSON. This table keeps the two together: every market and game is made",
+    "up, `prints` is what a reader sees, the collector's tests read it from the answer and",
+    "frontend/__tests__/oneNumberSurfaces14071.test.tsx draws the real card, page and title.",
+    "",
+    "Most chances sit on a half per cent, where a second rounding shows: the middle of a one-cent",
+    "spread is a half cent. A Yes/No pair gives the spare point to No, so Yes at 79.5% is 79%."
+  ],
+  "cards": [
+    {
+      "name": "a yes-or-no card",
+      "item": {
+        "type": "futures",
+        "data": {
+          "id": 2104, "name": "Will the Ashfern bridge open in 2097?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+          "top_outcomes": [
+            {"id": 41, "name": "Yes", "probability": 0.795, "rendered_percent": 79},
+            {"id": 42, "name": "No", "probability": 0.205, "rendered_percent": 21}
+          ],
+          "outcome_count": 2,
+          "discover_card": {"suggested_format": "binary_probability"}
+        }
+      },
+      "prints": {"Yes": "79%", "No": "21%"},
+      "draws": ["Yes"]
+    },
+    {
+      "name": "a card that draws its leader does not print the board it was sent",
+      "item": {
+        "type": "futures",
+        "data": {
+          "id": 2110, "name": "Who will open the Ashfern festival?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+          "top_outcomes": [
+            {"id": 101, "name": "Avery Stone", "probability": 0.425, "rendered_percent": 43},
+            {"id": 102, "name": "Blake Rivers", "probability": 0.31, "rendered_percent": 31},
+            {"id": 103, "name": "Casey Moor", "probability": 0.155, "rendered_percent": 16}
+          ],
+          "outcome_count": 4,
+          "discover_card": {
+            "suggested_format": "probability_timeline",
+            "distribution_outcomes": [
+              {"label": "Avery Stone", "probability": 0.425},
+              {"label": "Blake Rivers", "probability": 0.31},
+              {"label": "Casey Moor", "probability": 0.155},
+              {"label": "Dana Hill", "probability": 0.085}
+            ]
+          }
+        }
+      },
+      "prints": {"Avery Stone": "43%", "Blake Rivers": "31%", "Casey Moor": "16%"},
+      "draws": ["Avery Stone"]
+    },
+    {
+      "name": "a ladder card: the three highest rungs wear the percent served with them, the others round",
+      "item": {
+        "type": "futures",
+        "data": {
+          "id": 2101, "name": "How many bridges will Ashfern open in 2097?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+          "top_outcomes": [
+            {"id": 11, "name": "Above 10", "probability": 0.885, "rendered_percent": 88},
+            {"id": 12, "name": "Above 20", "probability": 0.795, "rendered_percent": 79},
+            {"id": 13, "name": "Above 30", "probability": 0.625, "rendered_percent": 62}
+          ],
+          "outcome_count": 5,
+          "discover_card": {
+            "suggested_format": "threshold_heatmap",
+            "threshold_points": [
+              {"label": "Above 10", "value": 10, "direction": "above", "source": "outcome", "probability": 0.885},
+              {"label": "Above 20", "value": 20, "direction": "above", "source": "outcome", "probability": 0.795},
+              {"label": "Above 30", "value": 30, "direction": "above", "source": "outcome", "probability": 0.625},
+              {"label": "Above 40", "value": 40, "direction": "above", "source": "outcome", "probability": 0.445},
+              {"label": "Above 50", "value": 50, "direction": "above", "source": "outcome", "probability": 0.12}
+            ]
+          }
+        }
+      },
+      "prints": {"Above 10": "88%", "Above 20": "79%", "Above 30": "62%", "Above 40": "45%", "Above 50": "12%"},
+      "draws": ["Above 10", "Above 20", "Above 30", "Above 40", "Above 50"]
+    },
+    {
+      "name": "a ladder whose top rungs share a price: they print one number, served with it or not",
+      "item": {
+        "type": "futures",
+        "data": {
+          "id": 2111, "name": "How many lanterns will be lit at the Ashfern festival?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+          "market_type": "quantity",
+          "top_outcomes": [
+            {"id": 111, "name": "Above 100", "probability": 0.985, "rendered_percent": 98},
+            {"id": 112, "name": "Above 200", "probability": 0.985, "rendered_percent": 98},
+            {"id": 113, "name": "Above 300", "probability": 0.985, "rendered_percent": 98}
+          ],
+          "outcome_count": 5,
+          "discover_card": {
+            "suggested_format": "threshold_heatmap",
+            "threshold_points": [
+              {"label": "Above 100", "value": 100, "direction": "above", "source": "outcome", "probability": 0.985},
+              {"label": "Above 200", "value": 200, "direction": "above", "source": "outcome", "probability": 0.985},
+              {"label": "Above 300", "value": 300, "direction": "above", "source": "outcome", "probability": 0.985},
+              {"label": "Above 400", "value": 400, "direction": "above", "source": "outcome", "probability": 0.985},
+              {"label": "Above 500", "value": 500, "direction": "above", "source": "outcome", "probability": 0.62}
+            ]
+          }
+        }
+      },
+      "prints": {"Above 100": "98%", "Above 200": "98%", "Above 300": "98%", "Above 400": "98%", "Above 500": "62%"},
+      "draws": ["Above 100", "Above 400", "Above 500"]
+    },
+    {
+      "name": "a board of dates: the same rule on its rows",
+      "item": {
+        "type": "futures",
+        "data": {
+          "id": 2102, "name": "When will the Ashfern line open?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+          "top_outcomes": [
+            {"id": 21, "name": "June 30, 2097", "probability": 0.855, "rendered_percent": 85},
+            {"id": 22, "name": "June 16, 2097", "probability": 0.705, "rendered_percent": 70},
+            {"id": 23, "name": "June 2, 2097", "probability": 0.505, "rendered_percent": 50}
+          ],
+          "outcome_count": 5,
+          "discover_card": {
+            "suggested_format": "outcome_distribution", "field_is_a_race": false, "distribution_order": "chronological", "remaining_outcome_count": 0,
+            "distribution_outcomes": [
+              {"label": "June 30, 2097", "probability": 0.855, "date": "2097-06-30"},
+              {"label": "June 16, 2097", "probability": 0.705, "date": "2097-06-16"},
+              {"label": "June 2, 2097", "probability": 0.505, "date": "2097-06-02"},
+              {"label": "May 19, 2097", "probability": 0.505, "date": "2097-05-19"},
+              {"label": "May 5, 2097", "probability": 0.12, "date": "2097-05-05"}
+            ]
+          }
+        }
+      },
+      "prints": {"June 30, 2097": "85%", "June 16, 2097": "70%", "June 2, 2097": "50%", "May 19, 2097": "50%", "May 5, 2097": "12%"},
+      "draws": ["June 30, 2097", "June 16, 2097", "June 2, 2097", "May 19, 2097"]
+    },
+    {
+      "name": "a board of one winner: every row wears its share of 100",
+      "item": {
+        "type": "futures",
+        "data": {
+          "id": 2103, "name": "Who wins the Ashfern Cup?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+          "top_outcomes": [
+            {"id": 31, "name": "Avery Stone", "probability": 0.505, "rendered_percent": 50},
+            {"id": 32, "name": "Blake Rivers", "probability": 0.247, "rendered_percent": 25},
+            {"id": 33, "name": "Casey Moor", "probability": 0.148, "rendered_percent": 15}
+          ],
+          "outcome_count": 4,
+          "discover_card": {
+            "suggested_format": "outcome_distribution", "field_is_a_race": true, "distribution_order": "probability", "remaining_outcome_count": 0,
+            "distribution_outcomes": [
+              {"label": "Avery Stone", "probability": 0.505, "rendered_percent": 50},
+              {"label": "Blake Rivers", "probability": 0.247, "rendered_percent": 25},
+              {"label": "Casey Moor", "probability": 0.148, "rendered_percent": 15},
+              {"label": "Dana Hill", "probability": 0.1, "rendered_percent": 10}
+            ]
+          }
+        }
+      },
+      "prints": {"Avery Stone": "50%", "Blake Rivers": "25%", "Casey Moor": "15%", "Dana Hill": "10%"},
+      "draws": ["Avery Stone", "Blake Rivers", "Casey Moor", "Dana Hill"]
+    },
+    {
+      "name": "a grouped card: each member's highlighted answer, one of them outside its three highest",
+      "item": {
+        "type": "bundle",
+        "data": {
+          "id": "theme:swings:2105-2104", "kind": "theme", "title": "Today's biggest swings", "shared_question": "What moved most today?", "story_key": "swings",
+          "items": [
+            {
+              "type": "futures",
+              "data": {
+                "id": 2105, "name": "When will Ashfern premiere?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+                "top_outcomes": [
+                  {"id": 56, "name": "July 21, 2097", "probability": 0.91, "rendered_percent": 91},
+                  {"id": 55, "name": "July 14, 2097", "probability": 0.78, "rendered_percent": 78},
+                  {"id": 54, "name": "July 7, 2097", "probability": 0.65, "rendered_percent": 65}
+                ],
+                "outcome_count": 6,
+                "discover_card": {
+                  "suggested_format": "threshold_heatmap",
+                  "threshold_points": [
+                    {"label": "June 16, 2097", "value": 20970616, "unit": "date", "direction": "before", "source": "date_bucket", "probability": 0.28},
+                    {"label": "June 23, 2097", "value": 20970623, "unit": "date", "direction": "before", "source": "date_bucket", "probability": 0.37},
+                    {"label": "June 30, 2097", "value": 20970630, "unit": "date", "direction": "before", "source": "date_bucket", "probability": 0.52},
+                    {"label": "July 7, 2097", "value": 20970707, "unit": "date", "direction": "before", "source": "date_bucket", "probability": 0.65},
+                    {"label": "July 14, 2097", "value": 20970714, "unit": "date", "direction": "before", "source": "date_bucket", "probability": 0.78},
+                    {"label": "July 21, 2097", "value": 20970721, "unit": "date", "direction": "before", "source": "date_bucket", "probability": 0.91}
+                  ]
+                }
+              }
+            },
+            {
+              "type": "futures",
+              "data": {
+                "id": 2104, "name": "Will the Ashfern bridge open in 2097?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+                "top_outcomes": [
+                  {"id": 41, "name": "Yes", "probability": 0.795, "rendered_percent": 79},
+                  {"id": 42, "name": "No", "probability": 0.205, "rendered_percent": 21}
+                ],
+                "outcome_count": 2,
+                "discover_card": {"suggested_format": "binary_probability"}
+              }
+            }
+          ]
+        }
+      },
+      "prints": {
+        "June 16, 2097": "28%", "June 23, 2097": "37%", "June 30, 2097": "52%", "July 7, 2097": "65%", "July 14, 2097": "78%", "July 21, 2097": "91%",
+        "Yes": "79%", "No": "21%"
+      },
+      "draws": ["June 30, 2097", "Yes"]
+    },
+    {
+      "name": "a round-up: a long shot and a near certainty keep their marks",
+      "item": {
+        "type": "bundle",
+        "data": {
+          "id": "roundup:by-may-31", "kind": "roundup", "title": "Will it happen by May 31?", "story_key": "roundup:by-may-31",
+          "items": [],
+          "roundup": {
+            "kicker": "BY MAY 31", "footer": "Each market stands alone",
+            "rows": [
+              {"market_id": 2107, "label": "Ferry service resumes", "probability": 0.996, "rendered_percent": 99, "unfloored_percent": 100},
+              {"market_id": 2104, "label": "Ashfern bridge opens", "probability": 0.795, "rendered_percent": 79},
+              {"market_id": 2106, "label": "Harbor freezes over", "probability": 0.004, "rendered_percent": 1, "unfloored_percent": 0}
+            ]
+          }
+        }
+      },
+      "prints": {"Ferry service resumes": ">99%", "Ashfern bridge opens": "79%", "Harbor freezes over": "<1%"},
+      "draws": ["Ferry service resumes", "Ashfern bridge opens", "Harbor freezes over"]
+    },
+    {
+      "name": "a game card",
+      "item": {
+        "type": "event",
+        "data": {
+          "id": 3101, "sport": "basketball_nba", "status": "scheduled", "commence_time": "2097-03-02T03:30:00Z",
+          "away_team": "Harbor City Gulls", "home_team": "Ashfern Foxes",
+          "current_odds": {
+            "away_probability": 0.575, "home_probability": 0.425, "away_rendered_percent": 58, "home_rendered_percent": 42,
+            "bookmaker_count": 6, "captured_at": "2097-03-01T10:00:00+00:00"
+          }
+        }
+      },
+      "prints": {"away": "58%", "home": "42%"},
+      "draws": ["away", "home"]
+    }
+  ],
+  "pages": [
+    {
+      "name": "a yes-or-no market",
+      "page": {
+        "id": 2104, "name": "Will the Ashfern bridge open in 2097?", "status": "open", "market_type": "claim", "mutually_exclusive": true,
+        "outcomes": [
+          {"id": 41, "name": "Yes", "probability": 0.795, "rendered_percent": 79},
+          {"id": 42, "name": "No", "probability": 0.205, "rendered_percent": 21}
+        ]
+      },
+      "prints": {"Yes": "79%", "No": "21%"},
+      "title": "79% chance: Will the Ashfern bridge open in 2097?",
+      "title_prints": {"Yes": "79%"}
+    },
+    {
+      "name": "one winner of four",
+      "page": {
+        "id": 2103, "name": "Who wins the Ashfern Cup?", "status": "open", "market_type": "field", "mutually_exclusive": true,
+        "outcomes": [
+          {"id": 31, "name": "Avery Stone", "probability": 0.505, "rendered_percent": 50},
+          {"id": 32, "name": "Blake Rivers", "probability": 0.247, "rendered_percent": 25},
+          {"id": 33, "name": "Casey Moor", "probability": 0.148, "rendered_percent": 15},
+          {"id": 34, "name": "Dana Hill", "probability": 0.1, "rendered_percent": 10}
+        ]
+      },
+      "prints": {"Avery Stone": "50%", "Blake Rivers": "25%", "Casey Moor": "15%", "Dana Hill": "10%"},
+      "title": "Avery Stone 50% - Who wins the Ashfern Cup?",
+      "title_prints": {"Avery Stone": "50%"}
+    },
+    {
+      "name": "two answers that come without a percent share one hundred",
+      "page": {
+        "id": 2108, "name": "Who wins the Ashfern final?", "status": "open", "market_type": "duel", "mutually_exclusive": false,
+        "outcomes": [
+          {"id": 81, "name": "Avery Stone", "probability": 0.615},
+          {"id": 82, "name": "Blake Rivers", "probability": 0.385}
+        ]
+      },
+      "prints": {"Avery Stone": "62%", "Blake Rivers": "38%"},
+      "title": "Avery Stone 62% - Who wins the Ashfern final?",
+      "title_prints": {"Avery Stone": "62%"}
+    },
+    {
+      "name": "a ladder on its own page, which today rounds each rung by itself",
+      "page": {
+        "id": 2101, "name": "How many bridges will Ashfern open in 2097?", "status": "open", "market_type": "quantity", "mutually_exclusive": false,
+        "outcomes": [
+          {"id": 11, "name": "Above 10", "probability": 0.885, "rendered_percent": 88},
+          {"id": 12, "name": "Above 20", "probability": 0.795, "rendered_percent": 79},
+          {"id": 13, "name": "Above 30", "probability": 0.62, "rendered_percent": 62}
+        ]
+      },
+      "prints": {"Above 10": "88%", "Above 20": "79%", "Above 30": "62%"},
+      "ladder_prints": {"Above 10": "89%", "Above 20": "80%", "Above 30": "62%"},
+      "title": "Above 10 88% - How many bridges will Ashfern open in 2097?",
+      "title_prints": {"Above 10": "88%"}
+    },
+    {
+      "name": "a result has no chance in its title",
+      "page": {
+        "id": 2109, "name": "Who won the Ashfern Bowl?", "status": "resolved", "market_type": "field", "mutually_exclusive": true,
+        "outcomes": [
+          {"id": 91, "name": "Avery Stone", "probability": 1.0, "is_winner": true, "resolution_source": "api"},
+          {"id": 92, "name": "Blake Rivers", "probability": 0.0, "is_winner": false, "resolution_source": "api"},
+          {"id": 93, "name": "Casey Moor", "probability": 0.0, "is_winner": false, "resolution_source": "api"}
+        ]
+      },
+      "title": "Avery Stone won - Who won the Ashfern Bowl?",
+      "title_prints": {}
+    }
+  ],
+  "games": [
+    {
+      "name": "a game before it starts",
+      "page": {
+        "id": 3101, "sport": "basketball_nba", "status": "scheduled", "commence_time": "2097-03-02T03:30:00Z",
+        "away_team": "Harbor City Gulls", "home_team": "Ashfern Foxes",
+        "hero_probability": 0.425, "hero_probability_away": 0.575, "hero_probability_source": "blend",
+        "hero_probability_observed_at": "2097-03-01T10:00:00+00:00",
+        "current_odds": {
+          "away_probability": 0.575, "home_probability": 0.425, "away_rendered_percent": 58, "home_rendered_percent": 42,
+          "bookmaker_count": 6, "captured_at": "2097-03-01T10:00:00+00:00"
+        }
+      },
+      "prints": {"away": "58%", "home": "42%"},
+      "title": "Harbor City Gulls vs Ashfern Foxes: Harbor City Gulls 58%, Ashfern Foxes 42%",
+      "title_prints": {"away": "58%", "home": "42%"}
+    },
+    {
+      "name": "a game nobody has quoted since its line opened: the opening pair, and no chance in the title",
+      "page": {
+        "id": 3102, "sport": "basketball_nba", "status": "scheduled", "commence_time": "2097-03-02T03:30:00Z",
+        "away_team": "Harbor City Gulls", "home_team": "Ashfern Foxes",
+        "hero_probability": 0.615, "hero_probability_source": "opening",
+        "current_odds": {
+          "away_probability": 0.335, "home_probability": 0.665, "away_rendered_percent": 33, "home_rendered_percent": 67,
+          "source": "aggregate", "bookmaker_count": 2, "captured_at": "2097-02-01T10:00:00+00:00"
+        }
+      },
+      "prints": {"away": "38%", "home": "62%"},
+      "title": "Harbor City Gulls vs Ashfern Foxes Odds",
+      "title_prints": {}
+    },
+    {
+      "name": "a game with no combined chance shows the sportsbooks' pair",
+      "page": {
+        "id": 3103, "sport": "basketball_nba", "status": "scheduled", "commence_time": "2097-03-02T03:30:00Z",
+        "away_team": "Harbor City Gulls", "home_team": "Ashfern Foxes",
+        "current_odds": {
+          "away_probability": 0.335, "home_probability": 0.665, "away_rendered_percent": 33, "home_rendered_percent": 67,
+          "bookmaker_count": 6, "captured_at": "2097-03-01T10:00:00+00:00"
+        }
+      },
+      "prints": {"away": "33%", "home": "67%"},
+      "title": "Harbor City Gulls vs Ashfern Foxes: Harbor City Gulls 33%, Ashfern Foxes 67%",
+      "title_prints": {"away": "33%", "home": "67%"}
+    }
+  ]
+}

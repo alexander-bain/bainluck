@@ -53,9 +53,11 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from app.utils.container_member_rendered_percent import yes_percent_on_its_page
 from app.utils.container_presentation import MEMBER_MARKET, market_destination
 from app.utils.futures_liveness import leg_is_graded
 from app.utils.futures_source_mark import futures_outcome_source_mark
+from app.utils.graded_card import rendered_percent
 from app.utils.source_mark import no_source_mark, source_mark_on_axis
 from app.utils.tonights_games import _parse_dt
 
@@ -412,6 +414,8 @@ class _SiblingMember:
     raw_market: Mapping[str, Any]
     raw_probability: Optional[float] = None
     stale_quote: bool = False
+    #: False for a rung that several markets share, which is not half of a Yes/No pair.
+    is_yes: bool = True
 
 
 def sibling_family_enabled() -> bool:
@@ -877,9 +881,11 @@ def _subjects_overlap(members: Sequence[_SiblingMember]) -> bool:
     return False
 
 
-def _half_up_percent(prob: float) -> int:
-    """Round ``prob * 100`` half-up to match ``Math.round(prob * 100)`` on the client."""
-    return int(math.floor(prob * 100.0 + 0.5))
+def _printed_percent(member: _SiblingMember) -> int:
+    """The whole percent that the member's own page prints for this row's answer."""
+    if member.is_yes:
+        return yes_percent_on_its_page(member.probability, member.no_probability)
+    return rendered_percent(member.probability)
 
 
 def _build_member_card(member: _SiblingMember) -> dict[str, Any]:
@@ -896,7 +902,7 @@ def _build_member_card(member: _SiblingMember) -> dict[str, Any]:
     )
 
     if member.is_open and member.probability is not None:
-        yes_pct = _half_up_percent(member.probability)
+        yes_pct = _printed_percent(member)
         no_prob = (
             member.no_probability
             if member.no_probability is not None
@@ -1627,6 +1633,10 @@ def select_sibling_family(
                 raw_market=m,
                 raw_probability=prior_prob,
                 stale_quote=False,
+                is_yes=str(target_outcome.get("name") or target_outcome.get("label") or "")
+                .strip()
+                .casefold()
+                == "yes",
             )
         )
 
@@ -1913,7 +1923,7 @@ def select_sibling_family(
                         "label": pm.subject,
                         "probability": pm.probability,
                         "source_mark": pm.source_mark,
-                        "rendered_percent": _half_up_percent(pm.probability),
+                        "rendered_percent": _printed_percent(pm),
                         "observed_at": pm.observed_at,
                     }
                 )

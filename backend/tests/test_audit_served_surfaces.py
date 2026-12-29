@@ -647,7 +647,7 @@ def made_up_site(asked, live_answers):
     still_open = {**HOME_LOST, "ticker": HOME_SIDE["ticker"], "result": ""}
     settled = {**HOME_LOST, "ticker": "KXNBAGAME-97FEB28LALLAC-LAC"}
     answers = {
-        "/api/feed": {"items": cards},
+        sr.DISCOVER.removeprefix(sr.SITE): {"items": cards},
         "/api/futures/21?representation=verified_title": page,
         "/api/futures/21/history?hours=168": line(EARLIER),
         "/api/futures/21/history?hours=720&range=full": line(EARLIER),
@@ -668,9 +668,11 @@ def made_up_site(asked, live_answers):
         "/api/events/33/game-markets": None,
     }
 
-    def read(url, at_once=False):
+    def read(url, at_once=False, text=False):
         path = url.removeprefix(sr.SITE).removeprefix(sr.KALSHI)
         asked.append(path)
+        if text:
+            return "<title>Choice 1 50% - Which one? | Bain Luck</title>"
         if path == "/api/events/live":
             return {"events": live_answers.pop(0)}
         if path == f"/events/{GAME}?with_nested_markets=true":

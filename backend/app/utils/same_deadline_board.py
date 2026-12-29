@@ -24,9 +24,11 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from app.utils.container_member_rendered_percent import yes_percent_on_its_page
 from app.utils.container_presentation import MEMBER_MARKET, market_destination
 from app.utils.field_band import _iso_utc, _validate_narrative_copy, parse_market_ref
 from app.utils.futures_liveness import leg_is_graded
+from app.utils.graded_card import rendered_percent
 from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, repair_lopsided_group
 from app.utils.tonights_games import _parse_dt
 
@@ -711,11 +713,6 @@ def _classify_candidate(
     )
 
 
-def _half_up_percent(prob: float) -> int:
-    """Round ``prob * 100`` half-up to match ``Math.round(prob * 100)`` on the client."""
-    return int(math.floor(prob * 100.0 + 0.5))
-
-
 def _binary_source_marks(
     source: Any,
     yes_outcome: Mapping[str, Any],
@@ -740,6 +737,13 @@ def _binary_source_marks(
         )
 
     yes_mark = quote(yes_outcome, yes_probability)
+    percent = yes_percent_on_its_page(yes_probability, no_probability)
+    if yes_mark["state"] == "single" and percent != rendered_percent(yes_probability):
+        yes_mark["method"] = (
+            f"The source gave {100 * yes_probability:g}%. The card rounds it to {percent}%."
+            if abs(100 * yes_probability - percent) <= 0.5 + 1e-8
+            else "The card scales the Yes and No probabilities together to total 100%"
+        )
     if no_outcome is not None and no_outcome.get("resolution_source") == "ungradeable_result":
         no_mark = no_source_mark("result_unknown")
     elif no_probability is None:
@@ -755,17 +759,13 @@ def _binary_source_marks(
         no_mark = no_source_mark("display_basis_conflict")
     else:
         no_mark = quote(no_outcome or {}, no_probability)
-        if no_mark["state"] == "single" and _half_up_percent(
-            no_probability
-        ) != 100 - _half_up_percent(yes_probability):
-            no_mark["method"] = "Rounded with Yes so the two rows total 100%"
     return yes_mark, no_mark
 
 
 def _build_binary_member_card(item: _QualifiedDeadlineMarket) -> dict[str, Any]:
     """Build the container member card for one binary market with single-venue attribution."""
     base = item.raw_market
-    yes_pct = _half_up_percent(item.probability)
+    yes_pct = yes_percent_on_its_page(item.probability, item.no_probability)
     no_prob = (
         item.no_probability
         if item.no_probability is not None
@@ -1043,7 +1043,7 @@ def select_same_deadline_board(
             "label": item.label,
             "probability": item.probability,
             "source_mark": deepcopy(item.yes_source_mark),
-            "rendered_percent": _half_up_percent(item.probability),
+            "rendered_percent": yes_percent_on_its_page(item.probability, item.no_probability),
             "observed_at": item.observed_at,
         }
         for item in shown_rows

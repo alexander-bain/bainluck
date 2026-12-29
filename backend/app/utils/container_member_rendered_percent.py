@@ -26,6 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket, FuturesOutcome
+from app.utils.graded_card import rendered_percent
 from app.utils.outcome_display import normalize_display_probs
 
 logger = logging.getLogger(__name__)
@@ -81,6 +82,18 @@ def member_yes_rendered_percent(
     )
     rp = rows[0].get("rendered_percent")
     return int(rp) if rp is not None else None
+
+
+def yes_percent_on_its_page(yes_prob: float, no_prob: float | None = None) -> int:
+    """The whole percent that a yes-or-no market's own page prints for Yes (#14071).
+
+    For a grouped card's row. Rounding the chance there a second time prints another
+    number whenever it sits on a half per cent: 79.5% is 79% on the page, because the
+    spare point goes to No. ``no_prob`` is the stored price of No; without one, No is
+    what Yes leaves. A pair that the page cannot share 100 between is rounded plainly.
+    """
+    whole = member_yes_rendered_percent(yes_prob, 1.0 - yes_prob if no_prob is None else no_prob)
+    return int(rendered_percent(yes_prob)) if whole is None else whole
 
 
 async def load_board_member_rendered_percents(
