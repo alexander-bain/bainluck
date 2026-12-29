@@ -18,6 +18,7 @@ import {
   cardOneVersion,
   countVersionStep,
   drawVersion,
+  resumeVersions,
   resetVersionsForTests,
   VERSIONS_STORE,
 } from "@/lib/guess/versions";
@@ -127,6 +128,7 @@ describe("#15273: versions of a screen", () => {
     countVersionStep("landing", DAY, TAGS);
     await settle();
     resetVersionsForTests();
+    resumeVersions();
     countVersionStep("landing", DAY, TAGS);
     countVersionStep("card_1", DAY, TAGS);
     await settle();
@@ -278,9 +280,30 @@ describe("#15273: three versions of an ad visitor's card 1", () => {
     expect(find("no-betting-note")).not.toBeNull();
   });
 
-  it("leaves everyone who didn't come from an ad on the card as it was, with nothing kept", async () => {
+  it("counts on for a game reopened without the ad's link in the same tab", async () => {
+    draw(0.4);
+    await open(`/guess${AD}`);
+    await tap(1);
+    expect(sent()).toHaveLength(2);
+    await act(async () => root?.unmount());
+    resetVersionsForTests();
+    resetDailyFunnelAttributionForTests();
+    jest.setSystemTime(Date.now() + 1000);
+    await open("/guess");
+    await act(async () => find("carry-on")?.click());
+    jest.setSystemTime(Date.now() + 1000);
+    if (find("next-button")) await act(async () => find("next-button")?.click());
+    jest.setSystemTime(Date.now() + 1000);
+    await tap(0);
+    if (find("lock-button")) await act(async () => find("lock-button")?.click());
+    expect(sent().slice(2)).toEqual([{ test: CARD_ONE_TEST, version: "b", steps: ["card_2"], ...TAGS }]);
+  });
+
+  it("leaves everyone who didn't come from an ad on the card as it was, with nothing kept or read", async () => {
     draw(0.9);
+    const read = jest.spyOn(Storage.prototype, "getItem");
     await open("/guess?from=start");
+    expect(read.mock.calls.map(([key]) => key)).not.toContain(VERSIONS_STORE);
     expect(find("card-one-split")).toBeNull();
     expect(window.sessionStorage.getItem(VERSIONS_STORE)).toBeNull();
     expect(sent()).toEqual([]);

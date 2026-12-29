@@ -104,6 +104,11 @@ function isLooking(): boolean {
   return lookAsked() !== null || rows.some((one) => one.out);
 }
 
+/** Picks up what this tab drew before a reload. Only an ad visitor's game reads the tab's storage. */
+export function resumeVersions(): void {
+  if (typeof window !== "undefined") all();
+}
+
 /** Draws this visit's version of a test, once. Call it before the visit's landing is counted. */
 export function drawVersion(test: string, versions: readonly string[], round: string): void {
   if (typeof window === "undefined") return;
@@ -131,7 +136,8 @@ export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_
  * own landing in the same row.
  */
 export function countVersionStep(step: string, round: string, tags: AdTags): void {
-  if (typeof window === "undefined" || !COUNTED.has(step) || isLooking()) return;
+  // Nothing drawn or picked up: not an ad visitor's game, so the tab's storage isn't touched.
+  if (drawn === null || !COUNTED.has(step) || isLooking()) return;
   const rows = Object.entries(all()).filter(([, one]) => one.round === round);
   const first = rows.find(([, one]) => one.tags)?.[1].tags ?? {
     utm_source: tags.utm_source,
