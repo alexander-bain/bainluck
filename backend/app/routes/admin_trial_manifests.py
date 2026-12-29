@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.routes import admin_utils
@@ -33,6 +33,7 @@ from app.utils.trial_manifest_contract import (
     ManifestIntegrityError,
     ManifestNotFoundError,
     ManifestValidationError,
+    validate_sealed_items,
 )
 
 PRIVATE = {"Cache-Control": "private, no-store"}
@@ -53,6 +54,14 @@ class SealTrialManifestIn(BaseModel):
     manifest_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     public_metadata: dict[str, Any] = Field(default_factory=dict)
     sealed_payload: dict[str, Any]
+
+    @model_validator(mode="after")
+    def check_sealed_items_alignment(self) -> "SealTrialManifestIn":
+        try:
+            validate_sealed_items(self.item_count, self.sealed_payload)
+        except ManifestValidationError as exc:
+            raise ValueError(str(exc)) from exc
+        return self
 
 
 @router.get("/admin/ranking/evals/manifests")

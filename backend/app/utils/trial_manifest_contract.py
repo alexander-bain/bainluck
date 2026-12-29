@@ -189,6 +189,37 @@ def canonical_manifest_json(payload: Mapping[str, Any]) -> str:
         ) from exc
 
 
+def validate_sealed_items(
+    item_count: int, sealed_payload: Mapping[str, Any]
+) -> None:
+    """Enforce ``item_count == len(sealed_payload['items'])`` and key alignment.
+
+    Prevents an incomplete forecast submission (e.g. ``item_count=50`` with 49
+    items, or a map key that disagrees with its entry's ``item_key``) from
+    being permanently sealed with a wrong denominator (#16355).
+    """
+    items = sealed_payload.get("items")
+    if not isinstance(items, Mapping) or not items:
+        raise ManifestValidationError(
+            "sealed_payload must contain a non-empty 'items' mapping."
+        )
+    if len(items) != item_count:
+        raise ManifestValidationError(
+            f"item_count ({item_count}) does not match len(sealed_payload['items']) ({len(items)})."
+        )
+    for map_key, entry in items.items():
+        if not isinstance(entry, Mapping):
+            raise ManifestValidationError(
+                f"sealed_payload['items'][{map_key!r}] must be a JSON object."
+            )
+        inner_key = entry.get("item_key")
+        if not isinstance(inner_key, str) or inner_key != map_key:
+            raise ManifestValidationError(
+                f"sealed_payload['items'][{map_key!r}].item_key ({inner_key!r}) "
+                f"must match map key {map_key!r}."
+            )
+
+
 def find_forbidden_public_keys(value: Any, _path: str = "$") -> list[str]:
     """Recursively locate any sealed/truth key names inside ``public_metadata``."""
     hits: list[str] = []
@@ -351,6 +382,7 @@ def validate_trial_manifest_input(
     # and reject NaN/Infinity before hashing or DB write.
     pub_clean = json.loads(canonical_manifest_json(pub_raw))
     sealed_clean = json.loads(canonical_manifest_json(sealed_payload))
+    validate_sealed_items(item_count, sealed_clean)
 
     computed = compute_manifest_sha256(
         schema_version=schema_version,

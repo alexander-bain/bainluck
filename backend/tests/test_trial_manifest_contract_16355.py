@@ -36,11 +36,13 @@ def _base_kwargs(**overrides) -> dict:
         "sealed_payload": {
             "items": {
                 "h-0": {
+                    "item_key": "h-0",
                     "arm": SEALED_SENTINEL,
                     "generator_family": "fam_a",
                     "frozen_scores": {"score": 0.72, "rank": 1},
                 },
                 "h-1": {
+                    "item_key": "h-1",
                     "arm": "arm_beta",
                     "generator_family": "fam_b",
                     "frozen_scores": {"score": 0.61, "rank": 2},
@@ -64,11 +66,13 @@ def test_canonical_digest_is_deterministic_and_sensitive_to_every_field():
             sealed_payload={
                 "items": {
                     "h-1": {
+                        "item_key": "h-1",
                         "frozen_scores": {"rank": 2, "score": 0.61},
                         "generator_family": "fam_b",
                         "arm": "arm_beta",
                     },
                     "h-0": {
+                        "item_key": "h-0",
                         "frozen_scores": {"rank": 1, "score": 0.72},
                         "generator_family": "fam_a",
                         "arm": SEALED_SENTINEL,
@@ -98,9 +102,9 @@ def test_canonical_digest_is_deterministic_and_sensitive_to_every_field():
         {"trial_key": "harbor-wave-12-b"},
         {"batch_id": "harbor-wave-13"},
         {"snapshot_id": "snap-harbor-002"},
-        {"item_count": 3},
+        {"item_count": 3, "sealed_payload": {"items": {"h-0": {"item_key": "h-0", "arm": "a"}, "h-1": {"item_key": "h-1", "arm": "b"}, "h-2": {"item_key": "h-2", "arm": "c"}}}},
         {"public_metadata": {"wave": 13, "surface": "classic"}},
-        {"sealed_payload": {"items": {"h-0": {"arm": "other"}}}},
+        {"sealed_payload": {"items": {"h-0": {"item_key": "h-0", "arm": "other"}, "h-1": {"item_key": "h-1", "arm": "arm_beta"}}}},
     ):
         alt = contract.validate_trial_manifest_input(**_base_kwargs(**mutation))
         assert alt.manifest_sha256 != v1.manifest_sha256
@@ -353,3 +357,89 @@ def test_cli_export_requires_trial_key_for_sealed_or_verify():
         cli_mod.main(["--verify-only"])
     # Sanity check hashlib imported cleanly for callers verifying hex length.
     assert len(hashlib.sha256(b"x").hexdigest()) == 64
+
+
+def test_missing_forecast_count_and_key_alignment_rejected():
+    # item_count=2 with only 1 item.
+    one_item = {
+        "items": {"h-0": {"item_key": "h-0", "arm": SEALED_SENTINEL}}
+    }
+    with pytest.raises(
+        contract.ManifestValidationError,
+        match=r"item_count \(2\) does not match len\(sealed_payload\['items'\]\) \(1\)",
+    ):
+        contract.validate_trial_manifest_input(
+            **_base_kwargs(item_count=2, sealed_payload=one_item)
+        )
+
+    # item_count=50 with 49 items (Checker's exact replay).
+    forty_nine = {
+        "items": {
+            f"h-{i}": {"item_key": f"h-{i}", "arm": "arm_alpha"}
+            for i in range(49)
+        }
+    }
+    with pytest.raises(
+        contract.ManifestValidationError,
+        match=r"item_count \(50\) does not match len\(sealed_payload\['items'\]\) \(49\)",
+    ):
+        contract.validate_trial_manifest_input(
+            **_base_kwargs(item_count=50, sealed_payload=forty_nine)
+        )
+
+    # Mismatched map key vs inner item_key.
+    mismatched_key = {
+        "items": {
+            "h-0": {"item_key": "h-0", "arm": "arm_alpha"},
+            "h-1": {"item_key": "h-wrong", "arm": "arm_beta"},
+        }
+    }
+    with pytest.raises(
+        contract.ManifestValidationError,
+        match=r"must match map key 'h-1'",
+    ):
+        contract.validate_trial_manifest_input(
+            **_base_kwargs(item_count=2, sealed_payload=mismatched_key)
+        )
+
+    # Missing inner item_key.
+    missing_inner_key = {
+        "items": {
+            "h-0": {"arm": "arm_alpha"},
+            "h-1": {"item_key": "h-1", "arm": "arm_beta"},
+        }
+    }
+    with pytest.raises(
+        contract.ManifestValidationError,
+        match=r"must match map key 'h-0'",
+    ):
+        contract.validate_trial_manifest_input(
+            **_base_kwargs(item_count=2, sealed_payload=missing_inner_key)
+        )
+
+    # Missing items mapping.
+    with pytest.raises(
+        contract.ManifestValidationError,
+        match=r"non-empty 'items' mapping",
+    ):
+        contract.validate_trial_manifest_input(
+            **_base_kwargs(item_count=1, sealed_payload={"other": 1})
+        )
+
+    # FastAPI request model rejects incomplete and mismatched payloads directly.
+    with pytest.raises(ValueError, match="does not match"):
+        route_mod.SealTrialManifestIn(
+            trial_key="harbor-wave-12-a",
+            batch_id="harbor-wave-12",
+            snapshot_id="snap-harbor-001",
+            item_count=2,
+            sealed_payload=one_item,
+        )
+    with pytest.raises(ValueError, match="must match map key"):
+        route_mod.SealTrialManifestIn(
+            trial_key="harbor-wave-12-a",
+            batch_id="harbor-wave-12",
+            snapshot_id="snap-harbor-001",
+            item_count=2,
+            sealed_payload=mismatched_key,
+        )

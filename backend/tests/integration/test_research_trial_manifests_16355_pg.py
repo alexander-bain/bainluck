@@ -50,6 +50,7 @@ from app.utils.trial_manifest_contract import (
     ManifestConflictError,
     ManifestDigestMismatchError,
     ManifestIntegrityError,
+    ManifestValidationError,
     compute_manifest_sha256,
     validate_trial_manifest_input,
 )
@@ -98,10 +99,17 @@ def _sample_manifest(
         "sealed_payload": {
             "items": {
                 "h-0": {
+                    "item_key": "h-0",
                     "arm": arm,
                     "generator_family": "fam_one",
                     "frozen_scores": {"e1": 0.72, "rank": 1, "ratio": 1.0},
-                }
+                },
+                "h-1": {
+                    "item_key": "h-1",
+                    "arm": "arm_control",
+                    "generator_family": "fam_two",
+                    "frozen_scores": {"e1": 0.58, "rank": 2, "ratio": 0.5},
+                },
             }
         },
         "is_historical_backfill": is_historical_backfill,
@@ -226,11 +234,48 @@ async def test_duplicate_digest_mismatch_and_concurrent_writers(pg_env):
                 expected_sha256="f" * 64,
                 commit=True,
             )
+
+    # Missing-forecast count mismatch (2 vs 1, 50 vs 49) and key mismatch refused before DB write.
+    for bad_key, bad_count, bad_payload in (
+        (
+            "rtm-miss-2-1",
+            2,
+            {"items": {"h-0": {"item_key": "h-0", "arm": SEALED_SENTINEL}}},
+        ),
+        (
+            "rtm-miss-50-49",
+            50,
+            {
+                "items": {
+                    f"h-{i}": {"item_key": f"h-{i}", "arm": "arm_alpha"}
+                    for i in range(49)
+                }
+            },
+        ),
+        (
+            "rtm-bad-map-key",
+            2,
+            {
+                "items": {
+                    "h-0": {"item_key": "h-0", "arm": "arm_alpha"},
+                    "h-1": {"item_key": "h-other", "arm": "arm_beta"},
+                }
+            },
+        ),
+    ):
+        kw = _sample_manifest(bad_key)
+        kw["item_count"] = bad_count
+        kw["sealed_payload"] = bad_payload
+        async with maker() as s:
+            with pytest.raises(ManifestValidationError):
+                await seal_trial_manifest(s, **kw, commit=True)
+
     async with maker() as s:
         cnt = (
             await s.execute(
                 text(
-                    "SELECT count(*) FROM research_trial_manifests WHERE trial_key = 'rtm-bad-sha'"
+                    "SELECT count(*) FROM research_trial_manifests "
+                    "WHERE trial_key IN ('rtm-bad-sha', 'rtm-miss-2-1', 'rtm-miss-50-49', 'rtm-bad-map-key')"
                 )
             )
         ).scalar_one()
