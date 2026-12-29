@@ -5599,6 +5599,45 @@ async def test_the_other_schools_market_alone_leaves_no_instant_answer(tied_page
     assert "instant_answer" not in after
 
 
+@pytest.mark.parametrize("leads_on", [(), ("hoops",), ("seeds",), ("hoops", "seeds")])
+async def test_the_answer_stands_when_the_school_leads_a_board_on_price(tied_page, leads_on):
+    """Checker's replay through the route and a real database. Two boards list Marlow.
+    Where a rival is priced above it the card moves Marlow to the head and marks it;
+    where Marlow leads on price the card is left alone and carries no mark. The answer
+    has both boards either way, each with Marlow's own number."""
+    seeds = "NCAA Tournament 2030: top seeds"
+    trails, leads = ("Lakeside", "Marlow", "Hillside"), ("Marlow", "Lakeside", "Hillside")
+    _before, after = await tied_page(
+        "marlow march madness",
+        _priced("hoops", _HOOPS, options=leads if "hoops" in leads_on else trails),
+        _priced("seeds", seeds, options=leads if "seeds" in leads_on else trails),
+    )
+    for key, title in (("hoops", _HOOPS), ("seeds", seeds)):
+        card = _card_named(after, title)
+        assert card["top_outcomes"][0]["name"] == "Marlow"
+        # The card's own contract is unchanged: a leader is not marked.
+        assert (card["matched_outcome"] is None) == (key in leads_on), key
+        assert bool(card["top_outcomes"][0].get("query_match")) == (key not in leads_on), key
+    answer = after["instant_answer"]
+    assert answer["label"] == "Marlow"
+    assert sorted(row["label"] for row in answer["rows"]) == sorted([_HOOPS, seeds])
+    for row in answer["rows"]:
+        lead = _card_named(after, row["label"])["top_outcomes"][0]
+        assert (row["outcome_id"], row["probability"]) == (lead["id"], lead["probability"])
+
+
+async def test_a_board_led_by_another_school_is_still_no_row(tied_page):
+    """The control: a favourite the search does not name is not taken for the answer."""
+    seeds = "NCAA Tournament 2030: top seeds"
+    _before, after = await tied_page(
+        "marlow march madness",
+        _priced("hoops", _HOOPS, options=("Lakeside", "Marlow", "Hillside")),
+        _priced("seeds", seeds, options=("Lakeside", "Hillside", "Eastmere")),
+    )
+    assert {_HOOPS} <= set(_titles(after))
+    assert "instant_answer" not in after
+
+
 async def test_one_board_is_not_an_instant_answer(tied_page):
     _before, after = await tied_page("marlow march madness", _priced("hoops", _HOOPS))
     assert _titles(after) == [_HOOPS] and "instant_answer" not in after

@@ -285,7 +285,13 @@ def test_the_route_sets_it_on_page_one_of_a_plain_search_and_omits_it_otherwise(
     at = src.index("# #14073: the instant answer.")
     block = src[at : src.index("# #14073/#1206: an empty page", at)]
     assert "if page == 1 and not sport and not tags and _number_intent is None:" in block
-    assert "instant_answer(formatted_futures, [t for t, _e in expanded])" in block
+    assert "instant_answer(\n            formatted_futures,\n            [t for t, _e in expanded]," in block
+    # And which unmarked leaders the search names, asked of the page's own markets and cards.
+    assert "leads=_search_named_leaders(" in block
+    assert (
+        "futures_markets, formatted_futures, expanded, _withheld_by_market, _named_entities"
+        in block
+    )
     assert (
         'if _instant_answer is not None:\n            _payload["instant_answer"] = _instant_answer'
         in block
@@ -472,3 +478,319 @@ def test_an_option_of_two_words_is_named_by_the_two_together():
     junior = yes_no(8, "Will Dara Vane Jr. make the cut at the Masters?")
     cut = yes_no(9, "Will Dara Vane make the cut at the Masters?")
     assert _rows([champion, apart, junior, cut], words) == [1, 9]
+
+
+# --- a board the option already leads -----------------------------------------------------------
+#
+# Checker's replay. A card marks the option the search names (`query_match`) only when it
+# had to MOVE it to the head: an option that leads on price is left unmarked, because the
+# card needs no change. The answer counted marked boards only, so the moment the searched
+# school took first place on one of two boards, that board stopped counting and the whole
+# answer went. The route now says which unmarked leaders the search names (`leads`).
+
+
+def led(market_id, title, option="Marlow", probability=0.4, **more):
+    """A board the searched option leads on price: no mark, no `matched_outcome`."""
+    return {
+        "id": market_id,
+        "name": title,
+        "status": "open",
+        "top_outcomes": [
+            {
+                "id": market_id * 10,
+                "name": option,
+                "probability": probability,
+                "is_winner": False,
+            },
+            {"id": 1, "name": "Lakeside", "probability": 0.39},
+            {"id": 2, "name": "Hillside", "probability": 0.21},
+        ],
+        "matched_outcome": None,
+        **more,
+    }
+
+
+def _lead(card, entity_id=None):
+    return {
+        card["id"]: {
+            "outcome_id": card["top_outcomes"][0]["id"],
+            "entity_id": entity_id,
+        }
+    }
+
+
+LED = led(11, "Men's 2030 College Basketball Champion")
+LED_TOO = led(
+    12, "NCAA Tournament 2030: teams to reach the Final Four", probability=0.55
+)
+
+
+def test_a_board_the_option_leads_counts_once_the_route_says_the_search_names_it():
+    assert (
+        instant_answer([FOUR, LED], WORDS) is None
+    ), "unsaid, a leader is only a favourite"
+    answer = instant_answer([FOUR, LED], WORDS, leads=_lead(LED))
+    assert answer["label"] == "Marlow"
+    assert answer["rows"] == [
+        {"market_id": 2, "outcome_id": 20, "label": FOUR["name"], "probability": 0.06},
+        {"market_id": 11, "outcome_id": 110, "label": LED["name"], "probability": 0.4},
+    ]
+
+
+def test_every_board_led_by_the_option_is_still_an_answer():
+    answer = instant_answer(
+        [LED, LED_TOO], WORDS, leads={**_lead(LED), **_lead(LED_TOO)}
+    )
+    assert [row["market_id"] for row in answer["rows"]] == [11, 12]
+    assert [row["probability"] for row in answer["rows"]] == [0.4, 0.55]
+
+
+@pytest.mark.parametrize("count", [2, 3, 4])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_the_answer_is_the_same_whichever_boards_the_option_leads(count, reverse):
+    """Two to four boards; every split between moved-to-the-head and led-on-price."""
+    titles = [
+        "Men's 2030 College Basketball Champion",
+        "NCAA Tournament 2030: teams to reach the Final Four",
+        "Men's College Basketball Tournament: Top 4 Seeds",
+        "Men's College Basketball Tournament: Top 2 Seeds",
+    ][:count]
+    for mask in range(2**count):
+        cards, leads = [], {}
+        for at, title in enumerate(titles):
+            if mask >> at & 1:
+                board = led(at + 1, title)
+                leads.update(_lead(board))
+            else:
+                board = card(at + 1, title, probability=0.4)
+            cards.append(board)
+        if reverse:
+            cards.reverse()
+        answer = instant_answer(cards, WORDS, leads=leads)
+        assert answer is not None, mask
+        assert [row["market_id"] for row in answer["rows"]] == [
+            c["id"] for c in cards
+        ], mask
+        assert {row["probability"] for row in answer["rows"]} == {0.4}, mask
+
+
+def test_a_leader_the_search_does_not_name_is_no_row():
+    other = led(11, "Men's 2030 College Basketball Champion", option="Lakeside")
+    assert instant_answer([FOUR, other], WORDS, leads={}) is None
+    # Said to be named, but the row at the head is another option: not taken on trust.
+    stale = {11: {"outcome_id": 999, "entity_id": None}}
+    assert instant_answer([FOUR, other], WORDS, leads=stale) is None
+
+
+def test_a_leader_that_names_another_option_is_another_answer():
+    """Two boards that lead with different options are two answers, marked or not."""
+    lakeside = led(11, "Men's 2030 College Basketball Champion", option="Lakeside")
+    assert instant_answer([FOUR, lakeside], WORDS, leads=_lead(lakeside)) is None
+
+
+def test_a_led_board_is_held_to_every_other_rule_of_a_row():
+    for broken in (
+        led(11, LED["name"], status="resolved"),
+        led(11, LED["name"], no_recent_probability=True),
+        led(11, LED["name"], probability=None),
+        led(11, "ACC regular season winner"),  # its title answers no word of the search
+    ):
+        assert (
+            instant_answer([FOUR, broken], WORDS, leads=_lead(broken)) is None
+        ), broken
+    graded = led(11, LED["name"])
+    graded["top_outcomes"][0].update(
+        is_winner=True, resolution_source=SETTLEMENT_SOURCE
+    )
+    assert instant_answer([FOUR, graded], WORDS, leads=_lead(graded)) is None
+
+
+def test_the_registrys_thing_is_carried_from_a_led_board_and_two_things_are_two_answers():
+    same = card(2, FOUR["name"], probability=0.06)
+    same["matched_outcome"]["entity_id"] = 77
+    assert instant_answer([same, LED], WORDS, leads=_lead(LED, 77))["entity_id"] == 77
+    assert instant_answer([FOUR, LED], WORDS, leads=_lead(LED, 77))["entity_id"] == 77
+    assert instant_answer([same, LED], WORDS, leads=_lead(LED, 78)) is None
+
+
+def test_a_yes_or_no_market_joins_an_answer_a_led_board_began():
+    answer = instant_answer([LED, MAKES_IT], WORDS, leads=_lead(LED))
+    assert [row["market_id"] for row in answer["rows"]] == [11, 7]
+
+
+def test_the_led_boards_and_the_cards_are_left_as_they_were():
+    import copy
+
+    cards, leads = [copy.deepcopy(LED), copy.deepcopy(FOUR)], _lead(LED)
+    before = copy.deepcopy((cards, leads))
+    instant_answer(cards, WORDS, leads=leads)
+    assert (cards, leads) == before
+
+
+# --- which unmarked leaders the search names: the route's side ------------------------------------
+
+
+class _Leg:
+    def __init__(self, oid, name, prob):
+        self.id = oid
+        self.name = name
+        self.current_probability = prob
+        self.current_yes_bid = None if prob is None else max(prob - 0.01, 0.0)
+        self.current_yes_ask = None if prob is None else min(prob + 0.01, 1.0)
+        self.current_american_odds = None
+        self.rank = None
+        self.probability_change_24h = None
+        self.last_updated = None
+        self.external_id = f"ext-{oid}"
+        self.is_winner = None
+        self.resolution_source = None
+
+
+class _Board:
+    def __init__(self, mid, title, legs, tied=()):
+        self.id = mid
+        self.name = title
+        self.outcomes = [
+            _Leg(mid * 10 + at, name, prob) for at, (name, prob) in enumerate(legs)
+        ]
+        self.sport = None
+        self.category = "sports"
+        self.llm_sport_category = "basketball_ncaab"
+        self.market_tier = 1
+        self.market_type = None
+        self.status = "open"
+        self.source = "kalshi"
+        self.resolution_date = None
+        self.updated_at = None
+        self.mutually_exclusive = True
+        self.external_id = None
+        self.market_metadata = {
+            "cu_entity_links": {"batch": "t", "title": [], "options": list(tied)}
+        }
+
+
+def _typed(text):
+    return [(word, None) for word in text.split()]
+
+
+def _served(market, text, named_entities=()):
+    from app.routes.events import _build_search_top_outcomes
+
+    rows = _build_search_top_outcomes(
+        market,
+        limit=5,
+        lean=False,
+        withheld=None,
+        query_terms=_typed(text),
+        named_entities=named_entities,
+    )
+    return {
+        "id": market.id,
+        "name": market.name,
+        "status": "open",
+        "top_outcomes": rows,
+    }
+
+
+def _leaders(markets, text, withheld=None, named_entities=()):
+    cards = [_served(market, text, named_entities) for market in markets]
+    return cards, route._search_named_leaders(
+        markets, cards, _typed(text), withheld or {}, named_entities
+    )
+
+
+HOOPS = "Men's 2030 College Basketball Champion"
+
+
+def test_a_leader_the_search_names_is_said_and_a_moved_option_is_not():
+    leads = _Board(1, HOOPS, [("Marlow", 0.40), ("Lakeside", 0.39), ("Hillside", 0.21)])
+    trails = _Board(
+        2,
+        "NCAA Tournament 2030: top seeds",
+        [("Marlow", 0.40), ("Lakeside", 0.41), ("Hillside", 0.19)],
+    )
+    cards, said = _leaders([leads, trails], "marlow march madness")
+    assert (
+        cards[0]["top_outcomes"][0].get("query_match") is None
+    ), "a leader is left unmarked"
+    assert (
+        cards[1]["top_outcomes"][0]["query_match"] is True
+    ), "a moved option is marked"
+    assert said == {1: {"outcome_id": 10, "entity_id": None}}
+    # Checker's replay end to end: the answer has both boards, each with the school's number.
+    answer = instant_answer(cards, ["marlow", "march", "madness"], leads=said)
+    assert [(row["market_id"], row["probability"]) for row in answer["rows"]] == [
+        (1, 0.4),
+        (2, 0.4),
+    ]
+    assert (
+        instant_answer(cards, ["marlow", "march", "madness"]) is None
+    ), "the fault, unsaid"
+
+
+def test_a_favourite_the_search_does_not_name_is_not_said():
+    board = _Board(1, HOOPS, [("Lakeside", 0.5), ("Hillside", 0.3), ("Eastmere", 0.2)])
+    assert _leaders([board], "marlow march madness")[1] == {}
+    # Nor when the title answers every word typed: no option is asked for.
+    assert _leaders([board], "college basketball")[1] == {}
+
+
+def test_a_longer_name_at_the_head_is_not_said_for_the_name_typed():
+    """#16865's rule is the one asked: the head is "Marlow State", the search is Marlow."""
+    both = _Board(1, HOOPS, [("Marlow State", 0.5), ("Lakeside", 0.3), ("Marlow", 0.2)])
+    cards, said = _leaders([both], "marlow march madness")
+    assert (
+        cards[0]["top_outcomes"][0]["name"] == "Marlow" and said == {}
+    ), "moved and marked"
+    no_number = _Board(
+        1, HOOPS, [("Marlow State", 0.5), ("Lakeside", 0.3), ("Marlow", None)]
+    )
+    cards, said = _leaders([no_number], "marlow march madness")
+    assert cards[0]["top_outcomes"][0]["name"] == "Marlow State" and said == {}
+    # With no "Marlow" on the board the longer name is the only match, as it always was.
+    only = _Board(1, HOOPS, [("Marlow State", 0.5), ("Lakeside", 0.3)])
+    assert _leaders([only], "marlow march madness")[1] == {
+        1: {"outcome_id": 10, "entity_id": None}
+    }
+
+
+def test_a_leader_whose_price_is_withheld_is_not_said():
+    board = _Board(1, HOOPS, [("Marlow", 0.40), ("Lakeside", 0.39)])
+    cards = [_served(board, "marlow march madness")]
+    said = route._search_named_leaders(
+        [board], cards, _typed("marlow march madness"), {1: {10}}, ()
+    )
+    assert said == {}
+
+
+def test_a_leader_named_through_the_registry_carries_the_registrys_thing():
+    from app.utils.cu_entity_search import NamedEntity
+
+    reds = NamedEntity(9, "the reds", frozenset({"marlow", "marlow reds", "the reds"}))
+    board = _Board(1, HOOPS, [("Marlow", 0.40), ("Lakeside", 0.39)], tied=[9])
+    _cards, said = _leaders([board], "reds march madness", named_entities=(reds,))
+    assert said == {1: {"outcome_id": 10, "entity_id": 9}}
+    _cards, said = _leaders([board], "marlow march madness", named_entities=(reds,))
+    assert said == {
+        1: {"outcome_id": 10, "entity_id": 9}
+    }, "by its words, and the thing is known"
+
+
+def test_cards_and_markets_are_paired_by_id_and_a_card_with_no_market_is_skipped():
+    one = _Board(1, HOOPS, [("Marlow", 0.40), ("Lakeside", 0.39)])
+    two = _Board(
+        2, "NCAA Tournament 2030: top seeds", [("Marlow", 0.6), ("Lakeside", 0.2)]
+    )
+    cards = [_served(two, "marlow march madness"), _served(one, "marlow march madness")]
+    stray = {
+        "id": 99,
+        "name": "x",
+        "top_outcomes": [{"id": 990, "name": "Marlow", "probability": 0.5}],
+    }
+    said = route._search_named_leaders(
+        [one, two], [*cards, stray, {"id": 1}], _typed("marlow march madness"), {}, ()
+    )
+    assert said == {
+        1: {"outcome_id": 10, "entity_id": None},
+        2: {"outcome_id": 20, "entity_id": None},
+    }

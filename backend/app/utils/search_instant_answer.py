@@ -35,9 +35,14 @@ them chosen by nothing the reader typed would answer a question not asked.
 
 There are two kinds of row:
 
-* A BOARD that leads with the option the search names (``top_outcomes[0].query_match``),
-  with a number it may print that the venue has not graded. The row's number is that
-  option's. These rows say which option the answer is about.
+* A BOARD that leads with the option the search names, with a number it may print that
+  the venue has not graded. The row's number is that option's. These rows say which
+  option the answer is about. The option leads the card in one of two ways, and both
+  count: the card moved it to the head and marked it (``top_outcomes[0].query_match``),
+  or it already leads on price. A card leaves a natural leader unmarked, and its
+  ``matched_outcome`` null, because the card needs no change; so for those the route
+  asks the card's own rule which option the search names and hands the answer in
+  (``leads``). A favourite the search does not name is no row.
 * A YES-OR-NO MARKET about that option: exactly a "Yes" and a "No", and a title that
   names the option ("Will Stanford make the NCAA Tournament?"). The row's number is
   the "Yes". Its title has to answer a word of the search other than the option's own
@@ -71,7 +76,7 @@ card's numbers from a live price stream, the row for ``outcome_id`` on the card 
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from app.services.entity_registry import normalize_alias
@@ -196,13 +201,28 @@ def _may_print(leg: dict) -> bool:
     return not leg_is_graded(leg.get("is_winner"), leg.get("resolution_source"))
 
 
-def _row_of(card: Any, words: Sequence[str]) -> tuple[Any, dict] | None:
-    """(what option it names, the row) for a board that qualifies, else None."""
+def _row_of(
+    card: Any, words: Sequence[str], leads: Mapping[Any, Any] | None = None
+) -> tuple[Any, dict] | None:
+    """(what option it names, the row) for a board that qualifies, else None.
+
+    The row at the head of the card is the option the search names in one of two ways:
+    the card moved it there and marked it (``query_match``), or it leads on price, the
+    card left it unmarked, and the route says the search names it (``leads``).
+    """
     if not _prints_prices(card):
         return None
     top = card.get("top_outcomes") or []
     lead = top[0] if top and isinstance(top[0], dict) else None
-    if lead is None or lead.get("query_match") is not True or not _may_print(lead):
+    if lead is None or not _may_print(lead):
+        return None
+    said = leads.get(card.get("id")) if leads else None
+    led = (
+        isinstance(said, Mapping)
+        and lead.get("id") is not None
+        and said.get("outcome_id") == lead.get("id")
+    )
+    if lead.get("query_match") is not True and not led:
         return None
     name, title = lead.get("name"), card.get("name")
     if not name or not title or card.get("id") is None or lead.get("id") is None:
@@ -210,7 +230,10 @@ def _row_of(card: Any, words: Sequence[str]) -> tuple[Any, dict] | None:
     if not _title_answers_a_word(title, words):
         return None
     matched = card.get("matched_outcome")
-    entity_id = matched.get("entity_id") if isinstance(matched, dict) else None
+    if isinstance(matched, dict):
+        entity_id = matched.get("entity_id")
+    else:
+        entity_id = said.get("entity_id") if led else None
     named = (
         ("entity", entity_id)
         if entity_id is not None
@@ -266,10 +289,20 @@ def _yes_row_of(
     }
 
 
-def instant_answer(cards: Sequence[Any] | None, words: Sequence[str]) -> dict | None:
-    """The page's instant answer, or None. See the module's contract. Pure."""
+def instant_answer(
+    cards: Sequence[Any] | None,
+    words: Sequence[str],
+    leads: Mapping[Any, Any] | None = None,
+) -> dict | None:
+    """The page's instant answer, or None. See the module's contract. Pure.
+
+    ``leads`` is the route's: market id -> ``{"outcome_id", "entity_id"}`` for a card
+    whose leading option the search names though the card did not have to move it.
+    """
     cards = list(cards or ())
-    boards = {at: row for at, card in enumerate(cards) if (row := _row_of(card, words))}
+    boards = {
+        at: row for at, card in enumerate(cards) if (row := _row_of(card, words, leads))
+    }
     by_name = {normalize_alias(row["_option"]) for _named, row in boards.values()}
     things = {named for named, _row in boards.values() if named[0] == "entity"}
     # One option: one printed name, and no two different things behind it. (With no
