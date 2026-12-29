@@ -5402,7 +5402,7 @@ async def _build_completed_tournament(
     if graded:
         actual_res = graded.get("resolution_date") or fallback_actual_res
         graded_settled_at = graded.get("settled_at") or fallback_settled_at
-        return {
+        result = {
             **graded,
             "slug": slug,
             "start_date": start_date or graded.get("start_date"),
@@ -5413,36 +5413,47 @@ async def _build_completed_tournament(
             "resolution_date": end_date or graded.get("resolution_date"),
             **({"_live_metadata": completed_live_meta} if completed_live_meta else {}),
         }
+    else:
+        result = {
+            "name": display_name,
+            "slug": slug,
+            "key": key,
+            # A key is a major only when it IS one — `"masters" in key` also said yes to
+            # `husqvarna_british_masters_...`, the same substring bug as the fold key.
+            "is_major": key.removesuffix("_womens") in MAJOR_TOURNAMENTS,
+            "is_womens": bool(_WOMENS_RE.search(display_name)),
+            "start_date": start_date,
+            "end_date": end_date,
+            "venue": venue,
+            "location": None,
+            "schedule_status": schedule_status,
+            "commence_time": start_date,
+            **({"actual_resolution_date": fallback_actual_res} if fallback_actual_res else {}),
+            **({"settled_at": fallback_settled_at} if fallback_settled_at else {}),
+            "resolution_date": end_date or fallback_actual_res,
+            "golfers": golfers,
+            "market_ids": market_ids,
+            "market_names": market_names,
+            # #225 Item 2: carry the settled tournament's sources so the round-leader
+            # field-membership filter (apply_field_filter) activates — otherwise it
+            # defaults off and Kalshi's speculative round-leader roster (Tiger Woods
+            # et al., who never entered) surfaces on completed rounds.
+            "market_sources": market_sources,
+            "_all_golfers": golfers,
+            "_authoritative_field_applied": authoritative_field_applied,
+            **({"_live_metadata": completed_live_meta} if completed_live_meta else {}),
+        }
 
-    return {
-        "name": display_name,
-        "slug": slug,
-        "key": key,
-        # A key is a major only when it IS one — `"masters" in key` also said yes to
-        # `husqvarna_british_masters_...`, the same substring bug as the fold key.
-        "is_major": key.removesuffix("_womens") in MAJOR_TOURNAMENTS,
-        "is_womens": bool(_WOMENS_RE.search(display_name)),
-        "start_date": start_date,
-        "end_date": end_date,
-        "venue": venue,
-        "location": None,
-        "schedule_status": schedule_status,
-        "commence_time": start_date,
-        **({"actual_resolution_date": fallback_actual_res} if fallback_actual_res else {}),
-        **({"settled_at": fallback_settled_at} if fallback_settled_at else {}),
-        "resolution_date": end_date or fallback_actual_res,
-        "golfers": golfers,
-        "market_ids": market_ids,
-        "market_names": market_names,
-        # #225 Item 2: carry the settled tournament's sources so the round-leader
-        # field-membership filter (apply_field_filter) activates — otherwise it
-        # defaults off and Kalshi's speculative round-leader roster (Tiger Woods
-        # et al., who never entered) surfaces on completed rounds.
-        "market_sources": market_sources,
-        "_all_golfers": golfers,
-        "_authoritative_field_applied": authoritative_field_applied,
-        **({"_live_metadata": completed_live_meta} if completed_live_meta else {}),
-    }
+    # #12740 / Checker #8188294973: preserve the recorded first-tee cutoff on
+    # reopened completed recaps so _load_golf_expectation_context matches the listing.
+    try:
+        await _attach_pregame(
+            db, [result], {key: edition_markets}, datetime.now(timezone.utc)
+        )
+    except Exception as e:  # noqa: BLE001 — Pregame must never cost the completed recap
+        logger.warning("Golf completed pregame (#12740) failed: %s", e)
+
+    return result
 
 
 async def _bg_build_golf_tournament(slug: str) -> dict:
