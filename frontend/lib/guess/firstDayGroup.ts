@@ -17,6 +17,7 @@
  */
 
 import { diffPacificDays, FIRST_OPEN_PREFIX, pacificTodayString, resolveWebFunnelCampaign } from "../funnelCount";
+import { isPaidAdLink } from "./adLink";
 import {
   captureDailyFunnelAttribution,
   getCurrentDailyFunnelAttribution,
@@ -37,6 +38,8 @@ interface FirstDayGroup {
   told: FirstDayStage | null;
   /** It opened the game again the next day, and the server hasn't confirmed that yet. */
   returned?: boolean;
+  /** That return came through a paid ad link again. */
+  returnedByAd?: boolean;
   /** A message went out and no answer has come. */
   asking?: boolean;
   /** An earlier message got no answer, so what is sent next may already be counted. */
@@ -108,6 +111,7 @@ function tell(now: Date): void {
         after: message.told,
         reached: message.reached,
         returned: Boolean(message.returned),
+        returned_by_ad: Boolean(message.returnedByAd),
         unsure: message.unsure,
       }),
       keepalive: true,
@@ -164,7 +168,10 @@ export function noteGameOpened(now: Date = new Date()): void {
         forget();
         return;
       }
-      if (daysOn === 1 && !group.returned) keep({ ...group, returned: true });
+      if (daysOn === 1 && !group.returned) {
+        const { utm_medium } = getCurrentDailyFunnelAttribution() ?? captureDailyFunnelAttribution();
+        keep({ ...group, returned: true, returnedByAd: isPaidAdLink(new URLSearchParams({ utm_medium })) });
+      }
     } else {
       if (window.localStorage.getItem(`${FIRST_OPEN_PREFIX}_G`)) return;
       keep({ day: today, tags: firstLinkTags(), reached: "visit", told: null });

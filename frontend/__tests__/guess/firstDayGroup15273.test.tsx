@@ -94,6 +94,15 @@ describe("#15273: a new browser's first-day group", () => {
     expect(kept()).toBeNull();
   });
 
+  it("tells a return by a second ad tap from one without", async () => {
+    for (const [link, byAd] of [[AD_LINK, true], ["", false]] as const) {
+      window.localStorage.clear();
+      await open(AD_LINK, DAY_ONE);
+      await open(link, DAY_TWO);
+      expect(sent().at(-1)).toMatchObject({ returned: true, returned_by_ad: byAd });
+    }
+  });
+
   it("brings a refused stage with the next one, and a refused return at the next opening", async () => {
     await open(AD_LINK, DAY_ONE);
     jest.mocked(globalThis.fetch).mockImplementation(reply(503));

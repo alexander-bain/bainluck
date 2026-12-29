@@ -19,7 +19,9 @@ odds of coming back.
   new browser. ``back_*`` is exact: a browser that got to card 5 and stopped adds one to
   ``back_card_5`` only. So the group that stopped at card 5 is ``card_5 - finish``
   players, and ``back_card_5`` of them returned.
-- Both are stored under the first day, so one row holds a rate's two halves. A first day
+- ``back_by_ad`` is how many of a row's returns came through a paid ad link again. The
+  rest came back without a new ad tap.
+- Both halves are stored under the first day, so one row holds a rate's two halves. A first day
   is closed once the Pacific day after it is over.
 - Each stored count writes one ``guess_first_day_group`` line with the row's running
   totals to the private server log, like ``daily_funnel_count``.
@@ -52,7 +54,7 @@ router = APIRouter(prefix="/api/guess/funnel", tags=["Guess Funnel"])
 
 STAGES: Tuple[str, ...] = ("visit", "card_1", "card_5", "finish")
 Stage = Literal["visit", "card_1", "card_5", "finish"]
-COUNTS: Tuple[str, ...] = (*STAGES, *(f"back_{stage}" for stage in STAGES), "unsure")
+COUNTS: Tuple[str, ...] = (*STAGES, *(f"back_{stage}" for stage in STAGES), "back_by_ad", "unsure")
 
 SNAPSHOT_PREFIX = "guess-first-day-group:"
 SCHEMA_VERSION = "1"
@@ -79,6 +81,8 @@ class FirstDayEventIn(BaseModel):
     after: Optional[Stage] = None
     reached: Stage
     returned: bool = False
+    # The return came through a paid ad link again, so it was paid for twice.
+    returned_by_ad: bool = False
     unsure: bool = False
 
     @field_validator("first_day")
@@ -101,6 +105,8 @@ class FirstDayEventIn(BaseModel):
         added = list(STAGES[done : STAGES.index(self.reached) + 1])
         if self.returned:
             added.append(f"back_{self.reached}")
+            if self.returned_by_ad:
+                added.append("back_by_ad")
         if added and self.unsure:
             added.append("unsure")
         return added

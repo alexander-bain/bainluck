@@ -105,7 +105,7 @@ def test_a_return_is_stored_with_the_first_day_and_first_link(store, send, caplo
     assert lines[-1] == (
         "guess_first_day_group first_day=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_a visit=2 card_1=1 card_5=1 finish=0 "
-        "back_visit=0 back_card_1=0 back_card_5=1 back_finish=0 unsure=0"
+        "back_visit=0 back_card_1=0 back_card_5=1 back_finish=0 back_by_ad=0 unsure=0"
     )
 
 
@@ -126,6 +126,14 @@ def test_a_refused_save_is_made_good_by_the_next_message(store, send, caplog):
     row = _row(store)
     assert row == {"visit": 3, "card_1": 3, "card_5": 1, "back_card_1": 1}
     assert row["back_card_1"] / (row["card_1"] - row["card_5"]) == 0.5
+
+
+def test_a_return_by_a_second_ad_tap_is_told_apart(store, send):
+    send("visit", returned_by_ad=True)  # not a return, so nothing to tell apart
+    send("visit")
+    send("visit", "visit", returned=True, now=NEXT_DAY)
+    send("visit", "visit", returned=True, returned_by_ad=True, now=NEXT_DAY)
+    assert _row(store) == {"visit": 2, "back_visit": 2, "back_by_ad": 1}
 
 
 def test_a_browser_that_may_be_counted_twice_is_marked(store, send):
