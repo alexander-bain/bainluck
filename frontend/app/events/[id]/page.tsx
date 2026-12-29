@@ -104,6 +104,7 @@ const ScoreDifferentialChart = preloadableDynamic(() => import("@/components/Sco
 const ProjectedFinalPointsModule = preloadableDynamic(() => import("@/components/event/ProjectedFinalPointsModule"), { loading: ChartSkeleton });
 const BookmakerTable = preloadableDynamic(() => import("@/components/BookmakerTable"));
 const RelatedFutures = preloadableDynamic(() => import("@/components/RelatedFutures"));
+const StoryModuleStack = preloadableDynamic(() => import("@/components/events/StoryModuleStack"));
 const CrossEventRippleStrip = preloadableDynamic(() => import("@/components/events/CrossEventRippleStrip"));
 const GamePlayCard = preloadableDynamic(() => import("@/components/GamePlayCard"), { loading: GamePlayCardPlaceholder });
 const SeriesProbability = preloadableDynamic(() => import("@/components/SeriesProbability"));
@@ -3781,6 +3782,16 @@ export default function EventPage({ params }: EventPageProps) {
       <div className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-featured-projection">
       {belowHeroReady ? (
       <>
+      {!venueVoided && (event.story_ranked_modules || event.story_commentary) && (
+        <SectionErrorBoundary label="Below the chart" resetKey={event.id}>
+          <StoryModuleStack
+            rankedModules={event.story_ranked_modules}
+            commentary={event.story_commentary}
+            headlineProbability={event.hero_probability}
+            headlineLabel={event.home_team}
+          />
+        </SectionErrorBoundary>
+      )}
       {/* #10539: projected final points replaces the Score Differential card when — and only when —
           the page's one decision admits it. Every refusal keeps the differential, and a projection
           that fails to load or draw hands its place back to the differential rather than leaving

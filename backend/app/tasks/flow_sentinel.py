@@ -2489,6 +2489,7 @@ async def _run_category_discover(client: httpx.AsyncClient) -> dict:
     failures = []
     checked = 0
     ladder_refused = 0
+    sample = {}
 
     # (a) Category pages non-empty.
     for path, empty_check in (
@@ -2512,12 +2513,19 @@ async def _run_category_discover(client: httpx.AsyncClient) -> dict:
                                {"limit": "50", "include_events": "false", "include_futures": "true"})
         all_feed_items = feed.get("items", [])
         items = [i for i in all_feed_items if i.get("type") == "futures"]
+        examined = min(len(items), FEED_QUALITY_TOP_N)
+        sample = {
+            "feed_items": len(all_feed_items),
+            "futures_examined": examined,
+            "futures_shortfall": FEED_QUALITY_TOP_N - examined,
+        }
         if not items:
             failures.append({"detail": "/api/feed first page returned zero futures items"})
         else:
             from app.utils.feed_quality_debug import build_feed_quality_debug
 
             debug = build_feed_quality_debug(items, ground_truth_items=[], top_n=FEED_QUALITY_TOP_N)
+            sample["unexplained_futures"] = examined - debug["summary"]["explanation_ok_count"]
             fq_fails = feed_quality_failures(debug["summary"])
             for f in fq_fails:
                 failures.append({"detail": f"feed {f['metric']}={f['value']} (target {f['target']})"})
@@ -2531,7 +2539,7 @@ async def _run_category_discover(client: httpx.AsyncClient) -> dict:
         "checked": checked,
         "passed": len(failures) == 0,
         "failures": failures,
-        "evidence": {"checks": checked, "ladder_refused": ladder_refused},
+        "evidence": {"checks": checked, "ladder_refused": ladder_refused, **sample},
     }
 
 

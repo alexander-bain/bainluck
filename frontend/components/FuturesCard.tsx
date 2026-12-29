@@ -162,8 +162,9 @@ export default function FuturesCard({
   // the pair once. Keyed over the WHOLE shipped set rather than the sliced five,
   // for the same reason `outcomeLabels` is: two rows out of a longer field are
   // not a duel, and `slice` must not be able to manufacture one.
+  // #14071: a whole percent the server sent wins, as on the market's own page.
   const rowPercents = renderedOutcomeRowPercents(outcomes.map((o) => o.probability));
-  const renderedById = new Map(outcomes.map((o, i) => [o.id, rowPercents[i] ?? null]));
+  const renderedById = new Map(outcomes.map((o, i) => [o.id, o.rendered_percent ?? rowPercents[i] ?? null]));
   // #4416: the rank badge below is swapped for a Wikipedia avatar on the eight
   // non-sports categories, on the premise that a non-sports outcome names an
   // entity. It fails for every threshold ladder — Fed rates, index closes, seat

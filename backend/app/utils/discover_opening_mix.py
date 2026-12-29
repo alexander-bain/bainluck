@@ -48,6 +48,10 @@ from app.utils.discover_odd_filter import (
     defer_odd_cards_from_first_seats,
     is_odd_discover_card,
 )
+from app.utils.discover_opening_forms import (
+    OPENING_MIX_MAX_PER_FORM,
+    card_visual_form_id,
+)
 from app.utils.discover_opening_seating import (
     EVENT_LIVE_STATUSES,
     LIVE,
@@ -73,29 +77,8 @@ from app.utils.roundup_containers import (
 OPENING_MIX_SIZE = 10
 OPENING_MIX_GROUPED_TARGET = 9
 OPENING_MIX_SINGLE_CAP = 1
-OPENING_MIX_MAX_PER_FORM = 2
 OPENING_MIX_DEFAULT_SINGLE_SEAT = 4  # 0-based index -> seat 5
 OPENING_MIX_LIVE_SPORTS_FLAG = "opening_mix_live_sports_seat"
-
-
-def card_visual_form_id(item: Mapping[str, Any]) -> Optional[str]:
-    """Return the visual ``machinery_card.form_id`` of a Discover item, if any."""
-    if not isinstance(item, Mapping):
-        return None
-    data = item.get("data")
-    if not isinstance(data, Mapping):
-        return None
-    roundup = data.get("roundup")
-    if not isinstance(roundup, Mapping):
-        return None
-    machinery_card = roundup.get("machinery_card")
-    if not isinstance(machinery_card, Mapping):
-        return None
-    form_id = machinery_card.get("form_id")
-    if isinstance(form_id, str):
-        cleaned = form_id.strip()
-        return cleaned or None
-    return None
 
 
 # #13551 Ask 1 (2026-11-24 blind forms sort, row 166): Alex's 7 visual look piles across all 14 forms.

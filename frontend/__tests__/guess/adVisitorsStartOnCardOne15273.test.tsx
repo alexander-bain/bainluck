@@ -180,7 +180,7 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     expect(find("no-betting-note")).toBeNull();
   });
 
-  it("says what the game is above an ad visitor's first card, and only there", async () => {
+  it("says how short the game is above an ad visitor's first card, and only there", async () => {
     await open(`/guess${META_AD}`);
     const identity = find("ad-visitor-identity");
     expect(comesBefore(identity, find("card"))).toBe(true);
@@ -191,11 +191,10 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     // One line through each crossed-out word, and none through what the game is.
     expect(identity?.querySelectorAll('[data-testid="identity-strike-line"]')).toHaveLength(4);
     const isGame = identity?.querySelector('[data-testid="identity-row-guessing-game"]');
-    expect(isGame?.textContent).toBe("A free daily guessing game");
+    expect(isGame?.textContent).toBe("5 quick guesses, then your score");
     expect(isGame?.querySelector('[data-testid="identity-strike-line"]')).toBeNull();
-    expect(find("ad-visitor-tagline")?.textContent).toBe("Guess what the world thinks will happen.");
-    // On a short phone these two give way to the answers.
-    expect(find("ad-visitor-tagline")?.className).toContain("[@media(max-height:599px)]:hidden");
+    expect(find("ad-visitor-tagline")).toBeNull();
+    // On a short phone the card's labels give way to the answers.
     expect(find("card-head-row")?.className).toContain("[@media(max-height:599px)]:hidden");
 
     await answerInOneTap();
@@ -203,6 +202,24 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     await click(find("next-button"));
     expect(find("ad-visitor-identity")).toBeNull();
     expect(find("card-head-row")?.className).not.toContain("hidden");
+  });
+
+  it("promises no early score where there is none after the first cards", async () => {
+    // A slider among the first five: no score screen comes after them.
+    const cards = [...PACK.cards];
+    [cards[4], cards[14]] = [cards[14], cards[4]];
+    const pack: GamePack = { ...PACK, cards };
+    const served = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes("/api/guess/today")
+        ? reply(200, { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack })
+        : served(input, init),
+    ) as typeof fetch;
+
+    await open(`/guess${META_AD}`);
+    expect(find("identity-row-guessing-game")?.textContent).toBe("A free daily guessing game");
+    expect(find("ad-visitor-tagline")?.textContent).toBe("Guess what the world thinks will happen.");
+    expect(find("ad-visitor-tagline")?.className).toContain("[@media(max-height:599px)]:hidden");
   });
 
   it("shows the chance of coming back from card 2 on for an ad visitor, and on card 1 for everyone else", async () => {

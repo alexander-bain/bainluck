@@ -50,7 +50,7 @@ export function adScreenToFit(daily: Pick<Daily, "adGame" | "adFiveCards" | "gam
   if (game.phase === "round" && adFiveCards) {
     return {
       key: "five",
-      targets: '[data-testid="round-button"], [data-testid="five-card-share-share"]',
+      targets: '[data-testid="round-button"], [data-testid="five-card-result"] [data-testid="ask-a-friend-send"]',
       anchor: '[data-testid="five-card-score"]',
     };
   }
