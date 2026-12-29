@@ -35,7 +35,6 @@ from app.models.models import (
     UserPrediction,
 )
 from app.utils.guess_daily import PT_TZ
-from app.utils.log_safe import log_safe
 
 logger = logging.getLogger(__name__)
 
@@ -328,13 +327,16 @@ async def log_daily_return_counts(
     about anyone. The lines go to the private server log, like ``daily_funnel_count``,
     so a scheduled report can read them without an admin sign-in. ``return_day_over=0``
     means the next Pacific day has not finished and its return counts can still rise.
+
+    Whole-website totals only. A return is stored under the campaign of the returning
+    visit, which can differ from the first day's, so a split by campaign would lose
+    returns or credit them to the wrong group.
     """
     first_day = as_of_day - timedelta(days=days - 1)
     rows = (
         await db.execute(
             select(
                 FunnelStepCounter.day_pt,
-                FunnelStepCounter.campaign,
                 FunnelStepCounter.step,
                 func.sum(FunnelStepCounter.count),
             )
@@ -346,35 +348,24 @@ async def log_daily_return_counts(
                     (*_FIRST_DAY_LOG_STEPS.values(), *_NEXT_DAY_LOG_STEPS.values())
                 ),
             )
-            .group_by(
-                FunnelStepCounter.day_pt, FunnelStepCounter.campaign, FunnelStepCounter.step
-            )
+            .group_by(FunnelStepCounter.day_pt, FunnelStepCounter.step)
         )
     ).all()
-    counts = {(day, campaign, step): int(total or 0) for day, campaign, step, total in rows}
-    first_days = sorted(
-        {(day, campaign) for day, campaign, step in counts if step in _FIRST_DAY_LOG_STEPS.values()}
-    )
-    for day, campaign in first_days:
+    counts = {(day, step): int(total or 0) for day, step, total in rows}
+    for offset in range(days):
+        day = first_day + timedelta(days=offset)
         next_day = day + timedelta(days=1)
         totals = {
-            **{
-                name: counts.get((day, campaign, step), 0)
-                for name, step in _FIRST_DAY_LOG_STEPS.items()
-            },
-            **{
-                name: counts.get((next_day, campaign, step), 0)
-                for name, step in _NEXT_DAY_LOG_STEPS.items()
-            },
+            **{name: counts.get((day, step), 0) for name, step in _FIRST_DAY_LOG_STEPS.items()},
+            **{name: counts.get((next_day, step), 0) for name, step in _NEXT_DAY_LOG_STEPS.items()},
         }
         logger.info(
-            "guess_return_day first_day=%s campaign=%s return_day_over=%d %s",
+            "guess_return_day first_day=%s return_day_over=%d %s",
             day.isoformat(),
-            log_safe(campaign),
             next_day < as_of_day,
             " ".join(f"{name}={total}" for name, total in totals.items()),
         )
-    return len(first_days)
+    return days
 
 
 def normalize_rules(raw: Optional[Mapping[str, Any]]) -> dict[str, Any]:
