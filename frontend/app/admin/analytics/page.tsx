@@ -1892,6 +1892,7 @@ export default function AnalyticsPage() {
   const [dailyFunnelDays, setDailyFunnelDays] = useState(7);
   const [dailyFunnelSource, setDailyFunnelSource] = useState("");
   const [dailyFunnelCampaign, setDailyFunnelCampaign] = useState("");
+  const [dailyFunnelContent, setDailyFunnelContent] = useState("");
   const [dailyFunnelDevice, setDailyFunnelDevice] = useState("");
 
   // --- Data fetching ---
@@ -1932,6 +1933,7 @@ export default function AnalyticsPage() {
     const p = new URLSearchParams({ days: String(dailyFunnelDays) });
     if (dailyFunnelSource) p.set("utm_source", dailyFunnelSource);
     if (dailyFunnelCampaign) p.set("utm_campaign", dailyFunnelCampaign);
+    if (dailyFunnelContent) p.set("utm_content", dailyFunnelContent);
     if (dailyFunnelDevice) p.set("device_class", dailyFunnelDevice);
     return `/api/admin/analytics/daily-funnel?${p}`;
   })();
@@ -2102,6 +2104,8 @@ export default function AnalyticsPage() {
             onUtmSourceChange={setDailyFunnelSource}
             utmCampaign={dailyFunnelCampaign}
             onUtmCampaignChange={setDailyFunnelCampaign}
+            utmContent={dailyFunnelContent}
+            onUtmContentChange={setDailyFunnelContent}
             deviceClass={dailyFunnelDevice}
             onDeviceClassChange={setDailyFunnelDevice}
           />
