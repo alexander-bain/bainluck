@@ -618,6 +618,36 @@ def feed_machinery_page_base_key(page_base_key: str) -> str:
     return f"feed:machinery_pagebase:{page_base_key}"
 
 
+# #12886: Pre-personalization shared base for `mode=sports`.
+# Under `FEED_RESPONSE_CACHE_PREFIX:` so `invalidate_feed_response_cache`'s
+# `feed_cache:*` scan deletes it automatically alongside page bases and pages.
+FEED_SPORTS_PERS_BASE_CACHE_PREFIX = f"{FEED_RESPONSE_CACHE_PREFIX}:sportspersbase"
+FEED_SPORTS_PERS_BASE_ENV = "FEED_SPORTS_PERS_BASE"
+_SPORTS_PERS_BASE_OFF_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def feed_sports_pers_base_enabled() -> bool:
+    """Whether signed-in `mode=sports` readers may personalize a shared base (#12886)."""
+    raw = os.environ.get(FEED_SPORTS_PERS_BASE_ENV)
+    if raw is None:
+        return True
+    return str(raw).strip().lower() not in _SPORTS_PERS_BASE_OFF_VALUES
+
+
+def feed_sports_pers_base_cache_key(page_base_key: str) -> str:
+    """Derived Redis key for a `mode=sports` pre-personalization shared base (#12886).
+
+    Derived strictly from ``feed_page_base_cache_key(**shape)`` so every build
+    input stays aligned with the anonymous page base and no principal can ever
+    be keyed into it. Distinct prefix from ``pagebase`` so anonymous page-base
+    readers never deserialize internal personalization inputs.
+    """
+    prefix = f"{FEED_PAGE_BASE_CACHE_PREFIX}:"
+    if page_base_key.startswith(prefix):
+        return f"{FEED_SPORTS_PERS_BASE_CACHE_PREFIX}:{page_base_key[len(prefix):]}"
+    return f"{FEED_SPORTS_PERS_BASE_CACHE_PREFIX}:{page_base_key}"
+
+
 def render_feed_page_from_base(
     base: Any, *, limit: int, offset: int
 ) -> Optional[dict]:

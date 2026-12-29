@@ -600,25 +600,52 @@ def resolve_event_story_phase(
     return normalize_story_phase(raw_status)
 
 
-def _settled_winner_and_margin(payload: Mapping[str, Any]) -> tuple[str | None, str | None]:
+def _verified_settled_outcome(payload: Mapping[str, Any]) -> tuple[bool, str | None, str | None]:
+    """Return ``(verified, winner_label, margin_label)`` using ``resolve_settled_hero``.
+
+    Never promotes an unconfirmed score (e.g. ``closed`` or missing ``completed_at``)
+    or a payload whose ``hero_probability_source`` / ``hero_settled_result`` disagrees
+    with ``resolve_settled_hero``.
+    """
+    from app.utils.settled_hero import SETTLED_HERO_SOURCE, resolve_settled_hero
+
+    verified = resolve_settled_hero(
+        status=payload.get("status"),
+        home_score=payload.get("home_score"),
+        away_score=payload.get("away_score"),
+        completed_at=payload.get("completed_at"),
+    )
+    if verified is None:
+        return False, None, None
+    if (
+        "hero_probability_source" in payload
+        and payload.get("hero_probability_source") is not None
+        and str(payload.get("hero_probability_source")).strip().lower() != SETTLED_HERO_SOURCE
+    ):
+        return False, None, None
+    if (
+        "hero_settled_result" in payload
+        and payload.get("hero_settled_result") is not None
+        and str(payload.get("hero_settled_result")).strip().lower() != verified.result
+    ):
+        return False, None, None
+
     home = str(payload.get("home_team") or "").strip() or None
     away = str(payload.get("away_team") or "").strip() or None
-    hs = payload.get("home_score")
-    aws = payload.get("away_score")
-    if (
-        home is None
-        or away is None
-        or not isinstance(hs, int)
-        or isinstance(hs, bool)
-        or not isinstance(aws, int)
-        or isinstance(aws, bool)
-    ):
-        return None, None
-    if hs > aws:
-        return f"{home} wins", f"{hs}-{aws}"
-    if aws > hs:
-        return f"{away} wins", f"{aws}-{hs}"
-    return "Final tie", f"{hs}-{aws}"
+    if home is None or away is None:
+        return False, None, None
+
+    def _fmt_score(val: Any) -> str:
+        num = float(val)
+        return str(int(num)) if num.is_integer() else str(val)
+
+    hs_lbl = _fmt_score(payload.get("home_score"))
+    aws_lbl = _fmt_score(payload.get("away_score"))
+    if verified.result == "home":
+        return True, f"{home} wins", f"{hs_lbl}-{aws_lbl}"
+    if verified.result == "away":
+        return True, f"{away} wins", f"{aws_lbl}-{hs_lbl}"
+    return True, "Final tie", f"{hs_lbl}-{aws_lbl}"
 
 
 def build_event_story_stack(
@@ -655,29 +682,62 @@ def build_event_story_stack(
     hero_src = str(event_payload.get("hero_probability_source") or "").strip().lower()
     source_label = _GENERIC_SOURCE_LABELS.get(hero_src)
 
-    # Prefer the quote's own capture timestamp; never fabricate `now`.
-    quote_observed_at = current_odds.get("captured_at")
-    if not quote_observed_at and phase == "settled":
-        quote_observed_at = event_payload.get("completed_at") or event_payload.get("score_observed_at")
+    pinned_block = event_payload.get("live_probability_pinned")
+    is_pinned = isinstance(pinned_block, Mapping) and bool(pinned_block.get("pinned"))
 
+    # Use the displayed blend's own observation clock (never borrow odds captured_at
+    # when the hero is a blend or when hero_probability_observed_at is provided).
+    if phase == "settled":
+        quote_observed_at = event_payload.get("completed_at")
+    elif hero_src == "blend" or "hero_probability_observed_at" in event_payload:
+        quote_observed_at = event_payload.get("hero_probability_observed_at")
+    else:
+        quote_observed_at = current_odds.get("captured_at")
+
+    settled_verified = False
     winner_label: str | None = None
     margin_label: str | None = None
     if phase == "settled":
-        winner_label, margin_label = _settled_winner_and_margin(event_payload)
+        settled_verified, winner_label, margin_label = _verified_settled_outcome(event_payload)
 
-    commentary = build_grounded_commentary(
-        phase=phase,
-        subject_label=home,
-        opponent_label=away,
-        current_prob=cur_p,
-        baseline_prob=base_p,
-        baseline_label="opening" if base_p is not None else None,
-        source_label=source_label,
-        observed_at=quote_observed_at,
-        now=now,
-        winner_label=winner_label,
-        margin_label=margin_label,
-    )
+    if phase == "settled" and not settled_verified:
+        parsed_ts = _parse_utc(quote_observed_at)
+        commentary = {
+            "schema_version": STORY_COMMENTARY_SCHEMA_VERSION,
+            "phase": "settled",
+            "phase_label": _PHASE_LABELS["settled"],
+            "status": "withheld",
+            "withheld_reason": "unverified_result",
+            "as_of": parsed_ts.isoformat() if parsed_ts is not None else None,
+            "source_label": None,
+            "lines": [],
+        }
+    elif phase in ACTIVE_PHASES and is_pinned:
+        parsed_ts = _parse_utc(quote_observed_at)
+        commentary = {
+            "schema_version": STORY_COMMENTARY_SCHEMA_VERSION,
+            "phase": phase,
+            "phase_label": _PHASE_LABELS[phase],
+            "status": "withheld",
+            "withheld_reason": "pinned_quote",
+            "as_of": parsed_ts.isoformat() if parsed_ts is not None else None,
+            "source_label": source_label,
+            "lines": [],
+        }
+    else:
+        commentary = build_grounded_commentary(
+            phase=phase,
+            subject_label=home,
+            opponent_label=away,
+            current_prob=cur_p,
+            baseline_prob=base_p,
+            baseline_label="opening" if base_p is not None else None,
+            source_label=source_label if phase != "settled" or settled_verified else None,
+            observed_at=quote_observed_at,
+            now=now,
+            winner_label=winner_label,
+            margin_label=margin_label,
+        )
 
     fresh_quote = commentary["status"] == "ready"
     candidates: list[dict[str, Any]] = []
@@ -741,8 +801,8 @@ def build_event_story_stack(
             "title": "Final Recap",
             "item_count": 1,
             "is_fresh": True,
-            "grounded": bool(winner_label or cur_p is not None or base_p is not None),
-            "reason": "event_settled",
+            "grounded": settled_verified,
+            "reason": "event_settled" if settled_verified else "unverified_result",
         })
 
     ranked = rank_hero_modules(phase, candidates, max_modules=max_modules)

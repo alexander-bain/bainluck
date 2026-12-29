@@ -408,6 +408,7 @@ def test_build_event_story_stack_all_phases_and_safety():
             "away_team": "Miami Dolphins",
             "hero_probability": 0.58,
             "hero_probability_source": "blend",
+            "hero_probability_observed_at": fresh_iso,
             "opening_odds": {"home_probability": 0.55},
             "current_odds": {"captured_at": fresh_iso},
             "has_price_history": True,
@@ -459,6 +460,7 @@ def test_build_event_story_stack_all_phases_and_safety():
             "away_team": "New York Knicks",
             "hero_probability": 0.54,
             "hero_probability_source": "blend",
+            "hero_probability_observed_at": fresh_iso,
             "opening_odds": {"home_probability": 0.50},
             "current_odds": {"captured_at": fresh_iso},
         },
@@ -478,8 +480,9 @@ def test_build_event_story_stack_all_phases_and_safety():
             "away_team": "Miami Dolphins",
             "hero_probability": 0.58,
             "hero_probability_source": "blend",
+            "hero_probability_observed_at": stale_iso,
             "opening_odds": {"home_probability": 0.50},
-            "current_odds": {"captured_at": stale_iso},
+            "current_odds": {"captured_at": fresh_iso},
             "has_price_history": True,
         },
         now=FIXED_NOW,
@@ -493,13 +496,15 @@ def test_build_event_story_stack_all_phases_and_safety():
     assert withheld_reasons.get("pre_game_outlook") == "stale"
     _assert_no_venues_or_causal(del_ranked, del_comm)
 
-    # 5. Missing captured_at in live play withholds commentary honestly
+    # 5. Missing displayed-blend timestamp in live play withholds even if odds captured_at is fresh
     miss_ranked, miss_comm = build_event_story_stack(
         {
             "status": "live",
             "home_team": "Buffalo Bills",
             "hero_probability": 0.60,
-            "current_odds": {},
+            "hero_probability_source": "blend",
+            "hero_probability_observed_at": None,
+            "current_odds": {"captured_at": fresh_iso},
         },
         now=FIXED_NOW,
     )
@@ -507,16 +512,17 @@ def test_build_event_story_stack_all_phases_and_safety():
     assert miss_comm["withheld_reason"] == "missing_timestamp"
     assert miss_ranked["modules"] == []
 
-    # 6. Settled with final score margin even when quote timestamp is old
+    # 6. Verified settled event (completed + completed_at + matching scores)
     set_ranked, set_comm = build_event_story_stack(
         {
-            "status": "final",
+            "status": "completed",
             "home_team": "Buffalo Bills",
             "away_team": "Miami Dolphins",
             "home_score": 24,
             "away_score": 17,
             "hero_probability": 1.0,
             "hero_probability_source": "settled",
+            "hero_settled_result": "home",
             "opening_odds": {"home_probability": 0.52},
             "completed_at": stale_iso,
             "series_context": {"round": "Week 17"},
@@ -545,6 +551,131 @@ def test_build_event_story_stack_all_phases_and_safety():
     assert unk_ranked["modules"] == []
     assert unk_comm["status"] == "withheld"
     assert unk_comm["withheld_reason"] == "unknown_phase"
+
+
+def test_build_event_story_stack_verified_settled_24_case_matrix():
+    """Checker #8164830776: cross closed/completed x completed_at x price x lead/tie.
+    All 18 unverified cases withhold Final Recap & winner; all 6 completed+timestamped pass.
+    """
+    verified_count = 0
+    unverified_count = 0
+    for status in ("closed", "completed"):
+        for has_ts in (True, False):
+            for has_price in (True, False):
+                for hs, aws, expected_winner in (
+                    (2, 1, "Home FC wins"),
+                    (1, 2, "Away FC wins"),
+                    (1, 1, "Final tie"),
+                ):
+                    payload = {
+                        "status": status,
+                        "home_team": "Home FC",
+                        "away_team": "Away FC",
+                        "home_score": hs,
+                        "away_score": aws,
+                        "completed_at": FRESH_TS.isoformat() if has_ts else None,
+                    }
+                    if has_price:
+                        payload["hero_probability"] = 0.61
+                        if status == "completed" and has_ts:
+                            payload["hero_probability_source"] = "settled"
+                        else:
+                            payload["hero_probability_source"] = "final_unresolved"
+                    ranked, comm = build_event_story_stack(payload, now=FIXED_NOW)
+                    if status == "completed" and has_ts:
+                        verified_count += 1
+                        assert comm["status"] == "ready"
+                        assert comm["lines"][0]["text"].startswith(f"Final: {expected_winner} ")
+                        assert "final_recap" in [m["kind"] for m in ranked["modules"]]
+                    else:
+                        unverified_count += 1
+                        assert comm["status"] == "withheld"
+                        assert comm["withheld_reason"] == "unverified_result"
+                        assert comm["lines"] == []
+                        assert comm["source_label"] is None
+                        assert "final_recap" not in [m["kind"] for m in ranked["modules"]]
+                        assert ("final_recap", "ungrounded") in {
+                            (w["kind"], w["reason"]) for w in ranked["withheld_modules"]
+                        }
+    assert verified_count == 6
+    assert unverified_count == 18
+
+    # Disagreeing hero_settled_result also refuses to announce a winner.
+    bad_ranked, bad_comm = build_event_story_stack(
+        {
+            "status": "completed",
+            "home_team": "Home FC",
+            "away_team": "Away FC",
+            "home_score": 2,
+            "away_score": 1,
+            "completed_at": FRESH_TS.isoformat(),
+            "hero_probability_source": "settled",
+            "hero_settled_result": "away",
+        },
+        now=FIXED_NOW,
+    )
+    assert bad_comm["status"] == "withheld"
+    assert bad_comm["withheld_reason"] == "unverified_result"
+    assert "final_recap" not in [m["kind"] for m in bad_ranked["modules"]]
+
+
+def test_build_event_story_stack_uses_blend_clock_and_withholds_pinned():
+    """Checker #8164830776: freshness tracks hero_probability_observed_at, not odds captured_at,
+    and pinned live blends withhold commentary and quote-dependent modules.
+    """
+    fresh_iso = FRESH_TS.isoformat()
+    aged_iso = (FIXED_NOW - timedelta(hours=3)).isoformat()
+
+    # Aged blend + fresh odds -> withheld
+    aged_ranked, aged_comm = build_event_story_stack(
+        {
+            "status": "live",
+            "home_team": "Buffalo Bills",
+            "hero_probability": 0.55,
+            "hero_probability_source": "blend",
+            "hero_probability_observed_at": aged_iso,
+            "opening_odds": {"home_probability": 0.45},
+            "current_odds": {"captured_at": fresh_iso},
+        },
+        now=FIXED_NOW,
+    )
+    assert aged_comm["status"] == "withheld"
+    assert aged_comm["withheld_reason"] == "stale_quote"
+    assert aged_ranked["modules"] == []
+
+    # Swapped: fresh blend + aged odds -> ready
+    swapped_ranked, swapped_comm = build_event_story_stack(
+        {
+            "status": "live",
+            "home_team": "Buffalo Bills",
+            "hero_probability": 0.55,
+            "hero_probability_source": "blend",
+            "hero_probability_observed_at": fresh_iso,
+            "opening_odds": {"home_probability": 0.45},
+            "current_odds": {"captured_at": aged_iso},
+        },
+        now=FIXED_NOW,
+    )
+    assert swapped_comm["status"] == "ready"
+    assert "live_swing" in [m["kind"] for m in swapped_ranked["modules"]]
+
+    # Pinned live blend with fresh timestamp -> withheld
+    pin_ranked, pin_comm = build_event_story_stack(
+        {
+            "status": "live",
+            "home_team": "Buffalo Bills",
+            "hero_probability": 0.55,
+            "hero_probability_source": "blend",
+            "hero_probability_observed_at": fresh_iso,
+            "opening_odds": {"home_probability": 0.45},
+            "current_odds": {"captured_at": fresh_iso},
+            "live_probability_pinned": {"pinned": True},
+        },
+        now=FIXED_NOW,
+    )
+    assert pin_comm["status"] == "withheld"
+    assert pin_comm["withheld_reason"] == "pinned_quote"
+    assert pin_ranked["modules"] == []
 
 
 def test_events_route_wires_story_stack_without_touching_odds_history():

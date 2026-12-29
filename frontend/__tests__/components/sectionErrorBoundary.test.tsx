@@ -178,6 +178,8 @@ describe("the event page actually wraps its sections", () => {
       // own when the card is suppressed, and an independently-renderable
       // section gets its own boundary.
       "The sportsbook probabilities",
+      // #16814: 1-hop cross-event playoff/division/conference ripple strip beneath the hero chart.
+      "Season ripples",
       "The score differential chart",
       // #16814 Slice 3: phase-aware ranked modules & grounded commentary beneath hero.
       "Below the chart",

@@ -25,6 +25,15 @@ from datetime import UTC, datetime
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
 from app.utils.instant_answer_ranking import _SHORT, Candidate, rank_instant_answers
 from app.utils.market_label_normalization import rewrite_venue_league_vocabulary
+from app.utils.search_side_markets import SIDE_MARKET_ALIASES, lead_rows_first, lead_wordings
+from app.utils.search_winner_first import (
+    CHAMPION_BOARD_WORDINGS,
+    as_shown,
+    event_wordings,
+    is_the_events_winner_board,
+    phrase_alternatives,
+    winner_rows_first,
+)
 from app.utils.sport_keys import SPORT_PREFIX_TO_LLM_CATEGORY
 
 # Whole-query only. Preserve literal recall alongside each alternative. Short forms
@@ -80,6 +89,7 @@ _QUERY_PHRASE_ALIASES: dict[tuple[str, ...], tuple[tuple[str, ...], ...]] = {
     ("division", "series"): (("alds",), ("nlds",)),
     ("championship", "series"): (("alcs",), ("nlcs",)),
     ("nba", "finals"): (("pro", "basketball", "champion"),),
+    **SIDE_MARKET_ALIASES,  # #14073: the same entries as routes/events.py
 }
 _LEAGUE_TOKENS: frozenset[str] = frozenset({
     "nba", "wnba", "nfl", "nhl", "mlb", "mls", "epl", "ncaab", "ncaaf",
@@ -748,6 +758,70 @@ def _has_dominant_top_outcome_match(card: object, ctx: dict) -> bool:
     return False
 
 
+def _other_wordings(words: list[str]) -> list[list[str]]:
+    """The route's own other wordings, over this module's copy of the phrase table."""
+    return phrase_alternatives(words, _QUERY_PHRASE_ALIASES, CHAMPION_BOARD_WORDINGS)
+
+
+def _leads_a_winner_question(title: str, raw_query: str, ctx: dict) -> bool:
+    """The card is the winner board of the event a winner question names (#14073).
+
+    A served title is the reader's ("2030 NFL Champion"), so each other wording of a
+    nickname ("pro football champion") is also tried as a reader is shown it.
+    """
+    wordings = event_wordings(
+        [(t, e or None) for t, e in ctx["low"]],
+        raw_query,
+        synonyms=_SEARCH_TERM_SYNONYMS,
+        other_wordings=_other_wordings,
+    )
+    if not wordings:
+        return False
+    return is_the_events_winner_board(
+        [title], as_shown(wordings, rewrite_venue_league_vocabulary)
+    )
+
+
+def winner_board_first_in_the_dropdown(
+    rows: list[dict], raw_query: str, expanded: list[tuple[str, str | None]]
+) -> list[dict]:
+    """#14073: the dropdown of a winner question lists the board that says who wins
+    ahead of its other market rows ("NBA Finals MVP Winner" holds every typed word of
+    "nba finals winner", and the scorer reads that as the better match). Teams, games
+    and tournament pages keep their places. Only a board that made the list is moved."""
+    wordings = event_wordings(
+        expanded, raw_query, synonyms=_SEARCH_TERM_SYNONYMS, other_wordings=_other_wordings
+    )
+    if not wordings:
+        return rows
+    return winner_rows_first(
+        rows,
+        as_shown(wordings, rewrite_venue_league_vocabulary),
+        is_market=lambda row: row.get("type") == "futures",
+        title_of=lambda row: row.get("text"),
+        is_decided=lambda row: _decided_band(row) != 0,
+    )
+
+
+def side_market_board_first_in_the_dropdown(rows: list[dict], terms: list[str]) -> list[dict]:
+    """#14073: the dropdown of "super bowl ads" or "super bowl halftime" lists the board
+    of the whole question ahead of its yes-or-no slices, as the results page does
+    (`search_side_markets`). Teams, games and tournament pages keep their places, and
+    only a board that made the list is moved. The same list for every other search."""
+    wordings = lead_wordings(terms)
+    if not wordings:
+        return rows
+    # A served title is the reader's ("NFL Championship Halftime Show"), not the
+    # venue's ("Pro Football Championship Halftime Show"): ask for both.
+    shown = [rewrite_venue_league_vocabulary(" ".join(wording)).lower().split() for wording in wordings]
+    return lead_rows_first(
+        rows,
+        [*wordings, *shown],
+        is_market=lambda row: row.get("type") == "futures",
+        title_of=lambda row: row.get("text"),
+    )
+
+
 def _promote_entity_title_over_minor_outcome(
     cards: list, raw_query: str
 ) -> tuple[list, dict | None]:
@@ -773,6 +847,11 @@ def _promote_entity_title_over_minor_outcome(
     top_cohort = _sport_cohort(top)
     top_name = str(_item_field(top, "name") or "")
     if _item_title_matches_query(top, top_name, ctx):
+        return cards, None
+    # #14073: the route opened a winner question with the board that says who wins.
+    # Its title need not hold a typed word ("superbowl winner" opens with "2030 NFL
+    # Champion"), which this promotion would read as a card that is not about the search.
+    if _leads_a_winner_question(top_name, raw_query, ctx):
         return cards, None
     if _has_dominant_top_outcome_match(top, ctx):
         return cards, None

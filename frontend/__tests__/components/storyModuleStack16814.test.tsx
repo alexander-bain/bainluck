@@ -4,7 +4,9 @@ import path from "path";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import StoryModuleStack from "@/components/events/StoryModuleStack";
+import { applyLiveFrameRail } from "@/lib/eventLivePush";
 import {
+  WITHHELD_COPY,
   rankHeroModules,
   type GroundedCommentaryPayload,
   type StoryModuleInput,
@@ -258,5 +260,130 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
     expect(boundaryIdx).toBeGreaterThan(-1);
     expect(mountIdx).toBeGreaterThan(boundaryIdx);
     expect(closeIdx).toBeGreaterThan(mountIdx);
+  });
+
+  it("never contains banned 'stale' jargon in WITHHELD_COPY", () => {
+    for (const text of Object.values(WITHHELD_COPY)) {
+      expect(text.toLowerCase()).not.toContain("stale");
+    }
+  });
+
+  it("keeps commentary and modules consistent across live price pushes (Checker #8164830776)", () => {
+    const baseTs = "2026-12-28T16:56:00Z";
+    const pushTs = "2026-12-28T16:56:05Z";
+    const phases = ["in_play", "intermission", "delayed"] as const;
+    const newPrices = [
+      { p: 0.78, pct: "78%", delta: "+33.0 pts", keepCloseFinish: false },
+      { p: 0.22, pct: "22%", delta: "-23.0 pts", keepCloseFinish: false },
+      { p: 0.58, pct: "58%", delta: "+13.0 pts", keepCloseFinish: true },
+    ];
+
+    for (const phase of phases) {
+      for (const useRev of [false, true]) {
+        const prevEvent = {
+          id: 1,
+          home_team: "Buffalo Bills",
+          away_team: "Miami Dolphins",
+          status: "live",
+          hero_probability: 0.55,
+          hero_probability_away: 0.45,
+          hero_probability_source: "blend",
+          hero_probability_observed_at: baseTs,
+          opening_odds: { home_probability: 0.45 },
+          win_probability_sources: { kalshi: { value: 0.55, updated_at: baseTs } },
+          ...(useRev ? { blend_fold_revision: { "1": 1 } } : {}),
+          story_ranked_modules: rankHeroModules(phase, [
+            { kind: "live_swing", title: "Biggest Swing", item_count: 1, signal_boost: 5 },
+            { kind: "threshold_sweat", title: "Close Finish Watch", item_count: 1 },
+            { kind: "prop_spotlight", title: "Key Markets", item_count: 1 },
+          ]),
+          story_commentary: {
+            schema_version: 1,
+            phase,
+            phase_label: phase === "in_play" ? "Live" : phase === "intermission" ? "Intermission" : "Delayed",
+            status: "ready" as const,
+            withheld_reason: null,
+            as_of: baseTs,
+            source_label: "Blended market",
+            lines: [
+              {
+                kind: "headline_prob",
+                text: `Live: Buffalo Bills is priced at 55%.`,
+                metrics: { current_prob: 0.55, current_pct: "55%" },
+              },
+              {
+                kind: "baseline_delta",
+                text: "Compared with opening (45%), Buffalo Bills moved +10.0 pts.",
+                metrics: { baseline_pct: "45%", delta_pts: 10 },
+              },
+            ],
+          },
+        };
+
+        // Changed prices (18 cases: 3 phases x 2 rev modes x 3 new prices)
+        for (const np of newPrices) {
+          const res = applyLiveFrameRail(prevEvent, {
+            event_id: 1,
+            source: "kalshi",
+            p: np.p,
+            source_value: np.p,
+            updated_at: pushTs,
+            ...(useRev ? { rev: { "1": 2 } } : {}),
+          });
+          expect(res.next).toBeDefined();
+          const next = res.next!;
+          expect(next.hero_probability).toBe(np.p);
+          expect(next.story_commentary.status).toBe("ready");
+          expect(next.story_commentary.as_of).toBe(pushTs);
+          expect(next.story_commentary.lines[0].text).toContain(np.pct);
+          expect(next.story_commentary.lines[0].metrics?.current_prob).toBe(np.p);
+          expect(next.story_commentary.lines[1].text).toContain(np.delta);
+          const kinds = next.story_ranked_modules.modules.map((m) => m.kind);
+          expect(kinds.includes("threshold_sweat")).toBe(np.keepCloseFinish);
+          if (!np.keepCloseFinish) {
+            expect(
+              next.story_ranked_modules.withheld_modules.some(
+                (w) => w.kind === "threshold_sweat" && w.reason === "outside_range"
+              )
+            ).toBe(true);
+          }
+        }
+
+        // Unchanged price control (6 cases)
+        const same = applyLiveFrameRail(prevEvent, {
+          event_id: 1,
+          source: "kalshi",
+          p: 0.55,
+          source_value: 0.55,
+          updated_at: pushTs,
+          ...(useRev ? { rev: { "1": 2 } } : {}),
+        });
+        expect(same.next).toBeDefined();
+        expect(same.next!.story_commentary).toBe(prevEvent.story_commentary);
+        expect(same.next!.story_ranked_modules).toBe(prevEvent.story_ranked_modules);
+      }
+    }
+
+    // Defense in depth: StoryModuleStack withholds commentary when headlineProbability disagrees.
+    const mismatchHtml = renderHtml(
+      <StoryModuleStack
+        rankedModules={rankHeroModules("in_play", BASE_MODULES)}
+        commentary={{
+          ...READY_COMMENTARY,
+          lines: [
+            {
+              kind: "headline_prob",
+              text: "Live: Buffalo Bills is priced at 55%.",
+              metrics: { current_prob: 0.55, current_pct: "55%" },
+            },
+          ],
+        }}
+        headlineProbability={0.78}
+        headlineLabel="Buffalo Bills"
+      />
+    );
+    expect(mismatchHtml).toContain("78%");
+    expect(mismatchHtml).not.toContain("55%");
+    expect(mismatchHtml).toContain("live price updated");
   });
 });

@@ -276,8 +276,8 @@ export interface DailyGameProps {
   isLegacyPack?: boolean;
   isToday?: boolean;
   autoStartFromDoor?: boolean;
-  /** Ad visitors meet the bet check before card 2, not card 1 (#15273). */
-  betCheckAfterFirstCard?: boolean;
+  /** Ad visitors open on card 1 and are told there is no betting, with no bet check (#15273). */
+  startedFromAd?: boolean;
   initialGroupError?: string | null;
   earlierDayNotice?: string | null;
   expiredDayNotice?: string | null;
@@ -294,7 +294,7 @@ export function useDailyGame({
   isLegacyPack = false,
   isToday = true,
   autoStartFromDoor = false,
-  betCheckAfterFirstCard = false,
+  startedFromAd = false,
   initialGroupError = null,
   earlierDayNotice = null,
   expiredDayNotice = null,
@@ -745,9 +745,9 @@ export function useDailyGame({
   initialGroupCodeRef.current = initialGroupCode;
   const [betCheckStage, setBetCheckStage] = useState<"hidden" | "ask">("hidden");
   const [betCheckAnswer, setBetCheckAnswer] = useState<"yes" | "no" | null>(null);
-  // The card the bet check stands in front of. It is up only once that card is reached.
-  const [betCheckIndex, setBetCheckIndex] = useState(0);
-  const betCheckUp = betCheckStage === "ask" && game.phase === "play" && game.index === betCheckIndex;
+  const betCheckUp = betCheckStage === "ask" && game.phase === "play" && game.index === 0;
+  // This game was started from an ad. It stays an ad visitor's game when it is reopened another way.
+  const [adGame, setAdGame] = useState(false);
   const [boardGraphsOpen, setBoardGraphsOpen] = useState(false);
 
   useEffect(() => {
@@ -1568,8 +1568,8 @@ export function useDailyGame({
         suppressAutoSubmitAfterExitRef.current = false;
         setSuppressAutoSubmitAfterExit(false);
         setBetCheckAnswer(null);
-        setBetCheckStage(hasAnsweredBetCheck() ? "hidden" : "ask");
-        setBetCheckIndex(betCheckAfterFirstCard ? 1 : 0);
+        setBetCheckStage(startedFromAd || hasAnsweredBetCheck() ? "hidden" : "ask");
+        setAdGame(startedFromAd);
         if (!autoStartedRef.current) {
           autoStartedRef.current = true;
           trackGuessGameStart({
@@ -1593,7 +1593,7 @@ export function useDailyGame({
     }
     setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
     setHydrated(true);
-  }, [pack, packVersion, initialGroupCode, isLegacyPack, loadBoard, autoStartFromDoor, betCheckAfterFirstCard]);
+  }, [pack, packVersion, initialGroupCode, isLegacyPack, loadBoard, autoStartFromDoor, startedFromAd]);
 
   useEffect(() => {
     if (
@@ -1620,7 +1620,7 @@ export function useDailyGame({
           packId: pack.id,
           ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
           ...(packChanged ? { packChanged: true } : {}),
-          ...(betCheckIndex === 1 ? { betCheckBeforeCardTwo: true } : {}),
+          ...(adGame ? { betCheckBeforeCardTwo: true } : {}),
           groupCode: pendingJoinBoard || unconfirmedResultsGroup ? (joinedGroups[0] ?? null) : groupCode,
           joinedGroups,
           groupEntries,
@@ -1638,7 +1638,7 @@ export function useDailyGame({
     } else {
       setBrowserSaved(false);
     }
-  }, [game, pack.id, packChanged, groupCode, joinedGroups, groupEntries, resultOwnerUid, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId, betCheckIndex]);
+  }, [game, pack.id, packChanged, groupCode, joinedGroups, groupEntries, resultOwnerUid, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId, adGame]);
 
   const card: PackCard = pack.cards[Math.min(game.index, total - 1)];
   const step = stepOf(pack, Math.min(game.index, total - 1));
@@ -2099,8 +2099,8 @@ export function useDailyGame({
     setSuppressAutoSubmitAfterExit(false);
     setSaveStatus("idle");
     setSaveError(null);
-    setBetCheckIndex(betCheckAfterFirstCard ? 1 : 0);
-    if (!hasAnsweredBetCheck()) {
+    setAdGame(startedFromAd);
+    if (!startedFromAd && !hasAnsweredBetCheck()) {
       setBetCheckAnswer(null);
       setBetCheckStage("ask");
     } else {
@@ -2113,7 +2113,7 @@ export function useDailyGame({
       is_legacy_pack: isLegacyPack,
     });
     setGame((g) => ({ phase: "play", index: 0, turn: 0, here: all.map((n) => emptyEntry(pack, n, "here")), link: g.link }));
-  }, [cleanDraftName, nameDraft, names, storedEntries, game.link, pack, groupCode, isLegacyPack, effectiveReturnStage, rememberOwnedGroupReceipt, betCheckAfterFirstCard]);
+  }, [cleanDraftName, nameDraft, names, storedEntries, game.link, pack, groupCode, isLegacyPack, effectiveReturnStage, rememberOwnedGroupReceipt, startedFromAd]);
 
   const carryOn = useCallback(() => {
     if (!saved) return;
@@ -2142,14 +2142,10 @@ export function useDailyGame({
       suppressAutoSubmitAfterExitRef.current = false;
       setSuppressAutoSubmitAfterExit(false);
     }
-    // The saved game decides where its check stands, not the link it was reopened from.
-    const savedBetCheckIndex = saved.betCheckBeforeCardTwo ? 1 : 0;
-    setBetCheckIndex(savedBetCheckIndex);
-    const beforeBetCheck =
-      saved.phase === "play"
-        ? saved.index <= savedBetCheckIndex
-        : saved.phase === "reveal" && saved.index < savedBetCheckIndex;
-    if (beforeBetCheck && !hasAnsweredBetCheck()) {
+    // The saved game decides whether it is an ad visitor's, not the link it was reopened from.
+    const savedAdGame = saved.betCheckBeforeCardTwo === true;
+    setAdGame(savedAdGame);
+    if (!savedAdGame && saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
       setBetCheckAnswer(null);
       setBetCheckStage("ask");
     } else {
@@ -2308,6 +2304,12 @@ export function useDailyGame({
         if (!isLegacyPack && isToday) {
           recordDailyFunnelStep("card_1", { roundKey: pack.id });
         }
+      } else if (game.index === 1 && !isLegacyPack && isToday) {
+        recordDailyFunnelStep("card_2", { roundKey: pack.id });
+      } else if (game.index === 2 && !isLegacyPack && isToday) {
+        recordDailyFunnelStep("card_3", { roundKey: pack.id });
+      } else if (game.index === 3 && !isLegacyPack && isToday) {
+        recordDailyFunnelStep("card_4", { roundKey: pack.id });
       } else if (game.index === 4 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_5", { roundKey: pack.id });
       } else if (game.index === 9 && !isLegacyPack && isToday) {
@@ -2344,14 +2346,17 @@ export function useDailyGame({
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
-  // On an ad visitor's first card (its bet check waits for card 2) the tap is the answer. A slider
-  // still needs its button, and so does a phone being passed around.
-  const answersInOneTap = game.index === 0 && betCheckIndex === 1 && isTap(card) && game.here.length === 1;
+  // For an ad visitor the tap is the answer. A slider still needs its button, and so does a phone
+  // being passed around.
+  const answersInOneTap = adGame && isTap(card) && game.here.length === 1;
   const answerInOneTap = useCallback((value: number) => {
+    // The second half of a double tap on "Next card" must not answer the card it brought up.
+    const justUp = shownAt.current.at !== draftAt || Math.abs(Date.now() - shownAt.current.time) < DOUBLE_TAP_MS;
+    if (game.index > 0 && justUp) return;
     setDraft(value);
     oneTapAnsweredAt.current = Date.now();
     answerCard(value);
-  }, [answerCard, setDraft]);
+  }, [answerCard, draftAt, game.index, setDraft]);
 
   const voteKey = useCallback((cardId: string, target: CardRatingTarget) => `${pack.id}:${cardId}:${target}`, [pack.id]);
 
@@ -5202,7 +5207,7 @@ export function useDailyGame({
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
     setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
-    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, betCheckIndex, betCheckAnswer, boardGraphsOpen,
+    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,

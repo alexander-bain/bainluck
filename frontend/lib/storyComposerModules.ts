@@ -1,3 +1,5 @@
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+
 /**
  * Phase-aware hero module ranking and grounded commentary types/helpers
  * (#16814 Slice 2). Pure and standalone so Slice 2 stays strictly disjoint
@@ -62,6 +64,9 @@ export const PHASE_BADGE_LABELS: Record<StoryPhase, string> = {
 
 export const WITHHELD_COPY: Record<string, string> = {
   stale_quote: "Commentary withheld — latest verified quote is out of date.",
+  pinned_quote: "Commentary withheld — live price has not moved recently.",
+  unverified_result: "Commentary withheld — final result is not yet verified.",
+  live_price_updated: "Commentary withheld — live price updated; refreshing summary.",
   missing_timestamp: "Commentary withheld — quote timestamp unavailable.",
   missing_probability: "Commentary withheld — no current probability reading.",
   missing_subject: "Commentary withheld — subject unavailable.",
@@ -230,4 +235,213 @@ export function rankHeroModules(
     modules: ranked,
     withheld_modules: withheld,
   };
+}
+
+const ACTIVE_STORY_PHASES = new Set<StoryPhase>(["in_play", "intermission", "delayed"]);
+const CLOSE_FINISH_MIN = 0.35;
+const CLOSE_FINISH_MAX = 0.65;
+const MIN_MEANINGFUL_DELTA_PTS = 0.5;
+
+function formatSignedPts(deltaPts: number): string {
+  const rounded = Math.round(deltaPts * 10) / 10;
+  return `${rounded >= 0 ? "+" : ""}${rounded.toFixed(1)} pts`;
+}
+
+function isValidUnitProb(val: unknown): val is number {
+  return typeof val === "number" && Number.isFinite(val) && val >= 0 && val <= 1;
+}
+
+/**
+ * Keep `story_commentary` and `story_ranked_modules` synchronized when a live
+ * price frame replaces `hero_probability` (#16814 Slice 3).
+ *
+ * Rewrites price-sensitive commentary lines and module eligibility (e.g.
+ * `threshold_sweat` outside `[0.35, 0.65]`, `live_swing` vs opening) against
+ * `nextProb`, or explicitly withholds when subject/phase cannot be confirmed.
+ */
+export function syncStoryWithLivePrice(
+  prev: Record<string, unknown>,
+  nextProb: number,
+  updatedAt: string,
+): {
+  story_commentary?: GroundedCommentaryPayload | null;
+  story_ranked_modules?: StoryRankedModulesPayload | null;
+} {
+  const prevComm = prev.story_commentary as GroundedCommentaryPayload | null | undefined;
+  const prevRanked = prev.story_ranked_modules as StoryRankedModulesPayload | null | undefined;
+  const out: {
+    story_commentary?: GroundedCommentaryPayload | null;
+    story_ranked_modules?: StoryRankedModulesPayload | null;
+  } = {};
+  if (!prevComm && !prevRanked) return out;
+
+  const opening = prev.opening_odds as { home_probability?: unknown } | null | undefined;
+  const baseP = isValidUnitProb(opening?.home_probability) ? opening.home_probability : null;
+  const subject = typeof prev.home_team === "string" ? prev.home_team.trim() : "";
+  const opponent = typeof prev.away_team === "string" ? prev.away_team.trim() : "";
+
+  if (prevComm) {
+    if (prevComm.status !== "ready") {
+      out.story_commentary = prevComm;
+    } else if (!prevComm.phase || prevComm.phase === "settled" || !subject || !isValidUnitProb(nextProb)) {
+      out.story_commentary = {
+        ...prevComm,
+        status: "withheld",
+        withheld_reason: "live_price_updated",
+        as_of: updatedAt,
+        lines: [],
+      };
+    } else {
+      const curStr = formatProbabilityPercent(nextProb);
+      const nextLines: GroundedCommentaryLine[] = [];
+      if (prevComm.phase === "pre_event") {
+        const matchup = opponent ? `${subject} vs. ${opponent}` : subject;
+        nextLines.push({
+          kind: "headline_prob",
+          text: `Pre-game: ${matchup} stands at ${curStr} for ${subject}.`,
+          metrics: { current_prob: Math.round(nextProb * 10000) / 10000, current_pct: curStr },
+        });
+      } else if (prevComm.phase === "in_play") {
+        nextLines.push({
+          kind: "headline_prob",
+          text: `Live: ${subject} is priced at ${curStr}.`,
+          metrics: { current_prob: Math.round(nextProb * 10000) / 10000, current_pct: curStr },
+        });
+      } else if (prevComm.phase === "intermission") {
+        nextLines.push({
+          kind: "headline_prob",
+          text: `Intermission: ${subject} holds at ${curStr}.`,
+          metrics: { current_prob: Math.round(nextProb * 10000) / 10000, current_pct: curStr },
+        });
+      } else {
+        nextLines.push({
+          kind: "headline_prob",
+          text: `Delayed: last verified reading puts ${subject} at ${curStr}.`,
+          metrics: { current_prob: Math.round(nextProb * 10000) / 10000, current_pct: curStr },
+        });
+      }
+
+      if (baseP !== null) {
+        const baseStr = formatProbabilityPercent(baseP);
+        const deltaPts = (nextProb - baseP) * 100;
+        if (Math.abs(deltaPts) >= MIN_MEANINGFUL_DELTA_PTS || baseStr !== curStr) {
+          const signed = formatSignedPts(deltaPts);
+          nextLines.push({
+            kind: "baseline_delta",
+            text: `Compared with opening (${baseStr}), ${subject} moved ${signed}.`,
+            metrics: { baseline_pct: baseStr, delta_pts: Math.round(deltaPts * 10) / 10 },
+          });
+        } else {
+          nextLines.push({
+            kind: "baseline_delta",
+            text: `Unchanged from opening (${baseStr}).`,
+            metrics: { baseline_pct: baseStr, delta_pts: 0 },
+          });
+        }
+      }
+
+      out.story_commentary = {
+        ...prevComm,
+        status: "ready",
+        withheld_reason: null,
+        as_of: updatedAt,
+        lines: nextLines,
+      };
+    }
+  }
+
+  if (prevRanked) {
+    const phase = prevRanked.phase;
+    if (!phase || !ACTIVE_STORY_PHASES.has(phase)) {
+      out.story_ranked_modules = prevRanked;
+    } else {
+      const existingByKind = new Map<string, StoryModuleInput>();
+      for (const m of prevRanked.modules) {
+        existingByKind.set(m.kind, {
+          kind: m.kind,
+          title: m.title,
+          item_count: m.item_count,
+          summary: m.summary,
+          reason: m.reason,
+          is_fresh: true,
+          grounded: true,
+        });
+      }
+      // Preserve previously withheld candidates that might become eligible at the new price.
+      for (const w of prevRanked.withheld_modules) {
+        if (!existingByKind.has(w.kind)) {
+          existingByKind.set(w.kind, {
+            kind: w.kind,
+            title: w.title,
+            item_count: 1,
+            reason: w.reason,
+            is_fresh: true,
+            grounded: true,
+          });
+        }
+      }
+
+      const nextInputs: StoryModuleInput[] = [];
+      const extraWithheld: WithheldStoryModule[] = [];
+      const hadFreshCommentary = out.story_commentary
+        ? out.story_commentary.status === "ready"
+        : prevComm?.status === "ready";
+
+      for (const item of existingByKind.values()) {
+        if (item.kind === "threshold_sweat") {
+          const inRange =
+            isValidUnitProb(nextProb) && nextProb >= CLOSE_FINISH_MIN && nextProb <= CLOSE_FINISH_MAX;
+          if (!hadFreshCommentary) {
+            nextInputs.push({ ...item, is_fresh: false });
+          } else if (inRange) {
+            nextInputs.push({ ...item, is_fresh: true, grounded: true, reason: "competitive_win_range" });
+          } else {
+            extraWithheld.push({ kind: item.kind, title: item.title, reason: "outside_range" });
+          }
+        } else if (item.kind === "live_swing") {
+          if (!hadFreshCommentary) {
+            nextInputs.push({ ...item, is_fresh: false });
+          } else if (baseP !== null && isValidUnitProb(nextProb)) {
+            const deltaPts = Math.abs((nextProb - baseP) * 100);
+            if (deltaPts >= MIN_MEANINGFUL_DELTA_PTS) {
+              nextInputs.push({
+                ...item,
+                is_fresh: true,
+                grounded: true,
+                signal_boost: Math.min(20, deltaPts / 2),
+                reason: "delta_from_opening",
+              });
+            } else {
+              extraWithheld.push({ kind: item.kind, title: item.title, reason: "below_threshold" });
+            }
+          } else {
+            extraWithheld.push({ kind: item.kind, title: item.title, reason: "live_price_updated" });
+          }
+        } else if (item.kind === "pre_game_outlook") {
+          nextInputs.push({ ...item, is_fresh: hadFreshCommentary });
+        } else if (item.kind === "final_recap") {
+          nextInputs.push(item);
+        } else {
+          // Only keep non-price modules that were previously active (never resurrect stale/empty ones).
+          const wasActive = prevRanked.modules.some((m) => m.kind === item.kind);
+          if (wasActive) nextInputs.push(item);
+        }
+      }
+
+      const recomputed = rankHeroModules(phase, nextInputs);
+      const mergedWithheld = [...recomputed.withheld_modules, ...extraWithheld].sort((a, b) =>
+        a.reason !== b.reason
+          ? a.reason.localeCompare(b.reason)
+          : a.kind !== b.kind
+            ? a.kind.localeCompare(b.kind)
+            : a.title.localeCompare(b.title),
+      );
+      out.story_ranked_modules = {
+        ...recomputed,
+        withheld_modules: mergedWithheld,
+      };
+    }
+  }
+
+  return out;
 }

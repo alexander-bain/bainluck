@@ -1665,6 +1665,75 @@ export interface SeriesContextData {
   markets_by_family: Record<string, SeriesMarket[]>;
 }
 
+export interface CrossEventRippleSource {
+  key?: string;
+  name?: string;
+  label?: string;
+}
+
+export interface CrossEventRippleMark {
+  state?: string;
+  label?: string | null;
+  sources?: Array<string | CrossEventRippleSource>;
+  reason?: string | null;
+  [key: string]: unknown;
+}
+
+export interface CrossEventRipple {
+  market_id: number | null;
+  outcome_id?: number | null;
+  side: "home" | "away";
+  team_name: string;
+  team_logo?: string | null;
+  edge_type: "same_division" | "playoff_spot" | "same_conference" | "title_path";
+  edge_label: string;
+  label: string;
+  market_name: string;
+  probability: number;
+  delta_1h: number;
+  delta_1h_points: number;
+  delta_window: "1h";
+  last_updated: string | null;
+  href: string | null;
+  source_mark?: CrossEventRippleMark | null;
+  phase: string;
+  attribution_note?: string;
+}
+
+export interface StoryModule {
+  kind:
+    | "cross_event_ripple"
+    | "live_swing"
+    | "threshold_sweat"
+    | "series_picture"
+    | "prop_spotlight"
+    | "final_recap";
+  title: string;
+  rank: number;
+  score: number;
+  item_count: number;
+  reason: string;
+}
+
+export interface RippleContext {
+  edge_types: string[];
+  shared_division: string | null;
+  shared_conference: string | null;
+  withheld_stale_count: number;
+  withheld_unmoved_count: number;
+  game_price_fresh: boolean;
+}
+
+export interface StoryComposition {
+  schema_version: number;
+  surface: string;
+  phase: "pre_event" | "in_play" | "intermission" | "delayed" | "settled";
+  modules: StoryModule[];
+  filtered_prop_count: number;
+  ripples: CrossEventRipple[];
+  ripple_context: RippleContext;
+}
+
 export interface RelatedFuturesResponse {
   event_id: number;
   home_team: string;
@@ -1678,6 +1747,7 @@ export interface RelatedFuturesResponse {
   event_status?: string;
   box_score?: Record<string, Record<string, number>> | null;
   league_context?: LeagueContextData | null;
+  story_composition?: StoryComposition | null;
 }
 
 // EI (Excitement Index) rankings types
@@ -1721,6 +1791,10 @@ export interface SearchTeam {
   logo: string | null;
   record: string | null;
   sport_key: string | null;
+  /** #14073: the plain name of a school's sport ("Football", "Men's Basketball",
+   *  "Women's Basketball"), served on a college football or basketball card only. Print
+   *  it as served; a card without it names its league as before. */
+  sport_label?: string | null;
   /** Server-owned whole-name, nickname or curated misspelling match. */
   query_names_team?: boolean;
 }
@@ -2773,6 +2847,39 @@ export interface SharedTeamFuturesResponse {
 // Golf types
 // ============================================================================
 
+export type GolfLiveState = "pre_tournament" | "in_play" | "delayed" | "settled";
+
+export interface GolfCutLine {
+  cut_line_score: number | null;
+  cut_line_display: string | null;
+  cut_line_status: "projected" | "final" | null;
+  players_making_cut: number | null;
+  players_missed_cut: number | null;
+}
+
+export interface GolfHeadshotMonogram {
+  initials: string;
+  label: string;
+  kind: "person";
+  bg_hex: string;
+  accent_hex: string;
+}
+
+export interface GolfFinishSourceMark {
+  state: string;
+  sources?: { key: string; name?: string; probability?: number | null; observed_at?: string | null }[];
+  reason?: string | null;
+}
+
+export interface GolfMover1h {
+  name: string;
+  probability: number;
+  win_prob: number;
+  movement_1h: number;
+  movement_1h_points: number;
+  source_mark?: GolfFinishSourceMark | null;
+}
+
 export interface GolfGolfer {
   name: string;
   probability: number;
@@ -2789,6 +2896,30 @@ export interface GolfGolfer {
   top_40_prob?: number | null;
   make_cut_prob?: number | null;
   round_leader_prob?: number | null;
+  // Live leaderboard fields (#16769)
+  position?: string | null;
+  total_score?: number | null;
+  total_score_display?: string | null;
+  today_score?: number | null;
+  today_score_display?: string | null;
+  thru?: string | null;
+  current_round?: number | null;
+  is_cut?: boolean | null;
+  win_prob?: number | null;
+  movement_1h?: number | null;
+  movement_1h_points?: number | null;
+  finish_probabilities?: {
+    win?: number | null;
+    top_5?: number | null;
+    top_10?: number | null;
+    top_20?: number | null;
+    make_cut?: number | null;
+  } | null;
+  finish_source_marks?: Record<string, GolfFinishSourceMark> | null;
+  headshot_url?: string | null;
+  headshot_presentation?: "portrait" | "monogram" | null;
+  headshot_monogram?: GolfHeadshotMonogram | null;
+  headshot_credit?: string | null;
 }
 
 export interface GolfH2HMatchup {
@@ -2932,6 +3063,13 @@ export interface GolfTournamentDetailResponse {
     champion?: string | null;
     commence_time: string | null;
     resolution_date: string | null;
+    // Live leaderboard metadata (#16769)
+    live_state?: GolfLiveState | null;
+    current_round?: number | null;
+    cut_line?: GolfCutLine | null;
+    leaderboard_updated_at?: string | null;
+    play_status?: string | null;
+    delay_reason?: string | null;
   };
   golfers: GolfGolfer[];
   overflow_outcomes?: GolfOverflowOutcome[];
@@ -2950,6 +3088,7 @@ export interface GolfTournamentDetailResponse {
   }[];
   evolution_market_id: number | null;
   biggest_movers: GolfMover[];
+  movers_1h?: GolfMover1h[];
   h2h_matchups?: GolfH2HMatchup[];
   // #951: per-round "Round N Top M Finishers" markets, grouped by round → tier.
   // L2-89: also carries "End of Round N Leader" fields (kind="leader"); `label`
@@ -2988,12 +3127,26 @@ export interface GolfLeaderboardPlayer {
   top_20_prob: number | null;
   make_cut_prob: number | null;
   current_round: number | null;
+  is_cut?: boolean | null;
+  finish_probabilities?: GolfGolfer["finish_probabilities"];
+  finish_source_marks?: GolfGolfer["finish_source_marks"];
+  headshot_url?: string | null;
+  headshot_presentation?: "portrait" | "monogram" | null;
+  headshot_monogram?: GolfHeadshotMonogram | null;
+  headshot_credit?: string | null;
+  movement_1h?: number | null;
+  movement_1h_points?: number | null;
 }
 
 export interface GolfLeaderboardResponse {
-  status: 'live' | 'no_event';
+  status: "live" | "completed" | "no_event";
+  live_state?: GolfLiveState | null;
   event_name: string | null;
   current_round: number | null;
+  cut_line?: GolfCutLine | null;
+  play_status?: string | null;
+  delay_reason?: string | null;
+  movers_1h?: GolfMover1h[];
   last_updated: string | null;
   tour: string;
   player_count: number;

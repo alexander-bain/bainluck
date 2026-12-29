@@ -22,6 +22,7 @@ import { cardMarkOutcome, CardProgressMarks } from "./CardProgressMarks";
 import CardRatingBar from "./CardRatingBar";
 import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
 import { GameBoardWithGraphs, HOUSE_DOT } from "./DailyBoard";
+import { AdVisitorIdentity } from "./FirstScreenHero";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
 import PureLuckFace from "./PureLuckFace";
 import { ReturnForecastCard } from "./ReturnForecastCard";
@@ -57,11 +58,24 @@ export function formatBetCheckReply(
   return "Right: nothing to bet, nothing to buy. You just guess.";
 }
 
+// "This market" on the first card made people think of a prediction market. Only words that
+// point at the card's own market change, so "the stock market" and "market value" stay.
+const OWN_MARKET: [RegExp, string][] = [
+  [/\bin (this|that|the same) market\b(?! (?:cap|share|value|price))/gi, "in $1 group"],
+  [/\b(this|that) market\b(?! (?:cap|share|value|price))/gi, "$1 card"],
+  [/\b(each|either) market\b(?! (?:cap|share|value|price))/gi, "$1 one"],
+  [/\b(both|these|those) markets\b/gi, "$1"],
+];
+
+export function withoutMarketWord(text: string): string {
+  return OWN_MARKET.reduce((words, [found, instead]) => words.replace(found, instead), text);
+}
+
 /** A card to answer, and the same card once it is answered. */
 export function dailyCard(daily: Daily) {
   const {
     pack, isLegacyPack, isToday, betCheckYesPct, isDesktop, game, canShare, groupCode, boardError,
-    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, betCheckIndex, betCheckAnswer,
+    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, betCheckAnswer,
     boardGraphsOpen, setBoardGraphsOpen, handleBetCheck, browserSaved, liveReturnForecast,
     effectiveReturnStage, chooseReturnSelfForecast, retryReturnForecastSync, loadBoard, leaveFailedGroup,
     card, step, ownEntryIdSet, visiblePeople, coinOn, board, done, dotOf, boardSkills, rows, line, draft,
@@ -69,12 +83,17 @@ export function dailyCard(daily: Daily) {
   } = daily;
 
   const tint = tintFor(card.topic);
+  const adFirstCard = game.index === 0 && adGame;
+  const context = game.index === 0 ? withoutMarketWord(card.context) : card.context;
   // The play screen has to fit a phone with the answer in view above the Lock in
   // button, so the head is kept short: tags, the place in the step, the sentence.
   const cardHead = (answered: boolean) => (
     <div>
       {!answered && (
-        <div className="mb-2 flex flex-wrap items-center gap-1.5" data-testid="card-head-row">
+        <div
+          className={`mb-2 flex flex-wrap items-center gap-1.5${adFirstCard ? " [@media(max-height:599px)]:hidden" : ""}`}
+          data-testid="card-head-row"
+        >
           <span className="shrink-0 whitespace-nowrap rounded-full bg-text-primary px-2.5 py-1 text-xs font-black uppercase tracking-wide text-white">
             {kindLabel(card)}
           </span>
@@ -93,13 +112,24 @@ export function dailyCard(daily: Daily) {
         {card.prompt}
       </h2>
       {card.sub && !answered && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
-      {card.context && (
+      {context && (
         <p className="mt-1.5 text-sm leading-snug text-text-secondary" data-testid="context">
-          {card.context}
+          {context}
         </p>
       )}
       <YourChance chance={myChance} testId="personal-hit-chance" aboveAnswers />
     </div>
+  );
+
+  const pureLuckIntro = (
+    <p className="flex items-center gap-2 text-sm font-normal text-text-primary" data-testid="pure-luck-intro">
+      <PureLuckFace pose="idle" size={40} />
+      <span>
+        {adGame
+          ? "Pure Luck is a pretend player that picks at random. Try to beat its score."
+          : "You're up against Pure Luck, which picks at random. Beat it."}
+      </span>
+    </p>
   );
 
   if (game.phase === "play") {
@@ -109,7 +139,7 @@ export function dailyCard(daily: Daily) {
           <div className="mx-auto max-w-md pt-6">
             <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-5 space-y-4 shadow-sm" data-testid="bet-check-gate">
               <h2 className="text-xl font-semibold leading-snug text-text-primary">
-                {betCheckIndex === 0 ? "Quick one before you start" : "Quick one before the next card"}: can you <strong className="font-black">bet</strong> on anything here?
+                Quick one before you start: can you <strong className="font-black">bet</strong> on anything here?
               </h2>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <button
@@ -139,9 +169,12 @@ export function dailyCard(daily: Daily) {
     // A tap card has nothing to lock in until something is tapped.
     const action = ready ? `lock in ${guessLabel(card, draft)}` : "tap your answer";
     const lockLabel = game.here.length > 1 ? `${who.name}: ${action}` : `${action.charAt(0).toUpperCase()}${action.slice(1)}`;
-    // An ad visitor's first card (its bet check waits for card 2) comes with nothing above it, and
-    // the button stays under the answers until one is tapped, so a short phone shows them both.
-    const answersFirst = game.index === 0 && betCheckIndex === 1;
+    // An ad visitor's first card has only what this is above it, and the button stays under the
+    // answers until one is tapped, so a short phone shows them both.
+    const answersFirst = adFirstCard;
+    // Everyone else is asked before card 1. An ad visitor is told, on card 2.
+    // The note pushes the answers down, so there too the button waits under them until one is tapped.
+    const tellNoBetting = game.index === 1 && adGame;
     const aroundCard = (
       <>
         <GameBoardWithGraphs
@@ -163,12 +196,17 @@ export function dailyCard(daily: Daily) {
           currentPlayed={false}
           stepLabel={`${game.index + 1} of ${total}`}
         />
-        {((game.index === betCheckIndex && betCheckAnswer !== null) || (game.index === 0 && coinOn)) && (
+        {(tellNoBetting || (game.index === 0 && (betCheckAnswer !== null || coinOn))) && (
           <div
             className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3 space-y-1"
             data-testid="card1-intro-box"
           >
-            {game.index === betCheckIndex && betCheckAnswer !== null && (
+            {tellNoBetting && (
+              <p className="text-base font-bold text-text-primary" data-testid="no-betting-note">
+                There&apos;s no betting here: nothing to bet, nothing to buy. You just guess.
+              </p>
+            )}
+            {game.index === 0 && betCheckAnswer !== null && (
               <p
                 className="text-base font-bold text-text-primary"
                 data-testid="bet-check-reply"
@@ -176,15 +214,7 @@ export function dailyCard(daily: Daily) {
                 {formatBetCheckReply(betCheckAnswer, betCheckYesPct)}
               </p>
             )}
-            {game.index === 0 && coinOn && (
-              <p
-                className="flex items-center gap-2 text-sm font-normal text-text-primary"
-                data-testid="pure-luck-intro"
-              >
-                <PureLuckFace pose="idle" size={40} />
-                <span>You&apos;re up against Pure Luck, which picks at random. Beat it.</span>
-              </p>
-            )}
+            {game.index === 0 && coinOn && pureLuckIntro}
           </div>
         )}
       </>
@@ -202,7 +232,11 @@ export function dailyCard(daily: Daily) {
               onLeaveGroup={leaveFailedGroup}
             />
           )}
-          {!answersFirst && aroundCard}
+          {answersFirst ? (
+            <AdVisitorIdentity />
+          ) : (
+            aroundCard
+          )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
             {game.index === 0 && game.here.length >= 2 && (
               <p className="rounded-2xl bg-surface-elevated px-3 py-2 text-sm font-bold text-text-primary" data-testid="pass-phone-notice">
@@ -219,7 +253,7 @@ export function dailyCard(daily: Daily) {
               Tap your answer
             </p>
           ) : (
-            <div className={answersFirst && !ready ? "mt-3" : GAME_STICKY_CTA_CLASS} data-testid="lock-button-sticky">
+            <div className={(answersFirst || tellNoBetting) && !ready ? "mt-3" : GAME_STICKY_CTA_CLASS} data-testid="lock-button-sticky">
               <button
                 type="button"
                 className={`${PRIMARY} flex items-center justify-center gap-2 shadow-lg`}
@@ -238,7 +272,8 @@ export function dailyCard(daily: Daily) {
             </p>
           )}
           {answersFirst && aroundCard}
-          {!isLegacyPack && effectiveReturnStage === "first_session" && (
+          {/* A percentage about the visitor reads as odds before they know what this is. */}
+          {!isLegacyPack && !adFirstCard && effectiveReturnStage === "first_session" && (
             <ReturnForecastCard
               forecast={liveReturnForecast}
               selfForecast={returnSelfForecast}
@@ -324,6 +359,10 @@ export function dailyCard(daily: Daily) {
             currentPlayed={true}
             stepLabel={`${game.index + 1} of ${total}`}
           />
+          {/* An ad visitor's one tap skips past the line under card 1, so Pure Luck is explained beside its first score. */}
+          {adFirstCard && coinOn && (
+            <div className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3">{pureLuckIntro}</div>
+          )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
             <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={selfVerdictMissLabel} />
             {cardHead(true)}

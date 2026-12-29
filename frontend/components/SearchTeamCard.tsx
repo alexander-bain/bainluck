@@ -30,7 +30,9 @@ export default function SearchTeamCard({
   const url = buildTeamPageUrl(team.name, team.sport_key);
   if (!url) return null;
 
-  const sportLabel = getTeamRowSportLabel(team.sport_key, sports);
+  // #14073: a school's card says its sport in the server's plain words ("Men's
+  // Basketball"), the same ones the app prints. Any other card names its league.
+  const sportLabel = team.sport_label?.trim() || getTeamRowSportLabel(team.sport_key, sports);
 
   return (
     <Link
