@@ -1,0 +1,603 @@
+"""A refused comparison, staged for review without the contenders whose own quotes failed.
+
+#16673: one stale quote among a group's contenders refused the whole group. Staging
+forms the rest into a review card. These tests hold the two halves of that promise:
+the rest still passes every check a complete group passes, and no reader's card,
+count or order changes. Invented books only. No clock or network dependency.
+"""
+
+import inspect
+from copy import deepcopy
+from datetime import timedelta
+
+import pytest
+
+from app.routes import discover_comparisons as route
+from app.utils import discover_cu_catalog as catalog
+from app.utils import discover_cu_machinery as machinery
+from app.utils.discover_cu_machinery import MAX_AGE, build_cu_comparisons
+from app.utils.futures_liveness import MARKET_SHAPE_METADATA_KEY
+from tests.fixtures.visual_comparisons_16554.cu_machinery_replay import staged_report
+from tests.test_discover_cu_machinery_16673 import (
+    ENTITIES,
+    NAMES,
+    NOW,
+    TEAMS,
+    build,
+    leg,
+    market,
+    sample,
+)
+
+
+def stage(rows, reserved=()):
+    return build_cu_comparisons(
+        rows, ENTITIES, TEAMS, as_of=NOW, reserved_market_ids=reserved, stage_partial=True
+    )
+
+
+def ladder():
+    """Five contenders, three rungs each. Market ``10 * contender + rung``."""
+    return sample()[:15]
+
+
+def podium():
+    """Three venue fields, first to third, the same five contenders in each."""
+    return sample()[15:18]
+
+
+def of(rows, contender):
+    return [m for m in rows if m["id"] // 10 == contender]
+
+
+def age(m, hours, option=0):
+    m["outcomes"][option]["last_updated"] = NOW - timedelta(hours=hours)
+
+
+def option_of(m, contender):
+    return next(o for o in m["outcomes"] if o["name"] == NAMES[contender - 1])
+
+
+def named(rows):
+    """Titles that print their contender's exact name, as the venues' titles do."""
+    for m in rows:
+        m["name"] = f"{NAMES[m['id'] // 10 - 1]} " + m["name"]
+    return rows
+
+
+def shown(card):
+    return {row["entity_id"] for row in card["rows"]}
+
+
+# ---------------------------------------------------------------- off unless asked
+
+
+@pytest.mark.parametrize("contender", [1, 3, 5])
+@pytest.mark.parametrize("rung", [0, 1, 2])
+def test_nothing_is_staged_unless_asked_and_no_card_or_count_changes(contender, rung):
+    rows = sample()
+    age(of(rows, contender)[rung], 13)
+    plain, asked = build(rows), stage(rows)
+    assert plain.staged == [] and not plain.staged_rejections
+    assert asked.cards == plain.cards
+    assert [c["cu"] for c in plain.cards] == ["field", "podium"]
+    assert asked.group_rejections == plain.group_rejections == {"quote_age": 1}
+    assert asked.market_rejections == plain.market_rejections
+    assert asked.candidates == plain.candidates == 3
+    assert asked.artwork == plain.artwork and asked.displayed == plain.displayed
+
+
+def test_a_complete_group_is_a_card_and_is_never_staged():
+    rows = sample()
+    result = stage(rows)
+    assert result.cards == build(rows).cards and len(result.cards) == 3
+    assert result.staged == [] and not result.staged_rejections
+
+
+def test_the_readers_route_never_asks_for_staging():
+    # Live auto-surfacing stays off: neither the route nor its catalog reader can stage.
+    for module in (route, catalog):
+        assert "stage_partial" not in inspect.getsource(module)
+        assert "staged" not in inspect.getsource(module)
+    rows = ladder()
+    age(rows[0], 13)
+    assert catalog.cu_additions((rows, ENTITIES, TEAMS, ()), [], NOW) == []
+
+
+# ------------------------------------------------------- one contender's own fault
+
+
+def test_one_stale_quote_withholds_its_contender_whole_and_stages_the_rest():
+    rows = ladder()
+    age(rows[1], 13)  # the middle rung of the first contender
+    before = deepcopy(rows)
+    result = stage(rows)
+    assert rows == before
+    assert not result.cards and result.group_rejections == {"quote_age": 1}
+    (card,) = result.staged
+    assert card["cu"] == "threshold" and len(card["columns"]) == 3
+    assert shown(card) == {2, 3, 4, 5}
+    # Every rung of the withheld contender is gone, the fresh ones too.
+    assert not {"10", "11", "12"} & set(card["market_ids"])
+    assert len(card["market_ids"]) == 12
+    assert card["review"] == {
+        "state": "staged",
+        "blocked_by": "quote_age",
+        "compared": 4,
+        "withheld": [
+            {
+                "entity_id": 1,
+                "name": "Lakehaven",
+                "reason": "stale_quote",
+                "market_ids": ["10", "11", "12"],
+                "outcome_ids": ["1001", "1101", "1201"],
+            }
+        ],
+    }
+    # What is shown is each market's own stored number, in its own row.
+    cells = {str(o["id"]): o for m in rows for o in m["outcomes"]}
+    for row in card["rows"]:
+        for mid, oid, p in zip(
+            row["cell_markets"], row["outcome_ids"], row["probabilities"], strict=True
+        ):
+            assert str(cells[oid]["market_id"]) == mid
+            assert cells[oid]["name"] == row["name"]
+            assert cells[oid]["current_probability"] == p
+    assert stage(rows[::-1]).staged == result.staged
+
+
+def test_a_staged_card_names_no_leader():
+    # The withheld contender has no usable price and may lead any column.
+    rows = ladder()
+    complete = build(rows).cards[0]
+    assert all(high is not None for high in complete["field_highs"])
+    age(rows[0], 13)
+    (card,) = stage(rows).staged
+    assert card["field_highs"] == [None, None, None]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"current_probability": None},
+        {"current_yes_bid": None},
+        {"current_yes_ask": None},
+        {"current_probability": None, "current_yes_bid": None, "current_yes_ask": None},
+    ],
+)
+def test_a_missing_price_withholds_its_contender(patch):
+    rows = ladder()
+    rows[4]["outcomes"][0].update(patch)  # the second contender
+    result = stage(rows)
+    assert not result.cards and result.group_rejections == {"missing_quote": 1}
+    (card,) = result.staged
+    assert shown(card) == {1, 3, 4, 5}
+    (left_out,) = card["review"]["withheld"]
+    assert (left_out["entity_id"], left_out["reason"]) == (2, "missing_probability")
+    assert card["review"]["blocked_by"] == "missing_quote"
+
+
+def test_a_two_sided_claim_missing_one_side_withholds_its_contender():
+    rows = ladder()
+    for m in rows:
+        yes = m["outcomes"][0]
+        yes["name"] = "Yes"
+        p = 1 - yes["current_probability"]
+        m["outcomes"].append(
+            {
+                **yes,
+                "id": yes["id"] + 50,
+                "external_id": yes["external_id"] + "-no",
+                "name": "No",
+                "current_probability": p,
+                "current_yes_bid": p - 0.02,
+                "current_yes_ask": p + 0.02,
+            }
+        )
+    assert len(build(rows).cards) == 1
+    rows[6]["outcomes"][1]["last_updated"] = NOW - timedelta(hours=40)  # the No side
+    (card,) = stage(rows).staged
+    assert shown(card) == {1, 2, 4, 5}
+    (left_out,) = card["review"]["withheld"]
+    assert left_out["reason"] == "stale_quote"
+    assert len(left_out["outcome_ids"]) == 6 and left_out["market_ids"] == ["30", "31", "32"]
+
+
+def test_the_twelve_hour_line_is_where_it_was():
+    rows = ladder()
+    rows[0]["outcomes"][0]["last_updated"] = NOW - MAX_AGE + timedelta(seconds=1)
+    result = stage(rows)
+    assert len(result.cards) == 1 and not result.staged
+    rows[0]["outcomes"][0]["last_updated"] = NOW - MAX_AGE
+    result = stage(rows)
+    assert not result.cards
+    assert result.staged[0]["review"]["withheld"][0]["reason"] == "stale_quote"
+    # Nothing staged carries a quote the line refuses.
+    assert result.staged[0]["oldest_quote"] == NOW.isoformat()
+
+
+def test_several_faults_are_each_named_once():
+    rows = ladder() + of(_sixth_and_seventh(), 6) + of(_sixth_and_seventh(), 7)
+    entities = _seven()
+    age(of(rows, 1)[0], 13)
+    age(of(rows, 1)[2], 30)
+    of(rows, 4)[1]["outcomes"][0]["current_probability"] = None
+    result = build_cu_comparisons(
+        rows, entities, TEAMS, as_of=NOW, reserved_market_ids=(), stage_partial=True
+    )
+    (card,) = result.staged
+    assert card["review"]["compared"] == 5
+    assert [(w["entity_id"], w["reason"]) for w in card["review"]["withheld"]] == [
+        (1, "stale_quote"),
+        (4, "missing_probability"),
+    ]
+    assert shown(card) == {2, 3, 5, 6, 7}
+
+
+def _seven():
+    extra = {
+        i: dict(
+            id=i,
+            canonical_name=name,
+            kind="team",
+            source_team_id=i + 100,
+            sport_key="fiction",
+            slug=None,
+            external_ref=None,
+        )
+        for i, name in ((6, "Corran Flats"), (7, "Wend Harbor"))
+    }
+    return {**ENTITIES, **extra}
+
+
+def _sixth_and_seventh():
+    rows = []
+    for i, name, curve in (
+        (6, "Corran Flats", (0.61, 0.37, 0.21)),
+        (7, "Wend Harbor", (0.52, 0.35, 0.12)),
+    ):
+        for j, p in enumerate(curve):
+            m = market(i * 10 + j, 10 + j * 2)
+            leg(m, 1, p)
+            m["outcomes"][0]["name"] = name
+            rows.append(m)
+    return rows
+
+
+# ------------------------------------------------------------------ the exact name
+
+
+@pytest.mark.parametrize("titles", [1, 3])
+def test_a_title_without_its_exact_name_withholds_that_contender_only(titles):
+    rows = named(ladder())
+    assert len(build(rows).cards) == 1
+    for m in of(rows, 5)[:titles]:
+        m["name"] = m["name"].replace("Aster Vale ", "")
+    result = stage(rows)
+    assert not result.cards and sum(result.group_rejections.values()) == 1
+    (card,) = result.staged
+    assert shown(card) == {1, 2, 3, 4}
+    (left_out,) = card["review"]["withheld"]
+    assert (left_out["entity_id"], left_out["reason"]) == (5, "inexact_name")
+    assert left_out["market_ids"] == ["50", "51", "52"]
+    assert not {"50", "51", "52"} & set(card["market_ids"])
+
+
+def test_a_stale_quote_is_named_before_an_inexact_title():
+    rows = named(ladder())
+    for m in of(rows, 5):
+        m["name"] = m["name"].replace("Aster Vale ", "")
+    age(of(rows, 5)[2], 13)
+    (card,) = stage(rows).staged
+    assert [w["reason"] for w in card["review"]["withheld"]] == ["stale_quote"]
+
+
+@pytest.mark.parametrize(
+    "old,new", [("wins", "home wins"), ("Juniper Bay", "Juniper Bay Reserves")]
+)
+def test_a_different_wording_that_prints_the_name_still_stops_the_group(old, new):
+    rows = named(ladder())
+    for m in of(rows, 2):
+        m["name"] = m["name"].replace(old, new)
+    age(rows[0], 13)
+    result = stage(rows)
+    assert not result.cards and not result.staged
+    assert sum(result.staged_rejections.values()) == 1
+    assert "mostly_withheld" not in result.staged_rejections
+
+
+def test_titles_that_name_nobody_are_judged_by_their_shared_wording_as_before():
+    rows = ladder()
+    assert not any(name in m["name"] for m in rows for name in NAMES)
+    age(rows[0], 13)
+    (card,) = stage(rows).staged
+    assert [w["reason"] for w in card["review"]["withheld"]] == ["stale_quote"]
+
+
+# ------------------------------------------------- everything else stops the group
+
+
+@pytest.mark.parametrize(
+    "patch,reason",
+    [
+        ({"current_yes_bid": 0.50, "current_yes_ask": 0.75}, "wide_spread"),
+        ({"current_yes_bid": 0.70}, "bad_book"),
+        ({"current_probability": float("nan")}, "bad_quote"),
+        ({"is_winner": True}, "settled"),
+        ({"resolution_source": "api_settlement"}, "settled"),
+        ({"market_id": 300}, "wrong_outcome"),
+        ({"status": "closed"}, "settled"),
+    ],
+)
+def test_any_other_fault_still_refuses_the_whole_group(patch, reason):
+    rows = ladder()
+    rows[0]["outcomes"][0].update(patch)
+    age(rows[4], 13)  # a second contender is plainly stale as well
+    result = stage(rows)
+    assert not result.cards and not result.staged
+    assert result.staged_rejections == {reason: 1}
+
+
+def test_a_market_that_is_not_live_still_refuses_the_whole_group():
+    rows = ladder()
+    rows[0]["resolution_date"] = NOW - timedelta(minutes=1)
+    age(rows[4], 13)
+    result = stage(rows)
+    assert not result.staged and result.staged_rejections == {"closed": 1}
+
+
+def test_the_rest_must_still_be_a_falling_curve():
+    rows = ladder()
+    age(rows[0], 13)
+    # The second contender's middle rung is priced above its lowest one.
+    rows[4]["outcomes"][0].update(
+        current_probability=0.80, current_yes_bid=0.78, current_yes_ask=0.82
+    )
+    result = stage(rows)
+    assert not result.staged and result.staged_rejections == {"non_monotone": 1}
+
+
+def test_the_rest_must_still_hold_every_rung():
+    rows = ladder()
+    age(rows[0], 13)
+    del rows[4]
+    result = stage(rows)
+    assert not result.staged and result.staged_rejections == {"missing_rung": 1}
+
+
+@pytest.mark.parametrize("contender,name", [(1, "Lakehaven"), (4, "Port Marlow")])
+def test_an_unbound_sibling_of_any_contender_still_vetoes_the_group(contender, name):
+    # The first contender is the stale one. Its own unbound rung stops the rest as well.
+    rows = named(ladder())
+    age(rows[0], 13)
+    assert len(stage(rows).staged) == 1
+    stray = market(contender * 10 + 3, 16)
+    stray["name"] = f"{name} wins 16 2032"
+    stray["market_metadata"] = {}
+    result = stage(rows + [stray])
+    assert result.group_rejections == {"unbound_sibling": 1}
+    assert not result.staged and result.staged_rejections == {"unbound_sibling": 1}
+
+
+@pytest.mark.parametrize("split", [1, 5])
+def test_a_curve_split_across_link_batches_is_not_staged_in_parts(split):
+    # One rung was linked by another batch: the stale contender's own, or a fresh one's.
+    rows = ladder()
+    age(rows[0], 13)
+    of(rows, split)[2]["market_metadata"]["cu_entity_links"]["batch"] = "another"
+    result = stage(rows)
+    assert not result.cards and not result.staged
+    assert result.group_rejections == {"split_curve": 2}
+    assert result.staged_rejections == {"split_curve": 2}
+
+
+def test_what_is_left_must_still_say_which_number_is_the_rung():
+    # Every title holds 14 twice. The stale contender's was the one that told them apart.
+    rows = [m for m in named(ladder()) if m["id"] % 10 == 2]
+    for m in rows:
+        m["name"] = m["name"].replace("wins", "division 14 wins")
+    assert build(rows).group_rejections == {"ambiguous_rung": 1}
+    rows[0]["name"] = rows[0]["name"].replace("division 14", "division 12")
+    age(rows[0], 13)
+    result = stage(rows)
+    assert result.group_rejections == {"mixed_wording": 1}
+    assert not result.staged and result.staged_rejections == {"ambiguous_rung": 1}
+
+
+def test_a_group_with_no_contender_at_fault_is_refused_for_its_first_reason():
+    rows = named(ladder())
+    stray = market(13, 16)
+    stray["name"] = "Lakehaven wins 16 2032"
+    stray["market_metadata"] = {}
+    result = stage(rows + [stray])
+    assert result.group_rejections == {"unbound_sibling": 1}
+    assert not result.staged and result.staged_rejections == {"unbound_sibling": 1}
+
+
+def test_a_card_that_withholds_nobody_is_never_staged():
+    # Handed a complete, healthy group, staging refuses it for the reason it was given.
+    rows = ladder()
+    groups = {}
+    for m in rows:
+        key, level, subjects = machinery._bind(m, ENTITIES)
+        groups.setdefault(key, []).append((m, level, subjects))
+    ((key, entries),) = groups.items()
+    assert machinery._table(key, entries, ENTITIES, NOW, set())["cu"] == "threshold"
+    with pytest.raises(machinery.Rejected, match="^reserved$"):
+        machinery._stage(key, entries, groups, [], ENTITIES, NOW, set(), "reserved", None)
+
+
+# ---------------------------------------------------------- how much may be withheld
+
+
+@pytest.mark.parametrize("stale,staged", [((1,), 1), ((1, 2), 1), ((1, 2, 3), 0)])
+def test_more_contenders_are_compared_than_withheld(stale, staged):
+    rows = ladder()
+    for contender in stale:
+        age(of(rows, contender)[0], 13)
+    result = stage(rows)
+    assert len(result.staged) == staged
+    if not staged:
+        assert result.staged_rejections == {"mostly_withheld": 1}
+    else:
+        assert result.staged[0]["review"]["compared"] == 5 - len(stale)
+
+
+def test_half_withheld_is_too_many():
+    rows = ladder() + of(_sixth_and_seventh(), 6)
+    for contender in (1, 2, 6):
+        age(of(rows, contender)[1], 13)
+    result = build_cu_comparisons(
+        rows, _seven(), TEAMS, as_of=NOW, reserved_market_ids=(), stage_partial=True
+    )
+    assert not result.staged and result.staged_rejections == {"mostly_withheld": 1}
+
+
+def test_three_contenders_are_still_the_fewest_a_comparison_has():
+    rows = [m for m in ladder() if m["id"] // 10 <= 4]
+    age(rows[0], 13)
+    assert len(stage(rows).staged) == 1
+    rows = [m for m in ladder() if m["id"] // 10 <= 3]
+    age(rows[0], 13)
+    result = stage(rows)
+    assert not result.staged and result.staged_rejections == {"too_few_entities": 1}
+
+
+# --------------------------------------------------------- it takes nothing from a card
+
+
+def test_a_staged_card_never_uses_a_reserved_market():
+    rows = ladder()
+    age(rows[0], 13)
+    result = stage(rows, reserved=["31"])
+    assert not result.staged
+    assert result.market_rejections == {"reserved": 1}
+    # The third contender's reserved rung is an unbound sibling of the rest.
+    assert sum(result.staged_rejections.values()) == 1
+
+
+def test_complete_cards_come_first_and_keep_their_markets():
+    rows = sample()
+    age(rows[0], 13)
+    result = stage(rows)
+    assert [c["cu"] for c in result.cards] == ["field", "podium"]
+    (card,) = result.staged
+    served = {mid for c in result.cards for mid in c["market_ids"]}
+    assert served.isdisjoint(card["market_ids"])
+    assert "review" not in result.cards[0] and "review" not in result.cards[1]
+    # Its rows carry artwork like any other table's.
+    assert all("entity_art" in row for row in card["rows"])
+    assert result.artwork == build(rows).artwork
+
+
+# ------------------------------------------------------------------- venue fields
+
+
+def test_a_podium_without_one_stale_contender_is_staged_in_every_rank():
+    rows = podium()
+    age(rows[1], 13, option=rows[1]["outcomes"].index(option_of(rows[1], 4)))
+    before = deepcopy(rows)
+    result = stage(rows)
+    assert rows == before
+    assert not result.cards and result.group_rejections == {"quote_age": 1}
+    (card,) = result.staged
+    assert card["cu"] == "podium" and card["columns"] == ["#1", "#2", "#3"]
+    assert shown(card) == {1, 2, 3, 5}
+    assert card["market_ids"] == ["61", "62", "63"]
+    assert card["field_highs"] == [None, None, None]
+    (left_out,) = card["review"]["withheld"]
+    assert (left_out["name"], left_out["reason"]) == ("Port Marlow", "stale_quote")
+    # No market is withheld whole: its option is, in each of the three fields.
+    assert left_out["market_ids"] == []
+    assert left_out["outcome_ids"] == ["6104", "6204", "6304"]
+    withheld_options = set(left_out["outcome_ids"])
+    for row in card["rows"]:
+        assert withheld_options.isdisjoint(row["outcome_ids"])
+    assert stage(rows[::-1]).staged == result.staged
+
+
+def test_a_plain_field_without_one_unpriced_option_is_staged():
+    (field,) = sample()[18:]
+    option_of(field, 2)["current_probability"] = None
+    result = stage([field])
+    assert result.group_rejections == {"missing_quote": 1}
+    (card,) = result.staged
+    assert card["cu"] == "field" and shown(card) == {1, 3, 4, 5}
+    assert card["review"]["withheld"][0]["reason"] == "missing_probability"
+
+
+def test_the_staged_ranks_must_still_share_each_contenders_room():
+    rows = podium()
+    age(rows[0], 13, option=rows[0]["outcomes"].index(option_of(rows[0], 5)))
+    # One contender is bid above certainty across the three ranks.
+    for m, p in zip(rows, (0.45, 0.35, 0.30), strict=True):
+        option_of(m, 1).update(current_probability=p, current_yes_bid=p - 0.02, current_yes_ask=p)
+    result = stage(rows)
+    assert not result.staged and result.staged_rejections == {"impossible_podium": 1}
+
+
+def test_a_field_the_venue_proved_exhaustive_is_one_book_and_is_never_split():
+    (field,) = sample()[18:]
+    field["market_metadata"][MARKET_SHAPE_METADATA_KEY] = dict(
+        exhaustive=True, expected_winners=1, outcome_relation="competitors", outcome_count=5
+    )
+    for option, cents in zip(field["outcomes"], (33, 26, 18, 14, 9), strict=True):
+        option.update(
+            current_yes_bid=(cents - 1) / 100,
+            current_probability=cents / 100,
+            current_yes_ask=(cents + 1) / 100,
+        )
+    assert len(build([field]).cards) == 1
+    option_of(field, 2)["last_updated"] = NOW - timedelta(hours=13)
+    result = stage([field])
+    assert not result.cards and not result.staged
+    assert result.staged_rejections == {"proved_field_is_one_book": 1}
+
+
+def test_an_option_that_matches_no_linked_contender_still_stops_the_field():
+    rows = podium()
+    age(rows[0], 13)
+    option_of(rows[2], 3)["name"] += " Jr"
+    result = stage(rows)
+    assert not result.staged and result.staged_rejections == {"option_identity": 1}
+
+
+@pytest.mark.parametrize("twin", [3, 5])
+def test_a_repeated_option_still_stops_the_field(twin):
+    # Whether its twin is a kept option or the stale, withheld one.
+    rows = podium()
+    option_of(rows[1], 5)["last_updated"] = NOW - timedelta(hours=13)
+    assert len(stage(rows).staged) == 1
+    option_of(rows[1], 2)["external_id"] = option_of(rows[1], twin)["external_id"]
+    result = stage(rows)
+    assert not result.staged and result.staged_rejections == {"wrong_outcome": 1}
+
+
+# --------------------------------------------------------------- the offline replay
+
+
+def test_the_replay_counts_what_was_staged_without_a_title_or_a_name():
+    rows = sample()
+    age(rows[0], 13)
+    result = stage(rows)
+    reserved = ["900", "901"]
+    report = staged_report(result, reserved, NOW)
+    assert report["staged_cards"] == 1 and report["staged_markets"] == 12
+    (entry,) = report["staged"]
+    assert entry == {
+        "shape": "threshold",
+        "columns": 3,
+        "blocked_by": "quote_age",
+        "compared": 4,
+        "rows_shown": 4,
+        "leaders_named": 0,
+        "withheld": {"stale_quote": 1},
+        "withheld_markets": [10, 11, 12],
+        "withheld_options": 3,
+        "oldest_quote_hours": 0.0,
+    }
+    assert not any(name in str(report) for name in NAMES)
+    result.staged[0]["field_highs"] = [0.77, None, 0.27]
+    assert staged_report(result, reserved, NOW)["staged"][0]["leaders_named"] == 2
+    with pytest.raises(ValueError):
+        staged_report(result, [result.staged[0]["market_ids"][0]], NOW)

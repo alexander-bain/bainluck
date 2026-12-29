@@ -49,6 +49,16 @@ _SUBJECTS = {
 }
 
 
+#: A contender can be withheld alone, and the rest of its group staged for review, only
+#: for one of these (#16673). Each is a fault of that contender's own quotes or title
+#: and says nothing about its siblings: a quote older than ``MAX_AGE``, a probability or
+#: quote that is missing, or a title without the linked subject's exact canonical name
+#: where its siblings print theirs. No check is changed: the contender still fails it
+#: and is never shown. Every other refusal still stops the whole group.
+_STALE, _UNPRICED, _INEXACT = "stale_quote", "missing_probability", "inexact_name"
+_WITHHELD_ALONE = {"quote_age": _STALE, "missing_quote": _UNPRICED}
+
+
 @dataclass
 class Replay:
     cards: list = field(default_factory=list)
@@ -57,6 +67,11 @@ class Replay:
     candidates: int = 0
     artwork: Counter = field(default_factory=Counter)
     displayed: Counter = field(default_factory=Counter)
+    #: Review candidates only (``stage_partial``). Never a reader's card: no caller
+    #: that serves readers asks for them, and ``cards`` is built without them.
+    staged: list = field(default_factory=list)
+    #: Why a refused group could not be staged either, one reason per group.
+    staged_rejections: Counter = field(default_factory=Counter)
 
 
 class Rejected(ValueError):
@@ -839,10 +854,148 @@ def _group_vetoes(groups, rejected, entities):
     return blocked
 
 
+def _own_fault(market, legs, now):
+    """Why these legs of one market cannot be shown, or None when they pass every check.
+
+    ``_book`` itself decides, on the market with only these legs. Just the two faults a
+    leg has alone are returned; anything else is raised as it always was.
+    """
+    try:
+        _book({**market, "outcomes": legs}, now)
+    except Rejected as exc:
+        if str(exc) not in _WITHHELD_ALONE:
+            raise
+        return _WITHHELD_ALONE[str(exc)]
+    return None
+
+
+def _claims_without_faults(entries, entities, now):
+    """Each contender's own markets, every rung of them. One fault withholds the contender."""
+    faults = {}
+    for market, _level, (eid,) in entries:
+        if faults.get(eid) is None:
+            faults[eid] = _own_fault(market, market["outcomes"], now)
+    # A title either prints its contender's exact name or it does not. Where some of
+    # the group's titles do, one that does not is not known to be the same claim.
+    named = {
+        eid: all(
+            entities[eid]["canonical_name"] in m["name"] for m, _, (i,) in entries if i == eid
+        )
+        for eid in faults
+    }
+    if any(named.values()):
+        for eid, exact in named.items():
+            if not exact and faults[eid] is None:
+                faults[eid] = _INEXACT
+    kept = [entry for entry in entries if faults[entry[2][0]] is None]
+    legs = {
+        eid: [o["id"] for m, _, (i,) in entries if i == eid for o in m["outcomes"]]
+        for eid in faults
+    }
+    markets = {eid: [m["id"] for m, _, (i,) in entries if i == eid] for eid in faults}
+    return kept, faults, legs, markets
+
+
+def _fields_without_faults(entries, entities, now):
+    """Each venue field without the options that cannot be shown, in every field alike.
+
+    A field the venue has proved exhaustive is one book: its total is checked over
+    every option, so it cannot be judged with one missing and is never split.
+    """
+    faults, legs, bound = {}, defaultdict(list), []
+    for market, level, subjects in entries:
+        _require(
+            not market_is_proved_exclusive_field(market["market_type"], market["market_metadata"]),
+            "proved_field_is_one_book",
+        )
+        ids = [o.get("external_id") for o in market["outcomes"]]
+        _require(len(set(ids)) == len(ids), "wrong_outcome")
+        by_entity = _align(market, subjects, entities)
+        bound.append((market, level, by_entity))
+        for eid, option in by_entity.items():
+            legs[eid].append(option["id"])
+            if faults.get(eid) is None:
+                faults[eid] = _own_fault(market, [option], now)
+    kept = [
+        (
+            {**market, "outcomes": [o for eid, o in by_entity.items() if faults[eid] is None]},
+            level,
+            [eid for eid in by_entity if faults[eid] is None],
+        )
+        for market, level, by_entity in bound
+    ]
+    return kept, faults, legs, {eid: [] for eid in faults}
+
+
+def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocked_by, veto):
+    """A refused group again, without the contenders whose own quotes or title failed.
+
+    One stale quote among fifty-one contenders refused all fifty-one (#16673). The ones
+    that are fresh, priced and exactly named are a comparison a person can review,
+    provided nothing is claimed about the ones left out:
+
+    * a contender is left out whole, every rung and rank of it, and only for a fault of
+      its own: a stale quote, a missing price, a title without its exact name;
+    * the sibling vetoes are the whole group's, as they were: an unbound sibling of any
+      contender, withheld or not, stops the group, and so does a split curve or unit;
+    * what is left passes every check a complete group passes, unchanged: the wording,
+      the books, the curve, the podium's shared room, three contenders;
+    * more contenders are compared than left out;
+    * no column names a leader, because a contender with no usable price may be it;
+    * the card says who was left out and why, and is never one of ``Replay.cards``.
+
+    Raises ``Rejected`` when the group cannot be staged. A group in which no contender
+    is at fault is refused for the reason it was refused the first time.
+    """
+    # The veto found over every contender. Only a wording that differs can be a title
+    # without its name, and what is left is checked for that again below.
+    _require(veto in (None, "mixed_wording"), veto)
+    fields = entries[0][0]["market_type"] == "field"
+    isolate = _fields_without_faults if fields else _claims_without_faults
+    kept, faults, legs, markets = isolate(entries, entities, now)
+    left_out = {eid: reason for eid, reason in faults.items() if reason is not None}
+    # A staged card always says who it left out. With nobody at fault there is none.
+    _require(left_out, blocked_by)
+    _require(len(faults) - len(left_out) > len(left_out), "mostly_withheld")
+    veto = _group_vetoes({**groups, key: kept}, rejected, entities).get(key)
+    _require(veto is None, veto)
+    card = _table(key, kept, entities, now, duplicate_legs)
+    # A contender with no usable price may lead any column. Name no leader.
+    card["field_highs"] = [None] * len(card["columns"])
+    card["review"] = dict(
+        state="staged",
+        blocked_by=blocked_by,
+        compared=len(faults) - len(left_out),
+        withheld=[
+            dict(
+                entity_id=eid,
+                name=entities[eid]["canonical_name"],
+                reason=reason,
+                market_ids=[str(x) for x in sorted(markets[eid])],
+                outcome_ids=[str(x) for x in sorted(legs[eid])],
+            )
+            for eid, reason in sorted(left_out.items())
+        ],
+    )
+    return card
+
+
 def build_cu_comparisons(
-    markets, entities, teams, *, as_of, reserved_market_ids, excluded_parents=()
+    markets,
+    entities,
+    teams,
+    *,
+    as_of,
+    reserved_market_ids,
+    excluded_parents=(),
+    stage_partial=False,
 ):
-    """Return additional tables and disjoint primary rejection counts. Never modify inputs."""
+    """Return additional tables and disjoint primary rejection counts. Never modify inputs.
+
+    ``stage_partial`` (#16673, off unless asked): a refused group is tried once more
+    without the contenders whose own market failed, and what forms goes to
+    ``Replay.staged`` for review. ``cards`` and every count are the same either way.
+    """
     now = instant(as_of)
     if now is None:
         raise ValueError("as_of must include timezone")
@@ -884,15 +1037,18 @@ def build_cu_comparisons(
     result.candidates = len(groups)
     vetoes = _group_vetoes(groups, rejected, entities) if groups else {}
     ambiguous = None
+    refused = {}
     for key, entries in sorted(groups.items()):
         if key in vetoes:
             result.group_rejections[vetoes[key]] += 1
+            refused[key] = vetoes[key]
             continue
         try:
             card = _table(key, entries, entities, now, duplicate_legs)
             _require(used.isdisjoint(card["market_ids"]), "reserved")
         except Rejected as exc:
             result.group_rejections[str(exc)] += 1
+            refused[key] = str(exc)
             continue
         used.update(card["market_ids"])
         result.cards.append(card)
@@ -905,4 +1061,30 @@ def build_cu_comparisons(
             if art := resolve_entity_art(eid, entities, teams, ambiguous=ambiguous):
                 row["entity_art"] = art
                 result.artwork[kind] += 1
+    if not stage_partial:
+        return result
+    # A market binds to one group and a reserved one to none, so a staged card can
+    # hold no market of a complete card. The replay checks that on every run.
+    for key, blocked_by in sorted(refused.items()):
+        try:
+            card = _stage(
+                key,
+                groups[key],
+                groups,
+                rejected,
+                entities,
+                now,
+                duplicate_legs,
+                blocked_by,
+                vetoes.get(key),
+            )
+        except Rejected as exc:
+            result.staged_rejections[str(exc)] += 1
+            continue
+        if ambiguous is None:
+            ambiguous = ambiguous_art_keys(entities)
+        for row in card["rows"]:
+            if art := resolve_entity_art(row["entity_id"], entities, teams, ambiguous=ambiguous):
+                row["entity_art"] = art
+        result.staged.append(card)
     return result
