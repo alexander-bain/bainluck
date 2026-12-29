@@ -9,6 +9,7 @@ count or order changes. Invented books only. No clock or network dependency.
 import inspect
 from copy import deepcopy
 from datetime import timedelta
+from itertools import permutations
 
 import pytest
 
@@ -177,8 +178,8 @@ def test_a_missing_price_withholds_its_contender(patch):
     assert card["review"]["blocked_by"] == "missing_quote"
 
 
-def test_a_two_sided_claim_missing_one_side_withholds_its_contender():
-    rows = ladder()
+def two_sided(rows):
+    """Each claim as a venue's Yes and No, the No side priced as the rest."""
     for m in rows:
         yes = m["outcomes"][0]
         yes["name"] = "Yes"
@@ -194,6 +195,11 @@ def test_a_two_sided_claim_missing_one_side_withholds_its_contender():
                 "current_yes_ask": p + 0.02,
             }
         )
+    return rows
+
+
+def test_a_two_sided_claim_missing_one_side_withholds_its_contender():
+    rows = two_sided(ladder())
     assert len(build(rows).cards) == 1
     rows[6]["outcomes"][1]["last_updated"] = NOW - timedelta(hours=40)  # the No side
     (card,) = stage(rows).staged
@@ -391,17 +397,61 @@ def test_a_curve_split_across_link_batches_is_not_staged_in_parts(split):
     assert result.staged_rejections == {"split_curve": 2}
 
 
+def test_a_nameless_contenders_unbound_sibling_or_split_curve_still_stops_the_group():
+    # The fifth contender's titles do not print its name, so it would be withheld.
+    def nameless():
+        rows = named(ladder())
+        for m in of(rows, 5):
+            m["name"] = m["name"].replace("Aster Vale ", "")
+        return rows
+
+    assert len(stage(nameless()).staged) == 1
+    rows = nameless()
+    stray = market(53, 16)
+    stray["name"] = "wins 16 2032"
+    stray["market_metadata"] = {}
+    result = stage(rows + [stray])
+    assert result.group_rejections == {"unbound_sibling": 1}
+    assert not result.staged and result.staged_rejections == {"unbound_sibling": 1}
+    rows = nameless()
+    of(rows, 5)[2]["market_metadata"]["cu_entity_links"]["batch"] = "another"
+    result = stage(rows)
+    assert result.group_rejections == {"split_curve": 2}
+    assert not result.staged and result.staged_rejections == {"split_curve": 2}
+
+
+def test_a_stale_contenders_title_is_still_read_with_the_rest():
+    # Stale, and worded differently: staleness does not excuse it from the wording.
+    for old, new in (("wins", "home wins"), ("division", "league")):
+        rows = named(ladder())
+        for m in rows:
+            m["name"] = m["name"].replace("wins", "division 3 wins")
+        assert len(build(rows).cards) == 1
+        for m in of(rows, 1):
+            m["name"] = m["name"].replace(old, new)
+        age(of(rows, 1)[1], 13)
+        for order in _orders(rows, of(rows, 1)):
+            result = stage(order)
+            assert not result.cards and not result.staged
+            assert sum(result.staged_rejections.values()) == 1
+            assert "mostly_withheld" not in result.staged_rejections
+
+
 def test_what_is_left_must_still_say_which_number_is_the_rung():
-    # Every title holds 14 twice. The stale contender's was the one that told them apart.
+    # Every kept title holds 14 twice. Only the stale contender's rung, a 10, showed
+    # which of the two is the number that changes.
     rows = [m for m in named(ladder()) if m["id"] % 10 == 2]
     for m in rows:
         m["name"] = m["name"].replace("wins", "division 14 wins")
     assert build(rows).group_rejections == {"ambiguous_rung": 1}
-    rows[0]["name"] = rows[0]["name"].replace("division 14", "division 12")
-    age(rows[0], 13)
+    mine = market(10, 10)
+    leg(mine, 1, 0.68)
+    mine["name"] = "Lakehaven division 14 wins 10 2032"
+    rows[0] = mine
+    age(mine, 13)
     result = stage(rows)
-    assert result.group_rejections == {"mixed_wording": 1}
-    assert not result.staged and result.staged_rejections == {"ambiguous_rung": 1}
+    assert not result.cards and not result.staged
+    assert result.staged_rejections == {"ambiguous_rung": 1}
 
 
 def test_a_group_with_no_contender_at_fault_is_refused_for_its_first_reason():
@@ -425,6 +475,121 @@ def test_a_card_that_withholds_nobody_is_never_staged():
     assert machinery._table(key, entries, ENTITIES, NOW, set())["cu"] == "threshold"
     with pytest.raises(machinery.Rejected, match="^reserved$"):
         machinery._stage(key, entries, groups, [], ENTITIES, NOW, set(), "reserved", None)
+
+
+# ------------------------------------------- the order things come in decides nothing
+
+_SECOND_FAULTS = {
+    "bad_book": {"current_yes_bid": 0.99},
+    "wide_spread": {"current_yes_bid": 0.01, "current_yes_ask": 0.99},
+    "settled": {"is_winner": True},
+}
+
+
+def _orders(rows, moved):
+    """Every order of the ``moved`` rows among themselves, the others left in place."""
+    places = [rows.index(m) for m in moved]
+    for order in permutations(moved):
+        out = list(rows)
+        for place, m in zip(places, order, strict=True):
+            out[place] = m
+        yield out
+        yield out[::-1]
+
+
+@pytest.mark.parametrize("contender", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("reason", ["bad_book", "wide_spread", "settled", "closed"])
+def test_a_second_fault_on_a_stale_contender_refuses_the_group_in_every_order(contender, reason):
+    for stale_at, other_at in permutations(range(3), 2):
+        rows = ladder()
+        mine = of(rows, contender)
+        age(mine[stale_at], 13)
+        if reason == "closed":
+            mine[other_at]["resolution_date"] = NOW - timedelta(minutes=1)
+        else:
+            mine[other_at]["outcomes"][0].update(_SECOND_FAULTS[reason])
+        for order in _orders(rows, mine):
+            result = stage(order)
+            assert not result.cards and not result.staged
+            assert result.staged_rejections == {reason: 1}
+
+
+@pytest.mark.parametrize("contender", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("reason", ["bad_book", "wide_spread", "settled"])
+def test_a_second_fault_in_a_stale_contenders_other_rank_refuses_the_podium(contender, reason):
+    for stale_at, other_at in permutations(range(3), 2):
+        rows = podium()
+        option_of(rows[stale_at], contender)["last_updated"] = NOW - timedelta(hours=13)
+        option_of(rows[other_at], contender).update(_SECOND_FAULTS[reason])
+        for order in _orders(rows, rows):
+            for options in (False, True):
+                if options:
+                    order = [{**m, "outcomes": m["outcomes"][::-1]} for m in order]
+                result = stage(order)
+                assert not result.cards and not result.staged
+                assert result.staged_rejections == {reason: 1}
+
+
+def test_a_closed_rank_refuses_the_podium_wherever_the_stale_option_is():
+    for stale_at, closed_at in permutations(range(3), 2):
+        rows = podium()
+        option_of(rows[stale_at], 2)["last_updated"] = NOW - timedelta(hours=13)
+        rows[closed_at]["resolution_date"] = NOW - timedelta(minutes=1)
+        for order in _orders(rows, rows):
+            result = stage(order)
+            assert not result.staged and result.staged_rejections == {"closed": 1}
+
+
+@pytest.mark.parametrize("contender", [1, 3, 5])
+def test_a_stale_quote_and_a_missing_price_give_one_reason_in_every_order(contender):
+    seen = set()
+    for stale_at, unpriced_at in permutations(range(3), 2):
+        rows = ladder()
+        mine = of(rows, contender)
+        age(mine[stale_at], 13)
+        mine[unpriced_at]["outcomes"][0]["current_probability"] = None
+        for order in _orders(rows, mine):
+            (card,) = stage(order).staged
+            (left_out,) = card["review"]["withheld"]
+            assert (left_out["entity_id"], left_out["reason"]) == (contender, "stale_quote")
+            assert card["review"]["blocked_by"] == "quote_age"
+            seen.add(repr(card))
+    assert len(seen) == 1
+    rows = podium()
+    option_of(rows[2], contender)["current_yes_ask"] = None
+    option_of(rows[0], contender)["last_updated"] = NOW - timedelta(hours=13)
+    cards = {repr(stage(order).staged) for order in _orders(rows, rows)}
+    assert len(cards) == 1 and "'reason': 'stale_quote'" in cards.pop()
+
+
+@pytest.mark.parametrize("stale", ["Yes", "No"])
+@pytest.mark.parametrize("reason", ["bad_book", "wide_spread", "settled"])
+def test_the_other_side_of_a_stale_pair_is_still_read(stale, reason):
+    # One market, two sides: one is stale, the other has a fault that refuses the group.
+    for flipped in (False, True):
+        rows = two_sided(ladder())
+        yes, no = rows[6]["outcomes"]
+        old, other = (yes, no) if stale == "Yes" else (no, yes)
+        old["last_updated"] = NOW - timedelta(hours=13)
+        other.update(_SECOND_FAULTS[reason])
+        if flipped:
+            rows[6]["outcomes"].reverse()
+        result = stage(rows)
+        assert not result.staged and result.staged_rejections == {reason: 1}
+
+
+def test_stale_only_stages_the_same_card_in_every_order():
+    for contender in range(1, 6):
+        for rung in range(3):
+            rows = ladder()
+            mine = of(rows, contender)
+            age(mine[rung], 13)
+            cards = {repr(stage(order).staged) for order in _orders(rows, mine)}
+            assert len(cards) == 1 and cards != {"[]"}
+            rows = podium()
+            option_of(rows[rung], contender)["last_updated"] = NOW - timedelta(hours=13)
+            cards = {repr(stage(order).staged) for order in _orders(rows, rows)}
+            assert len(cards) == 1 and cards != {"[]"}
 
 
 # ---------------------------------------------------------- how much may be withheld

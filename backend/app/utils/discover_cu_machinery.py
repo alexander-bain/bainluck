@@ -57,6 +57,8 @@ _SUBJECTS = {
 #: and is never shown. Every other refusal still stops the whole group.
 _STALE, _UNPRICED, _INEXACT = "stale_quote", "missing_probability", "inexact_name"
 _WITHHELD_ALONE = {"quote_age": _STALE, "missing_quote": _UNPRICED}
+#: The one reason a card gives for a contender with several, in this order.
+_REASONS = (_STALE, _UNPRICED, _INEXACT)
 
 
 @dataclass
@@ -854,68 +856,97 @@ def _group_vetoes(groups, rejected, entities):
     return blocked
 
 
-def _own_fault(market, legs, now):
-    """Why these legs of one market cannot be shown, or None when they pass every check.
+def _own_faults(market, now):
+    """The legs of one market that cannot be shown, each with its reason. Empty when
+    the book passes.
 
-    ``_book`` itself decides, on the market with only these legs. Just the two faults a
-    leg has alone are returned; anything else is raised as it always was.
+    ``_book`` decides, and it stops at the first leg it refuses. So when it stops for a
+    fault a leg has alone, every leg is put to it again by itself: a leg after the
+    stale one may be crossed, settled or too wide, and that refuses the whole group
+    whatever order the legs and markets came in. Only the two faults a leg has alone
+    are returned; anything else is raised as it always was.
     """
     try:
-        _book({**market, "outcomes": legs}, now)
+        _book(market, now)
+        return {}
     except Rejected as exc:
         if str(exc) not in _WITHHELD_ALONE:
             raise
-        return _WITHHELD_ALONE[str(exc)]
-    return None
+    legs = market["outcomes"]
+    # The book stopped before it had compared every leg's identity with the others.
+    ids = [o.get("external_id") for o in legs]
+    _require(len(set(ids)) == len(ids), "wrong_outcome")
+    faults = {}
+    for leg in legs:
+        try:
+            _book({**market, "outcomes": [leg]}, now)
+        except Rejected as exc:
+            if str(exc) not in _WITHHELD_ALONE:
+                raise
+            faults[leg["id"]] = _WITHHELD_ALONE[str(exc)]
+    return faults
+
+
+def _first_reason(reasons):
+    """One reason per contender, the same whatever order its faults were met in."""
+    return next((reason for reason in _REASONS if reason in reasons), None)
 
 
 def _claims_without_faults(entries, entities, now):
-    """Each contender's own markets, every rung of them. One fault withholds the contender."""
-    faults = {}
+    """Each contender's own markets, every rung of them. One fault withholds the contender.
+
+    Every market of every contender is read before anyone is left out, the ones of a
+    contender already at fault too: a fault that refuses the group must refuse it
+    wherever it sits.
+    """
+    reasons = defaultdict(set)
     for market, _level, (eid,) in entries:
-        if faults.get(eid) is None:
-            faults[eid] = _own_fault(market, market["outcomes"], now)
+        reasons[eid].update(_own_faults(market, now).values())
     # A title either prints its contender's exact name or it does not. Where some of
     # the group's titles do, one that does not is not known to be the same claim.
     named = {
         eid: all(
             entities[eid]["canonical_name"] in m["name"] for m, _, (i,) in entries if i == eid
         )
-        for eid in faults
+        for eid in reasons
     }
     if any(named.values()):
         for eid, exact in named.items():
-            if not exact and faults[eid] is None:
-                faults[eid] = _INEXACT
+            if not exact:
+                reasons[eid].add(_INEXACT)
+    # The wording is the whole group's. Only a title without its name is excused from
+    # it: a stale contender's title is still read with the rest.
+    worded = [entry for entry in entries if _INEXACT not in reasons[entry[2][0]]]
+    faults = {eid: _first_reason(found) for eid, found in reasons.items()}
     kept = [entry for entry in entries if faults[entry[2][0]] is None]
     legs = {
         eid: [o["id"] for m, _, (i,) in entries if i == eid for o in m["outcomes"]]
         for eid in faults
     }
     markets = {eid: [m["id"] for m, _, (i,) in entries if i == eid] for eid in faults}
-    return kept, faults, legs, markets
+    return kept, worded, faults, legs, markets
 
 
 def _fields_without_faults(entries, entities, now):
     """Each venue field without the options that cannot be shown, in every field alike.
 
     A field the venue has proved exhaustive is one book: its total is checked over
-    every option, so it cannot be judged with one missing and is never split.
+    every option, so it cannot be judged with one missing and is never split. Every
+    option of every field is read before any contender is left out.
     """
-    faults, legs, bound = {}, defaultdict(list), []
+    reasons, legs, bound = defaultdict(set), defaultdict(list), []
     for market, level, subjects in entries:
         _require(
             not market_is_proved_exclusive_field(market["market_type"], market["market_metadata"]),
             "proved_field_is_one_book",
         )
-        ids = [o.get("external_id") for o in market["outcomes"]]
-        _require(len(set(ids)) == len(ids), "wrong_outcome")
         by_entity = _align(market, subjects, entities)
         bound.append((market, level, by_entity))
+        found = _own_faults(market, now)
         for eid, option in by_entity.items():
             legs[eid].append(option["id"])
-            if faults.get(eid) is None:
-                faults[eid] = _own_fault(market, [option], now)
+            reasons[eid].update({found[option["id"]]} if option["id"] in found else ())
+    faults = {eid: _first_reason(found) for eid, found in reasons.items()}
     kept = [
         (
             {**market, "outcomes": [o for eid, o in by_entity.items() if faults[eid] is None]},
@@ -924,7 +955,7 @@ def _fields_without_faults(entries, entities, now):
         )
         for market, level, by_entity in bound
     ]
-    return kept, faults, legs, {eid: [] for eid in faults}
+    return kept, entries, faults, legs, {eid: [] for eid in faults}
 
 
 def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocked_by, veto):
@@ -938,6 +969,10 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
       its own: a stale quote, a missing price, a title without its exact name;
     * the sibling vetoes are the whole group's, as they were: an unbound sibling of any
       contender, withheld or not, stops the group, and so does a split curve or unit;
+    * every rung and rank of every contender is read first: a crossed, wide, settled or
+      closed market refuses the group wherever it sits and whatever order it came in;
+    * the wording is the whole group's too, a stale contender's title included. Only
+      a title without its name is excused from it;
     * what is left passes every check a complete group passes, unchanged: the wording,
       the books, the curve, the podium's shared room, three contenders;
     * more contenders are compared than left out;
@@ -952,19 +987,27 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
     _require(veto in (None, "mixed_wording"), veto)
     fields = entries[0][0]["market_type"] == "field"
     isolate = _fields_without_faults if fields else _claims_without_faults
-    kept, faults, legs, markets = isolate(entries, entities, now)
+    kept, worded, faults, legs, markets = isolate(entries, entities, now)
     left_out = {eid: reason for eid, reason in faults.items() if reason is not None}
     # A staged card always says who it left out. With nobody at fault there is none.
     _require(left_out, blocked_by)
     _require(len(faults) - len(left_out) > len(left_out), "mostly_withheld")
-    veto = _group_vetoes({**groups, key: kept}, rejected, entities).get(key)
-    _require(veto is None, veto)
+    # Twice: with every title but the nameless ones, and with what is left, where
+    # fewer titles can leave it unclear which number is the rung.
+    for members in (worded, kept):
+        again = _group_vetoes({**groups, key: members}, rejected, entities).get(key)
+        _require(again is None, again)
     card = _table(key, kept, entities, now, duplicate_legs)
     # A contender with no usable price may lead any column. Name no leader.
     card["field_highs"] = [None] * len(card["columns"])
+    # Not the first refusal the readers' pass met, which depends on the order the
+    # markets came in: the veto, or else the gate the withheld contenders failed.
+    refused_by = veto or next(
+        gate for gate, reason in _WITHHELD_ALONE.items() if reason in left_out.values()
+    )
     card["review"] = dict(
         state="staged",
-        blocked_by=blocked_by,
+        blocked_by=refused_by,
         compared=len(faults) - len(left_out),
         withheld=[
             dict(
