@@ -225,6 +225,59 @@ describe("#15273: sending it, and the friend who opens it", () => {
     expect(loadGame(PACK)?.here[0].guesses[1]).toBe(1);
   });
 
+  it("comes back to the result, not the card, when they leave before the game starts", async () => {
+    await open(friendLink(3, 1));
+    await click(find("tap-0"));
+    expect(find("friend-compare")?.textContent).toBe("Your friend got this one.");
+    await close();
+
+    // The answer was on screen, so the first one stands, also if the link now holds another pick.
+    await open(friendLink(3, 0));
+    expect(find("tap-1")).toBeNull();
+    expect(find("friend-compare")?.textContent).toBe("You and your friend both missed it.");
+    await close();
+
+    // So does it in a game begun without the link.
+    saveBetCheckAnswer("no");
+    await open("/guess?from=start");
+    await answer(0);
+    await click(find("next-button"));
+    await answer(0);
+    await click(find("next-button"));
+    expect(find("kept-answer-note")).not.toBeNull();
+    expect(loadGame(PACK)?.here[0].guesses[2]).toBe(0);
+  });
+
+  it("shows no later card early in a game two people are playing on this phone", async () => {
+    const here = ["Jordan", "Taylor"].map((name) => ({
+      ...emptyEntry(PACK, name, "here"),
+      guesses: PACK.cards.map((_, i) => (i === 0 ? 0 : null)),
+    }));
+    saveGame({ packId: DAY, phase: "play", index: 1, turn: 0, here, link: [] });
+    await open(friendLink(3, 0));
+    expect(find("friend-card")).toBeNull();
+    expect(find("carry-on")).not.toBeNull();
+  });
+
+  it("gives the answer to the first of two players, and the second still takes a turn", async () => {
+    await open(friendLink(2, 0));
+    await click(find("tap-1"));
+    await close();
+    const here = ["Jordan", "Taylor"].map((name) => ({
+      ...emptyEntry(PACK, name, "here"),
+      guesses: PACK.cards.map((_, i) => (i === 0 ? 0 : null)),
+    }));
+    saveGame({ packId: DAY, phase: "reveal", index: 0, turn: 0, here, link: [] });
+    await open("/guess");
+    await click(find("carry-on"));
+    await click(find("next-button"));
+    expect(find("card")).not.toBeNull();
+    expect(find("reveal")).toBeNull();
+    await answer(0);
+    expect(find("reveal")).not.toBeNull();
+    expect(loadGame(PACK)?.here.map((player) => player.guesses[1])).toEqual([1, 0]);
+  });
+
   it("keeps two friends' cards at once", async () => {
     await open(friendLink(4, 0));
     await click(find("tap-1"));

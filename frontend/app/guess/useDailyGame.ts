@@ -68,6 +68,7 @@ import {
   type PublicBoardResponse,
 } from "@/lib/guess/api";
 import { decodeGroup, encodeGroup, mergeFromLink, uniqueName } from "@/lib/guess/link";
+import { clearFriendAnswers, loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import type { FriendQuestion } from "@/lib/guess/oneQuestion";
 import { clearFailedCardRating, enqueueFailedCardRating, flushPendingCardRatings } from "@/lib/guess/ratingRetry";
 import { askAboutDay, chanceOnCard, type ShownChance } from "@/lib/guess/playChances";
@@ -762,7 +763,11 @@ export function useDailyGame({
   const [friendGame, setFriendGame] = useState(false);
   // Answers they gave to a friend's card before the game got to it. The game uses each one there.
   // They belong to this player, so the next one on this phone starts with none.
-  const [kept, setKept] = useState<FriendQuestion[]>(keptAnswer ? [keptAnswer] : []);
+  const [kept, setKept] = useState<FriendQuestion[]>(() => {
+    const stored = loadFriendAnswers(pack);
+    // A browser that refuses storage still has the one just given.
+    return keptAnswer && !stored.some((k) => k.index === keptAnswer.index) ? [...stored, keptAnswer] : stored;
+  });
   const [boardGraphsOpen, setBoardGraphsOpen] = useState(false);
 
   useEffect(() => {
@@ -1638,7 +1643,6 @@ export function useDailyGame({
           ...(packChanged ? { packChanged: true } : {}),
           ...(adGame ? { betCheckBeforeCardTwo: true } : {}),
           ...(friendGame ? { fromFriendQuestion: true } : {}),
-          ...(kept.length > 0 ? { keptAnswers: kept } : {}),
           groupCode: pendingJoinBoard || unconfirmedResultsGroup ? (joinedGroups[0] ?? null) : groupCode,
           joinedGroups,
           groupEntries,
@@ -1656,7 +1660,7 @@ export function useDailyGame({
     } else {
       setBrowserSaved(false);
     }
-  }, [game, pack.id, packChanged, groupCode, joinedGroups, groupEntries, resultOwnerUid, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId, adGame, friendGame, kept]);
+  }, [game, pack.id, packChanged, groupCode, joinedGroups, groupEntries, resultOwnerUid, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId, adGame, friendGame]);
 
   const card: PackCard = pack.cards[Math.min(game.index, total - 1)];
   const step = stepOf(pack, Math.min(game.index, total - 1));
@@ -2196,8 +2200,6 @@ export function useDailyGame({
     setAdGame(savedAdGame);
     const savedFriendGame = saved.fromFriendQuestion === true || (fromFriend && !savedAdGame);
     setFriendGame(savedFriendGame);
-    // One more friend's card adds to the answers still waiting, and never takes their place.
-    setKept((now) => [...now, ...(saved.keptAnswers ?? []).filter((old) => !now.some((k) => k.index === old.index))]);
     if (!savedAdGame && !savedFriendGame && saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
       setBetCheckAnswer(null);
       setBetCheckStage("ask");
@@ -2259,6 +2261,7 @@ export function useDailyGame({
     setSaveError(null);
     setBetCheckStage("hidden");
     setBetCheckAnswer(null);
+    clearFriendAnswers(pack.id);
     setKept([]);
     setGame((g) => ({ ...FRESH, link: g.link }));
   }, [pack.id, packVersion, rememberOwnedGroupReceipt]);
@@ -2327,6 +2330,7 @@ export function useDailyGame({
     setRenameError(null);
     setSaveStatus("idle");
     setSaveError(null);
+    clearFriendAnswers(pack.id);
     setKept([]);
     setGame((g) => ({
       ...FRESH,
@@ -2415,9 +2419,10 @@ export function useDailyGame({
     answerCard(value);
   }, [answerCard, draftAt, game.index, setDraft]);
 
-  // The card a friend sent, already answered: its result comes up without asking again.
+  // The card a friend sent, already answered: its result comes up without asking again. With more
+  // people on the phone the answer is the first one's, and the others still take their turns.
   const keptPick =
-    game.phase === "play" && game.here.length === 1 && game.here[0].guesses[game.index] === null
+    game.phase === "play" && game.turn === 0 && game.here[0]?.guesses[game.index] === null
       ? kept.find((answer) => answer.index === game.index)?.pick ?? null
       : null;
   useEffect(() => {

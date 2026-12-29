@@ -24,6 +24,7 @@ import {
 } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
+import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
 
 import DailyGame from "./DailyGame";
@@ -44,7 +45,7 @@ interface ResolvedEdition {
   startedFromAd: boolean;
   friendPick?: number | null;
   /** One of cards 2 to 5 that a friend sent, answered by itself before the game. */
-  friendCard?: FriendQuestion | null;
+  friendCard?: (FriendQuestion & { answered: number | null }) | null;
   /** This visitor's own answer to that card, for the game to keep. */
   keptAnswer?: FriendQuestion | null;
   /** Both answers to a card, when this visitor had given theirs before a friend's link arrived. */
@@ -139,8 +140,8 @@ export default function GuessPage({
       const asked = rawGroup ? null : friendQuestionFrom(params, resp.pack);
       // Someone who had answered it here before keeps their own game, and is not a new answer.
       const savedGame = asked === null ? null : loadGame(resp.pack);
-      const savedKept = savedGame?.keptAnswers?.find((answer) => answer.index === asked?.index)?.pick;
-      const earlierPick = asked === null ? null : savedGame?.here[0]?.guesses[asked.index] ?? savedKept ?? null;
+      const kept = asked === null ? null : loadFriendAnswers(resp.pack).find((old) => old.index === asked.index)?.pick ?? null;
+      const earlierPick = asked === null ? null : savedGame?.here[0]?.guesses[asked.index] ?? kept;
       if (isToday || asked !== null) {
         recordDailyFunnelStep("landing", {
           roundKey: resp.pack.id,
@@ -152,8 +153,14 @@ export default function GuessPage({
       }
       const restoredGroup = !rawGroup ? loadPendingGroup(resp.pack.id) : null;
       const effectiveGroup = validGroup ?? restoredGroup;
-      const opensOn = effectiveGroup || earlierPick !== null ? null : asked;
-      const friendPick = opensOn?.index === 0 ? opensOn.pick : null;
+      const friendPick = asked?.index === 0 && !effectiveGroup && earlierPick === null ? asked.pick : null;
+      // Left at the result, before the game began: they come back to that result. In a game several
+      // people are playing on this phone, a later card is not shown to one of them early.
+      const friendCard =
+        asked !== null && asked.index > 0 && !effectiveGroup &&
+        (savedGame === null || (savedGame.here.length === 1 && earlierPick === null))
+          ? { ...asked, answered: kept }
+          : null;
       const sameCards =
         !savedGame?.packChanged &&
         !(savedGame?.packVersion && resp.pack_version && savedGame.packVersion !== resp.pack_version);
@@ -192,7 +199,7 @@ export default function GuessPage({
         autoStartFromDoor: (fromStartDoor && !effectiveGroup && isToday) || friendPick !== null,
         startedFromAd: fromPaidAd && !effectiveGroup && isToday,
         friendPick,
-        friendCard: opensOn && opensOn.index > 0 ? opensOn : null,
+        friendCard,
         alreadyAnswered:
           asked !== null && earlierPick !== null && sameCards && savedGame?.here.length === 1
             ? { index: asked.index, mine: earlierPick, theirs: asked.pick }
@@ -340,6 +347,7 @@ export default function GuessPage({
           key={`${edition.pack.id}:${edition.friendCard.index}`}
           pack={edition.pack}
           asked={edition.friendCard}
+          answered={edition.friendCard.answered}
           isToday={edition.isToday && !previousEdition}
           onPlay={(mine) => {
             window.scrollTo(0, 0);

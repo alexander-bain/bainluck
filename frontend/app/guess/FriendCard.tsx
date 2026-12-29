@@ -9,6 +9,7 @@ import { useState } from "react";
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { fullGuess, pointsFor } from "@/lib/guess/engine";
+import { saveFriendAnswer } from "@/lib/guess/friendAnswers";
 import {
   comparePicks,
   ONE_QUESTION_PASSED_ON_TAG,
@@ -30,16 +31,19 @@ import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
 export function FriendCard({
   pack,
   asked,
+  answered = null,
   isToday,
   onPlay,
 }: {
   pack: GamePack;
   asked: FriendQuestion;
+  /** What they answered before the page was opened again. The first answer stands. */
+  answered?: number | null;
   isToday: boolean;
   /** On to the day's game, with the answer just given. */
   onPlay: (mine: number) => void;
 }) {
-  const [mine, setMine] = useState<number | null>(null);
+  const [mine, setMine] = useState<number | null>(answered);
   const card = pack.cards[asked.index];
   const context = card.context ? withoutMarketWord(card.context) : "";
 
@@ -48,6 +52,8 @@ export function FriendCard({
     recordFunnelStep("G", "first_card_answered");
     recordDailyFunnelStep("card_1_tap", { roundKey: pack.id });
     recordDailyFunnelStep("card_1", { roundKey: pack.id });
+    // Kept from here on: the next screen gives the answer away.
+    saveFriendAnswer(pack, { index: asked.index, pick: value });
     setMine(value);
     window.scrollTo(0, 0);
   };
