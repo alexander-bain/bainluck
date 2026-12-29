@@ -75,6 +75,17 @@ export function withoutMarketWord(text: string): string {
   return OWN_MARKET.reduce((words, [found, instead]) => words.replace(found, instead), text);
 }
 
+// "The Grammy host market closes March 31" says the same thing to an ad visitor. It needs a date
+// after it, and a market people trade in (stock, housing) keeps its name.
+const CLOSING_MARKET =
+  /\b([\w'-]+ )?market (closes|ends|settles|resolves)(?= (?:on |by |in )?(?:January|February|March|April|May|June|July|August|September|October|November|December|\d{4})\b)/gi;
+const TRADED_MARKET = /^(?:stock|share|bond|housing|jobs?|labor|crypto|oil|gold|futures|options|prediction|betting) $/i;
+
+export function withoutClosingMarket(text: string): string {
+  return text.replace(CLOSING_MARKET, (found, before = "", closes) =>
+    TRADED_MARKET.test(before) ? found : `${before}guess ${closes}`);
+}
+
 /** A card to answer, and the same card once it is answered. */
 export function dailyCard(daily: Daily) {
   const {
@@ -92,7 +103,8 @@ export function dailyCard(daily: Daily) {
   const opensOnCard = adGame || friendGame;
   const adFirstCard = game.index === 0 && opensOnCard;
   const askedPick = game.index === 0 ? friendPick : null;
-  const context = game.index === 0 ? withoutMarketWord(card.context) : card.context;
+  const firstCardContext = game.index === 0 ? withoutMarketWord(card.context) : card.context;
+  const context = game.index === 0 && adGame ? withoutClosingMarket(firstCardContext) : firstCardContext;
   // The play screen has to fit a phone with the answer in view above the Lock in
   // button, so the head is kept short: tags, the place in the step, the sentence.
   const cardHead = (answered: boolean) => (
