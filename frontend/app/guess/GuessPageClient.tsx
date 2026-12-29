@@ -139,7 +139,7 @@ export default function GuessPage({
       const asked = rawGroup ? null : friendQuestionFrom(params, resp.pack);
       // Someone who had answered it here before keeps their own game, and is not a new answer.
       const savedGame = asked === null ? null : loadGame(resp.pack);
-      const savedKept = savedGame?.keptAnswer?.index === asked?.index ? savedGame?.keptAnswer?.pick : null;
+      const savedKept = savedGame?.keptAnswers?.find((answer) => answer.index === asked?.index)?.pick;
       const earlierPick = asked === null ? null : savedGame?.here[0]?.guesses[asked.index] ?? savedKept ?? null;
       if (isToday || asked !== null) {
         recordDailyFunnelStep("landing", {

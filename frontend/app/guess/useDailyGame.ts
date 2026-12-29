@@ -760,8 +760,9 @@ export function useDailyGame({
   const [adGame, setAdGame] = useState(false);
   // The same for a game started from one question a friend sent. It is never counted as a paid visit.
   const [friendGame, setFriendGame] = useState(false);
-  // An answer they gave before the game began. The game uses it when it gets to that card.
-  const [kept, setKept] = useState<FriendQuestion | null>(keptAnswer);
+  // Answers they gave to a friend's card before the game got to it. The game uses each one there.
+  // They belong to this player, so the next one on this phone starts with none.
+  const [kept, setKept] = useState<FriendQuestion[]>(keptAnswer ? [keptAnswer] : []);
   const [boardGraphsOpen, setBoardGraphsOpen] = useState(false);
 
   useEffect(() => {
@@ -1637,7 +1638,7 @@ export function useDailyGame({
           ...(packChanged ? { packChanged: true } : {}),
           ...(adGame ? { betCheckBeforeCardTwo: true } : {}),
           ...(friendGame ? { fromFriendQuestion: true } : {}),
-          ...(kept ? { keptAnswer: kept } : {}),
+          ...(kept.length > 0 ? { keptAnswers: kept } : {}),
           groupCode: pendingJoinBoard || unconfirmedResultsGroup ? (joinedGroups[0] ?? null) : groupCode,
           joinedGroups,
           groupEntries,
@@ -2195,7 +2196,8 @@ export function useDailyGame({
     setAdGame(savedAdGame);
     const savedFriendGame = saved.fromFriendQuestion === true || (fromFriend && !savedAdGame);
     setFriendGame(savedFriendGame);
-    setKept((now) => now ?? saved.keptAnswer ?? null);
+    // One more friend's card adds to the answers still waiting, and never takes their place.
+    setKept((now) => [...now, ...(saved.keptAnswers ?? []).filter((old) => !now.some((k) => k.index === old.index))]);
     if (!savedAdGame && !savedFriendGame && saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
       setBetCheckAnswer(null);
       setBetCheckStage("ask");
@@ -2257,7 +2259,7 @@ export function useDailyGame({
     setSaveError(null);
     setBetCheckStage("hidden");
     setBetCheckAnswer(null);
-    setKept(null);
+    setKept([]);
     setGame((g) => ({ ...FRESH, link: g.link }));
   }, [pack.id, packVersion, rememberOwnedGroupReceipt]);
 
@@ -2325,6 +2327,7 @@ export function useDailyGame({
     setRenameError(null);
     setSaveStatus("idle");
     setSaveError(null);
+    setKept([]);
     setGame((g) => ({
       ...FRESH,
       link: [
@@ -2413,15 +2416,16 @@ export function useDailyGame({
   }, [answerCard, draftAt, game.index, setDraft]);
 
   // The card a friend sent, already answered: its result comes up without asking again.
-  const keptIsUp =
-    kept !== null && game.phase === "play" && game.index === kept.index && game.here.length === 1 &&
-    game.here[0].guesses[kept.index] === null;
+  const keptPick =
+    game.phase === "play" && game.here.length === 1 && game.here[0].guesses[game.index] === null
+      ? kept.find((answer) => answer.index === game.index)?.pick ?? null
+      : null;
   useEffect(() => {
-    if (!keptIsUp || kept === null) return;
+    if (keptPick === null) return;
     // The second half of a double tap on "Next card" must not skip past the result.
     oneTapAnsweredAt.current = Date.now();
-    answerCard(kept.pick);
-  }, [keptIsUp, kept, answerCard]);
+    answerCard(keptPick);
+  }, [keptPick, answerCard]);
 
   const voteKey = useCallback((cardId: string, target: CardRatingTarget) => `${pack.id}:${cardId}:${target}`, [pack.id]);
 

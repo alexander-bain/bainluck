@@ -225,6 +225,55 @@ describe("#15273: sending it, and the friend who opens it", () => {
     expect(loadGame(PACK)?.here[0].guesses[1]).toBe(1);
   });
 
+  it("keeps two friends' cards at once", async () => {
+    await open(friendLink(4, 0));
+    await click(find("tap-1"));
+    await click(find("friend-card-play"));
+    await settle(() => find("friend-card-answered") === null);
+    await answer(0);
+    await close();
+
+    await open(friendLink(3, 0));
+    await click(find("tap-1"));
+    await click(find("friend-card-play"));
+    await settle(() => find("carry-on") !== null);
+    await click(find("carry-on"));
+    await click(find("next-button"));
+    await answer(0);
+    for (const card of [2, 3]) {
+      await click(find("next-button"));
+      expect(find("prompt")?.textContent).toBe(PACK.cards[card].prompt);
+      expect(find("kept-answer-note")).not.toBeNull();
+    }
+    expect(loadGame(PACK)?.here[0].guesses.slice(0, 4)).toEqual([0, 0, 1, 1]);
+  });
+
+  it("leaves the card to the next player on the same phone", async () => {
+    saveBetCheckAnswer("no");
+    await open(friendLink(2, 0));
+    await click(find("tap-1"));
+    await click(find("friend-card-play"));
+    await settle(() => find("friend-card-answered") === null);
+    for (let i = 0; i < PACK.cards.length; i++) {
+      if (find("card")) {
+        if (find("tap-0")) await click(find("tap-0"));
+        if (find("lock-button")) await click(find("lock-button"));
+      }
+      await click(find("next-button"));
+      if (find("round-button")) await click(find("round-button"));
+    }
+    await settle(() => find("again-button") !== null);
+    await click(find("again-button"));
+    await click(find("start-button"));
+    await settle(() => find("card") !== null);
+    await answer(0);
+    await click(find("next-button"));
+    expect(find("prompt")?.textContent).toBe(PACK.cards[1].prompt);
+    expect(find("card")).not.toBeNull();
+    expect(find("reveal")).toBeNull();
+    expect(find("kept-answer-note")).toBeNull();
+  });
+
   it("sends a friend with an earlier day's card on to today's game", async () => {
     await open(friendLink(5, 0, EARLIER_DAY));
     await click(find("tap-0"));

@@ -421,7 +421,7 @@ export function dailyCard(daily: Daily) {
             <div className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3">{pureLuckIntro}</div>
           )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
-            {kept?.index === game.index && kept.pick === selfGuess && (
+            {kept.some((answer) => answer.index === game.index && answer.pick === selfGuess) && (
               <p className="text-sm font-semibold text-text-primary" data-testid="kept-answer-note">
                 You already answered this one, from your friend&apos;s link.
               </p>
