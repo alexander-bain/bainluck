@@ -6514,9 +6514,11 @@ async def _load_golf_expectation_context(
                 return None
         return None
 
-    commence_dt = _parse_dt(tournament.get("commence_time"))
-    if commence_dt is None and tournament.get("start_date"):
-        commence_dt = _parse_dt(f"{str(tournament['start_date'])[:10]}T12:00:00+00:00")
+    commence_dt = _resolve_golf_timeline_commence_dt(
+        tournament,
+        now=datetime.now(timezone.utc),
+        is_completed=(live_state == "settled"),
+    )
     actual_end_dt = _parse_dt(tournament.get("actual_resolution_date"))
     end_dt = _parse_dt(tournament.get("resolution_date"))
     if end_dt is None and tournament.get("end_date"):
@@ -7029,6 +7031,8 @@ def _resolve_golf_timeline_commence_dt(
 
     if sched_l == "upcoming" and not is_completed:
         if start_dt is not None and start_dt > now:
+            if comm_dt is not None and comm_dt.date() == start_dt.date():
+                return comm_dt
             return start_dt
         if comm_dt is not None and comm_dt <= now:
             return None
