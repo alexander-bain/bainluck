@@ -655,6 +655,15 @@ def _decode_grade_row(
     return row_out
 
 
+def _grade_ts_key(dt: datetime | None) -> float:
+    """Normalize naive/UTC RankingGrade.graded_at timestamps to comparable UTC seconds."""
+    if dt is None:
+        return 0.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
 def latest_grades(
     rows,
     *,
@@ -663,7 +672,7 @@ def latest_grades(
 ) -> list[dict]:
     """One grade per (slate, grader, card): the most recent wins."""
     latest: dict[tuple, dict] = {}
-    for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
+    for r in sorted(rows, key=lambda r: (_grade_ts_key(r.graded_at), r.id or 0)):
         latest[(r.slate_id, r.grader, r.item_key)] = _decode_grade_row(
             r,
             item_kinds_by_key=item_kinds_by_key,
@@ -679,7 +688,7 @@ def first_grades(
 ) -> list[dict]:
     """One grade per (slate, grader, card): the first submitted answer wins (#14562)."""
     first: dict[tuple, dict] = {}
-    for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
+    for r in sorted(rows, key=lambda r: (_grade_ts_key(r.graded_at), r.id or 0)):
         key = (r.slate_id, r.grader, r.item_key)
         if key not in first:
             first[key] = _decode_grade_row(r, item_kinds_by_key=item_kinds_by_key)
@@ -708,7 +717,7 @@ def grades_for_label_scoring(
 ) -> list[dict]:
     """Use first answer for hidden check cards and latest answer for real cards (#14562)."""
     chk_set = {str(k) for k in check_keys}
-    sorted_rows = sorted(rows, key=lambda r: (r.graded_at, r.id or 0))
+    sorted_rows = sorted(rows, key=lambda r: (_grade_ts_key(r.graded_at), r.id or 0))
     snapshot_check_keys = {
         (r.slate_id, str(r.grader or "").lower(), str(r.item_key or ""))
         for r in sorted_rows
