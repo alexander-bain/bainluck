@@ -71,7 +71,7 @@ import time
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from functools import wraps
 from time import perf_counter

@@ -294,9 +294,39 @@ def _card_observed_at(
         return min(src_times)
     current_odds = card.get("current_odds")
     if isinstance(current_odds, Mapping):
-        ts = _parse_utc(current_odds.get("captured_at"))
-        if ts is not None:
-            return ts
+        # Checker #8188739777: never let a spread-only or ESPN-fallback current_odds
+        # block lend its captured_at to an undated probability reading.
+        espn_block = card.get("espn")
+        has_espn_prob = (
+            isinstance(espn_block, Mapping)
+            and _valid_prob(espn_block.get("win_probability")) is not None
+        )
+        book_count = current_odds.get("bookmaker_count")
+        bookmaker_odds = card.get("bookmaker_odds")
+        has_book_win_quote = (
+            isinstance(book_count, int) and not isinstance(book_count, bool) and book_count > 0
+        ) or (
+            isinstance(bookmaker_odds, Sequence)
+            and not isinstance(bookmaker_odds, (str, bytes))
+            and any(
+                isinstance(b, Mapping) and _valid_prob(b.get("home_probability")) is not None
+                for b in bookmaker_odds
+            )
+        )
+        is_explicit_books = hero_src in ("books", "sportsbooks", "bookmaker")
+        is_undated_espn_or_blend = (not is_explicit_books) and (
+            hero_src == "blend" or has_espn_prob
+        )
+        has_spread_or_book_meta = (
+            "bookmaker_count" in current_odds
+            or "bookmaker_odds" in card
+            or current_odds.get("spread") is not None
+            or current_odds.get("over_under") is not None
+        )
+        if not is_undated_espn_or_blend and (has_book_win_quote or not has_spread_or_book_meta):
+            ts = _parse_utc(current_odds.get("captured_at"))
+            if ts is not None:
+                return ts
     return None
 
 

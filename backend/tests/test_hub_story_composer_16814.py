@@ -838,3 +838,159 @@ def test_win_probability_sources_precede_bookmaker_current_odds_timestamp():
         ln["text"] for ln in r_comm["lines"]
     )
     assert [m["kind"] for m in r_ranked["modules"]] == ["pre_game_outlook"]
+
+
+@pytest.mark.asyncio
+async def test_build_published_payload_attaches_story_stack_without_name_error(monkeypatch, caplog):
+    """claude[bot] blocker: containers.py must import timezone so _build_published_payload
+    never raises NameError inside try/except when calling build_hub_story_stack.
+    """
+    import logging
+    from types import SimpleNamespace
+
+    from app.routes import containers as containers_route
+    from app.utils import roundup_containers
+    from app.utils.container_corrections import READ_PUBLISHED
+
+    monkeypatch.setattr(containers_route, "datetime", _FrozenDatetime)
+
+    async def _fake_events(*args, **kwargs):
+        return (
+            {
+                101: {
+                    "id": 101,
+                    "status": "live",
+                    "espn": {"period": "Q3", "game_clock": "05:00"},
+                    "hero_probability": 0.56,
+                    "hero_probability_observed_at": FRESH_ISO,
+                }
+            },
+            {},
+        )
+
+    async def _fake_markets(*args, **kwargs):
+        return {}, {}, {}
+
+    async def _fake_more_sets(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(containers_route, "_hydrate_event_cards", _fake_events)
+    monkeypatch.setattr(containers_route, "_hydrate_market_cards", _fake_markets)
+    monkeypatch.setattr(roundup_containers, "select_more_sets", _fake_more_sets)
+
+    published = SimpleNamespace(
+        state=READ_PUBLISHED,
+        slug="test-hub",
+        revision=1,
+        reason=None,
+        container_id=1,
+        header_rows=[
+            (1, "league", "Test Hub", "test-hub", None, "active", None, None, None, READ_PUBLISHED)
+        ],
+        members=[{"type": "event", "id": 101, "container_id": 1, "class": "games"}],
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result = await containers_route._build_published_payload(
+            None, published, include_children=False
+        )
+
+    assert "story_ranked_modules" in result
+    assert "story_commentary" in result
+    assert result["story_commentary"]["status"] == "ready"
+    assert result["story_ranked_modules"]["phase"] == "in_play"
+    assert not any("hub_story_composer skipped" in rec.getMessage() for rec in caplog.records)
+
+
+def test_spread_only_bookmaker_clock_never_dates_espn_fallback():
+    """Checker #8188739777 / Coordinator #8192162091:
+    When a live game has no surviving `win_probability_sources` (empty or live-filtered)
+    and falls back to undated `espn.win_probability = 0.58`, a fresh spread-only
+    `current_odds.captured_at` (-3.5, zero bookmaker win quotes) must NOT make the
+    undated ESPN estimate look fresh. Fresh bookmaker win quotes still stay ready.
+    """
+    from app.utils.container_presentation import present_sections
+
+    one_min_ago = (FIXED_NOW - timedelta(minutes=1)).isoformat()
+
+    def _run(card: dict):
+        sections, _ = present_sections(
+            [{"type": "event", "id": 99, "container_id": 1, "class": "games"}],
+            event_cards={99: {"id": 99, "status": "live", **card}},
+            market_cards={},
+            market_event_ids={},
+            failed={},
+            order_classes=lambda present: sorted(present),
+            unclassified="unclassified",
+        )
+        return build_hub_story_stack(_hub("ESPN Fallback Hub", sections), now=FIXED_NOW)
+
+    spread_only_odds = {
+        "captured_at": one_min_ago,
+        "home_probability": 0.58,
+        "spread": -3.5,
+        "bookmaker_count": 0,
+    }
+    spread_only_books = [
+        {"bookmaker": "b1", "home_probability": None, "spread": -3.5, "captured_at": one_min_ago},
+        {"bookmaker": "b2", "home_probability": None, "spread": -3.5, "captured_at": one_min_ago},
+    ]
+
+    # (a) Empty win_probability_sources + undated ESPN fallback + fresh spread-only block
+    for sources_kw in ({"win_probability_sources": {}}, {}):
+        ranked, comm = _run(
+            {
+                "espn": {"period": "Q2", "game_clock": "08:00", "win_probability": 0.58},
+                "hero_probability": 0.58,
+                "hero_probability_source": "blend",
+                "current_odds": spread_only_odds,
+                "bookmaker_odds": spread_only_books,
+                **sources_kw,
+            }
+        )
+        assert ranked["phase"] == "in_play"
+        assert comm["status"] == "withheld"
+        assert comm["withheld_reason"] == "missing_timestamp"
+        assert comm["as_of"] is None
+        assert ranked["modules"] == []
+
+    # (b) Live-filtered old ESPN entry path (no surviving source map) + fresh spread-only block
+    f_ranked, f_comm = _run(
+        {
+            "espn": {"period": "Q2", "game_clock": "08:00", "win_probability": 0.58},
+            "hero_probability": 0.58,
+            "hero_probability_source": "blend",
+            "current_odds": {
+                "captured_at": one_min_ago,
+                "spread": -3.5,
+                "bookmaker_count": 0,
+            },
+            "bookmaker_odds": spread_only_books,
+        }
+    )
+    assert f_comm["status"] == "withheld"
+    assert f_comm["withheld_reason"] == "missing_timestamp"
+    assert f_comm["as_of"] is None
+    assert f_ranked["modules"] == []
+
+    # (c) Fresh bookmaker win-odds control -> ready with 1 close entry
+    for src_kw in ({"hero_probability_source": "sportsbooks"}, {}):
+        b_ranked, b_comm = _run(
+            {
+                "hero_probability": 0.58,
+                "current_odds": {
+                    "captured_at": one_min_ago,
+                    "home_probability": 0.58,
+                    "away_probability": 0.42,
+                    "spread": -3.5,
+                    "bookmaker_count": 2,
+                },
+                **src_kw,
+            }
+        )
+        assert b_comm["status"] == "ready"
+        assert b_comm["as_of"] == one_min_ago
+        assert "1 entry currently between 35% and 65% probability." in " ".join(
+            ln["text"] for ln in b_comm["lines"]
+        )
+        assert "live_swing" in [m["kind"] for m in b_ranked["modules"]]
