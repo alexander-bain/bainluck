@@ -3,6 +3,7 @@ Shared infrastructure for Celery tasks: engine, session, async helpers.
 """
 
 import asyncio
+import inspect
 import logging
 import sys
 
@@ -20,6 +21,7 @@ def _get_task_engine(
     *,
     statement_timeout_ms: int | None = None,
     lock_timeout_ms: int | None = None,
+    idle_in_transaction_session_timeout_ms: int | None = None,
     retain_full_pool: bool = False,
     pool_pre_ping: bool = True,
 ):
@@ -48,11 +50,19 @@ def _get_task_engine(
     #10090: ``pool_pre_ping`` is False only for a socket consumer whose
     ``WS_CONSUMER_POOL_PRE_PING`` is off (``app.tasks.ws_consumer_sessions``).
     """
-    connect_args = build_connect_args(
-        DATABASE_URL,
-        statement_timeout_ms=statement_timeout_ms,
-        lock_timeout_ms=lock_timeout_ms,
-    )
+    if idle_in_transaction_session_timeout_ms is not None:
+        connect_args = build_connect_args(
+            DATABASE_URL,
+            statement_timeout_ms=statement_timeout_ms,
+            lock_timeout_ms=lock_timeout_ms,
+            idle_in_transaction_session_timeout_ms=idle_in_transaction_session_timeout_ms,
+        )
+    else:
+        connect_args = build_connect_args(
+            DATABASE_URL,
+            statement_timeout_ms=statement_timeout_ms,
+            lock_timeout_ms=lock_timeout_ms,
+        )
 
     # #10090: socket consumers decode JSONB rows on the saturated venue loops,
     # so theirs use the fast parser (``app.utils.ws_json``; ``WS_FAST_JSON=0``
@@ -92,6 +102,7 @@ async def get_task_session(
     reuse_publication_client: bool = False,
     statement_timeout_ms: int | None = None,
     lock_timeout_ms: int | None = None,
+    idle_in_transaction_session_timeout_ms: int | None = None,
     engine=None,
 ):
     """Create a fresh async session for Celery task execution.
@@ -131,16 +142,26 @@ async def get_task_session(
     """
     owns_engine = engine is None
     if not owns_engine and (
-        statement_timeout_ms is not None or lock_timeout_ms is not None
+        statement_timeout_ms is not None
+        or lock_timeout_ms is not None
+        or idle_in_transaction_session_timeout_ms is not None
     ):
         raise ValueError(
-            "statement/lock budgets are per-engine; they cannot apply to a lent engine"
+            "statement/lock/idle-in-transaction budgets are per-engine; "
+            "they cannot apply to a lent engine"
         )
     if owns_engine:
-        engine = _get_task_engine(
-            statement_timeout_ms=statement_timeout_ms,
-            lock_timeout_ms=lock_timeout_ms,
-        )
+        if idle_in_transaction_session_timeout_ms is not None:
+            engine = _get_task_engine(
+                statement_timeout_ms=statement_timeout_ms,
+                lock_timeout_ms=lock_timeout_ms,
+                idle_in_transaction_session_timeout_ms=idle_in_transaction_session_timeout_ms,
+            )
+        else:
+            engine = _get_task_engine(
+                statement_timeout_ms=statement_timeout_ms,
+                lock_timeout_ms=lock_timeout_ms,
+            )
     session_maker = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -175,6 +196,36 @@ async def get_task_session(
     finally:
         if owns_engine:
             await engine.dispose()
+
+
+def open_task_session_with_idle_timeout(
+    session_factory,
+    *,
+    idle_in_transaction_session_timeout_ms: int,
+):
+    """Open ``session_factory`` with an opt-in idle-in-transaction budget (#16877).
+
+    Existing unit/integration test doubles sometimes replace ``get_task_session``
+    with a zero-argument callable (``lambda: _CM()``). Call ``session_factory``
+    with ``idle_in_transaction_session_timeout_ms`` whenever it accepts that
+    keyword argument (or ``**kwargs``), and fall back to a zero-arg call only
+    for narrow test doubles that declare no matching parameter.
+    """
+    try:
+        sig = inspect.signature(session_factory)
+    except (TypeError, ValueError):
+        return session_factory(
+            idle_in_transaction_session_timeout_ms=idle_in_transaction_session_timeout_ms
+        )
+    params = sig.parameters
+    accepts_kw = "idle_in_transaction_session_timeout_ms" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    if accepts_kw:
+        return session_factory(
+            idle_in_transaction_session_timeout_ms=idle_in_transaction_session_timeout_ms
+        )
+    return session_factory()
 
 
 async def tag_task_session(

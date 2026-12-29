@@ -26,10 +26,26 @@ WHAT IT DOES. It proposes ONE corrected search, word by word:
 Search then answers the corrected text and says so (``did_you_mean``), unless that page is
 empty too, in which case the first, empty answer stands.
 
-THE BOUND. The look-up is one small statement per unknown word, in a savepoint, under a
-statement timeout of ``LOOKUP_BOUND_MS``. A read that is cut off proposes nothing and costs
-only itself. The registry's names are a few thousand short rows; with the optional index
-(``NAMES_INDEX_SQL``, run by hand: gotcha #31) the read does not scan them.
+THE BOUND. A word is looked up by four small reads, each in its own savepoint under a
+statement timeout of ``LOOKUP_BOUND_MS``, and each one fails alone (#16893):
+
+* is the word in an open market's title (``TITLED_SQL``);
+* the team names and the option names of open markets that hold a word like it
+  (``NAMES_SQL``): both tables carry a trigram index in every database;
+* the registry's names that BEGIN with the word's first letter and hold a word like it
+  (``ALIAS_NAMES_BY_LETTER_SQL``): a range of the table's ordinary index on the name;
+* the registry's names that hold a word like it anywhere (``ALIAS_NAMES_SQL``).
+  ``entity_aliases`` has no trigram index unless ``NAMES_INDEX_SQL`` was run by hand
+  (gotcha #31), and without one this read scans the table: a few thousand names when it
+  was written, many times that since the registry was loaded.
+
+One statement used to ask for all of it. In production it was cancelled at its bound
+eight times in the nightly check of the night #16893 was filed, when seven misspelled
+searches kept their empty page, and with it went what the other tables and the
+nicknames already knew. On a registry of 200,000 made-up names the scan of the registry
+alone takes more than twice the bound. Now a read that is cut off costs only itself. What
+the others read still corrects the word, a nickname needs no read, and a read that was
+cut off is not asked again for the next word of the same search.
 """
 
 from __future__ import annotations
@@ -170,6 +186,11 @@ def pick_word(word: str, names: Iterable[str]) -> Optional[str]:
     return min(near)[2] if near else None
 
 
+def holds_word(word: str, names: Iterable[str]) -> bool:
+    """One of these names carries the word itself, whole. Pure."""
+    return any(word in words_of(name) for name in names)
+
+
 def corrected_search(
     typed: str | None,
     *,
@@ -181,7 +202,9 @@ def corrected_search(
 
     ``names_for`` holds, for each word that was looked up, the names read for it, and
     ``in_a_title`` the words an open market's title contains. A word that was not looked
-    up is kept as typed.
+    up is kept as typed. So is a word whose title read gave no answer: the caller puts it
+    in ``in_a_title``, because it is not known to be in no title. A word whose name reads
+    gave no answer has no names (``[]``) and can still be a one-word nickname.
     """
     words = words_of(typed)
     if not words or len(words) > MAX_WORDS:
@@ -223,39 +246,95 @@ def words_to_look_up(
     return picked[:MAX_LOOKUPS]
 
 
-#: One unknown word: the registry's names and the team names that hold a word like it,
-#: nearest first, and whether any open market's title contains the word as typed. Always
-#: at least one row (``name`` is NULL when no name is near), so "no name" and "no answer"
-#: are never the same shape (gotcha #53).
-#: ``%>`` is pg_trgm's "the right side is similar to a word of the left": the name is on
-#: the left so a trigram index on it can serve the read. Its floor is set for the
-#: statement's own savepoint (``WORD_FLOOR_SQL``), which is rolled back after the read.
-NAMES_SQL = """
-SELECT near.name, titled.in_title
-FROM (
-    SELECT EXISTS (
-        SELECT 1 FROM futures_markets
-        WHERE status = 'open' AND name ILIKE :contains
-    ) AS in_title
-) titled
-LEFT JOIN LATERAL (
-    SELECT name, max(sim) AS sim FROM (
-        SELECT alias_norm AS name, word_similarity(:word, alias_norm) AS sim
-        FROM entity_aliases
-        WHERE alias_norm %> :word
-        UNION ALL
-        SELECT lower(name) AS name, word_similarity(:word, name) AS sim
-        FROM teams
-        WHERE name %> :word
-    ) both_tables
-    GROUP BY name
-    ORDER BY max(sim) DESC, name
-    LIMIT :limit
-) near ON true
+#: Is the word, as typed, in an open market's title? One row, always.
+TITLED_SQL = """
+SELECT EXISTS (
+    SELECT 1 FROM futures_markets
+    WHERE status = 'open' AND name ILIKE :contains
+) AS in_title
 """
 
-#: The floor ``%>`` reads with. A constant of this module, never a caller's value.
-WORD_FLOOR_SQL = f"SET LOCAL pg_trgm.word_similarity_threshold = {WORD_SIMILARITY_FLOOR}"
+#: The team names and the option names of open markets that hold a word like this one,
+#: nearest first. Both tables carry a trigram index from their own migrations
+#: (``ix_teams_name_trgm``, ``ix_open_futures_outcomes_name_trgm``), so the read never
+#: scans either. ``open_futures_outcomes`` is read here for SPELLINGS only: a name that
+#: went stale there proposes a search that Search then answers itself, and an empty
+#: answer leaves the first one standing, so this read needs none of that copy's
+#: reader guards (``app.utils.open_futures_outcomes``).
+#: ``%>`` is pg_trgm's "the right side is similar to a word of the left": the name is on
+#: the left so a trigram index on it can serve the read. Its floor is set for the read's
+#: own savepoint (``READ_SETTINGS_SQL``), which is rolled back after the read.
+NAMES_SQL = """
+SELECT name FROM (
+    SELECT lower(name) AS name, word_similarity(:word, name) AS sim
+    FROM teams
+    WHERE name %> :word
+    UNION ALL
+    SELECT lower(name) AS name, word_similarity(:word, name) AS sim
+    FROM open_futures_outcomes
+    WHERE name %> :word
+) both_tables
+GROUP BY name
+ORDER BY max(sim) DESC, name
+LIMIT :limit
+"""
+
+#: The registry's names that begin with the word's first letter and hold a word like it,
+#: nearest first. A range of ``ix_entity_aliases_alias_norm``, the table's ordinary index
+#: on the name, so it reads one letter's names and never the table: a name typed alone
+#: ("gramys") is found here whether or not the read below can finish.
+ALIAS_NAMES_BY_LETTER_SQL = """
+SELECT alias_norm AS name
+FROM entity_aliases
+WHERE alias_norm >= :first AND alias_norm < :after AND alias_norm %> :word
+GROUP BY alias_norm
+ORDER BY max(word_similarity(:word, alias_norm)) DESC, alias_norm
+LIMIT :limit
+"""
+
+#: The registry's names that hold a word like this one anywhere, nearest first. The only
+#: read of the four that may have no index to use (``NAMES_INDEX_SQL``); it is asked last,
+#: and not at all for a word the names above already hold.
+ALIAS_NAMES_SQL = """
+SELECT alias_norm AS name
+FROM entity_aliases
+WHERE alias_norm %> :word
+GROUP BY alias_norm
+ORDER BY max(word_similarity(:word, alias_norm)) DESC, alias_norm
+LIMIT :limit
+"""
+
+#: The four reads of one word, in the order they are asked, by the name each is logged
+#: under when it is shed, cut off or fails (``search_partial_part part=...``).
+READ_TITLED = "typo_titles"
+READ_NAMES = "typo_names"
+READ_ALIAS_NAMES_BY_LETTER = "typo_alias_names_by_letter"
+READ_ALIAS_NAMES = "typo_alias_names"
+
+#: Set for each read's own savepoint and rolled back with it. Constants of this module,
+#: never a caller's value.
+#: * the floor ``%>`` reads with;
+#: * a plan made for the word in hand. A prepared statement may be given one plan for
+#:   every word, and for ``TITLED_SQL`` that plan walks every open market when the word
+#:   is in none of them, which is the case for every misspelled word.
+READ_SETTINGS_SQL = (
+    f"SET LOCAL pg_trgm.word_similarity_threshold = {WORD_SIMILARITY_FLOOR}",
+    "SET LOCAL plan_cache_mode = force_custom_plan",
+)
+
+
+def letter_range(word: str) -> tuple[str, str]:
+    """The names that begin with this word's first letter: from it, up to what follows it.
+
+    Words here are lower-case letters and digits (``words_of``). After "z" comes no letter,
+    so its range ends at a run of them, which no name begins with.
+    """
+    first = word[:1]
+    if first == "z":
+        return first, "z" * 16
+    if first == "9":
+        return first, "a"
+    return first, chr(ord(first) + 1)
 
 
 def like_contains(word: str) -> str:

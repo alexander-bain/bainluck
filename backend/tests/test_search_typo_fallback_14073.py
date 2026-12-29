@@ -1,7 +1,7 @@
 """#14073 / #1206: an empty Search page for a name one or two letters off.
 
 ``stanfrd``, ``march madnes``, ``wembanyma`` and ``mahommes`` each answered with nothing.
-The rules that propose the search that was meant are pure and are pinned here; the read
+The rules that propose the search that was meant are pure and are pinned here; the reads
 and the second answer run on real PostgreSQL at the end of
 ``tests/integration/test_search_recall_contract.py``. Invented names, apart from the four
 searches the task names.
@@ -291,7 +291,15 @@ def test_the_answer_is_written_in_plain_words():
     assert fix("  STANFRD   March  Madnes! ", {"stanfrd": ["stanford"]}) == "stanford march madness"
 
 
-# --- the read ---------------------------------------------------------------------------------------
+# --- the reads --------------------------------------------------------------------------------------
+#
+# #16893: one statement used to ask the titles, the team names and the registry together.
+# In production it was cancelled at its bound, and everything the look-up knew went with
+# it. Four reads now, each failing alone.
+
+TITLES, NAMES, ALIASES = typo.READ_TITLED, typo.READ_NAMES, typo.READ_ALIAS_NAMES
+BY_LETTER = typo.READ_ALIAS_NAMES_BY_LETTER
+ALL_READS = [TITLES, NAMES, BY_LETTER, ALIASES]
 
 
 class _Rows:
@@ -303,7 +311,7 @@ class _Rows:
 
 
 class _Row:
-    def __init__(self, name, in_title):
+    def __init__(self, name=None, in_title=None):
         self.name, self.in_title = name, in_title
 
 
@@ -318,18 +326,41 @@ class _Savepoint:
         self.log.append("RELEASE SAVEPOINT")
 
 
+def _read_of(sql: str) -> str | None:
+    """Which of the four reads a statement is, by the table only it asks."""
+    if "FROM entity_aliases" in sql:
+        return BY_LETTER if ":first" in sql else ALIASES
+    if "FROM teams" in sql:
+        return NAMES
+    if "FROM futures_markets" in sql:
+        return TITLES
+    return None
+
+
 class _DB:
-    def __init__(self, rows=(), fail=None):
-        self.rows, self.fail, self.log, self.params = list(rows), fail, [], []
+    """What each read answers: rows, or the failure it raises."""
+
+    def __init__(self, titled=False, names=(), by_letter=(), aliases=(), fail=None):
+        self.answers = {
+            TITLES: [_Row(in_title=titled)],
+            NAMES: [_Row(name) for name in names],
+            BY_LETTER: [_Row(name) for name in by_letter],
+            ALIASES: [_Row(name) for name in aliases],
+        }
+        self.fail = dict(fail or {})
+        self.log, self.params, self.asked = [], [], []
 
     async def execute(self, stmt, params=None):
         sql = str(stmt)
         self.log.append(" ".join(sql.split())[:60])
-        if params:
-            self.params.append(params)
-        if self.fail is not None and "word_similarity(" in sql:
-            raise self.fail
-        return _Rows(self.rows)
+        read = _read_of(sql)
+        if read is None:
+            return _Rows([])
+        self.asked.append(read)
+        self.params.append(params)
+        if read in self.fail:
+            raise self.fail[read]
+        return _Rows(self.answers[read])
 
     async def begin_nested(self):
         self.log.append("SAVEPOINT")
@@ -347,70 +378,214 @@ def bounds(monkeypatch):
     return seen
 
 
-async def test_one_bounded_read_in_a_savepoint_that_is_always_rolled_back(bounds):
-    db = _DB([_Row("avery stone", True), _Row("stone", True)])
-    names, in_title = await route._search_typo_names(db, "stnoe", time.monotonic() + 10)
-    assert (names, in_title) == (["avery stone", "stone"], True)
-    assert db.log[0] == "SAVEPOINT" and db.log[1].startswith(
-        "SET LOCAL pg_trgm.word_similarity_threshold"
-    )
-    assert db.log[-1] == "ROLLBACK TO SAVEPOINT" and "RELEASE SAVEPOINT" not in db.log
-    assert bounds == [typo.LOOKUP_BOUND_MS, None], "its own bound, then the request's again"
-    assert db.params == [{"word": "stnoe", "contains": "%stnoe%", "limit": typo.CANDIDATES}]
-    assert typo.LOOKUP_BOUND_MS == 150
-
-
-async def test_no_name_near_is_an_answer_of_its_own(bounds):
-    assert await route._search_typo_names(_DB([_Row(None, False)]), "zzqxv", None) == ([], False)
-    assert await route._search_typo_names(_DB([_Row(None, True)]), "winner", None) == ([], True)
-
-
-async def test_with_no_time_left_nothing_is_read(bounds, caplog):
-    db = _DB([_Row("avery stone", False)])
-    assert await route._search_typo_names(db, "stnoe", time.monotonic() - 1) is None
-    assert db.log == [] and bounds == []
-    assert "part=typo_names reason=shed" in caplog.text
-
-
 class QueryCanceledError(Exception):
     pass
 
 
+CUT_OFF = QueryCanceledError("canceling statement due to statement timeout")
+
+
+async def test_four_bounded_reads_each_in_a_savepoint_that_is_always_rolled_back(bounds):
+    db = _DB(
+        titled=True,
+        names=["stowe harbor gulls"],
+        by_letter=["stowe"],
+        aliases=["avery stone", "stone"],
+    )
+    read = await route._search_typo_names(db, "stnoe", time.monotonic() + 10)
+    assert read == (["stowe harbor gulls", "stowe", "avery stone", "stone"], True, True)
+    assert read.names and read.in_title is True and read.whole is True
+    assert db.asked == ALL_READS, "the read with no index is asked last"
+    per_read = [
+        "SAVEPOINT",
+        "SET LOCAL pg_trgm.word_similarity_threshold = 0.3",
+        "SET LOCAL plan_cache_mode = force_custom_plan",
+    ]
+    starts = [at for at, line in enumerate(db.log) if line == "SAVEPOINT"]
+    assert len(starts) == 4
+    for at in starts:
+        assert db.log[at : at + 3] == per_read, "each read sets its own floor and plan mode"
+    assert db.log.count("ROLLBACK TO SAVEPOINT") == 4 and "RELEASE SAVEPOINT" not in db.log
+    assert db.log[-1] == "ROLLBACK TO SAVEPOINT"
+    assert bounds == [typo.LOOKUP_BOUND_MS, None] * 4, "its own bound, then the request's again"
+    near = {"word": "stnoe", "limit": typo.CANDIDATES}
+    assert db.params == [{"contains": "%stnoe%"}, near, {**near, "first": "s", "after": "t"}, near]
+    assert typo.LOOKUP_BOUND_MS == 150
+
+
+async def test_no_name_near_is_an_answer_of_its_own(bounds):
+    assert await route._search_typo_names(_DB(), "zzqxv", None) == ([], False, True)
+    assert await route._search_typo_names(_DB(titled=True), "winner", None) == ([], True, True)
+
+
+async def test_a_name_two_reads_hold_is_listed_once(bounds):
+    db = _DB(names=["avery stowe"], by_letter=["stowe", "avery stowe"], aliases=["stowe", "stone"])
+    read = await route._search_typo_names(db, "stnoe", None)
+    assert read.names == ["avery stowe", "stowe", "stone"]
+
+
+async def test_the_registry_is_not_asked_for_a_word_the_names_so_far_hold_whole(bounds):
+    """A known word is never changed, so nothing the registry holds could matter."""
+    db = _DB(names=["stone harbor gulls"], by_letter=["stonne"], aliases=["avery stone"])
+    read = await route._search_typo_names(db, "stone", None)
+    assert db.asked == [TITLES, NAMES]
+    assert read == (["stone harbor gulls"], False, True), "whole: every read that was asked"
+    partly = _DB(names=["stonewall gulls"], by_letter=["stone"], aliases=["avery stone"])
+    read = await route._search_typo_names(partly, "stone", None)
+    assert partly.asked == [TITLES, NAMES, BY_LETTER], "a longer word that holds it is not it"
+    assert read == (["stonewall gulls", "stone"], False, True)
+    neither = _DB(names=["stonewall gulls"], by_letter=["stones"], aliases=["avery stone"])
+    await route._search_typo_names(neither, "stone", None)
+    assert neither.asked == ALL_READS
+
+
+def test_the_names_of_one_letter_are_a_range_of_the_ordinary_index():
+    assert typo.letter_range("gramys") == ("g", "h")
+    assert typo.letter_range("avry") == ("a", "b")
+    assert typo.letter_range("0x") == ("0", "1")
+    assert typo.letter_range("9ers") == ("9", "a"), "after the digits come the letters"
+    assert typo.letter_range("zeta") == ("z", "z" * 16), "letters only: how a database orders a sign varies"
+    for word in ("gramys", "zeta", "9ers", "avry"):
+        first, after = typo.letter_range(word)
+        assert first <= word < after
+
+
+async def test_with_no_time_left_nothing_is_read(bounds, caplog):
+    db = _DB(names=["avery stone"])
+    skipped: set[str] = set()
+    assert await route._search_typo_names(db, "stnoe", time.monotonic() - 1, skipped) is None
+    assert db.log == [] and bounds == []
+    for read in ALL_READS:
+        assert f"part={read} reason=shed" in caplog.text
+    assert skipped == set(ALL_READS)
+
+
+@pytest.mark.parametrize("cut", ALL_READS)
 @pytest.mark.parametrize(
     "failure, reason",
-    [
-        (QueryCanceledError("canceling statement due to statement timeout"), "budget_exceeded"),
-        (ValueError("no such operator"), "error"),
-    ],
+    [(CUT_OFF, "budget_exceeded"), (ValueError("no such operator"), "error")],
+    ids=["cut off", "failed"],
 )
-async def test_a_read_that_is_cut_off_or_fails_costs_only_itself(bounds, caplog, failure, reason):
-    db = _DB(fail=failure)
-    assert await route._search_typo_names(db, "stnoe", time.monotonic() + 10) is None
-    assert db.log[-1] == "ROLLBACK TO SAVEPOINT"
-    assert bounds == [typo.LOOKUP_BOUND_MS, None], "the request's own bound is put back"
-    assert f"part=typo_names reason={reason}" in caplog.text
+async def test_a_read_that_is_cut_off_or_fails_costs_only_itself(
+    bounds, caplog, cut, failure, reason
+):
+    """THE fault of #16893. One statement was cut off in production, and the names the
+    other tables held went with it."""
+    db = _DB(
+        titled=True,
+        names=["stowe harbor gulls"],
+        by_letter=["stowe"],
+        aliases=["avery stone"],
+        fail={cut: failure},
+    )
+    skipped: set[str] = set()
+    read = await route._search_typo_names(db, "stnoe", time.monotonic() + 10, skipped)
+    assert read is not None and read.whole is False
+    assert read.in_title is (None if cut == TITLES else True), "no answer is not 'in no title'"
+    held = ((NAMES, "stowe harbor gulls"), (BY_LETTER, "stowe"), (ALIASES, "avery stone"))
+    assert read.names == [name for part, name in held if part != cut]
+    assert db.asked == ALL_READS, "the reads after it are still asked"
+    assert db.log.count("ROLLBACK TO SAVEPOINT") == 4 and db.log[-1] == "ROLLBACK TO SAVEPOINT"
+    assert bounds == [typo.LOOKUP_BOUND_MS, None] * 4, "the request's own bound is put back"
+    assert caplog.text.count("search_partial_part") == 1
+    assert f"part={cut} reason={reason}" in caplog.text, "said under the read's own name"
     assert "stnoe" not in caplog.text, "never the search text"
+    assert skipped == {cut}
 
 
-async def test_a_read_that_gave_no_answer_proposes_nothing(monkeypatch):
-    async def cut_off(_db, word, _deadline):
-        return None if word == "stnoe" else (["avery stone"], False)
+async def test_when_no_read_answers_nothing_is_known_of_the_word(bounds):
+    db = _DB(fail=dict.fromkeys(ALL_READS, CUT_OFF))
+    assert await route._search_typo_names(db, "stnoe", None) is None
 
-    monkeypatch.setattr(route, "_search_typo_names", cut_off)
-    assert await route._search_typo_correction(None, "avry stnoe", None) is None
-    assert await route._search_typo_correction(None, "avry stone", None) == "avery stone"
+
+async def test_a_read_that_gave_no_answer_is_not_asked_again_in_the_same_search(bounds, caplog):
+    """One read that cannot finish costs a search its bound once, not once a word."""
+    db = _DB(names=["avery stone"], fail={ALIASES: CUT_OFF})
+    health: dict = {}
+    fixed = await route._search_typo_correction(db, "avry stnoe quillfeather", None, health=health)
+    assert fixed == "avery stone quillfeather"
+    assert db.asked.count(ALIASES) == 1 and db.asked.count(NAMES) == 3
+    assert db.asked.count(BY_LETTER) == 3, "a read that answers is asked for every word"
+    assert caplog.text.count(f"part={ALIASES}") == 1
+    assert health == {"unverified": True}, "a look-up that lost a read is not known to be whole"
+
+
+# --- what the reads are worth when one is missing -----------------------------------------------------
+
+
+def _reads(answers: dict):
+    """`_search_typo_names` answering from a table: word -> (names, in_title, whole) or None."""
+
+    async def read(_db, word, _deadline, _skipped=None):
+        answer = answers[word]
+        return None if answer is None else route._TypoWord(*answer)
+
+    return read
+
+
+async def test_whole_reads_correct_the_word_and_say_nothing_of_health(monkeypatch):
+    monkeypatch.setattr(route, "_search_typo_names", _reads({"avry": (["avery stone"], False, True)}))
+    health: dict = {}
+    assert await route._search_typo_correction(None, "avry", None, health=health) == "avery"
+    assert health == {}
+
+
+async def test_a_word_no_read_answered_no_longer_ends_the_look_up(monkeypatch):
+    """`duke march madnes` the night #16893 was filed: the look-up of its first word was cut off, and
+    the nickname, which needs no read, was not corrected either."""
+    answers = {"avry": None, "stnoe": (["avery stone"], False, True)}
+    monkeypatch.setattr(route, "_search_typo_names", _reads(answers))
+    health: dict = {}
+    fixed = await route._search_typo_correction(None, "avry march madnes", None, health=health)
+    assert fixed == "avry march madness", "the nickname is put right, the unread word kept"
+    assert health == {"unverified": True}
+    assert await route._search_typo_correction(None, "avry stnoe", None) == "avry stone"
+    assert await route._search_typo_correction(None, "avry", None) is None
+
+
+async def test_the_names_that_were_read_correct_the_word_when_the_registry_was_cut_off(monkeypatch):
+    answers = {"avry": (["avery stone"], False, False)}
+    monkeypatch.setattr(route, "_search_typo_names", _reads(answers))
+    health: dict = {}
+    assert await route._search_typo_correction(None, "avry", None, health=health) == "avery"
+    assert health == {"unverified": True}
+
+
+async def test_a_word_whose_title_read_gave_no_answer_is_kept_as_typed(monkeypatch):
+    """Not known to be in no title. A word an open market's title holds is never changed."""
+    answers = {"avry": (["avery stone"], None, False), "stnoe": (["avery stone"], False, True)}
+    monkeypatch.setattr(route, "_search_typo_names", _reads(answers))
+    health: dict = {}
+    assert await route._search_typo_correction(None, "avry", None, health=health) is None
+    assert health == {"unverified": True}
+    assert await route._search_typo_correction(None, "avry stnoe", None) == "avry stone"
 
 
 async def test_a_word_the_read_found_in_an_open_markets_title_is_kept(monkeypatch):
-    """The read answers two things: the names near the word, and whether an open market's
+    """The reads answer two things: the names near the word, and whether an open market's
     title holds the word as typed. The second one keeps the word."""
-
-    async def read(_db, word, _deadline):
-        return (["avery stone"], word == "stnoe")
-
-    monkeypatch.setattr(route, "_search_typo_names", read)
+    answers = {
+        "avry": (["avery stone"], False, True),
+        "stnoe": (["avery stone"], True, True),
+    }
+    monkeypatch.setattr(route, "_search_typo_names", _reads(answers))
     assert await route._search_typo_correction(None, "stnoe", None) is None
     assert await route._search_typo_correction(None, "avry stnoe", None) == "avery stnoe"
+
+
+async def test_a_one_word_nickname_is_put_right_when_no_name_read_answered(monkeypatch):
+    """`oscrs` that same night. The nickname needs no name read: only the title read's no."""
+    from app.utils.cu_entity_search import TOPIC_WORDINGS
+
+    assert ("oscars",) in TOPIC_WORDINGS
+    monkeypatch.setattr(route, "_search_typo_names", _reads({"oscrs": ([], False, False)}))
+    health: dict = {}
+    assert await route._search_typo_correction(None, "oscrs", None, health=health) == "oscars"
+    assert health == {"unverified": True}
+    monkeypatch.setattr(route, "_search_typo_names", _reads({"oscrs": ([], None, False)}))
+    assert await route._search_typo_correction(None, "oscrs", None) is None, "title not known"
+    monkeypatch.setattr(route, "_search_typo_names", _reads({"oscrs": None}))
+    assert await route._search_typo_correction(None, "oscrs", None) is None, "nothing known"
 
 
 async def test_a_nickname_alone_sends_no_statement(monkeypatch):
@@ -421,12 +596,38 @@ async def test_a_nickname_alone_sends_no_statement(monkeypatch):
     assert await route._search_typo_correction(None, "march madnes", None) == "march madness"
 
 
-def test_the_statement_asks_names_on_the_left_and_never_takes_text_into_itself():
-    sql = typo.NAMES_SQL
-    assert "alias_norm %> :word" in sql and "name %> :word" in sql
-    assert "ILIKE :contains" in sql and "LIMIT :limit" in sql and "status = 'open'" in sql
-    assert "LEFT JOIN LATERAL" in sql, "always one row, so no name is not no answer"
-    assert typo.WORD_FLOOR_SQL == "SET LOCAL pg_trgm.word_similarity_threshold = 0.3"
+def test_holding_a_word_is_holding_it_whole():
+    assert typo.holds_word("stone", ["Avery Stone", "stonewall gulls"])
+    assert not typo.holds_word("stone", ["stonewall gulls", "avery stones"])
+    assert not typo.holds_word("stone", [])
+
+
+def test_each_statement_asks_names_on_the_left_and_never_takes_text_into_itself():
+    titled, names, aliases = typo.TITLED_SQL, typo.NAMES_SQL, typo.ALIAS_NAMES_SQL
+    by_letter = typo.ALIAS_NAMES_BY_LETTER_SQL
+    assert "ILIKE :contains" in titled and "status = 'open'" in titled
+    assert "SELECT EXISTS" in titled, "one row always, so no title is not no answer"
+    assert names.count("name %> :word") == 2 and "LIMIT :limit" in names
+    assert "FROM teams" in names and "FROM open_futures_outcomes" in names
+    assert "entity_aliases" not in names + titled, "the read that may have no index is alone"
+    assert "FROM futures_outcomes" not in names, "never every outcome there ever was"
+    assert "alias_norm %> :word" in aliases and "LIMIT :limit" in aliases
+    assert "teams" not in aliases and "futures_" not in aliases
+    assert ":first" not in aliases, "the whole registry, which is why it may not finish"
+    assert "alias_norm >= :first AND alias_norm < :after AND alias_norm %> :word" in by_letter
+    assert "lower(" not in by_letter and "LIKE" not in by_letter, "a plain range of the index"
+    for statement in (titled, names, by_letter, aliases):
+        assert "%s" not in statement and "{" not in statement and "format(" not in statement
+    assert typo.READ_SETTINGS_SQL == (
+        "SET LOCAL pg_trgm.word_similarity_threshold = 0.3",
+        "SET LOCAL plan_cache_mode = force_custom_plan",
+    )
+    assert ALL_READS == [
+        "typo_titles",
+        "typo_names",
+        "typo_alias_names_by_letter",
+        "typo_alias_names",
+    ], "the names the log counts each read under"
     assert typo.like_contains("50%_a\\b") == "%50\\%\\_a\\\\b%"
     assert "CONCURRENTLY" in typo.NAMES_INDEX_SQL and "gin_trgm_ops" in typo.NAMES_INDEX_SQL
 

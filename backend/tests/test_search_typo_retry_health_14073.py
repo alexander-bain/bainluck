@@ -700,19 +700,24 @@ async def test_a_second_answer_that_reports_nothing_or_fails_is_unverified(monke
 async def test_a_names_lookup_that_was_cut_off_is_unverified_and_one_that_found_nothing_is_not(
     monkeypatch,
 ):
-    async def cut_off(_db, _word, _deadline):
+    async def cut_off(_db, _word, _deadline, _skipped=None):
         return None
 
-    async def nothing(_db, _word, _deadline):
-        return [], False
+    async def one_read_lost(_db, _word, _deadline, _skipped=None):
+        # #16893: the reads fail one by one. A look-up that lost one is not whole.
+        return route._TypoWord(names=[], in_title=False, whole=False)
 
-    monkeypatch.setattr(route, "_search_typo_names", cut_off)
-    health: dict = {}
-    assert (
-        await route._search_typo_correction("db", "zzqxv stone", None, health=health)
-        is None
-    )
-    assert health == {"unverified": True}
+    async def nothing(_db, _word, _deadline, _skipped=None):
+        return route._TypoWord(names=[], in_title=False, whole=True)
+
+    for lost in (cut_off, one_read_lost):
+        monkeypatch.setattr(route, "_search_typo_names", lost)
+        health: dict = {}
+        assert (
+            await route._search_typo_correction("db", "zzqxv stone", None, health=health)
+            is None
+        )
+        assert health == {"unverified": True}
     monkeypatch.setattr(route, "_search_typo_names", nothing)
     health = {}
     assert (

@@ -656,20 +656,16 @@ def in_a_collection(answer: dict, at: float) -> list[Shown]:
 
 
 def on_the_pages_ladder(page: dict) -> list[Shown]:
-    """The rungs a ladder's own page draws. Each is rounded there, whatever was served with it."""
-    rungs = [row for row in page["outcomes"] if row.get("probability") is not None]
+    """The rungs a ladder's own page draws, each with the page's number for that answer."""
+    rungs = on_a_market_page(page)
     ladder = page.get("market_type") == "quantity" and page.get("status") == "open"
     if not ladder or page.get("ladder_treatment_refused") or len(rungs) < 2:
         return []
-    numbers = []
-    for row in rungs:
-        chance, of = row["probability"], ("market", page["id"])
-        numbers.append(
-            Shown(
-                "page ladder", of, row["id"], row["name"], chance, printed(chance), None
-            )
-        )
-    return numbers
+    of = ("market", page["id"])
+    return [
+        Shown("page ladder", of, r.answer, r.name, r.chance, r.text, None)
+        for r in rungs
+    ]
 
 
 def at_the_end_of_the_chart(of: tuple[str, int], line: dict) -> list[Shown]:
