@@ -13,7 +13,6 @@ export function SharePanel({
   shareUrl,
   shareText,
   canShare,
-  smallLink,
   testId,
   onShared,
   shouldAskName,
@@ -25,8 +24,6 @@ export function SharePanel({
   shareUrl: string;
   shareText?: string;
   canShare: boolean;
-  /** Only a small text link with these words. Where there is no share sheet it copies the message. */
-  smallLink?: string;
   testId: string;
   onShared?: (method: "native_share" | "copy") => void;
   shouldAskName?: boolean;
@@ -70,29 +67,6 @@ export function SharePanel({
     await executeShare();
   };
   const linkHasGroup = /[?&]group=[^&#]+/.test(shareUrl);
-  const failure = (copied === "select" || copied === "share-failed") && (
-    <div role="status">
-      <p className="mt-1 text-xs text-text-secondary">
-        {copied === "select" ? "Copying is blocked here." : "The share sheet couldn’t send the link."}
-      </p>
-      <ManualChallengeLink url={shareUrl} />
-    </div>
-  );
-  if (smallLink) {
-    return (
-      <div data-testid={testId} className="text-center">
-        <button
-          type="button"
-          className="min-h-[44px] px-3 text-sm font-semibold text-text-secondary underline underline-offset-2"
-          onClick={canShare ? share : copy}
-          data-testid={`${testId}-share`}
-        >
-          {copied === "yes" ? "Copied. Now paste it to a friend" : sent ? "Sent" : smallLink}
-        </button>
-        {failure}
-      </div>
-    );
-  }
   if (canShare) {
     return (
       <div data-testid={testId} className="mt-2">
@@ -120,7 +94,14 @@ export function SharePanel({
             >
               {copied === "yes" ? "Link copied" : "Copy link"}
             </button>
-            {failure}
+            {(copied === "select" || copied === "share-failed") && (
+              <div role="status">
+                <p className="mt-1 text-xs text-text-secondary">
+                  {copied === "select" ? "Copying is blocked here." : "The share sheet couldn’t send the link."}
+                </p>
+                <ManualChallengeLink url={shareUrl} />
+              </div>
+            )}
           </>
         )}
       </div>

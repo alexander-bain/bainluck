@@ -12,14 +12,17 @@ import { buildOutgoingShareUrl, shareContent } from "@/lib/share";
 import { ManualChallengeLink } from "./BackTomorrowChecklist";
 import { QUIET } from "./playStyles";
 
-/** The link holds the day and the answer tapped, and nothing else about the sender. */
-export function questionShareUrl(pack: GamePack, pick: number): string {
+/**
+ * The link holds the day and the answer tapped, and nothing else about the sender. `tag` says
+ * which screen it was sent from.
+ */
+export function questionShareUrl(pack: GamePack, pick: number, tag: string = ONE_QUESTION_TAG): string {
   return buildOutgoingShareUrl({
     path: "/guess",
     surface: "game",
     contentType: "game",
     itemId: pack.id,
-    params: { c: "invite", day: pack.id, ask: String(pick), utm_content: ONE_QUESTION_TAG },
+    params: { c: "invite", day: pack.id, ask: String(pick), utm_content: tag },
   });
 }
 
@@ -27,10 +30,12 @@ export function questionShareUrl(pack: GamePack, pick: number): string {
 export function AskAFriend({
   text,
   url,
+  label = "Ask a friend this one",
   onSent,
 }: {
   text: string;
   url: string;
+  label?: string;
   onSent: (method: "native_share" | "copy") => void;
 }) {
   const [state, setState] = useState<"" | "sent" | "copied" | "failed">("");
@@ -52,7 +57,7 @@ export function AskAFriend({
   return (
     <div data-testid="ask-a-friend">
       <button type="button" className={`${QUIET} w-full text-base`} onClick={send} data-testid="ask-a-friend-send">
-        {state === "copied" ? "Copied. Now paste it to a friend" : "Ask a friend this one"}
+        {state === "copied" ? "Copied. Now paste it to a friend" : label}
       </button>
       <div role="status">
         {state === "sent" && <p className="mt-1 text-center text-sm font-semibold text-accent-success">Sent.</p>}
