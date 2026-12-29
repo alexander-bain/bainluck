@@ -232,6 +232,106 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
     ("ai", "says:ai"),
     ("wwe", "says:wwe"),
 )
+# ---------------------------------------------------------------------------
+# WHAT THE RESULTS PAGE SHOWS FOR THE WAY A FAMILY ASKS (#1206, #14073): a name with a
+# competition's nickname, the name alone, the nickname alone, and the same with a letter
+# missing. The sets above ask whether anything came back and which concept or team leads;
+# this one asks whether the page holds the market that was meant and, where the search
+# names one option of a long board, whether the card states that option's own number.
+#   (query, markers): every marker must hold.
+#     "market:<words>"  a market card whose title holds every word
+#     "first:<words>"   the FIRST market card's title holds every word
+#     "names:<text>"    ...and that card states this option: `matched_outcome`, or the
+#                       option the card leads with. Follows a "market:" marker.
+#     "team:<text>"     the first team card's name holds the text
+#     "concept:<key>"   the first concept's key starts with this
+#     "meant:<text>"    the page says it answered this spelling instead (`did_you_mean`)
+#     "shows"           the page shows something
+# Words that hold in every season. A market's number, its year and a team's record are
+# never a marker, because markets end.
+# ---------------------------------------------------------------------------
+GOLD_FAMILY: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("stanford march madness", ("market:college basketball champion", "names:stanford",)),
+    ("duke march madness", ("market:college basketball champion", "names:duke",)),
+    ("stanford final four", ("market:college basketball", "shows",)),
+    ("march madness", ("market:college basketball", "first:college basketball champion",)),
+    ("final four", ("market:final four",)),
+    ("rory mcilroy masters", ("market:masters", "names:mcilroy",)),
+    ("scottie scheffler masters", ("market:masters", "names:scheffler",)),
+    ("masters", ("concept:event:golf:",)),
+    ("rory mcilroy", ("market:mcilroy",)),
+    ("nba finals", ("market:nba", "first:nba champion",)),
+    ("nba champion", ("market:nba champion",)),
+    ("celtics nba finals", ("market:nba", "names:celtics",)),
+    ("lakers nba finals", ("market:nba", "names:lakers",)),
+    # A winner question opens with the board that says who wins (#14073), not with the
+    # ad, halftime and attendance markets that only hold the event's name. The bare name
+    # of a marquee championship asks for its winner too (ruled 2026-12-27).
+    ("super bowl", ("first:nfl champion",)),
+    # Its ad and halftime markets, which no venue titles the way a fan types them.
+    ("super bowl ads", ("shows",)),
+    ("super bowl commercials", ("shows",)),
+    ("super bowl halftime", ("market:halftime",)),
+    ("who will win the super bowl", ("first:nfl champion",)),
+    ("super bowl winner", ("first:nfl champion",)),
+    ("who will win march madness", ("first:college basketball champion",)),
+    ("world series winner", ("first:mlb champion",)),
+    ("chiefs super bowl", ("market:nfl champion", "names:kansas city",)),
+    ("patriots super bowl", ("market:nfl champion", "names:new england",)),
+    ("world series", ("market:world series", "first:mlb champion",)),
+    ("dodgers world series", ("market:world series champion", "names:dodgers",)),
+    ("yankees world series", ("market:world series champion", "names:yankees",)),
+    ("stanley cup", ("market:stanley cup",)),
+    ("oscars", ("concept:event:awards:oscars",)),
+    ("best picture", ("market:best picture",)),
+    ("grammys", ("concept:event:awards:grammys",)),
+    ("world cup", ("concept:event:soccer:world-cup",)),
+    ("lebron james", ("market:lebron james",)),
+    ("mahomes", ("market:mahomes",)),
+    ("wembanyama", ("market:wembanyama",)),
+    ("wembanyama mvp", ("market:mvp", "names:wembanyama",)),
+    ("nba mvp", ("market:mvp",)),
+    ("heisman", ("market:heisman",)),
+    ("college football playoff", ("market:college football",)),
+    ("premier league winner", ("market:premier league",)),
+    ("champions league winner", ("market:champions league",)),
+    ("arsenal premier league", ("market:premier league", "names:arsenal",)),
+    ("wimbledon", ("shows",)),
+    ("taylor swift", ("market:taylor swift",)),
+    ("fed rate cut", ("market:fed",)),
+    ("recession", ("market:recession",)),
+    ("inflation", ("market:inflation",)),
+    ("bitcoin", ("market:bitcoin",)),
+    ("next president", ("market:president",)),
+    ("openai", ("market:openai",)),
+    ("stanford", ("team:stanford", "shows",)),
+    ("duke", ("team:duke", "shows",)),
+    ("uconn", ("shows",)),
+    ("michigan", ("team:michigan", "shows",)),
+    # A letter missing, extra, wrong or swapped. "meant:" is the spelling the page says it
+    # answered; a search whose page is not empty needs no correction and has none.
+    ("stanfrd", ("meant:stanford", "shows",)),
+    ("march madnes", ("meant:march madness", "market:college basketball",)),
+    (
+        "stanfrd march madnes",
+        ("meant:stanford march madness", "market:college basketball champion", "names:stanford"),
+    ),
+    ("wembanyma", ("meant:wembanyama", "market:wembanyama",)),
+    ("mahommes", ("market:mahomes",)),
+    ("lebron jmes", ("meant:lebron james", "market:lebron james",)),
+    ("rory mcilory", ("meant:rory mcilroy", "market:mcilroy",)),
+    ("super bowel", ("meant:super bowl", "shows",)),
+    ("duke march madnes", ("meant:duke march madness", "market:college basketball",)),
+    ("oscrs", ("meant:oscars", "concept:event:awards:oscars",)),
+    ("gramys", ("shows",)),
+)
+_FAMILY_FLOW = "search_gold_family"
+# The results page may take longer than the dropdown, and no longer than this: with Search
+# silent the first few searches fail and the rest are not asked, so the checks after this
+# one keep their share of the job's 540 seconds.
+FAMILY_TIMEOUT_S = 15.0
+_FAMILY_SHOWN = ("teams", "results", "futures", "futures_families", "event_concepts")
+
 # The field that holds each kind of row's own key.
 _DROPDOWN_KEY_FIELD = {"team": "team_slug", "event_concept": "event_key", "hub": "competition"}
 _DROPDOWN_FLOW = "search_gold_dropdown"
@@ -249,6 +349,7 @@ _FLOW_AREA_LABELS = {
     "search_gold_set": "area:search",
     "search_gold_top1": "area:search",
     "search_gold_dropdown": "area:search",
+    "search_gold_family": "area:search",
     "duplicate_events": "area:event-details",
     "event_completeness": "area:event-details",
     "resolved_state": "area:calibration",
@@ -272,6 +373,7 @@ _FLOW_TITLES = {
     "search_gold_set": "search misses gold-set entities",
     "search_gold_top1": "search returns wrong top-1 for gold-set family queries",
     "search_gold_dropdown": "the search dropdown leads with the wrong row for family queries",
+    "search_gold_family": "the search page misses what a family-phrased search asks for",
     "duplicate_events": "duplicate unmerged events in results",
     "event_completeness": "live Tier-1 events missing game markets",
     "resolved_state": "settled/live event state incorrect",
@@ -359,6 +461,75 @@ def search_top1_matches(payload: dict, kind: str, marker: str) -> bool:
             return False
         return marker in str((teams[0] or {}).get("name", "")).lower()
     return False
+
+
+def _family_market_cards(payload: dict) -> list[dict]:
+    """Every market card on a results page: the flat list, then each family's own cards."""
+    cards = [c for c in payload.get("futures") or [] if isinstance(c, dict)]
+    for family in payload.get("futures_families") or []:
+        if not isinstance(family, dict):
+            continue
+        headline = family.get("headline")
+        cards.extend(c for c in [headline, *(family.get("members") or [])] if isinstance(c, dict))
+    return cards
+
+
+def _family_card_states(card: dict, option: str) -> bool:
+    """Does this card state the option: its own line, or the option the card leads with."""
+    matched = card.get("matched_outcome")
+    if isinstance(matched, dict) and option in str(matched.get("name") or "").lower():
+        return matched.get("probability") is not None
+    top = card.get("top_outcomes") or []
+    first = top[0] if top and isinstance(top[0], dict) else {}
+    return option in str(first.get("name") or "").lower()
+
+
+def family_markers_unmet(payload: Any, markers: tuple[str, ...]) -> list[str]:
+    """The markers of one ``GOLD_FAMILY`` entry this page does not meet. Pure.
+
+    A "names:" marker is asked of the cards its "market:" marker found, so the option has
+    to be stated on the market that was meant and not on some other card of the page.
+    """
+    if not isinstance(payload, dict):
+        return list(markers)
+    unmet: list[str] = []
+    found: list[dict] = []
+    for marker in markers:
+        kind, _, text = marker.partition(":")
+        text = text.strip().lower()
+        if kind == "market":
+            words = text.split()
+            found = [
+                card
+                for card in _family_market_cards(payload)
+                if words and all(w in str(card.get("name") or "").lower() for w in words)
+            ]
+            ok = bool(found)
+        elif kind == "first":
+            # The first market card of the page, where a "market:" marker takes any card.
+            cards = [c for c in payload.get("futures") or [] if isinstance(c, dict)]
+            words = text.split()
+            title = str(cards[0].get("name") or "").lower() if cards else ""
+            ok = bool(words) and all(w in title for w in words)
+        elif kind == "names":
+            ok = bool(text) and any(_family_card_states(card, text) for card in found)
+        elif kind == "team":
+            teams = payload.get("teams") or []
+            first = teams[0] if teams and isinstance(teams[0], dict) else {}
+            ok = bool(text) and text in str(first.get("name") or "").lower()
+        elif kind == "concept":
+            concepts = payload.get("event_concepts") or []
+            first = concepts[0] if concepts and isinstance(concepts[0], dict) else {}
+            ok = bool(text) and str(first.get("key") or "").lower().startswith(text)
+        elif kind == "meant":
+            ok = str(payload.get("did_you_mean") or "").strip().lower() == text
+        elif kind == "shows":
+            ok = any(payload.get(key) for key in _FAMILY_SHOWN)
+        else:
+            ok = False  # a marker nobody can meet is a miss, never a silent pass
+        if not ok:
+            unmet.append(marker)
+    return unmet
 
 
 def gold_top1_misses(results: list[dict]) -> list[dict]:
@@ -1291,6 +1462,28 @@ def severity_for_flow(flow_key: str, failed_count: int, checked: int) -> str:
     return "P2"
 
 
+def severity_for_result(flow_result: dict) -> str:
+    """The priority of one flow result, each count over the population it came from.
+
+    A flow may list requests that got NO answer apart from its failures
+    (``unanswered``, with ``attempted`` requests in all). Nothing was checked on
+    those, so they are not failures of what the flow measures, and the answered
+    pages are not the population they came from. ``search_gold_family`` first put
+    them among its failures and left them out of ``checked``: 38 right pages and
+    20 timeouts read as "20 failing, 38 checked", 20/38, and filed P1 with no page
+    wrong and a third of the requests unanswered. Two ratios, two populations:
+    failing pages over answered pages, unanswered requests over requests made.
+    P1 when either is half or more.
+    """
+    flow = flow_result["flow"]
+    severity = severity_for_flow(flow, len(flow_result["failures"]), flow_result["checked"])
+    unanswered = flow_result.get("unanswered") or []
+    if severity == "P2" and unanswered:
+        attempted = flow_result.get("attempted") or flow_result["checked"] + len(unanswered)
+        severity = severity_for_flow(flow, len(unanswered), attempted)
+    return severity
+
+
 # ---------------------------------------------------------------------------
 # Live flow runners (HTTP against production)
 # ---------------------------------------------------------------------------
@@ -1494,6 +1687,81 @@ async def _run_search_gold_top1(client: httpx.AsyncClient) -> dict:
             "misses": [r["query"] for r in misses],
             "per_entity": results,
         },
+    }
+
+
+async def _run_search_gold_family(client: httpx.AsyncClient) -> dict:
+    """#1206 / #14073: does the results page hold what each family-phrased search asks for?
+
+    One request a search, ``SEARCH_CONCURRENCY`` at a time, each given ``FAMILY_TIMEOUT_S``.
+    A search that could not be asked is not a miss. The first few are asked alone: when
+    none of them gets an answer the rest are not asked and the flow says it does not know
+    (Search being down is the gold set's ticket). Otherwise each one is listed as unasked.
+    """
+    import asyncio
+
+    sem = asyncio.Semaphore(SEARCH_CONCURRENCY)
+
+    async def _one(query: str, markers: tuple[str, ...]) -> dict:
+        async with sem:
+            try:
+                request = _get_json(client, "/api/events/search", {"q": query})
+                payload = await asyncio.wait_for(request, FAMILY_TIMEOUT_S)
+            except Exception as exc:
+                error = _redact(f"{type(exc).__name__}: {exc}")[:150]
+                return {"query": query, "markers": list(markers), "error": error}
+            unmet = family_markers_unmet(payload, markers)
+            return {"query": query, "markers": list(markers), "unmet": unmet, "ok": not unmet}
+
+    first, rest = GOLD_FAMILY[:SEARCH_CONCURRENCY], GOLD_FAMILY[SEARCH_CONCURRENCY:]
+    results = list(await asyncio.gather(*[_one(q, m) for q, m in first]))
+    if any("error" not in r for r in results):
+        results += await asyncio.gather(*[_one(q, m) for q, m in rest])
+    else:
+        not_asked = "not asked: the first searches got no answer"
+        results += [{"query": q, "markers": list(m), "error": not_asked} for q, m in rest]
+    asked = [r for r in results if "error" not in r]
+    unasked = [r for r in results if "error" in r]
+    misses = [r for r in asked if not r["ok"]]
+    evidence = {
+        "ok": len(asked) - len(misses),
+        "total": len(results),
+        "misses": [r["query"] for r in misses],
+        "unasked": [r["query"] for r in unasked],
+        "per_entity": results,
+    }
+    if results and not asked:
+        return {
+            "flow": _FAMILY_FLOW,
+            "checked": 0,
+            "passed": False,
+            "unknown": True,
+            "failures": [],
+            "evidence": evidence,
+        }
+    # Two counts over two populations (`severity_for_result`): a page that was
+    # answered and misses is a failure of Search; a request that got no answer is
+    # a failure of the transport, and nothing on it was checked.
+    return {
+        "flow": _FAMILY_FLOW,
+        "checked": len(asked),
+        "attempted": len(results),
+        "passed": not misses and not unasked,
+        "failures": [
+            {
+                "query": r["query"],
+                "detail": f"'{r['query']}' does not show: " + "; ".join(r["unmet"]),
+            }
+            for r in misses
+        ],
+        "unanswered": [
+            {
+                "query": r["query"],
+                "detail": f"no answer for this search, so nothing was checked: {r['error']}",
+            }
+            for r in unasked
+        ],
+        "evidence": evidence,
     }
 
 
@@ -2891,6 +3159,15 @@ def coverage_phrase(flow_result: dict) -> str:
     cov = flow_result.get("coverage")
     n = len(flow_result.get("failures") or [])
     checked = flow_result.get("checked", 0)
+    unanswered = flow_result.get("unanswered") or []
+    if unanswered:
+        # #1206: requests that got no answer are stated beside the failures, each
+        # over its own population, never added to one and left out of the other.
+        attempted = flow_result.get("attempted") or checked + len(unanswered)
+        return (
+            f"{n} failing of {checked} answered; "
+            f"{len(unanswered)} of {attempted} requests got no answer"
+        )
     if not isinstance(cov, dict) or cov.get("mode") != "sampled":
         return f"{n} failing, {checked} checked"
     pop = cov.get("population")
@@ -2975,7 +3252,22 @@ def build_flow_redetect_comment(flow_result: dict) -> str:
         "first-file and does NOT reflect them):",
     ]
     parts += render_failure_lines(flow_result["failures"], cap=20)
+    parts += _unanswered_lines(flow_result, cap=20)
     return "\n".join(parts)
+
+
+def _unanswered_lines(flow_result: dict, cap: int = 40) -> list[str]:
+    """The requests a flow could not get an answer for, under their own heading."""
+    unanswered = flow_result.get("unanswered") or []
+    if not unanswered:
+        return []
+    attempted = flow_result.get("attempted") or flow_result.get("checked", 0) + len(unanswered)
+    return [
+        "",
+        f"**Requests with no answer: {len(unanswered)} of {attempted}** "
+        "(nothing was checked on these; they are not counted as failing):",
+        *render_failure_lines(unanswered, cap=cap),
+    ]
 
 
 def build_flow_issue_body(flow_result: dict, *, refreshed: bool = False) -> str:
@@ -3033,6 +3325,7 @@ def build_flow_issue_body(flow_result: dict, *, refreshed: bool = False) -> str:
         ]
     parts += ["", "### Failures"]
     parts += render_failure_lines(flow_result["failures"])
+    parts += _unanswered_lines(flow_result)
 
     ev = flow_result.get("evidence") or {}
     if ev:
@@ -3099,7 +3392,7 @@ def file_flow_issue(flow_result: dict, open_issues: list[dict] | None = None) ->
 
     flow = flow_result["flow"]
     fp = flow_fingerprint(flow)
-    severity = severity_for_flow(flow, len(flow_result["failures"]), flow_result["checked"])
+    severity = severity_for_result(flow_result)
     labels = [
         "alert-intake",
         "needs-agent",
@@ -3185,6 +3478,7 @@ async def _run_flow_sentinel(
         ("search_gold_set", lambda c: _run_search_gold_set(c, canary)),
         ("search_gold_top1", _run_search_gold_top1),
         ("search_gold_dropdown", _run_search_gold_dropdown),
+        ("search_gold_family", _run_search_gold_family),
         ("duplicate_events", _run_duplicate_events),
         ("event_completeness", _run_event_completeness),
         ("sports_feed_events", _run_sports_feed_events),

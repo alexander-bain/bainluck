@@ -2378,14 +2378,17 @@ export function useDailyGame({
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
-  // On an ad visitor's first card the tap is the answer. A slider still needs its button, and so
-  // does a phone being passed around.
-  const answersInOneTap = game.index === 0 && adGame && isTap(card) && game.here.length === 1;
+  // For an ad visitor the tap is the answer. A slider still needs its button, and so does a phone
+  // being passed around.
+  const answersInOneTap = adGame && isTap(card) && game.here.length === 1;
   const answerInOneTap = useCallback((value: number) => {
+    // The second half of a double tap on "Next card" must not answer the card it brought up.
+    const justUp = shownAt.current.at !== draftAt || Math.abs(Date.now() - shownAt.current.time) < DOUBLE_TAP_MS;
+    if (game.index > 0 && justUp) return;
     setDraft(value);
     oneTapAnsweredAt.current = Date.now();
     answerCard(value);
-  }, [answerCard, setDraft]);
+  }, [answerCard, draftAt, game.index, setDraft]);
 
   const voteKey = useCallback((cardId: string, target: CardRatingTarget) => `${pack.id}:${cardId}:${target}`, [pack.id]);
 
