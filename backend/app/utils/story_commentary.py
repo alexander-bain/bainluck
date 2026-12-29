@@ -575,7 +575,7 @@ _INTERMISSION_MARKERS: tuple[str, ...] = (
 
 # Blend-is-the-product rule: never emit venue names in commentary metadata.
 _GENERIC_SOURCE_LABELS: dict[str, str] = {
-    "blend": "Blended probability",
+    "blend": "Combined probability",
     "opening": "Opening line",
     "settled": "Final result",
 }

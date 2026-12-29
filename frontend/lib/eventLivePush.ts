@@ -494,7 +494,7 @@ export function adoptFoldedQuote<T>(
   );
   const storySync = shouldSync
     ? syncStoryWithLivePrice(
-        prev as Record<string, unknown>,
+        { ...(prev as Record<string, unknown>), hero_probability_source: quote.hero_probability_source },
         quote.hero_probability,
         quote.hero_probability_observed_at ?? "",
       )

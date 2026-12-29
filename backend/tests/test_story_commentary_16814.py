@@ -423,7 +423,7 @@ def test_build_event_story_stack_all_phases_and_safety():
         "prop_spotlight",
     ]
     assert pre_comm["status"] == "ready"
-    assert pre_comm["source_label"] == "Blended probability"
+    assert pre_comm["source_label"] == "Combined probability"
     _assert_no_venues_or_causal(pre_ranked, pre_comm)
 
     # 2. In-play with meaningful swing and close-finish watch

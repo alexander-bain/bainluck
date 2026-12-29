@@ -241,6 +241,11 @@ const ACTIVE_STORY_PHASES = new Set<StoryPhase>(["in_play", "intermission", "del
 const CLOSE_FINISH_MIN = 0.35;
 const CLOSE_FINISH_MAX = 0.65;
 const MIN_MEANINGFUL_DELTA_PTS = 0.5;
+const GENERIC_SOURCE_LABELS: Record<string, string> = {
+  blend: "Combined probability",
+  opening: "Opening line",
+  settled: "Final result",
+};
 
 function formatSignedPts(deltaPts: number): string {
   const rounded = Math.round(deltaPts * 10) / 10;
@@ -341,6 +346,16 @@ export function syncStoryWithLivePrice(
   const isNewerTs = hasValidTs && (!Number.isFinite(prevAsOfMs) || nextAsOfMs > prevAsOfMs);
 
   const effectivePhase: StoryPhase | null = prevComm?.phase ?? prevRanked?.phase ?? null;
+  const heroSrc =
+    typeof prev.hero_probability_source === "string"
+      ? prev.hero_probability_source.trim().toLowerCase()
+      : "";
+  const resolvedSourceLabel =
+    heroSrc in GENERIC_SOURCE_LABELS
+      ? GENERIC_SOURCE_LABELS[heroSrc]
+      : "hero_probability_source" in prev
+        ? null
+        : (prevComm?.source_label ?? null);
 
   if (prevComm) {
     const canRecover =
@@ -355,14 +370,15 @@ export function syncStoryWithLivePrice(
     if (prevComm.status === "withheld" && !canRecover) {
       out.story_commentary =
         isStaleTs && prevComm.withheld_reason === "stale_quote"
-          ? { ...prevComm, as_of: updatedAt }
-          : prevComm;
+          ? { ...prevComm, as_of: updatedAt, source_label: resolvedSourceLabel }
+          : { ...prevComm, source_label: resolvedSourceLabel };
     } else if (isPinned && effectivePhase && ACTIVE_STORY_PHASES.has(effectivePhase)) {
       out.story_commentary = {
         ...prevComm,
         status: "withheld",
         withheld_reason: "pinned_quote",
         as_of: hasValidTs ? updatedAt : prevComm.as_of,
+        source_label: resolvedSourceLabel,
         lines: [],
       };
     } else if (!hasValidTs) {
@@ -371,6 +387,7 @@ export function syncStoryWithLivePrice(
         status: "withheld",
         withheld_reason: "missing_timestamp",
         as_of: null,
+        source_label: resolvedSourceLabel,
         lines: [],
       };
     } else if (isStaleTs && effectivePhase && effectivePhase !== "settled") {
@@ -379,6 +396,7 @@ export function syncStoryWithLivePrice(
         status: "withheld",
         withheld_reason: "stale_quote",
         as_of: updatedAt,
+        source_label: resolvedSourceLabel,
         lines: [],
       };
     } else if (!effectivePhase || effectivePhase === "settled" || !subject || !isValidUnitProb(nextProb)) {
@@ -387,6 +405,7 @@ export function syncStoryWithLivePrice(
         status: "withheld",
         withheld_reason: "live_price_updated",
         as_of: updatedAt,
+        source_label: resolvedSourceLabel,
         lines: [],
       };
     } else {
@@ -445,6 +464,7 @@ export function syncStoryWithLivePrice(
         status: "ready",
         withheld_reason: null,
         as_of: updatedAt,
+        source_label: resolvedSourceLabel,
         lines: nextLines,
       };
     }
@@ -452,7 +472,8 @@ export function syncStoryWithLivePrice(
 
   if (prevRanked) {
     const phase = prevRanked.phase;
-    if (!phase || !ACTIVE_STORY_PHASES.has(phase)) {
+    const isActivePhase = phase !== null && ACTIVE_STORY_PHASES.has(phase);
+    if (!phase || (!isActivePhase && phase !== "pre_event")) {
       out.story_ranked_modules = prevRanked;
     } else {
       const hadFreshCommentary = out.story_commentary
@@ -478,7 +499,7 @@ export function syncStoryWithLivePrice(
       }
 
       // Always re-evaluate price-derived modules from `(phase, nextProb, baseP)` so
-      // newly eligible modules appear and match a fresh open of the same event.
+      // pre_event and active phases match a fresh open of the same event.
       if (isValidUnitProb(nextProb) || baseP !== null) {
         nextInputs.push({
           kind: "pre_game_outlook",
@@ -490,46 +511,48 @@ export function syncStoryWithLivePrice(
         });
       }
 
-      const hadLiveSwing =
-        prevRanked.modules.some((m) => m.kind === "live_swing") ||
-        prevRanked.withheld_modules.some((w) => w.kind === "live_swing");
-      if (baseP !== null && isValidUnitProb(nextProb)) {
-        const deltaPts = Math.abs((nextProb - baseP) * 100);
-        if (deltaPts >= MIN_MEANINGFUL_DELTA_PTS) {
+      if (isActivePhase) {
+        const hadLiveSwing =
+          prevRanked.modules.some((m) => m.kind === "live_swing") ||
+          prevRanked.withheld_modules.some((w) => w.kind === "live_swing");
+        if (baseP !== null && isValidUnitProb(nextProb)) {
+          const deltaPts = Math.abs((nextProb - baseP) * 100);
+          if (deltaPts >= MIN_MEANINGFUL_DELTA_PTS) {
+            nextInputs.push({
+              kind: "live_swing",
+              title: "Biggest Swing",
+              item_count: 1,
+              signal_boost: Math.min(20, deltaPts / 2),
+              is_fresh: hadFreshCommentary,
+              grounded: true,
+              reason: "delta_from_opening",
+            });
+          } else if (hadLiveSwing) {
+            extraWithheld.push({ kind: "live_swing", title: "Biggest Swing", reason: "below_threshold" });
+          }
+        } else if (hadLiveSwing) {
+          extraWithheld.push({ kind: "live_swing", title: "Biggest Swing", reason: "live_price_updated" });
+        }
+
+        const hadCloseFinish =
+          prevRanked.modules.some((m) => m.kind === "threshold_sweat") ||
+          prevRanked.withheld_modules.some((w) => w.kind === "threshold_sweat");
+        if (isValidUnitProb(nextProb) && nextProb >= CLOSE_FINISH_MIN && nextProb <= CLOSE_FINISH_MAX) {
           nextInputs.push({
-            kind: "live_swing",
-            title: "Biggest Swing",
+            kind: "threshold_sweat",
+            title: "Close Finish Watch",
             item_count: 1,
-            signal_boost: Math.min(20, deltaPts / 2),
             is_fresh: hadFreshCommentary,
             grounded: true,
-            reason: "delta_from_opening",
+            reason: "competitive_win_range",
           });
-        } else if (hadLiveSwing) {
-          extraWithheld.push({ kind: "live_swing", title: "Biggest Swing", reason: "below_threshold" });
+        } else if (hadCloseFinish) {
+          extraWithheld.push({
+            kind: "threshold_sweat",
+            title: "Close Finish Watch",
+            reason: "outside_range",
+          });
         }
-      } else if (hadLiveSwing) {
-        extraWithheld.push({ kind: "live_swing", title: "Biggest Swing", reason: "live_price_updated" });
-      }
-
-      const hadCloseFinish =
-        prevRanked.modules.some((m) => m.kind === "threshold_sweat") ||
-        prevRanked.withheld_modules.some((w) => w.kind === "threshold_sweat");
-      if (isValidUnitProb(nextProb) && nextProb >= CLOSE_FINISH_MIN && nextProb <= CLOSE_FINISH_MAX) {
-        nextInputs.push({
-          kind: "threshold_sweat",
-          title: "Close Finish Watch",
-          item_count: 1,
-          is_fresh: hadFreshCommentary,
-          grounded: true,
-          reason: "competitive_win_range",
-        });
-      } else if (hadCloseFinish) {
-        extraWithheld.push({
-          kind: "threshold_sweat",
-          title: "Close Finish Watch",
-          reason: "outside_range",
-        });
       }
 
       const recomputed = rankHeroModules(phase, nextInputs);

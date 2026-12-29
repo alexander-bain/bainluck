@@ -305,7 +305,7 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
             status: "ready" as const,
             withheld_reason: null,
             as_of: baseTs,
-            source_label: "Blended probability",
+            source_label: "Combined probability",
             lines: [
               {
                 kind: "headline_prob",
@@ -638,7 +638,7 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
           status: "ready" as const,
           withheld_reason: null,
           as_of: freshTs,
-          source_label: "Blended probability",
+          source_label: "Combined probability",
           lines: [
             { kind: "headline_prob", text: "Live: Buffalo Bills stands at 55%.", metrics: { current_prob: 0.55, current_pct: "55%" } },
           ],
@@ -675,6 +675,129 @@ describe("StoryModuleStack (#16814 Slice 2)", () => {
       expect(next.story_commentary.as_of).toBe(agedTs);
       expect(next.story_commentary.lines).toEqual([]);
       expect(next.story_ranked_modules.modules).toEqual([]);
+    }
+  });
+
+  it("recomputes and withholds pre_event Matchup Preview and source_label in both directions (with and without price history)", () => {
+    const freshTs = "2026-12-28T16:58:00Z";
+    const agedTs = "2026-12-28T14:00:00Z";
+
+    for (const hasPriceHistory of [false, true]) {
+      const baseModules = [
+        { kind: "pre_game_outlook", title: "Matchup Preview", item_count: 1, reason: "opening_and_pregame_line" },
+        ...(hasPriceHistory
+          ? [{ kind: "prop_spotlight", title: "Key Markets", item_count: 1, reason: "price_history_available" }]
+          : []),
+      ];
+
+      // 1. Fresh -> Aged at the same probability (only fresh source disappears)
+      const freshPrev = {
+        id: 7,
+        home_team: "Buffalo Bills",
+        away_team: "Miami Dolphins",
+        status: "scheduled",
+        sport: "football",
+        hero_probability: 0.55,
+        hero_probability_away: 0.45,
+        hero_probability_source: "blend",
+        hero_probability_observed_at: freshTs,
+        blend_fold_revision: { "7": 1 },
+        opening_odds: { home_probability: 0.45 },
+        win_probability_sources: {
+          kalshi: { value: 0.55, updated_at: agedTs, display_name: "Kalshi", type: "prediction_market", color: "#006747" },
+          polymarket: { value: 0.55, updated_at: freshTs, display_name: "Polymarket", type: "prediction_market", color: "#2563EB" },
+        },
+        story_ranked_modules: rankHeroModules("pre_event", baseModules),
+        story_commentary: {
+          schema_version: 1,
+          phase: "pre_event" as const,
+          phase_label: "Pre-Game",
+          status: "ready" as const,
+          withheld_reason: null,
+          as_of: freshTs,
+          source_label: "Blended market",
+          lines: [
+            { kind: "headline_prob", text: "Pre-game: Buffalo Bills vs. Miami Dolphins stands at 55% for Buffalo Bills.", metrics: { current_prob: 0.55, current_pct: "55%" } },
+          ],
+        },
+      };
+
+      const dropped = adoptFoldedQuote(
+        freshPrev,
+        {
+          event_id: 7,
+          status: "scheduled",
+          folded_quote: {
+            event_id: 7,
+            hero_probability: 0.55,
+            hero_probability_away: 0.45,
+            hero_probability_source: "blend",
+            hero_probability_observed_at: agedTs,
+            blend_fold_revision: { "7": 2 },
+            hero_sportsbook_count: null,
+            win_probability_sources: {
+              kalshi: { value: 0.55, updated_at: agedTs, display_name: "Kalshi", type: "prediction_market", color: "#006747" },
+            },
+            status: "scheduled",
+            sport: "football",
+            hero_settled_result: null,
+          },
+        },
+        7,
+      );
+      expect(dropped.handled).toBe(true);
+      const afterDrop = dropped.next as typeof freshPrev;
+      expect(afterDrop.story_commentary.status).toBe("withheld");
+      expect(afterDrop.story_commentary.withheld_reason).toBe("stale_quote");
+      expect(afterDrop.story_commentary.as_of).toBe(agedTs);
+      expect(afterDrop.story_commentary.source_label).toBe("Combined probability");
+      expect(afterDrop.story_commentary.lines).toEqual([]);
+      expect(afterDrop.story_ranked_modules.modules.map((m) => m.kind)).toEqual(
+        hasPriceHistory ? ["prop_spotlight"] : [],
+      );
+      expect(afterDrop.story_ranked_modules.withheld_modules).toContainEqual({
+        kind: "pre_game_outlook",
+        title: "Matchup Preview",
+        reason: "stale",
+      });
+
+      // 2. Aged -> Fresh at the same probability (fresh source returns)
+      const returned = adoptFoldedQuote(
+        afterDrop,
+        {
+          event_id: 7,
+          status: "scheduled",
+          folded_quote: {
+            event_id: 7,
+            hero_probability: 0.55,
+            hero_probability_away: 0.45,
+            hero_probability_source: "blend",
+            hero_probability_observed_at: freshTs,
+            blend_fold_revision: { "7": 3 },
+            hero_sportsbook_count: null,
+            win_probability_sources: {
+              kalshi: { value: 0.55, updated_at: agedTs, display_name: "Kalshi", type: "prediction_market", color: "#006747" },
+              polymarket: { value: 0.55, updated_at: freshTs, display_name: "Polymarket", type: "prediction_market", color: "#2563EB" },
+            },
+            status: "scheduled",
+            sport: "football",
+            hero_settled_result: null,
+          },
+        },
+        7,
+      );
+      expect(returned.handled).toBe(true);
+      const afterReturn = returned.next as typeof freshPrev;
+      expect(afterReturn.story_commentary.status).toBe("ready");
+      expect(afterReturn.story_commentary.withheld_reason).toBeNull();
+      expect(afterReturn.story_commentary.as_of).toBe(freshTs);
+      expect(afterReturn.story_commentary.source_label).toBe("Combined probability");
+      expect(afterReturn.story_commentary.lines[0].text).toContain("Pre-game:");
+      expect(afterReturn.story_commentary.lines[0].text).not.toMatch(/\bprice[ds]?\b/i);
+      expect(afterReturn.story_ranked_modules.modules.map((m) => m.kind)).toEqual(
+        hasPriceHistory ? ["pre_game_outlook", "prop_spotlight"] : ["pre_game_outlook"],
+      );
+      expect(afterReturn.story_ranked_modules.withheld_modules).toEqual([]);
     }
   });
 });
