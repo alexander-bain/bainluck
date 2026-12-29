@@ -90,6 +90,8 @@ export default function YourCallsRecapStrip({
               ? "bg-accent-danger/10 text-accent-danger"
               : "bg-surface-elevated text-text-primary";
 
+          const outcomeLabel =
+            typeof item.outcome_name === "string" ? item.outcome_name.trim() : "";
           const safeHref =
             typeof item.href === "string" &&
             item.href.startsWith("/") &&
@@ -101,6 +103,7 @@ export default function YourCallsRecapStrip({
             <li
               key={`${item.market_id}-${item.outcome_id}`}
               data-testid={`recap-item-${item.market_id}`}
+              data-outcome-id={item.outcome_id}
               className="py-2.5 first:pt-0.5 last:pb-0.5"
             >
               <Link
@@ -117,6 +120,14 @@ export default function YourCallsRecapStrip({
                     {badge}
                   </span>
                 </div>
+                {outcomeLabel ? (
+                  <p
+                    data-testid={`recap-outcome-${item.market_id}-${item.outcome_id}`}
+                    className="truncate text-xs font-bold text-text-secondary"
+                  >
+                    {outcomeLabel}
+                  </p>
+                ) : null}
                 <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums text-text-secondary">
                   <span>
                     Then <strong className="font-bold text-text-primary">{item.then_display}</strong>

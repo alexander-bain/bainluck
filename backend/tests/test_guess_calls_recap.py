@@ -69,10 +69,13 @@ def _mk_answer(**overrides):
 def _mk_market(mid: int = 100, **overrides):
     base = {
         "id": mid,
+        "source": "kalshi",
+        "external_id": f"KX-SYNTH-{mid}",
         "name": f"Synthetic Question {mid}",
         "status": "open",
         "settled_at": None,
         "resolution_date": NOW + timedelta(days=5),
+        "market_metadata": None,
     }
     base.update(overrides)
     return base
@@ -155,12 +158,12 @@ class TestBuildCallsRecapPure:
             for mid in range(201, 207)
         }
         outcomes = {
-            2011: _mk_outcome(2011, 201, is_winner=True, resolution_source="kalshi"),
-            2021: _mk_outcome(2021, 202, is_winner=False, resolution_source="kalshi"),
-            2031: _mk_outcome(2031, 203, is_winner=True, resolution_source="kalshi"),
-            2041: _mk_outcome(2041, 204, is_winner=True, resolution_source="kalshi"),
-            2051: _mk_outcome(2051, 205, is_winner=True, resolution_source="kalshi"),
-            2061: _mk_outcome(2061, 206, is_winner=False, resolution_source="kalshi"),
+            2011: _mk_outcome(2011, 201, is_winner=True, resolution_source="api_settlement", current_probability=Decimal("1.000000")),
+            2021: _mk_outcome(2021, 202, is_winner=False, resolution_source="api_settlement", current_probability=Decimal("0.000000")),
+            2031: _mk_outcome(2031, 203, is_winner=True, resolution_source="clob_authoritative", current_probability=Decimal("1.000000")),
+            2041: _mk_outcome(2041, 204, is_winner=True, resolution_source="api_settlement", current_probability=Decimal("1.000000")),
+            2051: _mk_outcome(2051, 205, is_winner=True, resolution_source="api_settlement", current_probability=Decimal("1.000000")),
+            2061: _mk_outcome(2061, 206, is_winner=False, resolution_source="clob_authoritative", current_probability=Decimal("0.000000")),
         }
         res = build_calls_recap(answers, markets, outcomes, now=NOW, limit=6)
         by_mid = {item["market_id"]: item for item in res["items"]}
@@ -191,12 +194,170 @@ class TestBuildCallsRecapPure:
         res = build_calls_recap(
             [_mk_answer(market_id=301, outcome_id=3011, guess_value=70, answer_value=45)],
             {301: _mk_market(301, status="open", settled_at=None)},
-            {3011: _mk_outcome(3011, 301, is_winner=True, resolution_source="kalshi")},
+            {
+                3011: _mk_outcome(
+                    3011,
+                    301,
+                    is_winner=True,
+                    resolution_source="api_settlement",
+                    current_probability=Decimal("1.000000"),
+                )
+            },
             now=NOW,
         )
         assert res["settled_count"] == 1
         assert res["items"][0]["status"] == "settled"
         assert res["items"][0]["verdict"] == "nailed"
+
+    @pytest.mark.parametrize(
+        "market_override,outcome_override,label",
+        [
+            # Voided Kalshi market with default is_winner=False and no authoritative outcome
+            (
+                {"source": "kalshi", "status": "resolved", "market_metadata": {"venue_voided": True}},
+                {"is_winner": False, "resolution_source": None, "current_probability": Decimal("0.470000")},
+                "kalshi_void_no_source_nonterminal",
+            ),
+            # Voided Kalshi market with 0.00 and default is_winner=False
+            (
+                {"source": "kalshi", "status": "resolved", "market_metadata": {"venue_voided": True}},
+                {"is_winner": False, "resolution_source": "pass2_guess", "current_probability": Decimal("0.000000")},
+                "kalshi_void_guess_source_zero",
+            ),
+            # Voided stepped-payout Kalshi series (unknown on detail page)
+            (
+                {
+                    "source": "kalshi",
+                    "external_id": "KXLADDER-24JUL15",
+                    "status": "resolved",
+                    "market_metadata": {"venue_voided": True},
+                },
+                {"is_winner": False, "resolution_source": None, "current_probability": Decimal("0.500000")},
+                "kalshi_ladder_void_unknown",
+            ),
+            # Retracted ungradeable_result on resolved market (both 0.0 and 0.995)
+            (
+                {"source": "kalshi", "status": "resolved"},
+                {"is_winner": False, "resolution_source": "ungradeable_result", "current_probability": Decimal("0.000000")},
+                "retracted_zero",
+            ),
+            (
+                {"source": "polymarket", "status": "resolved"},
+                {"is_winner": False, "resolution_source": "ungradeable_result", "current_probability": Decimal("0.995000")},
+                "retracted_high_price",
+            ),
+            # Nonterminal price with no resolution_source
+            (
+                {"source": "polymarket", "status": "resolved"},
+                {"is_winner": False, "resolution_source": None, "current_probability": Decimal("0.500000")},
+                "polymarket_nonterminal_no_source",
+            ),
+            (
+                {"source": "kalshi", "status": "resolved"},
+                {"is_winner": False, "resolution_source": None, "current_probability": Decimal("0.500000")},
+                "kalshi_nonterminal_no_source",
+            ),
+            # Nonterminal price even with authoritative source (detail contract unknown)
+            (
+                {"source": "polymarket", "status": "resolved"},
+                {"is_winner": False, "resolution_source": "clob_authoritative", "current_probability": Decimal("0.500000")},
+                "polymarket_nonterminal_authoritative",
+            ),
+            (
+                {"source": "kalshi", "status": "resolved"},
+                {"is_winner": False, "resolution_source": "api_settlement", "current_probability": Decimal("0.999000")},
+                "kalshi_near_terminal_0999",
+            ),
+            (
+                {"source": "polymarket", "status": "resolved"},
+                {"is_winner": False, "resolution_source": "clob_authoritative", "current_probability": Decimal("0.001000")},
+                "polymarket_near_terminal_0001",
+            ),
+            # Ineligible sources: guess-family, price-derived, withdrawals
+            (
+                {"source": "kalshi", "status": "resolved"},
+                {"is_winner": False, "resolution_source": "pass2_guess", "current_probability": Decimal("0.000000")},
+                "guess_family",
+            ),
+            (
+                {"source": "kalshi", "status": "resolved"},
+                {"is_winner": False, "resolution_source": "clean_resolution", "current_probability": Decimal("0.000000")},
+                "clean_resolution",
+            ),
+            (
+                {"source": "kalshi", "status": "resolved"},
+                {"is_winner": False, "resolution_source": "settlement_sync", "current_probability": Decimal("0.000000")},
+                "settlement_sync",
+            ),
+            (
+                {"source": "kalshi", "status": "resolved"},
+                {"is_winner": False, "resolution_source": "did_not_play", "current_probability": Decimal("0.000000")},
+                "did_not_play",
+            ),
+            (
+                {"source": "kalshi", "status": "resolved"},
+                {"is_winner": False, "resolution_source": "withdrew", "current_probability": Decimal("0.000000")},
+                "withdrew",
+            ),
+            # Missing stored price or conflicting price vs is_winner
+            (
+                {"source": "kalshi", "status": "resolved"},
+                {"is_winner": False, "resolution_source": "api_settlement", "current_probability": None},
+                "missing_price_resolved",
+            ),
+            (
+                {"source": "polymarket", "status": "resolved"},
+                {"is_winner": False, "resolution_source": "clob_authoritative", "current_probability": Decimal("1.000000")},
+                "conflict_false_at_one",
+            ),
+            (
+                {"source": "polymarket", "status": "resolved"},
+                {"is_winner": True, "resolution_source": "clob_authoritative", "current_probability": Decimal("0.000000")},
+                "conflict_true_at_zero",
+            ),
+        ],
+    )
+    def test_resolved_void_ungradeable_and_unknown_markets_are_withheld(
+        self, market_override, outcome_override, label
+    ):
+        mkt = _mk_market(350, settled_at=NOW - timedelta(hours=2), **market_override)
+        out = _mk_outcome(3501, 350, **outcome_override)
+        res = build_calls_recap(
+            [_mk_answer(market_id=350, outcome_id=3501, answer_value=45, guess_value=70)],
+            {350: mkt},
+            {3501: out},
+            now=NOW,
+        )
+        assert res["items"] == [], label
+        assert res["settled_count"] == 0, label
+        assert res["withheld_count"] == 1, label
+
+    @pytest.mark.parametrize(
+        "source,resolution_source,is_winner,prob,expected_pct,expected_display,expected_verdict",
+        [
+            ("kalshi", "api_settlement", False, Decimal("0.000000"), 0, "0%", "plot_twist"),
+            ("kalshi", "api_settlement", True, Decimal("1.000000"), 100, "100%", "nailed"),
+            ("polymarket", "clob_authoritative", False, Decimal("0.000000"), 0, "0%", "plot_twist"),
+            ("polymarket", "clob_authoritative", True, Decimal("1.000000"), 100, "100%", "nailed"),
+        ],
+    )
+    def test_authoritative_terminal_zero_and_hundred_controls_still_settle(
+        self, source, resolution_source, is_winner, prob, expected_pct, expected_display, expected_verdict
+    ):
+        mkt = _mk_market(360, source=source, status="resolved", settled_at=NOW - timedelta(hours=1))
+        out = _mk_outcome(3601, 360, is_winner=is_winner, resolution_source=resolution_source, current_probability=prob)
+        res = build_calls_recap(
+            [_mk_answer(market_id=360, outcome_id=3601, answer_value=45, guess_value=70)],
+            {360: mkt},
+            {3601: out},
+            now=NOW,
+        )
+        assert res["settled_count"] == 1
+        item = res["items"][0]
+        assert item["status"] == "settled"
+        assert item["now_pct"] == expected_pct
+        assert item["now_display"] == expected_display
+        assert item["verdict"] == expected_verdict
 
     def test_reversed_answer_order_produces_byte_identical_output(self):
         answers = [
@@ -212,7 +373,7 @@ class TestBuildCallsRecapPure:
         }
         outcomes = {
             101: _mk_outcome(101, 10, current_probability=Decimal("0.680000")),
-            201: _mk_outcome(201, 20, is_winner=True, resolution_source="kalshi"),
+            201: _mk_outcome(201, 20, is_winner=True, resolution_source="api_settlement", current_probability=Decimal("1.000000")),
             301: _mk_outcome(301, 30, current_probability=Decimal("0.600000")),
         }
         forward = build_calls_recap(answers, markets, outcomes, now=NOW, limit=6)
@@ -294,8 +455,8 @@ class TestBuildCallsRecapPure:
             # Swing below minimum threshold
             ({}, {"current_probability": Decimal(str((40 + MIN_SWING_PP - 1) / 100))}, {"answer_value": 40}),
             # Cancelled / voided / refunded / suspended even with stale boolean is_winner
-            ({"status": "cancelled"}, {"is_winner": True, "resolution_source": "kalshi"}, {}),
-            ({"status": "voided"}, {"is_winner": False, "resolution_source": "kalshi"}, {}),
+            ({"status": "cancelled"}, {"is_winner": True, "resolution_source": "api_settlement", "current_probability": Decimal("1.000000")}, {}),
+            ({"status": "voided"}, {"is_winner": False, "resolution_source": "api_settlement", "current_probability": Decimal("0.000000")}, {}),
             ({"status": "refunded"}, {"is_winner": False}, {}),
             ({"status": "suspended"}, {"current_probability": Decimal("0.850000")}, {}),
             # Closed without settled_at or is_winner=True
@@ -483,7 +644,7 @@ async def test_calls_recap_route_scopes_to_current_user_and_resolves_bank_card()
             name="Yes",
             current_probability=Decimal("1.000000"),
             is_winner=True,
-            resolution_source="kalshi",
+            resolution_source="api_settlement",
             last_updated=now_utc - timedelta(hours=1),
         )
     )

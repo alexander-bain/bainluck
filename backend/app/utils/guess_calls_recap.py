@@ -20,11 +20,20 @@ import math
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from types import SimpleNamespace
 from typing import Any
 
 from app.utils.graded_card import rendered_percent
 from app.utils.guess_served_cards import Target, bank_card_number, true_target
 from app.utils.kit_container_page_builder import _pct_display
+from app.utils.resolution_authority import CALIBRATION_TRUTH_ELIGIBLE_SOURCES
+from app.utils.settlement_display import (
+    RETRACTED_SOURCE,
+    VERDICT_LOST,
+    VERDICT_WON,
+    settlement_display,
+    voided_market_display,
+)
 
 MIN_SWING_PP = 5
 MAX_OPEN_QUOTE_AGE_S = 24 * 3600
@@ -64,6 +73,12 @@ def _get(obj: Any, key: str, default: Any = None) -> Any:
     if isinstance(obj, Mapping):
         return obj.get(key, default)
     return getattr(obj, key, default)
+
+
+def _as_attr_view(obj: Any) -> Any:
+    if isinstance(obj, Mapping):
+        return SimpleNamespace(**obj)
+    return obj
 
 
 def _strict_int(value: Any) -> int | None:
@@ -161,6 +176,7 @@ def _build_item(
     answer: Any,
     market: Any,
     outcome: Any,
+    market_outcomes: Iterable[Any],
     market_id: int,
     outcome_id: int,
     now_utc: datetime,
@@ -196,19 +212,39 @@ def _build_item(
     market_status = str(_get(market, "status") or "open").strip().lower()
     if market_status in WITHHELD_STATUSES:
         return None
+    market_view = _as_attr_view(market)
+    outcome_views = [_as_attr_view(o) for o in market_outcomes]
+    # Reuse the detail page's venue-void check (#12656): voided markets and
+    # stepped-payout unknowns never print a won/lost verdict on any outcome.
+    if voided_market_display(market_view, outcome_views) is not None:
+        return None
     settled_at_utc = _to_utc(_get(market, "settled_at"))
     is_winner = _get(outcome, "is_winner")
     resolution_source = _get(outcome, "resolution_source")
     has_bool_winner = type(is_winner) is bool
 
-    # Explicit settled path: require real boolean is_winner AND a real settlement
-    # signal. Open rows in Postgres carry server_default=false on is_winner, so
-    # is_winner=False alone must NEVER settle an open market.
+    # Explicit settled path: require real boolean is_winner, a real settlement
+    # signal, an eligible non-retracted resolution source, and terminal price
+    # agreement from the detail page's settlement_display contract. Open rows
+    # in Postgres carry server_default=false on is_winner, so is_winner=False
+    # alone must NEVER settle an open market.
     if has_bool_winner and (
         market_status in SETTLED_STATUSES
         or settled_at_utc is not None
-        or (is_winner is True and resolution_source is not None)
+        or (is_winner is True and resolution_source in CALIBRATION_TRUTH_ELIGIBLE_SOURCES)
     ):
+        if resolution_source == RETRACTED_SOURCE:
+            return None
+        if resolution_source not in CALIBRATION_TRUTH_ELIGIBLE_SOURCES:
+            return None
+        detail_verdict = settlement_display(
+            is_winner=is_winner,
+            resolution_source=resolution_source,
+            stored_probability=_get(outcome, "current_probability"),
+        )["verdict"]
+        expected_verdict = VERDICT_WON if is_winner else VERDICT_LOST
+        if detail_verdict != expected_verdict:
+            return None
         now_pct = 100 if is_winner else 0
         now_display = "100%" if is_winner else "0%"
         verdict = _direction_verdict(card_kind, guess_value, is_winner)
@@ -329,6 +365,7 @@ def build_calls_recap(
             answer=answer,
             market=market,
             outcome=outcome,
+            market_outcomes=outcomes_by_market.get(market_id) or (),
             market_id=market_id,
             outcome_id=resolved_oid,
             now_utc=now_utc,

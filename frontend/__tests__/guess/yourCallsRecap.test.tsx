@@ -244,11 +244,13 @@ describe("YourCallsRecapStrip", () => {
     expect(item1?.textContent).toContain("Then 42%");
     expect(item1?.textContent).toContain("Final 100%");
     expect(item1?.textContent).toContain("Your call 71%");
+    expect(host.querySelector('[data-testid="recap-outcome-9101-91011"]')?.textContent).toBe("Yes");
     expect(item1?.querySelector("a")?.getAttribute("href")).toBe("/futures/9101");
 
     const item2 = host.querySelector('[data-testid="recap-item-9102"]');
     expect(item2?.textContent).toContain("Plot twist");
     expect(item2?.textContent).toContain("Your call above 50%");
+    expect(host.querySelector('[data-testid="recap-outcome-9102-91021"]')?.textContent).toBe("Yes");
 
     const item3 = host.querySelector('[data-testid="recap-item-9103"]');
     expect(item3?.textContent).toContain("+18 pts");
@@ -256,6 +258,7 @@ describe("YourCallsRecapStrip", () => {
     expect(item3?.textContent).toContain("Now >99%");
     expect(item3?.textContent).not.toContain("Final");
     expect(item3?.textContent).not.toContain("Your call");
+    expect(host.querySelector('[data-testid="recap-outcome-9103-91031"]')?.textContent).toBe("Yes");
 
     const cta = host.querySelector('[data-testid="your-calls-recap-cta"]') as HTMLAnchorElement;
     expect(cta.textContent).toBe("Play today's fresh Daily");
@@ -263,6 +266,72 @@ describe("YourCallsRecapStrip", () => {
 
     expect(strip?.textContent || "").not.toMatch(BANNED_COPY_RE);
     expect(strip?.textContent || "").not.toMatch(LOCK_WORD_RE);
+  });
+
+  test("renders distinct outcome names for two opposite-moving outcomes on one market and for a single row", async () => {
+    const sameMarketTwoOutcomes: CallsRecapResponse = {
+      ...SAMPLE_RECAP,
+      settled_count: 0,
+      moved_count: 2,
+      items: [
+        {
+          ...SAMPLE_RECAP.items[2],
+          market_id: 9200,
+          outcome_id: 92001,
+          outcome_name: "Harbor City",
+          title: "Autumn pennant winner",
+          then_pct: 32,
+          then_display: "32%",
+          now_pct: 50,
+          now_display: "50%",
+          delta_pp: 18,
+          you_picked_pct: 55,
+          href: "/futures/9200",
+        },
+        {
+          ...SAMPLE_RECAP.items[2],
+          market_id: 9200,
+          outcome_id: 92002,
+          outcome_name: "Riverport",
+          title: "Autumn pennant winner",
+          then_pct: 44,
+          then_display: "44%",
+          now_pct: 32,
+          now_display: "32%",
+          delta_pp: -12,
+          you_picked_pct: 28,
+          href: "/futures/9200",
+        },
+      ],
+    };
+    await act(async () => {
+      root.render(<YourCallsRecapStrip playedToday={false} preloaded={sameMarketTwoOutcomes} />);
+    });
+    const outA = host.querySelector('[data-testid="recap-outcome-9200-92001"]');
+    const outB = host.querySelector('[data-testid="recap-outcome-9200-92002"]');
+    expect(outA?.textContent).toBe("Harbor City");
+    expect(outB?.textContent).toBe("Riverport");
+    const rows = host.querySelectorAll('[data-testid="recap-item-9200"]');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].getAttribute("data-outcome-id")).toBe("92001");
+    expect(rows[0].textContent).toContain("+18 pts");
+    expect(rows[0].textContent).toContain("Harbor City");
+    expect(rows[1].getAttribute("data-outcome-id")).toBe("92002");
+    expect(rows[1].textContent).toContain("-12 pts");
+    expect(rows[1].textContent).toContain("Riverport");
+
+    // Single row must also keep its selected outcome visible.
+    const singleRow: CallsRecapResponse = {
+      ...sameMarketTwoOutcomes,
+      moved_count: 1,
+      items: [sameMarketTwoOutcomes.items[0]],
+    };
+    await act(async () => {
+      root.render(<YourCallsRecapStrip playedToday={false} preloaded={singleRow} />);
+    });
+    expect(host.querySelector('[data-testid="recap-outcome-9200-92001"]')?.textContent).toBe(
+      "Harbor City",
+    );
   });
 
   test("protocol-relative external href falls back safely to /futures/<id>", async () => {
