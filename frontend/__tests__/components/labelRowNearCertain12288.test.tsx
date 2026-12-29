@@ -1,23 +1,29 @@
 /**
+ * @jest-environment jsdom
+ *
  * #12288: an open market never reads 100% on the grading card.
  *
  * `contracts/label_row_near_certain.json` holds the rows the server sends
  * (backend/tests/test_label_row_near_certain_12288.py builds the open ones from their
  * prices). Each is drawn here by the real card, on both ways a draft reaches it.
  */
-import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
 
 import UnifiedLabelCard from "@/components/admin/UnifiedLabelCard";
-import type { KeepFixDropCardData } from "@/lib/ranking/unifiedLabelSession";
+import type { KeepFixDropCardData, ReaderCardRow } from "@/lib/ranking/unifiedLabelSession";
 import TABLE from "../../../contracts/label_row_near_certain.json";
 
-type Case = (typeof TABLE.open)[number] | (typeof TABLE.settled)[number];
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const name = (c: Case) => ("price" in c ? `open at ${c.price}` : "settled");
-const CASES = [...TABLE.open, ...TABLE.settled].map((c) => [name(c), c] as const);
+type Kind = "keep_fix_drop" | "assigned_card";
 
-function draw(c: Case, source: string, layout: "rows" | "bars", kind: "keep_fix_drop" | "assigned_card") {
+const CASES = [
+  ...TABLE.open.map((c) => [`open at ${c.price}`, c] as const),
+  ...TABLE.settled.map((c) => ["settled", c] as const),
+];
+
+async function draw(row: Omit<ReaderCardRow, "label">, source: string, layout: "rows" | "bars", kind: Kind) {
   const card: KeepFixDropCardData = {
     title: "Five made-up markets",
     headline: "Winter games",
@@ -25,35 +31,48 @@ function draw(c: Case, source: string, layout: "rows" | "bars", kind: "keep_fix_
     category: "Collection preview",
     date_line: "As it looked Jan 8, 2032 · 12:00 PM PT",
     layout,
-    preview_rows: [{ label: "Lower score · Marsh", ...c.row }],
+    preview_rows: [{ label: "Lower score · Marsh", ...row }],
     outcomes: ["Lower score · Marsh"],
     what_to_check: [],
   };
-  return renderToStaticMarkup(
-    <UnifiedLabelCard kind={kind} prompt="Great, keep, fix, dull, or drop this card?" card={card} />,
-  );
+  const page = document.createElement("div");
+  await act(async () => {
+    createRoot(page).render(
+      <UnifiedLabelCard kind={kind} prompt="Great, keep, fix, dull, or drop this card?" card={card} />,
+    );
+  });
+  return page;
 }
 
-const box = (html: string) =>
-  html.match(/data-quiet-fill-pct="(\d+)"[\s\S]*?<span class="relative[^>]*>([\s\S]*?)<\/span><\/span>/);
-const words = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&gt;/g, ">").replace(/&lt;/g, "<");
+const box = (page: Element) => page.querySelector('[data-testid="quiet-fill-percent-box"]');
+
+beforeAll(() => {
+  jest.useFakeTimers({ now: new Date("2032-01-09T20:00:00Z") });
+});
+afterAll(() => {
+  jest.useRealTimers();
+});
 
 describe.each(["keep_fix_drop", "assigned_card"] as const)("a row of a %s draft", (kind) => {
   describe.each(["discover", ""])("from source %p", (source) => {
-    test.each(CASES)("%s prints its number in a filled box", (_name, c) => {
-      const [, fill, text] = box(draw(c, source, "rows", kind)) ?? [];
-      expect({ prints: words(text ?? ""), fills: Number(fill) }).toEqual({ prints: c.prints, fills: c.fills });
+    test.each(CASES)("%s prints its number in a filled box", async (_name, c) => {
+      const drawn = box(await draw(c.row, source, "rows", kind));
+      expect({ prints: drawn?.textContent, fills: Number(drawn?.getAttribute("data-quiet-fill-pct")) }).toEqual({
+        prints: c.prints,
+        fills: c.fills,
+      });
     });
 
-    test.each(CASES)("%s fills its bar", (_name, c) => {
-      const widths = [...draw(c, source, "bars", kind).matchAll(/bg-accent-brand" style="width:(\d+)%"/g)];
-      expect(widths.map((m) => Number(m[1]))).toEqual([c.fills]);
+    test.each(CASES)("%s fills its bar", async (_name, c) => {
+      const page = await draw(c.row, source, "bars", kind);
+      const bars = [...page.querySelectorAll<HTMLElement>(".h-1\\.5 .bg-accent-brand")];
+      expect(bars.map((bar) => bar.style.width)).toEqual([`${c.fills}%`]);
     });
   });
 });
 
-test("words that are not a percent keep their plain box", () => {
-  const html = draw({ row: { percent: null, display_value: "Live" } } as unknown as Case, "discover", "rows", "keep_fix_drop");
-  expect(words(html)).toContain("Live");
-  expect(box(html)).toBeNull();
+test("words that are not a percent keep their plain box", async () => {
+  const page = await draw({ percent: null, display_value: "Live" }, "discover", "rows", "keep_fix_drop");
+  expect(page.textContent).toContain("Live");
+  expect(box(page)).toBeNull();
 });
