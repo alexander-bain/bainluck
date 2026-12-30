@@ -28,6 +28,10 @@ def instant(value: object) -> datetime | None:
     return None
 
 
+#: The times at which :func:`live` closes a market or an answer.
+DEADLINES = ("expiration_time", "resolution_date", "expires_at", "close_time")
+
+
 def live(row: Record, now: datetime, *, parent: Record | None = None) -> bool:
     """Outcomes inherit parent status and clock only when those fields are absent."""
     if (
@@ -64,7 +68,7 @@ def live(row: Record, now: datetime, *, parent: Record | None = None) -> bool:
         stamp = instant(row["last_updated"])
         if stamp is None or stamp > now:
             return False
-    for name in ("expiration_time", "resolution_date", "expires_at", "close_time"):
+    for name in DEADLINES:
         if row.get(name) is not None:
             deadline = instant(row[name])
             if deadline is None or deadline <= now:

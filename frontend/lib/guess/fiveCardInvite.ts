@@ -17,6 +17,8 @@ export const INVITE_TEST = "share_1";
 export const INVITE_VERSIONS = ["a", "b", "c"] as const;
 /** On a link sent from the score behind the bar, so its friends aren't counted for version a. */
 export const FIVE_CARD_BAR_TAG = `${FIVE_CARD_SURPRISE_TAG}_bar`;
+/** On a link sent by a visit that isn't in the test, such as the score opened again in a new tab. */
+export const FIVE_CARD_OTHER_TAG = `${FIVE_CARD_SURPRISE_TAG}_other`;
 export type InviteVersion = (typeof INVITE_VERSIONS)[number];
 
 export interface Invite {
