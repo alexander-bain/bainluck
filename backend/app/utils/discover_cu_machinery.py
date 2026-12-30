@@ -114,7 +114,12 @@ def _number(value):
     return point
 
 
-def _book(m, now):
+def _book(m, now, *, any_age=False):
+    """When this market stops being showable. Refuses it by raising.
+
+    ``any_age`` sets aside only the age of its quotes, for ``_leg_faults`` to ask what
+    else is wrong with a leg already known to be stale.
+    """
     meta = m["market_metadata"]
     _require(
         m.get("status") == "open"
@@ -168,8 +173,10 @@ def _book(m, now):
             "settled",
         )
         stamp = instant(o.get("last_updated"))
-        _require(stamp and now - MAX_AGE < stamp <= now, "quote_age")
-        deadlines.append(stamp + MAX_AGE)
+        in_date = stamp and now - MAX_AGE < stamp <= now
+        _require(in_date or any_age, "quote_age")
+        if in_date:
+            deadlines.append(stamp + MAX_AGE)
         bid, p, ask = (
             _number(o.get(k)) for k in ("current_yes_bid", "current_probability", "current_yes_ask")
         )
@@ -901,21 +908,22 @@ def _leg_faults(market, leg, now):
 
     A fault of its own excuses a leg from that one check and from no other. So each
     time the book stops on one, the leg is put to it again with that fault set aside:
-    a stale quote as if it had just arrived, an unsent one as ``_as_if_priced``. A wide
+    a stale quote whatever its age, an unsent one as ``_as_if_priced``. A wide
     or crossed book behind a stale stamp or a missing probability still refuses the
     group.
     """
     found, probe = set(), leg
     while probe is not None:
         try:
-            _book({**market, "outcomes": [probe]}, now)
+            _book({**market, "outcomes": [probe]}, now, any_age=_STALE in found)
             break
         except Rejected as exc:
             reason = _WITHHELD_ALONE.get(str(exc))
             if reason is None or reason in found:
                 raise
             found.add(reason)
-            probe = {**probe, "last_updated": now} if reason == _STALE else _as_if_priced(probe)
+            if reason == _UNPRICED:
+                probe = _as_if_priced(probe)
     return found
 
 
