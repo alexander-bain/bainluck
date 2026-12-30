@@ -55,12 +55,13 @@ def load_ad_openers(path: Optional[Path] = None) -> dict[str, dict[str, Any]]:
 async def _read_opener(
     db: AsyncSession, name: str, card: dict[str, Any], now: datetime
 ) -> Optional[dict[str, Any]]:
-    markets = await load_site_market_details(db, sorted(lead_question_market_ids(card)))
+    market_ids = sorted(lead_question_market_ids(card))
+    markets = await load_site_market_details(db, market_ids)
     refusal = lead_question_refusal(
         card, day=now.date(), market_details=markets, reference_time=now
     )
     if refusal is not None:
-        logger.warning("guess_ad_opener name=%s refused=%s", name, refusal)
+        logger.warning("guess_ad_opener markets=%s refused=%s", market_ids, refusal)
         return None
     resolved = resolve_card_from_markets(
         {"id": f"ad_{name}", **lead_card_for_writer(card)}, markets, now, day_seed=name
