@@ -679,14 +679,13 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
             wholePageView,
             dynamicType: .large,
             uiSize: .large,
-            matchingAnyOf: [DailyGameCopy12619.soloBoardWaitingLine],
+            matchingAnyOf: ["Everyone today"],
             viewportHeight: 1350
         )
         let wholeJoined = "\(wholeLabels.joined(separator: " | ")) \(wholeOcr)"
-        XCTAssertTrue(wholeJoined.contains(DailyGameCopy12619.soloBoardWaitingLine), "Expected solo waiting line in whole page: \(wholeJoined)")
-        XCTAssertTrue(wholeJoined.contains("You"), "Solo board in open checklist must still draw 1-person row: \(wholeJoined)")
+        XCTAssertTrue(wholeJoined.contains("Everyone today"), "Solo 1-person group must auto-expand Everyone today on whole page: \(wholeJoined)")
+        XCTAssertFalse(wholeJoined.contains("Your group"), "Lonely 1-person Your group card must stay hidden on whole page: \(wholeJoined)")
         XCTAssertFalse(wholeJoined.contains("Sam (You)"), "Solo board reader row must say 'You': \(wholeJoined)")
-        XCTAssertTrue(wholeJoined.contains("135 points"), "Solo board in open checklist must still draw points row: \(wholeJoined)")
         XCTAssertEqual(
             wholeLabels.filter { $0 == DailyGameCopy12619.checklistChallengeTitle }.count,
             1,
