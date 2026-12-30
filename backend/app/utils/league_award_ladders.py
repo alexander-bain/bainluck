@@ -34,6 +34,12 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
+from app.utils.roundup_page_percent import (
+    as_on_their_pages,
+    book_columns,
+    percent_on_its_page,
+    percent_text,
+)
 
 __all__ = [
     "CANDIDATE_NBA_AWARD_LADDERS_PATH",
@@ -138,8 +144,10 @@ class AwardStanding:
     award_label: str
     leader_name: str
     leader_probability: float
+    leader_percent: int
     runner_up_name: Optional[str]
     runner_up_probability: Optional[float]
+    runner_up_percent: Optional[int]
     gap_points: float
     primary_market_id: int
     contributing_market_ids: tuple[int, ...]
@@ -308,14 +316,23 @@ def _resolve_award_slot(
     primary_card = dict(by_source[primary_src][0])
     contrib_ids = tuple(sorted(int(by_source[s][0]["id"]) for s in sources_sorted))
 
+    def _percent(person: str, probability: float) -> int:
+        return percent_on_its_page(
+            probability,
+            (by_source[s][0] for s in (primary_src, *sources_sorted)),
+            lambda name: _norm_person(name) == person,
+        )
+
     return (
         AwardStanding(
             slot_key=slot_key,
             award_label=award_label,
             leader_name=leader_name,
             leader_probability=leader_prob,
+            leader_percent=_percent(leader_name, leader_prob),
             runner_up_name=runner_name,
             runner_up_probability=runner_prob,
+            runner_up_percent=_percent(runner_name, runner_prob),
             gap_points=gap_pts,
             primary_market_id=int(primary_card["id"]),
             contributing_market_ids=contrib_ids,
@@ -340,7 +357,7 @@ def select_league_award_ladders(
         return RoundupRefusal([("unsupported_sport", sport)])
 
     buckets: dict[str, tuple[str, list[Mapping[str, Any]]]] = {}
-    for m in markets:
+    for m in as_on_their_pages(markets):
         if not isinstance(m, Mapping) or not isinstance(m.get("id"), int):
             continue
         classified = _classify_award(m, sport)
@@ -382,9 +399,10 @@ def select_league_award_ladders(
     league_label = str(cfg["label"])
     highest = max(shown, key=lambda s: (s.leader_probability, s.gap_points))
     lowest = min(shown, key=lambda s: (s.leader_probability, s.gap_points))
-    highest_pct = int(round(highest.leader_probability * 100))
-    lowest_pct = int(round(lowest.leader_probability * 100))
-    lowest_gap = max(1, int(round(lowest.gap_points)))
+    highest_pct = highest.leader_percent
+    highest_text = percent_text(highest.leader_probability, highest_pct)
+    lowest_pct = lowest.leader_percent
+    lowest_gap = max(1, lowest.leader_percent - (lowest.runner_up_percent or 0))
 
     awards_by_leader: dict[str, list[AwardStanding]] = {}
     for s in shown:
@@ -411,19 +429,19 @@ def select_league_award_ladders(
 
     if highest_pct >= 65 and lowest_pct <= 25 and highest.slot_key != lowest.slot_key:
         context_line = _assert_clean_copy(
-            f"{highest.award_label} looks decided at {highest_pct}%. "
-            f"{lowest.award_label} is wide open: the leader is at {lowest_pct}%."
+            f"{highest.award_label} looks decided at {highest_text}. "
+            f"{lowest.award_label} is wide open: the leader is at {percent_text(lowest.leader_probability, lowest_pct)}."
         )
     else:
         context_line = _assert_clean_copy(
-            f"{highest.leader_name} leads {highest.award_label} at {highest_pct}%. "
+            f"{highest.leader_name} leads {highest.award_label} at {highest_text}. "
             f"{lowest.award_label} is closest, within {lowest_gap} points."
         )
     footer = _assert_clean_copy("One winner per award.")
 
     rows: list[dict[str, Any]] = []
     for s in shown:
-        pct = int(round(s.leader_probability * 100))
+        pct = s.leader_percent
         # market_id links the primary (Kalshi-preferred) market that quotes s.leader_name
         row: dict[str, Any] = {
             "market_id": s.primary_market_id,
@@ -435,9 +453,9 @@ def select_league_award_ladders(
             "gap_points": s.gap_points,
             "destination": market_destination(s.primary_market_id),
         }
-        if s.runner_up_name and s.runner_up_probability is not None:
+        if s.runner_up_name and s.runner_up_percent is not None:
             row["runner_up_label"] = _assert_clean_copy(
-                f"{s.runner_up_name} {int(round(s.runner_up_probability * 100))}%"
+                f"{s.runner_up_name} {percent_text(s.runner_up_probability, s.runner_up_percent)}"
             )
         rows.append(row)
 
@@ -520,6 +538,7 @@ async def produce_league_award_ladders(
         {
             "id": int(m.id),
             "name": m.name,
+            "mutually_exclusive": m.mutually_exclusive,
             "status": m.status,
             "source": m.source,
             "category": m.category,
@@ -538,6 +557,7 @@ async def produce_league_award_ladders(
                         if getattr(o, "current_probability", None) is not None
                         else getattr(o, "probability", None)
                     ),
+                    **book_columns(m, o),
                 }
                 for o in (m.outcomes or [])
             ],

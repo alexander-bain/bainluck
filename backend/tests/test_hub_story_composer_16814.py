@@ -132,6 +132,60 @@ def test_build_hub_story_stack_live_with_upcoming_and_close_watch():
     _assert_clean_copy(ranked, comm)
 
 
+def test_valid_prob_explicit_numeric_guard_preserves_zero():
+    """#16949: explicit math.isfinite guard preserves 0.0/1.0 and rejects NaN, inf, bool, and out-of-range."""
+    from app.utils.hub_story_composer import _valid_prob
+
+    assert _valid_prob(0.0) == 0.0
+    assert _valid_prob(0) == 0.0
+    assert _valid_prob(1.0) == 1.0
+    assert _valid_prob(1) == 1.0
+    assert _valid_prob(0.42) == 0.42
+    assert _valid_prob(float("nan")) is None
+    assert _valid_prob(float("inf")) is None
+    assert _valid_prob(float("-inf")) is None
+    assert _valid_prob(True) is None
+    assert _valid_prob(False) is None
+    assert _valid_prob(-0.01) is None
+    assert _valid_prob(1.01) is None
+    assert _valid_prob("0.5") is None
+    assert _valid_prob(None) is None
+
+
+def test_hub_story_keeps_live_and_suspended_counts_separate():
+    """#16949: removing unused active_events leaves live/suspended counts and ranking intact in both orders."""
+    live_ev = {
+        "type": "event",
+        "item": {
+            "status": "live",
+            "period": "Q2",
+            "hero_probability": 0.54,
+            "hero_probability_observed_at": FRESH_ISO,
+        },
+    }
+    susp_ev = {
+        "type": "event",
+        "item": {
+            "status": "suspended",
+            "period": "Q1",
+            "hero_probability": 0.48,
+            "hero_probability_observed_at": FRESH_ISO,
+        },
+    }
+    results = []
+    for members in ([live_ev, susp_ev], [susp_ev, live_ev]):
+        ranked, comm = build_hub_story_stack(
+            _hub("NCAAF Slate", [{"members": members}]),
+            now=FIXED_NOW,
+        )
+        assert ranked["phase"] == "in_play"
+        assert comm["status"] == "ready"
+        assert "1 live event" in comm["lines"][0]["text"]
+        assert "1 delayed" in comm["lines"][0]["text"]
+        results.append((ranked, comm))
+    assert results[0] == results[1]
+
+
 def test_build_hub_story_stack_withholds_stale_missing_pinned_and_unverified():
     # Stale timestamp
     _, comm_stale = build_hub_story_stack(

@@ -103,6 +103,7 @@ test('the review job requires a new bot verdict on the reviewed head', async () 
     commit_id: head,
     state: 'APPROVED',
     submitted_at: '2000-01-01T00:00:01Z',
+    body: `Reviewed head ${head}.\n\nVerified: scope.`,
   };
   async function failuresFor(reviews, since = startedAt) {
     const failures = [];
@@ -126,6 +127,10 @@ test('the review job requires a new bot verdict on the reviewed head', async () 
   for (const [description, reviews] of [
     ['no review', []],
     ['another head', [{...result, commit_id: 'b'.repeat(40)}]],
+    // #16990: stamped at this head by a push that landed mid-review, read at another.
+    ['a verdict that names another head', [{...result, body: `Reviewed head ${'b'.repeat(40)}.`}]],
+    ['a verdict that names no head', [{...result, body: 'Looks good.'}]],
+    ['a verdict with no body', [{...result, body: undefined}]],
     ['an earlier review', [{...result, submitted_at: startedAt}]],
     ['human approval', [{...result, user: {login: repo.owner}}]],
     ['a comment', [{...result, state: 'COMMENTED'}]],

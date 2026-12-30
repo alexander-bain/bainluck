@@ -23,9 +23,61 @@ function formatDeltaPoints(pts: number): string {
   return "0.0 pts";
 }
 
+const NON_OPEN_STATUSES = new Set([
+  "completed",
+  "final",
+  "resolved",
+  "closed",
+  "settled",
+  "void",
+  "voided",
+  "canceled",
+  "cancelled",
+  "retired",
+  "abandoned",
+  "no_contest",
+  "delayed",
+  "suspended",
+  "postponed",
+  "rain_delay",
+  "weather_delay",
+]);
+
+const WITHHELD_SOURCE_STATES = new Set([
+  "withheld",
+  "pinned",
+  "stale",
+  "unverified",
+  "none",
+]);
+
+function isDisplayableRipple(ripple: CrossEventRipple): boolean {
+  if (!ripple) return false;
+  if (ripple.settled === true || ripple.is_resolved === true || ripple.is_winner === true) {
+    return false;
+  }
+  const status = typeof ripple.status === "string"
+    ? ripple.status.trim().toLowerCase().replace(/[-\s]+/g, "_")
+    : "";
+  if (status && NON_OPEN_STATUSES.has(status)) return false;
+  const mark = ripple.source_mark;
+  if (mark) {
+    if (mark.withheld === true) return false;
+    const state = typeof mark.state === "string" ? mark.state.trim().toLowerCase() : "";
+    if (state && WITHHELD_SOURCE_STATES.has(state)) return false;
+  }
+  if (!Number.isFinite(ripple.probability) || !Number.isFinite(ripple.delta_1h_points)) {
+    return false;
+  }
+  return true;
+}
+
 function sourceAttributionLabel(ripple: CrossEventRipple): string | null {
   const mark = ripple.source_mark;
   if (!mark) return null;
+  if (mark.withheld === true) return null;
+  const state = typeof mark.state === "string" ? mark.state.trim().toLowerCase() : "";
+  if (state && WITHHELD_SOURCE_STATES.has(state)) return null;
   if (typeof mark.label === "string" && mark.label.trim()) {
     return mark.label.trim();
   }
@@ -133,7 +185,7 @@ export default function CrossEventRippleStrip({
   composition,
   className = "",
 }: CrossEventRippleStripProps) {
-  const ripples = composition?.ripples ?? [];
+  const ripples = (composition?.ripples ?? []).filter(isDisplayableRipple);
   if (!composition || ripples.length === 0) {
     return null;
   }

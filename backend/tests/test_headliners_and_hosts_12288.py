@@ -193,8 +193,8 @@ def test_single_host_family_switches_to_single_winner_context_without_false_100_
     res = select_headliners_and_hosts(host_markets, family="ceremony_host", min_contenders=3)
     assert isinstance(res, RoundupMembers)
     ctx = res.sections[0]["context_line"]
-    assert "Conan O'Brien leads at 44%" in ctx
-    assert "16 points ahead of John Mulaney" in ctx
+    assert "Conan O'Brien leads at 50%" in ctx
+    assert "18 points ahead of John Mulaney" in ctx
     assert "sum to 100%" not in (res.footer or "")
     assert "One host is chosen." in (res.footer or "")
 

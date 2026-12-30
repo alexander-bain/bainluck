@@ -85,8 +85,13 @@ jobs:
             // No second paid review when ready/labeled and CI completion overlap.
             const reviews = await github.paginate(github.rest.pulls.listReviews,
               {...repo, pull_number: number, per_page: 100});
+            // A verdict counts only at the head its own first line names (#16990): GitHub
+            // stamps a review with the head at submission, which a push can move mid-review.
+            const namesHead = (review, sha) => (String(review.body || '').split(/\r?\n/).map(line => line.trim())
+              .find(line => line) || '').split(/[^0-9A-Za-z-]+/).some(word =>
+              word === sha || (/^[0-9a-f]{7,40}$/i.test(word) && sha.startsWith(word.toLowerCase())));
             if ((isEval && study.alreadyReviewed(reviews, head)) || reviews.some(review => review.user?.login === 'claude[bot]' &&
-                review.commit_id === head &&
+                review.commit_id === head && namesHead(review, head) &&
                 ['APPROVED', 'CHANGES_REQUESTED'].includes(review.state))) return;
             core.setOutput('number', String(number));
             core.setOutput('head', head);
@@ -252,8 +257,13 @@ jobs:
             }
             const reviews = await github.paginate(github.rest.pulls.listReviews,
               {...repo, pull_number: number, per_page: 100});
+            // A verdict counts only at the head its own first line names (#16990): GitHub
+            // stamps a review with the head at submission, which a push can move mid-review.
+            const namesHead = (review, sha) => (String(review.body || '').split(/\r?\n/).map(line => line.trim())
+              .find(line => line) || '').split(/[^0-9A-Za-z-]+/).some(word =>
+              word === sha || (/^[0-9a-f]{7,40}$/i.test(word) && sha.startsWith(word.toLowerCase())));
             const already = reviews.some(review =>
-              review.user?.login === 'claude[bot]' && review.commit_id === head &&
+              review.user?.login === 'claude[bot]' && review.commit_id === head && namesHead(review, head) &&
               ['APPROVED', 'CHANGES_REQUESTED'].includes(review.state));
             if (already) {
               core.notice(`PR #${number} already has a claude[bot] verdict at ${head}; skipping duplicate paid review.`);
@@ -272,6 +282,7 @@ jobs:
           prompt: |
             Review pull request #${{ steps.select.outputs.number }} in ${{ github.repository }} as the independent Tier-B reviewer.
             Review exactly head ${{ steps.select.outputs.head }}; stop if it moved. Never merge, push, write production data or open any .env* file.
+            Begin the review body with exactly this line: Reviewed head ${{ steps.select.outputs.head }}. A verdict whose first line does not name that commit is not counted.
             ${{ steps.select.outputs.eval_candidate == 'true' && 'This is a frozen never-merge reviewer-study input (#11951), admitted with eval-candidate under Alex decision75-A. Its CI qualification is bypassed and must not be described as green. Apply the same semantic brief below; for this study only, its red-CI refusal rule is waived. A red check alone is not a semantic finding: trace each defect to production code, its trigger and user impact. End with the same APPROVE or REQUEST_CHANGES verdict. The policy keeps this labelled input unmergeable; its verdict is study evidence only.' || 'Required CI was verified green before this review. Inspect the current required checks if needed; optional failures are evidence to assess, not an automatic refusal. The Tier-B approval check waits for your verdict and is excluded from this pre-review gate.' }}
             Run tests directly, without a pipe: cd backend && python3 -m pytest <files> -q. Use Read/Grep for files. Shell commands may also use an absolute backend path; python/python3 pytest are allowed separately from cd.
             Follow docs/release-loop/tier-b-review-brief.md for the semantic review, with the qualification instruction above controlling this run. End with exactly one review: approve or request changes.
@@ -293,12 +304,17 @@ jobs:
             const startedAt = Date.parse(process.env.REVIEW_STARTED_AT);
             const reviews = await github.paginate(github.rest.pulls.listReviews,
               {...context.repo, pull_number: number, per_page: 100});
+            // A verdict counts only at the head its own first line names (#16990): GitHub
+            // stamps a review with the head at submission, which a push can move mid-review.
+            const namesHead = (review, sha) => (String(review.body || '').split(/\r?\n/).map(line => line.trim())
+              .find(line => line) || '').split(/[^0-9A-Za-z-]+/).some(word =>
+              word === sha || (/^[0-9a-f]{7,40}$/i.test(word) && sha.startsWith(word.toLowerCase())));
             const submitted = reviews.some(review =>
-              review.user?.login === 'claude[bot]' && review.commit_id === head &&
+              review.user?.login === 'claude[bot]' && review.commit_id === head && namesHead(review, head) &&
               ['APPROVED', 'CHANGES_REQUESTED'].includes(review.state) &&
               Date.parse(review.submitted_at) > startedAt);
             if (!submitted) {
-              core.setFailed(`No Claude verdict was submitted for #${number} at ${head} after the review started.`);
+              core.setFailed(`No Claude verdict naming ${head} on its first line was submitted for #${number} at that head after the review started.`);
             }
       # workflow_run has no PR association of its own. Use the same installed
       # evaluator, pinned to the trusted workflow commit, for this selected PR.
