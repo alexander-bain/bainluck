@@ -209,23 +209,30 @@ def move_on_its_page(
     """Two readings of an answer as percents of one kind, or ``None`` when they are not.
 
     A share of 100 and a plain reading are two scales: from 55 in a list of 131 to 61 in a
-    list of 124 is up 7 in shares (42 to 49), and never 55 to 49. While the page prints the
-    reading itself, both ends are readings. When it prints a share, the earlier end has to
-    be a share too, which takes every answer's earlier reading (``answers_then``). Two
-    shares that move against the readings say nothing about this answer. Neither end may be
-    a price that nobody bid on.
+    list of 124 is up 7 in shares (42 to 49), and never 55 to 49. So both ends are what the
+    page printed: its share of the list then (``answers_then``) and now. How near a share is
+    to its reading does not matter, as the other end can be far from its own. Only when the
+    earlier list is not known are both ends readings, and only while the page prints that
+    reading, give or take its rounding. A share and a page that shares nothing are no move,
+    and neither are two shares that go against the readings. Neither end may be a price that
+    nobody bid on.
     """
     percent = percent_on_its_page(now, (market,), is_the_answer)
     if percent is None:
         return None
+    _, shared = _price_in(now, market, is_the_answer)
     answer, earlier = _price_in(
         then, {**market, "outcomes": answers_then, "top_outcomes": None}, is_the_answer
     )
     if answer is not None and answer.get("kalshi_no_bid"):
         return None
-    if abs(percent - now * 100) < 1:
-        return Move(whole_percent(then), percent)
-    if earlier is None or (percent - earlier.percent) * (now - then) < 0:
+    if earlier is None:
+        # The page then is not known. A reading can stand in while the page still prints one.
+        near = abs(percent - now * 100) < 1
+        return Move(whole_percent(then), percent) if near else None
+    if shared is None and earlier.percent != whole_percent(then):
+        return None
+    if (percent - earlier.percent) * (now - then) < 0:
         return None
     return Move(earlier.percent, percent)
 

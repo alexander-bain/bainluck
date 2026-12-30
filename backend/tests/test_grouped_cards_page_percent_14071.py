@@ -929,8 +929,11 @@ def _first(*prices) -> dict:
 @pytest.mark.parametrize(
     ("then", "now", "move"),
     [
-        # The page prints the reading: both ends are readings, whatever the list was.
-        ((0.55, 0.44, 0.32), (0.61, 0.2, 0.19), (55, 61)),
+        # Each end is what the page printed, also where only the other one is far from
+        # its reading.
+        ((0.55, 0.44, 0.32), (0.61, 0.2, 0.19), (42, 61)),
+        ((0.12, 0.235, 0.245), (0.186, 0.415, 0.425), None),
+        ((0.12, 0.36, 0.43), (0.186, 0.415, 0.425), (13, 18)),
         ((0.55, 0.45), (0.795, 0.205), (55, 80)),
         # The page prints a share: both ends are shares, up or down.
         ((0.55, 0.44, 0.32), (0.61, 0.34, 0.29), (42, 49)),
@@ -939,6 +942,10 @@ def _first(*prices) -> dict:
         ((0.4, 0.3, 0.3), (0.45, 0.45, 0.42), None),
         ((0.9, 0.9, 0.9), (0.97, 0.3, 0.29), None),
         ((), (0.61, 0.34, 0.29), None),
+        ((0.55, 0.44, 0.32), (0.97, 0.9, 0.9), None),
+        ((0.55, 0.25, 0.2), (0.97, 0.9, 0.9), (55, 97)),
+        # The earlier list is not known, and the page prints the reading.
+        ((), (0.61, 0.2, 0.19), (55, 61)),
     ],
 )
 def test_two_ends_of_a_move_are_of_one_kind(then, now, move):
@@ -1020,6 +1027,40 @@ def test_a_long_shot_moves_on_one_scale(day_ago_known):
         assert row["label"].endswith("+14 pts")
     markets[0]["outcomes"][2]["current_yes_bid"] = 0
     assert not getattr(select_long_shot_movers(markets, now=NOW), "rows", None)
+
+
+@pytest.mark.parametrize(
+    ("then", "first_now", "move"),
+    [
+        # The pages went from 20 to 18, and from 13 to 18: down, and up by five.
+        ((0.12, 0.235, 0.245), 0.186, None),
+        ((0.12, 0.36, 0.43), 0.186, None),
+        # 20 to 19 with the same start, and a real move: 13 to 27.
+        ((0.12, 0.235, 0.245), 0.20, None),
+        ((0.12, 0.36, 0.43), 0.31, (13, 27)),
+    ],
+)
+def test_a_long_shot_gains_what_its_page_gained(then, first_now, move):
+    markets = []
+    for i, category in enumerate(("culture", "tech", "news")):
+        prices = dict(zip(PEOPLE, (first_now, 0.415, 0.425), strict=False))
+        market = _market(440 + i, f"Who wins the {category} cup?", prices)
+        for out, prior in zip(market["outcomes"], then, strict=True):
+            out["prior_24h_probability"] = prior
+        markets.append(market)
+    for order in permutations(range(3)):
+        mixed = [
+            {**market, "outcomes": [market["outcomes"][i] for i in order]}
+            for market in markets
+        ]
+        built = select_long_shot_movers(mixed, now=NOW)
+        rows = getattr(built, "rows", None) or ()
+        assert len(rows) == (3 if move else 0), built
+        for row, market in zip(rows, mixed, strict=bool(move)):
+            assert row["rendered_percent"] == _page(market)[PEOPLE[0]] == move[1]
+            assert row["label"].endswith(f"+{move[1] - move[0]} pts")
+            page_then = _market(1, "Which one?", dict(zip(PEOPLE, then, strict=False)))
+            assert _page(page_then)[PEOPLE[0]] == move[0]
 
 
 def _live_series(**market_changes) -> list[dict]:
@@ -1354,3 +1395,24 @@ def test_neither_reading_of_a_mover_is_one_that_nobody_bid_on(end):
     )
     assert {row["market_id"] for row in built.rows} == {461, 462, 463}
     assert seen["trap_counts"]["nobody_bids"] == 1
+
+
+def test_both_ends_of_a_move_are_what_the_page_printed():
+    """300 made-up pairs of lists, against the page's real server code."""
+    rng, moves = random.Random(14071), 0
+    for _ in range(300):
+        size = rng.choice((2, 3, 4))
+        then, now = (
+            _first(
+                *(round(rng.uniform(0.05, 0.9) / size * 1.8, 3) for _ in range(size))
+            )
+            for _ in range(2)
+        )
+        first, last = (m["outcomes"][0]["probability"] for m in (then, now))
+        got = move_on_its_page(
+            first, last, now, PEOPLE[0].__eq__, answers_then=then["outcomes"]
+        )
+        if got is not None:
+            moves += 1
+            assert got == (_page(then)[PEOPLE[0]], _page(now)[PEOPLE[0]])
+    assert moves > 150
