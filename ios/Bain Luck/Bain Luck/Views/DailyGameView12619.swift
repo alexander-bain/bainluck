@@ -37,6 +37,7 @@ struct DailyGameView12619: View {
     private let initialNotificationsAuthorized: Bool?
     private let initialMorningReminderEnabled: Bool?
     private let friendCardLink15273: DailyFriendCardLink15273?
+    private let onConsumeFriendCardLink15273: ((DailyFriendCardLink15273) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.followManager295A) private var followManager
@@ -76,6 +77,7 @@ struct DailyGameView12619: View {
     @State private var yourCardsExpanded15642 = false
     @State private var shareMode15273: DailyGameShareMode = .allFifteen
     @State private var selectedSingleCardIsTwist15273 = false
+    @State private var displayedFriendCardLink15273: DailyFriendCardLink15273? = nil
     @State private var comeBackAskDismissed15642: Bool
     @State private var comeBackAskAcceptedInSession15642 = false
     @State private var selectedMarketId15642: Int?
@@ -171,7 +173,8 @@ struct DailyGameView12619: View {
         initialMoreDetailsExpanded15642: Bool = false,
         initialYourCardsExpanded15642: Bool = false,
         initialComeBackReminderDismissed15642: Bool? = nil,
-        friendCardLink15273: DailyFriendCardLink15273? = nil
+        friendCardLink15273: DailyFriendCardLink15273? = nil,
+        onConsumeFriendCardLink15273: ((DailyFriendCardLink15273) -> Void)? = nil
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -203,6 +206,7 @@ struct DailyGameView12619: View {
         self.initialNotificationsAuthorized = initialNotificationsAuthorized
         self.initialMorningReminderEnabled = initialMorningReminderEnabled
         self.friendCardLink15273 = friendCardLink15273
+        self.onConsumeFriendCardLink15273 = onConsumeFriendCardLink15273
         self._notificationsAuthorizedState = State(initialValue: initialNotificationsAuthorized ?? false)
         self._morningReminderEnabledState = State(initialValue: initialMorningReminderEnabled ?? morningReminder.isEnabled)
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
@@ -459,12 +463,17 @@ struct DailyGameView12619: View {
                 }
             }
         }
+        .onChange(of: vm.currentIndex) { _, _ in
+            displayedFriendCardLink15273 = nil
+        }
         .onChange(of: vm.phase) { oldPhase, newPhase in
             switch newPhase {
             case .loading, .stepComplete:
                 showInPlayGraphsCall218 = false
+                displayedFriendCardLink15273 = nil
             case .finished:
                 showInPlayGraphsCall218 = false
+                displayedFriendCardLink15273 = nil
                 if !vm.isPracticeReplay, vm.restoredAccountGame == nil, let pack = vm.pack, isSignedIn {
                     let uid = resolvedAccountUserId
                     accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
@@ -479,7 +488,9 @@ struct DailyGameView12619: View {
                         accountSyncController.saveFinishedDaily(payload: payload, isSignedIn: true, userId: uid)
                     }
                 }
-            case .failed, .betCheckGate, .playingCard, .revealedCard:
+            case .failed, .betCheckGate, .playingCard:
+                displayedFriendCardLink15273 = nil
+            case .revealedCard:
                 break
             }
         }
@@ -1627,17 +1638,18 @@ struct DailyGameView12619: View {
                 }
             }
 
-            if let friendLink = friendCardLink15273,
+            if let friendLink = displayedFriendCardLink15273 ?? friendCardLink15273,
                let myGuess = reveal.guess,
                friendLink.day == (vm.edition?.day ?? pack.id),
                friendLink.cardIndex == vm.currentIndex,
-               DailyGameScoring12619.isTap(card),
+               DailyGameCallHighlights.isSingleCardShareSupported(card: card, cardIndex: vm.currentIndex),
                DailyGameScoring12619.isValidGuess(card, guess: friendLink.ask) {
                 let friendSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: friendLink.ask)
                 let compareLine = DailyFriendCardLink15273.comparePicks(
                     mine: myGuess,
                     friend: friendLink.ask,
-                    right: DailyGameScoring12619.fullGuess(card)
+                    right: DailyGameScoring12619.fullGuess(card),
+                    isTap: DailyGameScoring12619.isTap(card)
                 )
                 Text("Friend said \(friendSummary). \(compareLine)")
                     .font(.caption.weight(.semibold))
@@ -1649,6 +1661,12 @@ struct DailyGameView12619: View {
                     .background(DS.surface)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityIdentifier("dailyGame12619.friendCardComparison")
+                    .onAppear {
+                        if displayedFriendCardLink15273 != friendLink {
+                            displayedFriendCardLink15273 = friendLink
+                        }
+                        onConsumeFriendCardLink15273?(friendLink)
+                    }
             }
 
             if vm.canAdvanceCurrentReveal {
@@ -6605,7 +6623,10 @@ struct DailyGameTabHost12619: View {
                 navCoordinator.playDoorPath = []
                 navCoordinator.selectedTab = .discover
             },
-            friendCardLink15273: groupCode == nil ? navCoordinator.pendingDailyFriendCardLink15273 : nil
+            friendCardLink15273: groupCode == nil ? navCoordinator.pendingDailyFriendCardLink15273 : nil,
+            onConsumeFriendCardLink15273: { link in
+                navCoordinator.consumeDailyFriendCardLink15273(link)
+            }
         )
     }
 

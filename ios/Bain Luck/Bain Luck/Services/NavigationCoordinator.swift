@@ -2,42 +2,45 @@ import Combine
 import Foundation
 import SwiftUI
 
-/// Parsed `/guess?day=YYYY-MM-DD&card=<1..5>&ask=<0..9>` single-card friend link (`#15273`),
-/// mirroring `frontend/lib/guess/oneQuestion.ts` (`readCardNumber`, `readAsk`, `comparePicks`).
+/// Parsed `/guess?day=YYYY-MM-DD&card=<1..15>&ask=<0..100>` single-card friend link (`#15273`),
+/// mirroring `frontend/lib/guess/oneQuestion.ts` (`readCardNumber`, `readAsk`, `comparePicks`)
+/// with strict raw matching (no whitespace trimming).
 nonisolated struct DailyFriendCardLink15273: Equatable, Sendable, Hashable {
     let day: String
     let cardNumber: Int
     let cardIndex: Int
     let ask: Int
 
-    private static let isoDayRegex = try! NSRegularExpression(pattern: "^\\d{4}-\\d{2}-\\d{2}$")
+    private static let isoDayRegex = try! NSRegularExpression(pattern: "\\A\\d{4}-\\d{2}-\\d{2}\\z")
+    private static let cardNumberRegex = try! NSRegularExpression(pattern: "\\A(?:[1-9]|1[0-5])\\z")
+    private static let askRegex = try! NSRegularExpression(pattern: "\\A(?:100|[1-9]?\\d)\\z")
+
+    private static func matches(_ regex: NSRegularExpression, _ value: String) -> Bool {
+        regex.firstMatch(in: value, range: NSRange(location: 0, length: value.utf16.count)) != nil
+    }
 
     static func parse(queryItems: [URLQueryItem]?) -> DailyFriendCardLink15273? {
         guard let queryItems, !queryItems.isEmpty else { return nil }
-        if let rawGroup = queryItems.first(where: { $0.name == "group" })?.value?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
+        if let rawGroup = queryItems.first(where: { $0.name == "group" })?.value,
            !rawGroup.isEmpty {
             return nil
         }
-        guard let rawDay = queryItems.first(where: { $0.name == "day" })?.value?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              isoDayRegex.firstMatch(in: rawDay, range: NSRange(location: 0, length: rawDay.utf16.count)) != nil else {
+        guard let rawDay = queryItems.first(where: { $0.name == "day" })?.value,
+              matches(isoDayRegex, rawDay) else {
             return nil
         }
-        guard let rawAsk = queryItems.first(where: { $0.name == "ask" })?.value?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              rawAsk.count == 1,
-              let askScalar = rawAsk.unicodeScalars.first,
-              ("0"..."9").contains(askScalar),
+        guard let rawAsk = queryItems.first(where: { $0.name == "ask" })?.value,
+              matches(askRegex, rawAsk),
               let ask = Int(rawAsk) else {
             return nil
         }
-        let rawCard = queryItems.first(where: { $0.name == "card" })?.value?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawCard = queryItems.first(where: { $0.name == "card" })?.value
         let cardNumber: Int
-        if rawCard == nil || rawCard?.isEmpty == true {
+        if rawCard == nil || rawCard == "" {
             cardNumber = 1
-        } else if let rawCard, rawCard.count == 1, let card = Int(rawCard),
+        } else if let rawCard,
+                  matches(cardNumberRegex, rawCard),
+                  let card = Int(rawCard),
                   DailyGameCallHighlights.supportedSingleCardNumbers.contains(card) {
             cardNumber = card
         } else {
@@ -51,7 +54,15 @@ nonisolated struct DailyFriendCardLink15273: Equatable, Sendable, Hashable {
         )
     }
 
-    static func comparePicks(mine: Int, friend: Int, right: Int) -> String {
+    static func comparePicks(mine: Int, friend: Int, right: Int, isTap: Bool = true) -> String {
+        if !isTap {
+            let myMiss = abs(mine - right)
+            let friendMiss = abs(friend - right)
+            if myMiss == friendMiss {
+                return "You and your friend were tied."
+            }
+            return myMiss < friendMiss ? "You were closer." : "Your friend was closer."
+        }
         if mine == friend {
             return mine == right ? "You and your friend both got it." : "You and your friend both missed it."
         }
@@ -642,6 +653,13 @@ final class NavigationCoordinator: ObservableObject {
         let query = pendingSearchQuery
         pendingSearchQuery = nil
         return query
+    }
+
+    /// Clears a single-card friend link once its comparison has been shown on the reveal screen.
+    func consumeDailyFriendCardLink15273(_ link: DailyFriendCardLink15273) {
+        if pendingDailyFriendCardLink15273 == link {
+            pendingDailyFriendCardLink15273 = nil
+        }
     }
 
     /// Command-K from another tab: the menu selects Search, then asks. Separate

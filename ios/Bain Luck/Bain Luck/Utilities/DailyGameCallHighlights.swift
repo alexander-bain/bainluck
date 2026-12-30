@@ -145,18 +145,20 @@ nonisolated struct DailyGameCallHighlights: Equatable, Sendable {
         return isToday ? "#\(rank) of \(totalCount) today" : "#\(rank) of \(totalCount)"
     }
 
-    /// Web and native single-card friend pages currently support tap cards 1 through 5
-    /// (`frontend/lib/guess/oneQuestion.ts`: `readCardNumber` `^[1-5]$` + `isTap`).
-    static let supportedSingleCardNumbers = 1...5
+    /// Web and native single-card friend pages support all 15 Daily cards for tap kinds and
+    /// `.chance` probability sliders (`frontend/lib/guess/oneQuestion.ts`: `readCardNumber`
+    /// `^(?:[1-9]|1[0-5])$` + `isTap(card) || card.kind === "chance"`).
+    static let supportedSingleCardNumbers = 1...15
 
     /// True when the receiving web/iOS single-card page can open and compare `card` at `cardIndex`.
     static func isSingleCardShareSupported(card: DailyGameCard12619, cardIndex: Int) -> Bool {
-        supportedSingleCardNumbers.contains(cardIndex + 1) && DailyGameScoring12619.isTap(card)
+        supportedSingleCardNumbers.contains(cardIndex + 1)
+            && (DailyGameScoring12619.isTap(card) || card.kind == .chance)
     }
 
     /// Up to two distinct highlights that the receiving web/iOS single-card page can actually open.
-    /// Keeps the overall Call Sheet highlights across all 15 cards while restricting `"Send this card"`
-    /// choices strictly to supported tap cards in positions 1...5.
+    /// Supports tap cards and `.chance` slider cards across positions 1...15 while excluding
+    /// `.count` and `.duo` cards, matching `frontend/lib/guess/oneQuestion.ts`.
     static func shareableSingleCardHighlights(
         pack: DailyGamePack12619,
         answers: [Int?]
@@ -224,9 +226,9 @@ nonisolated struct DailyGameCallHighlights: Equatable, Sendable {
     }
 
     /// Canonical outgoing single-card share URL
-    /// (`https://www.bainluck.com/guess?day=...&card=<1..5>&c=...&ask=...`).
+    /// (`https://www.bainluck.com/guess?day=...&card=<1..15>&c=...&ask=...`).
     /// Emits `card=<1-based index>` so `frontend/lib/guess/oneQuestion.ts` and the native app
-    /// open the exact selected card instead of defaulting to card 1.
+    /// open the exact selected card (tap or `.chance` slider) instead of defaulting to card 1.
     static func singleCardShareURL(
         card: DailyGameCard12619,
         cardIndex: Int,
@@ -238,7 +240,7 @@ nonisolated struct DailyGameCallHighlights: Equatable, Sendable {
         if let trimmedDay, !trimmedDay.isEmpty {
             params.append(("day", trimmedDay))
         }
-        if supportedSingleCardNumbers.contains(cardIndex + 1) {
+        if isSingleCardShareSupported(card: card, cardIndex: cardIndex) {
             params.append(("card", String(cardIndex + 1)))
         }
         params.append(("c", card.id))
@@ -295,6 +297,11 @@ nonisolated struct DailyGameCallHighlights: Equatable, Sendable {
         }
     }
 
+    /// Deterministic tie-breaker consulted only after `points` and `miss` tie.
+    /// Weights card-kind complexity first (`.chance`/`.duo`/`.count` = 100+, `.four`/`.leader` = 50+,
+    /// `.versus` = 20+, `.side` = 10+) and then intentionally prefers decisive / non-50% crowd readings
+    /// (`abs(pct - 50)`) over coin-flip 50/50s so tied runs highlight the more distinctive call;
+    /// `cardIndex` breaks any remaining tie.
     private static func hardnessScore(for card: DailyGameCard12619) -> Int {
         switch card.kind {
         case .chance:

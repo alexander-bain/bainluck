@@ -130,6 +130,71 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
         return try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(json.utf8))
     }
 
+    private func makeFifteenCardEditionWithLaterTap() throws -> DailyGameEdition12619 {
+        let day = DailyGameBadge625A.pacificDayString(for: Date())
+        let json = """
+        {
+          "day": "\(day)",
+          "today_day": "\(day)",
+          "is_today": true,
+          "edition_code": "CS15",
+          "frozen_at": "\(day)T14:00:00Z",
+          "pack": {
+            "id": "\(day)",
+            "code": "CS15",
+            "asOf": "Thu Dec 10, 6:00 AM PT",
+            "perRound": 5,
+            "steps": [
+              {"name": "Easy", "how": "Tap your answer."},
+              {"name": "Medium", "how": "Choose the chance."},
+              {"name": "Hard", "how": "Slide to the number."}
+            ],
+            "coinTaps": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null, null, null],
+            "topics": ["Sports", "Macro", "Weather"],
+            "cards": [
+              {"id":"c01","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"🏀","prompt":"Home team opens with a win","short":"Opener","context":"Invented line.","answer":60},
+              {"id":"c02","kind":"side","flavor":"side","ours":false,"topic":"Weather","emoji":"☀️","prompt":"Clear skies at noon","short":"Clear","context":"Invented forecast.","answer":88},
+              {"id":"c03","kind":"versus","flavor":"versus","ours":false,"topic":"Sports","emoji":"⚽","prompt":"Which outcome is more likely?","short":"North, or South","context":"Invented match.","options":[{"label":"North FC","short":"North","percent":72},{"label":"South FC","short":"South","percent":28}]},
+              {"id":"c04","kind":"four","flavor":"four","ours":false,"topic":"Macro","emoji":"📈","prompt":"Rate holds steady","short":"Rate","context":"Invented macro.","answer":42,"options":[18,42,67,85]},
+              {"id":"c05","kind":"leader","flavor":"leader","ours":false,"topic":"Sports","emoji":"⛳","prompt":"Who leads after round one?","short":"Leader","context":"Invented field.","options":[{"label":"Maya","short":"Maya","percent":55},{"label":"Devon","short":"Devon","percent":25},{"label":"Nora","short":"Nora","percent":12},{"label":"Theo","short":"Theo","percent":8}]},
+              {"id":"c06","kind":"chance","flavor":"straight","ours":false,"topic":"Sports","emoji":"🏒","prompt":"Club reaches the final","short":"Final","context":"Invented series.","answer":50},
+              {"id":"c07","kind":"four","flavor":"four","ours":false,"topic":"Macro","emoji":"🏛️","prompt":"Policy bill passes this month","short":"Bill","context":"Invented vote.","answer":67,"options":[18,42,67,85]},
+              {"id":"c08","kind":"chance","flavor":"straight","ours":false,"topic":"Weather","emoji":"🌧️","prompt":"Rain arrives before dusk","short":"Rain","context":"Invented front.","answer":100},
+              {"id":"c09","kind":"count","flavor":"count","ours":false,"topic":"Sports","emoji":"🎾","prompt":"How many seeded players advance?","short":"Seeds","context":"Invented draw.","answer":4,"max":8,"step":4},
+              {"id":"c10","kind":"duo","flavor":"duo","ours":false,"topic":"Sports","emoji":"⚾","prompt":"Chance for both clubs to score early","short":"Early","context":"Invented slate.","parts":[{"label":"East","percent":65,"answer":65},{"label":"West","percent":35,"answer":35}]},
+              {"id":"c11","kind":"chance","flavor":"straight","ours":false,"topic":"Macro","emoji":"💵","prompt":"Index closes above the mark","short":"Index","context":"Invented close.","answer":50},
+              {"id":"c12","kind":"chance","flavor":"straight","ours":false,"topic":"Weather","emoji":"💨","prompt":"Gusts top thirty miles per hour","short":"Gusts","context":"Invented wind.","answer":32},
+              {"id":"c13","kind":"chance","flavor":"straight","ours":false,"topic":"Sports","emoji":"🏈","prompt":"Visitor wins by two scores","short":"Visitor","context":"Invented spread.","answer":26},
+              {"id":"c14","kind":"chance","flavor":"straight","ours":false,"topic":"Macro","emoji":"📊","prompt":"Quarterly growth tops forecast","short":"Growth","context":"Invented print.","answer":73},
+              {"id":"c15","kind":"chance","flavor":"straight","ours":false,"topic":"Sports","emoji":"🥊","prompt":"Bout reaches the final round","short":"Final round","context":"Invented card.","answer":61}
+            ]
+          }
+        }
+        """
+        return try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(json.utf8))
+    }
+
+    private func exportRenderIfRequested(host: UIViewController, filename: String, maxHeight: CGFloat) {
+        guard let dir = ProcessInfo.processInfo.environment["CALL_SHEET_15273_RENDER_DIR"], !dir.isEmpty else {
+            return
+        }
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let width = host.view.bounds.width
+        let height = min(host.view.bounds.height, maxHeight)
+        let targetRect = CGRect(x: 0, y: 0, width: width, height: height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2.0
+        let renderer = UIGraphicsImageRenderer(size: targetRect.size, format: format)
+        let image = renderer.image { _ in
+            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        }
+        if let data = image.pngData() {
+            let fileURL = URL(fileURLWithPath: dir).appendingPathComponent(filename)
+            try? data.write(to: fileURL)
+        }
+    }
+
     private func makeDefaults(_ tag: String) -> (UserDefaults, String) {
         let suite = "CallSheet15273.\(tag).\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -307,17 +372,19 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
             50, 84, 100, 4, 65 * 101 + 35,
             50, 30, 90, 70, 60,
         ]
-        // Overall highlights still include Round 2/3 sliders (c08, c13), while single-card share
-        // choices stay strictly restricted to supported tap cards 1...5 (matching oneQuestion.ts).
+        // Overall highlights and single-card share choices both support tap cards and `.chance`
+        // slider cards across all 15 cards (matching PR #16988 oneQuestion.ts), excluding `.count`/`.duo`.
         let shareable = DailyGameCallHighlights.shareableSingleCardHighlights(pack: edition.pack, answers: answers)
         XCTAssertFalse(shareable.isEmpty)
         XCTAssertLessThanOrEqual(shareable.count, 2)
         for item in shareable {
             XCTAssertTrue(DailyGameCallHighlights.supportedSingleCardNumbers.contains(item.cardIndex + 1))
-            XCTAssertTrue(DailyGameScoring12619.isTap(item.card))
-            XCTAssertNotEqual(item.id, "c13", "Slider card 13 must not be offered for single-card share until web/iOS support lands")
-            XCTAssertNotEqual(item.id, "c08", "Slider card 8 must not be offered for single-card share")
+            XCTAssertTrue(DailyGameScoring12619.isTap(item.card) || item.card.kind == .chance)
+            XCTAssertNotEqual(item.id, "c09", "Count card 9 must not be offered for single-card share")
+            XCTAssertNotEqual(item.id, "c10", "Duo card 10 must not be offered for single-card share")
         }
+        XCTAssertTrue(shareable.contains(where: { $0.id == "c08" }), "Chance slider card 8 must be shareable")
+        XCTAssertTrue(shareable.contains(where: { $0.id == "c13" }), "Chance slider card 13 must be shareable")
 
         // Round-trip: card 4 tap card emits card=4, c=c04, ask=1 (never defaulting to card 1).
         let card4 = edition.pack.cards[3]
@@ -355,8 +422,22 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
         XCTAssertTrue(text.contains("card=4"))
         XCTAssertTrue(text.contains(url.absoluteString))
 
-        // Native link round-trip via NavigationCoordinator (two distinct single-card links,
-        // missing card default to 1, unsupported card=13 / card=6 rejected, group link unchanged).
+        // Outgoing URLs for later tap card 7 and slider card 13 emit their exact card and ask values.
+        let laterTapEdition = try makeFifteenCardEditionWithLaterTap()
+        let card7URL = DailyGameCallHighlights.singleCardShareURL(card: laterTapEdition.pack.cards[6], cardIndex: 6, guess: 3, day: edition.day)
+        let card7Items = Dictionary(uniqueKeysWithValues: (URLComponents(url: card7URL, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(card7Items["card"], "7")
+        XCTAssertEqual(card7Items["c"], "c07")
+        XCTAssertEqual(card7Items["ask"], "3")
+
+        let card13URL = DailyGameCallHighlights.singleCardShareURL(card: edition.pack.cards[12], cardIndex: 12, guess: 90, day: edition.day)
+        let card13Items = Dictionary(uniqueKeysWithValues: (URLComponents(url: card13URL, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(card13Items["card"], "13")
+        XCTAssertEqual(card13Items["c"], "c13")
+        XCTAssertEqual(card13Items["ask"], "90")
+
+        // Native link round-trip via NavigationCoordinator (all 15 cards, ask 0..100, strict raw
+        // regex matching with no whitespace trimming, group link unchanged).
         let coordinator = NavigationCoordinator()
         coordinator.dailyGameEnabledForTabRouting = true
 
@@ -376,6 +457,18 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
             DailyFriendCardLink15273(day: edition.day, cardNumber: 2, cardIndex: 1, ask: 0)
         )
 
+        XCTAssertTrue(coordinator.handleURL(card7URL))
+        XCTAssertEqual(
+            coordinator.pendingDailyFriendCardLink15273,
+            DailyFriendCardLink15273(day: edition.day, cardNumber: 7, cardIndex: 6, ask: 3)
+        )
+
+        XCTAssertTrue(coordinator.handleURL(card13URL))
+        XCTAssertEqual(
+            coordinator.pendingDailyFriendCardLink15273,
+            DailyFriendCardLink15273(day: edition.day, cardNumber: 13, cardIndex: 12, ask: 90)
+        )
+
         let missingCardURL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&ask=0"))
         XCTAssertTrue(coordinator.handleURL(missingCardURL))
         XCTAssertEqual(
@@ -383,36 +476,72 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
             DailyFriendCardLink15273(day: edition.day, cardNumber: 1, cardIndex: 0, ask: 0)
         )
 
-        let unsupportedCard13URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=13&ask=5"))
-        XCTAssertTrue(coordinator.handleURL(unsupportedCard13URL))
-        XCTAssertNil(coordinator.pendingDailyFriendCardLink15273, "Unsupported card=13 must not fall back to card 1")
+        let emptyCardURL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=&ask=100"))
+        XCTAssertTrue(coordinator.handleURL(emptyCardURL))
+        XCTAssertEqual(
+            coordinator.pendingDailyFriendCardLink15273,
+            DailyFriendCardLink15273(day: edition.day, cardNumber: 1, cardIndex: 0, ask: 100)
+        )
 
-        let unsupportedCard6URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=6&ask=2"))
-        XCTAssertTrue(coordinator.handleURL(unsupportedCard6URL))
-        XCTAssertNil(coordinator.pendingDailyFriendCardLink15273, "Unsupported card=6 must not fall back to card 1")
+        let card15URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=15&ask=100"))
+        XCTAssertTrue(coordinator.handleURL(card15URL))
+        XCTAssertEqual(
+            coordinator.pendingDailyFriendCardLink15273,
+            DailyFriendCardLink15273(day: edition.day, cardNumber: 15, cardIndex: 14, ask: 100)
+        )
+
+        // Rejected: out-of-range, leading zeros, and whitespace-padded values (no trimming).
+        let rejectedURLStrings = [
+            "https://www.bainluck.com/guess?day=\(edition.day)&card=0&ask=1",
+            "https://www.bainluck.com/guess?day=\(edition.day)&card=16&ask=1",
+            "https://www.bainluck.com/guess?day=\(edition.day)&card=13&ask=101",
+            "https://www.bainluck.com/guess?day=\(edition.day)&card=01&ask=1",
+            "https://www.bainluck.com/guess?day=\(edition.day)&card=4&ask=01",
+            "https://www.bainluck.com/guess?day=%20\(edition.day)&card=4&ask=1",
+            "https://www.bainluck.com/guess?day=\(edition.day)%20&card=4&ask=1",
+            "https://www.bainluck.com/guess?day=\(edition.day)&card=%204&ask=1",
+            "https://www.bainluck.com/guess?day=\(edition.day)&card=4%20&ask=1",
+            "https://www.bainluck.com/guess?day=\(edition.day)&card=4&ask=%201",
+            "https://www.bainluck.com/guess?day=\(edition.day)&card=4&ask=1%20",
+            "https://www.bainluck.com/guess?day=\(edition.day)&card=4&ask=1%0A",
+        ]
+        for raw in rejectedURLStrings {
+            let badURL = try XCTUnwrap(URL(string: raw), "Invalid test URL: \(raw)")
+            XCTAssertTrue(coordinator.handleURL(badURL))
+            XCTAssertNil(coordinator.pendingDailyFriendCardLink15273, "Must reject \(raw)")
+        }
 
         let groupURL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?group=crew15273&day=\(edition.day)"))
         XCTAssertTrue(coordinator.handleURL(groupURL))
         XCTAssertEqual(coordinator.activeDailyGameGroupCode, "crew15273")
         XCTAssertNil(coordinator.pendingDailyFriendCardLink15273, "Ordinary group link must remain unchanged")
 
-        // Verify exact comparePicks parity with oneQuestion.ts.
+        // Verify exact comparePicks parity with oneQuestion.ts for tap and slider cards.
         XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 1, friend: 1, right: 1), "You and your friend both got it.")
         XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 0, friend: 0, right: 1), "You and your friend both missed it.")
         XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 1, friend: 0, right: 1), "You got it. Your friend didn't.")
         XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 0, friend: 1, right: 1), "Your friend got this one.")
         XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 0, friend: 2, right: 1), "Neither of you got it.")
+        XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 30, friend: 22, right: 26, isTap: false), "You and your friend were tied.")
+        XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 30, friend: 90, right: 26, isTap: false), "You were closer.")
+        XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 90, friend: 30, right: 26, isTap: false), "Your friend was closer.")
     }
 
-    func testNativeFriendCardLinkDisplaysComparisonOnlyOnMatchingCard() async throws {
-        let edition = try makeFifteenCardEdition()
-        let link = DailyFriendCardLink15273(day: edition.day, cardNumber: 4, cardIndex: 3, ask: 1)
+    func testNativeFriendCardLinkDisplaysComparisonOnlyOnMatchingCardAndConsumesOnce() async throws {
+        // 1. Later tap card (card 7, option index 3) displays comparison, stays visible on that reveal,
+        //    and clears coordinator.pendingDailyFriendCardLink15273 so later visits do not re-show it.
+        let laterTapEdition = try makeFifteenCardEditionWithLaterTap()
+        let coordinator = NavigationCoordinator()
+        coordinator.dailyGameEnabledForTabRouting = true
+        let card7URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(laterTapEdition.day)&card=7&ask=3"))
+        XCTAssertTrue(coordinator.handleURL(card7URL))
+        let link7 = try XCTUnwrap(coordinator.pendingDailyFriendCardLink15273)
+        XCTAssertEqual(link7, DailyFriendCardLink15273(day: laterTapEdition.day, cardNumber: 7, cardIndex: 6, ask: 3))
 
-        // Matching reveal on card 4 (index 3) shows comparison.
-        let (defaults1, suite1) = makeDefaults("FriendCompareMatch")
+        let (defaults1, suite1) = makeDefaults("FriendCompareLaterTap")
         defer { defaults1.removePersistentDomain(forName: suite1) }
         let vm1 = DailyGameViewModel12619(tracker: DailyGameReturnPing12619(defaults: defaults1, deliveryAllowed: { false }), runClockLoop: false)
-        vm1.seedForTesting(edition, startAtIndex: 3, answers: [1, 1, 0], phase: .playingCard, betCheckCompletedOnDevice: true)
+        vm1.seedForTesting(laterTapEdition, startAtIndex: 6, answers: [1, 1, 0, 1, 0, 50], phase: .playingCard, betCheckCompletedOnDevice: true)
         vm1.selectTapOption(2)
         vm1.lockInCurrentAnswer()
         let hostMatch = mount(
@@ -421,7 +550,8 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
                     vm: vm1,
                     isSignedIn: false,
                     groupStore: DailyGameGroupStore12619(defaults: defaults1),
-                    friendCardLink15273: link
+                    friendCardLink15273: coordinator.pendingDailyFriendCardLink15273,
+                    onConsumeFriendCardLink15273: { coordinator.consumeDailyFriendCardLink15273($0) }
                 )
             },
             size: .large,
@@ -430,16 +560,42 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
         defer { hostMatch.tearDown() }
         let matched = await pumpUntil(hostMatch) {
             rectsById(in: hostMatch.host.view)["dailyGame12619.friendCardComparison"] != nil
+                && coordinator.pendingDailyFriendCardLink15273 == nil
         }
-        XCTAssertTrue(matched, "Card 4 reveal must show friend comparison for card=4 link")
+        XCTAssertTrue(matched, "Card 7 reveal must show comparison and consume pending link")
         let matchText = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hostMatch.host).joined(separator: " | ")
-        XCTAssertTrue(matchText.contains("Friend said 42%. Your friend got this one."), "Got: \(matchText)")
+        XCTAssertTrue(matchText.contains("Friend said 85%. You got it. Your friend didn't."), "Got: \(matchText)")
+        XCTAssertNil(coordinator.pendingDailyFriendCardLink15273, "Pending friend link must clear after rendering")
 
-        // Non-matching reveal on card 1 (index 0) must NOT show card 4's friend comparison.
+        // Remounting with the consumed coordinator link must NOT re-show the comparison on a later visit.
+        let (defaultsRevisit, suiteRevisit) = makeDefaults("FriendCompareRevisit")
+        defer { defaultsRevisit.removePersistentDomain(forName: suiteRevisit) }
+        let vmRevisit = DailyGameViewModel12619(tracker: DailyGameReturnPing12619(defaults: defaultsRevisit, deliveryAllowed: { false }), runClockLoop: false)
+        vmRevisit.seedForTesting(laterTapEdition, startAtIndex: 6, answers: [1, 1, 0, 1, 0, 50], phase: .playingCard, betCheckCompletedOnDevice: true)
+        vmRevisit.selectTapOption(2)
+        vmRevisit.lockInCurrentAnswer()
+        let hostRevisit = mount(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: vmRevisit,
+                    isSignedIn: false,
+                    groupStore: DailyGameGroupStore12619(defaults: defaultsRevisit),
+                    friendCardLink15273: coordinator.pendingDailyFriendCardLink15273
+                )
+            },
+            size: .large,
+            height: 1100
+        )
+        defer { hostRevisit.tearDown() }
+        await hostRevisit.layout()
+        XCTAssertNil(rectsById(in: hostRevisit.host.view)["dailyGame12619.friendCardComparison"], "Consumed link must not reappear on a later visit")
+
+        // 2. Non-matching reveal on card 1 (index 0) must NOT show card 7's comparison or consume the link.
+        XCTAssertTrue(coordinator.handleURL(card7URL))
         let (defaults2, suite2) = makeDefaults("FriendCompareOther")
         defer { defaults2.removePersistentDomain(forName: suite2) }
         let vm2 = DailyGameViewModel12619(tracker: DailyGameReturnPing12619(defaults: defaults2, deliveryAllowed: { false }), runClockLoop: false)
-        vm2.seedForTesting(edition, startAtIndex: 0, answers: [], phase: .playingCard, betCheckCompletedOnDevice: true)
+        vm2.seedForTesting(laterTapEdition, startAtIndex: 0, answers: [], phase: .playingCard, betCheckCompletedOnDevice: true)
         vm2.selectTapOption(1)
         vm2.lockInCurrentAnswer()
         let hostOther = mount(
@@ -448,7 +604,8 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
                     vm: vm2,
                     isSignedIn: false,
                     groupStore: DailyGameGroupStore12619(defaults: defaults2),
-                    friendCardLink15273: link
+                    friendCardLink15273: coordinator.pendingDailyFriendCardLink15273,
+                    onConsumeFriendCardLink15273: { coordinator.consumeDailyFriendCardLink15273($0) }
                 )
             },
             size: .large,
@@ -456,7 +613,53 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
         )
         defer { hostOther.tearDown() }
         await hostOther.layout()
-        XCTAssertNil(rectsById(in: hostOther.host.view)["dailyGame12619.friendCardComparison"], "Card 4 link must not leak onto card 1 reveal")
+        XCTAssertNil(rectsById(in: hostOther.host.view)["dailyGame12619.friendCardComparison"], "Card 7 link must not leak onto card 1 reveal")
+        XCTAssertEqual(coordinator.pendingDailyFriendCardLink15273, link7, "Non-matching card must not consume pending link")
+
+        // 3. Slider card (card 13, pick 90 vs player 30, answer 26) displays closer comparison and consumes link.
+        let edition = try makeFifteenCardEdition()
+        let sliderURL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=13&ask=90"))
+        XCTAssertTrue(coordinator.handleURL(sliderURL))
+        XCTAssertEqual(
+            coordinator.pendingDailyFriendCardLink15273,
+            DailyFriendCardLink15273(day: edition.day, cardNumber: 13, cardIndex: 12, ask: 90)
+        )
+        let (defaults3, suite3) = makeDefaults("FriendCompareSlider")
+        defer { defaults3.removePersistentDomain(forName: suite3) }
+        let vm3 = DailyGameViewModel12619(tracker: DailyGameReturnPing12619(defaults: defaults3, deliveryAllowed: { false }), runClockLoop: false)
+        vm3.seedForTesting(
+            edition,
+            startAtIndex: 12,
+            answers: [1, 0, 0, 1, 0, 50, 84, 100, 4, 65 * 101 + 35, 50, 30],
+            phase: .playingCard,
+            betCheckCompletedOnDevice: true
+        )
+        vm3.updateSliderGuess(30)
+        vm3.lockInCurrentAnswer()
+        let hostSlider = mount(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: vm3,
+                    isSignedIn: false,
+                    groupStore: DailyGameGroupStore12619(defaults: defaults3),
+                    friendCardLink15273: coordinator.pendingDailyFriendCardLink15273,
+                    onConsumeFriendCardLink15273: { coordinator.consumeDailyFriendCardLink15273($0) }
+                )
+            },
+            size: .large,
+            height: 1100
+        )
+        defer { hostSlider.tearDown() }
+        let sliderMatched = await pumpUntil(hostSlider) {
+            rectsById(in: hostSlider.host.view)["dailyGame12619.friendCardComparison"] != nil
+                && coordinator.pendingDailyFriendCardLink15273 == nil
+        }
+        XCTAssertTrue(sliderMatched, "Card 13 slider reveal must show comparison and consume pending link")
+        let sliderText = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hostSlider.host).joined(separator: " | ")
+        XCTAssertTrue(sliderText.contains("Friend said 90%. You were closer."), "Got: \(sliderText)")
+        XCTAssertNil(coordinator.pendingDailyFriendCardLink15273, "Pending slider friend link must clear after rendering")
+        await hostSlider.layout(loops: 4)
+        exportRenderIfRequested(host: hostSlider.host, filename: "call-sheet-15273-friend-slider-390.png", maxHeight: 844)
     }
 
     // MARK: - Simulator UI tests (390pt default + AX5)
@@ -551,6 +754,11 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
             XCTAssertTrue(strings.contains("Biggest twist"), "[\(label)] Expected biggest twist badge: \(strings)")
             XCTAssertTrue(strings.contains(">99%"), "[\(label)] Open near-certain row must show >99%: \(strings)")
             XCTAssertTrue(strings.contains("Send challenge"), "[\(label)] Default mode must keep Challenge on all 15 CTA visible: \(strings)")
+
+            if size == .large {
+                await hosted.layout(loops: 4)
+                exportRenderIfRequested(host: hosted.host, filename: "call-sheet-15273-finished-390.png", maxHeight: 1100)
+            }
 
             // Switch segmented toggle to "Send this card" -> exposes single-card share button.
             let singleToggle = try XCTUnwrap(findButton(id: "dailyGame12619.shareMode.singleCard", in: hosted.host.view))
