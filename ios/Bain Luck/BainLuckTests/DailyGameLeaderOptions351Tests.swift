@@ -12,7 +12,7 @@ import XCTest
 final class DailyGameLeaderOptions351Tests: XCTestCase {
 
     func testFourOptionLeaderCardShowsCountCueAndOption3PeeksAboveLockIn() async throws {
-        let edition = try Self.makeFourOptionLeaderEdition()
+        let edition = try Self.makeFourOptionLeaderEdition(day: Self.todayPacificDay(), isToday: true)
         let suiteName = "Report351.Leader.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
@@ -37,8 +37,12 @@ final class DailyGameLeaderOptions351Tests: XCTestCase {
                 .tabItem { Label("Play", systemImage: "gamecontroller") }
         }
 
-        // 1) Default text size at 390x844 inside a real TabView.
+        // 1) Default text size at 390x844 inside a real TabView (same Pacific day, no earlier-Daily banner).
         let defaultRender = try await Self.render(rootView, size: CGSize(width: 390, height: 844), dynamicType: .large)
+        XCTAssertFalse(
+            vm.newerDailyAvailable,
+            "Same-day Pacific fixture must not show the earlier-Daily banner"
+        )
         let defaultOCR = try Self.recognizeText(in: defaultRender.image)
         XCTAssertTrue(
             defaultOCR.contains("4 options"),
@@ -154,7 +158,70 @@ final class DailyGameLeaderOptions351Tests: XCTestCase {
         XCTAssertEqual(vm.answers[9], 3, "Lock in must commit selected final option index 3")
     }
 
+    /// Separate rollover coverage: an earlier Pacific-day edition shows `"This is an earlier Daily."`
+    /// banner (reducing initial option-3 peek), while keeping `"4 options"` visible and option 4
+    /// scrollable and selectable above the sticky `"Lock in"` footer.
+    func testEarlierDailyBannerKeepsCueVisibleAndOption4Scrollable() async throws {
+        let edition = try Self.makeFourOptionLeaderEdition(day: "2026-12-20", isToday: true)
+        let suiteName = "Report351.Rollover.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        vm.seedForTesting(
+            edition,
+            startAtIndex: 9,
+            answers: Array(repeating: 0, count: 9),
+            phase: .playingCard,
+            secondsRemaining: 12,
+            betCheckCompletedOnDevice: true
+        )
+
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let rootView = TabView {
+            NavigationStack { DailyGameView12619(vm: vm, groupStore: store) }
+                .tabItem { Label("Play", systemImage: "gamecontroller") }
+        }
+
+        let render = try await Self.render(rootView, size: CGSize(width: 390, height: 844), dynamicType: .large)
+        let ocr = try Self.recognizeText(in: render.image)
+        XCTAssertTrue(ocr.contains("4 options"), "Rollover card must still show '4 options'; OCR=\(ocr)")
+
+        let lockInFrame = try XCTUnwrap(
+            Self.frame(ofIdentifier: "dailyGame.lockIn", in: render.host, window: render.window)
+                ?? Self.frame(matchingText: "Lock in", in: render.host, window: render.window)
+        )
+        let footerTopFromContainer = Self.frame(ofIdentifier: "dailyGame.lockInFooter", in: render.host, window: render.window)?.minY
+        let actualFooterTop = min(footerTopFromContainer ?? (lockInFrame.minY - 11), lockInFrame.minY - 11)
+        let sv = try XCTUnwrap(Self.findScrollView(in: render.host.view))
+        let targetOffset = max(-sv.adjustedContentInset.top, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+        sv.setContentOffset(CGPoint(x: 0, y: targetOffset), animated: false)
+        render.host.view.setNeedsLayout()
+        render.host.view.layoutIfNeeded()
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        render.host.view.layoutIfNeeded()
+
+        let opt4Frame = try XCTUnwrap(
+            Self.frame(matchingText: "Pine Percussion", in: render.host, window: render.window),
+            "Option 4 must remain reachable after scrolling under the earlier-Daily banner"
+        )
+        XCTAssertLessThanOrEqual(opt4Frame.maxY, actualFooterTop + 1)
+        render.window.isHidden = true
+        render.window.rootViewController = nil
+
+        vm.selectTapOption(3)
+        vm.lockInCurrentAnswer()
+        XCTAssertEqual(vm.answers[9], 3)
+    }
+
     // MARK: - Helpers
+
+    private static func todayPacificDay() -> String {
+        DailyGameBadge625A.pacificDayString(for: Date())
+    }
 
     private struct RenderOutput {
         let host: UIViewController
@@ -239,20 +306,20 @@ final class DailyGameLeaderOptions351Tests: XCTestCase {
         return nil
     }
 
-    private static func makeFourOptionLeaderEdition() throws -> DailyGameEdition12619 {
+    private static func makeFourOptionLeaderEdition(day: String, isToday: Bool) throws -> DailyGameEdition12619 {
         let prompt = "Which of these groups is most likely to headline the 2027 Harbor Sound music festival?"
         let context = "Two groups can share top billing on the main stage. A name printed on the poster alone won't count."
         let json = """
         {
-          "day": "2026-12-20",
-          "today_day": "2026-12-20",
-          "is_today": true,
+          "day": "\(day)",
+          "today_day": "\(day)",
+          "is_today": \(isToday),
           "edition_code": "R351",
-          "frozen_at": "2026-12-20T08:09:00Z",
+          "frozen_at": "\(day)T08:09:00Z",
           "pack": {
-            "id": "2026-12-20",
+            "id": "\(day)",
             "code": "R351",
-            "asOf": "Sun Dec 20, 12:09 AM PT",
+            "asOf": "\(day), 12:09 AM PT",
             "perRound": 5,
             "steps": [
               {"name": "Easy", "how": "Pick higher or lower."},
