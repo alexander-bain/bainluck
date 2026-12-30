@@ -35,6 +35,7 @@ from app.utils.cross_domain_yardsticks import (
     produce_cross_domain_yardsticks,
     select_cross_domain_yardsticks,
 )
+from app.utils.futures_price_screen import zero_bid_outcome_ids
 from app.utils.graded_card import rendered_duel_percents
 from app.utils.headliners_and_hosts import (
     produce_headliners_and_hosts,
@@ -57,11 +58,13 @@ from app.utils.opening_weekend_slate import (
     select_opening_weekend_slate,
 )
 from app.utils.roundup_page_percent import (
+    as_on_their_pages,
     book_columns,
     game_side_percent,
     move_on_its_page,
     percent_on_its_page,
     percent_text,
+    price_on_its_page,
     whole_percent,
 )
 from app.utils.series_hub import _load_series_hub_from_db, select_series_hub
@@ -153,7 +156,8 @@ def _stored(market: dict) -> FuturesMarket:
 
 def _page(market: dict) -> dict[str, int]:
     """What the market's own page prints, by the name of the answer."""
-    page = futures._format_market_detail(_stored(market), [], set())
+    stored = _stored(market)
+    page = futures._format_market_detail(stored, [], zero_bid_outcome_ids(stored))
     return {
         out["name"]: (
             whole_percent(out["probability"])
@@ -357,6 +361,14 @@ NO_BID = (
 FAVOURITE = ((0.405, 0.4, 0.41), (0.287, 0.28, 0.29), (0.16, 0.15, 0.17), NO_BID[3])
 
 
+#: The last answer has a stored price, but nobody bids on it. The page holds that price back.
+HELD_BACK = (*NO_BID[:3], (0.06, 0, 0.12))
+#: The same, and the price is the highest of all. It leads neither the page nor a card.
+HELD_BACK_HIGH = (*NO_BID[:3], (0.5, 0, 1.0))
+#: Somebody bids on it, so the page prints all four.
+OFFERED = (*NO_BID[:3], (0.06, 0.05, 0.07))
+
+
 def _session(markets: list[dict]) -> AsyncMock:
     stored = [_stored(market) for market in markets]
     db = AsyncMock(spec=AsyncSession)
@@ -403,7 +415,14 @@ async def test_a_card_from_the_database_knows_what_nobody_bids_on(card):
     """The page prints 16 for 16.5 in the one list, and 40 for 40.5 in the other."""
     build, produce, rule = LOADED_CARDS[card]
     for order, (books, whole) in product(
-        permutations(range(4)), ((NO_BID, [44, 28, 16]), (FAVOURITE, [40, 29, 16]))
+        permutations(range(4)),
+        (
+            (NO_BID, [44, 28, 16]),
+            (FAVOURITE, [40, 29, 16]),
+            (HELD_BACK, [44, 28, 16]),
+            (HELD_BACK_HIGH, [44, 28, 16]),
+            (OFFERED, [47, 29, 18, 6]),
+        ),
     ):
         markets = [_quoted(market, *(books[i] for i in order)) for market in build()]
         built = await produce(_session(markets), rule=rule, now=NOW)
@@ -416,7 +435,7 @@ async def test_a_card_from_the_database_knows_what_nobody_bids_on(card):
             answers = {
                 out["probability"]: page[out["name"]]
                 for out in market["outcomes"]
-                if out["probability"]
+                if out["name"] in page
             }
             assert row["rendered_percent"] == answers[row["probability"]]
             if "runner_up_label" in row:
@@ -450,6 +469,112 @@ async def test_a_mover_from_the_database_knows_what_nobody_bids_on(produce):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "produce", [produce_big_movers_today, produce_long_shot_movers]
+)
+async def test_a_price_that_the_page_holds_back_is_no_move(produce):
+    markets = []
+    for i, (prize, category) in enumerate(
+        (("Ferry Race", "culture"), ("Harbor Prize", "tech"), ("Lantern", "politics"))
+    ):
+        market = _market(420 + i, f"Who wins the {prize}?", dict.fromkeys(PEOPLE, 0.1))
+        market["category"] = category
+        for out in market["outcomes"]:
+            out["probability_change_24h"] = 0.09 if out["name"] == PEOPLE[0] else 0
+        markets.append(market)
+    for order in permutations(range(1, 4)):
+        for book, percents in (((0.165, 0, 0.33), []), ((0.165, 0.16, 0.17), [16] * 3)):
+            others = (*NO_BID[:2], NO_BID[3])
+            for market in markets:
+                _quoted(market, book, *(others[i - 1] for i in order))
+                assert (PEOPLE[0] in _page(market)) == bool(percents)
+            built = await produce(_session(markets), now=NOW)
+            shown = [r["rendered_percent"] for r in getattr(built, "rows", None) or ()]
+            assert shown == percents, built
+
+
+def test_only_a_price_on_a_page_has_a_percent():
+    """The rounding of last resort is for a price on no page, not for one held back."""
+    held = _quoted(_hosts()[0], *HELD_BACK)
+    offered = _quoted(_hosts()[0], *OFFERED)
+    elsewhere = _hosts()[0]
+    elsewhere["outcomes"][3]["probability"] = 0.06
+    last = PEOPLE[3].__eq__
+    assert percent_on_its_page(0.06, (held,), last) is None
+    assert price_on_its_page(0.06, (held,), last) is None
+    assert percent_on_its_page(0.06, (offered,), last) == 6
+    # Another venue's page prints this price, whatever the order.
+    for markets in permutations((held, elsewhere)):
+        assert percent_on_its_page(0.06, markets, last) is not None
+    # A blend of venues is on no page.
+    assert percent_on_its_page(0.0625, (held,), last) == 6
+
+
+def test_the_market_that_goes_with_a_row_holds_the_same_prices_back():
+    """The members and the pictures are drawn from it, from either list of answers."""
+    markets = []
+    for i, category in enumerate(("culture", "tech", "politics")):
+        market = _market(
+            430 + i, f"Who wins the {category} cup?", dict.fromkeys(PEOPLE, 0.1)
+        )
+        _quoted(market, *HELD_BACK)["category"] = category
+        market["outcomes"][0]["prior_24h_probability"] = 0.1
+        markets.append(market)
+    built = select_long_shot_movers(markets, now=NOW)
+    assert [row["rendered_percent"] for row in built.rows] == [44] * 3, built
+    for member in built.members:
+        assert [out["probability"] for out in member["card"]["outcomes"]] == [
+            0.44,
+            0.275,
+            0.165,
+            None,
+        ]
+    short = {**markets[0], "top_outcomes": markets[0]["outcomes"], "outcomes": None}
+    (screened,) = as_on_their_pages([short])
+    assert screened["top_outcomes"][3]["probability"] is None
+    assert short["top_outcomes"][3]["probability"] == 0.06
+
+
+def test_two_spellings_of_one_answer_go_by_the_one_that_is_offered():
+    for order in permutations(((0.06, 0, 0.12), (0.06, 0.05, 0.07))):
+        market = _quoted(_hosts()[0], *NO_BID[:2], *order)
+        percent = percent_on_its_page(0.06, (market,), PEOPLE[2:].__contains__)
+        assert percent == 6
+
+
+def test_neither_end_of_a_move_is_a_price_held_back():
+    def ends(bid_then, bid_now):
+        sides = [
+            _quoted(
+                _market(1, "Which one?", {"Yes": 0.1, "No": 0.1}),
+                (yes, bid, 1.0),
+                (1 - yes, 0.2, 1.0),
+            )
+            for yes, bid in ((0.4, bid_then), (0.6, bid_now))
+        ]
+        return move_on_its_page(
+            0.4, 0.6, sides[1], "Yes".__eq__, answers_then=sides[0]["outcomes"]
+        )
+
+    assert ends(0.3, 0.5) == (40, 60)
+    assert ends(0, 0.5) is None
+    assert ends(0.3, 0) is None
+
+
+@pytest.mark.parametrize(
+    ("bid", "move"), [(0, None), (0.05, (17, 47)), (None, (17, 47))]
+)
+def test_a_move_starts_from_a_price_that_somebody_bid_on(bid, move):
+    now = _quoted(_market(1, "Which one?", dict.fromkeys(PEOPLE, 0.1)), *OFFERED)
+    then = [
+        {"name": PEOPLE[0], "probability": 0.06, "current_yes_bid": bid},
+        {"name": PEOPLE[1], "probability": 0.3, "current_yes_bid": 0.29},
+    ]
+    got = move_on_its_page(0.06, 0.44, now, PEOPLE[0].__eq__, answers_then=then)
+    assert got == move
+
+
+@pytest.mark.asyncio
 async def test_things_about_as_likely_from_the_database():
     markets = []
     for i, category in enumerate(("culture", "politics", "tech")):
@@ -473,10 +598,17 @@ async def test_things_about_as_likely_from_the_database():
     assert {row["market_id"]: row["rendered_percent"] for row in built.rows} == {
         market["id"]: _page(market)[PEOPLE[0]] for market in markets
     }
+    for market in markets:
+        market["outcomes"][0].update(current_yes_bid=0, current_yes_ask=1.0)
+    stored = [_stored(market) for market in markets]
+    held.scalars = lambda: SimpleNamespace(all=lambda: stored)
+    built = await produce_cross_domain_yardsticks(db, now=NOW)
+    assert not getattr(built, "rows", None), built
 
 
 @pytest.mark.asyncio
-async def test_the_biggest_movers_from_the_database():
+@pytest.mark.parametrize("yes", [(0.455, 0.45, 0.46), (0.455, 0, 0.91)])
+async def test_the_biggest_movers_from_the_database(yes):
     markets, readings = [], []
     for i, league in enumerate(("Ashfern", "Dorrin", "Varn")):
         market = _market(465 + i, f"Will the {league} ferry sail?", {})
@@ -484,7 +616,7 @@ async def test_the_biggest_movers_from_the_database():
             {"id": 4650 + 10 * i + n, "name": name}
             for n, name in enumerate(("Yes", "No", "Tie"))
         ]
-        _quoted(market, (0.455, 0.45, 0.46), (0.515, 0.51, 0.52), NO_BID[3])
+        _quoted(market, yes, (0.515, 0.51, 0.52), NO_BID[3])
         stored = _stored(market)
         stored.llm_league = league
         stored.created_at = NOW - timedelta(days=60)
@@ -511,6 +643,10 @@ async def test_the_biggest_movers_from_the_database():
 
     db.execute.side_effect = answer
     built = await produce_biggest_movers("today", db, now=NOW)
+    if yes[1] == 0:
+        assert not getattr(built, "rows", None), built
+        assert "Yes" not in _page(markets[0][0])
+        return
     # The page gives the half per cent to the favourite: 52 and 45.
     assert [row["rendered_percent"] for row in built.rows] == [45, 45, 45], built
     assert _page(markets[0][0]) == {"Yes": 45, "No": 52}
@@ -551,6 +687,39 @@ async def test_a_series_from_the_database():
     )
     rows = {row["market_id"]: row["rendered_percent"] for row in built.rows}
     assert rows == {480: 60, 481: _page(market)["Ashfern 2-0"]}
+
+    # The likeliest score by its stored price is one that nobody bids on.
+    _quoted(market, (0.5, 0, 1.0), (0.355, 0.35, 0.36), (0.245, 0.24, 0.25), NO_BID[3])
+    loaded = await _load_series_hub_from_db(
+        _session([winner, market]), {"series_market_ids": [480, 481]}
+    )
+    built = select_series_hub(
+        loaded,
+        rule={"team_a": "Ashfern", "team_b": "Dorrin", "best_of": 3},
+        now=NOW,
+    )
+    (score,) = [row for row in built.rows if row["market_id"] == 481]
+    assert score["label"].endswith("Ashfern 2-1")
+    assert score["rendered_percent"] == _page(market)["Ashfern 2-1"]
+
+
+def test_the_tracked_answer_is_one_that_its_page_prints():
+    market = _stored(_quoted(_hosts()[0], *HELD_BACK_HIGH))
+    readings = {
+        out.id: [
+            SimpleNamespace(
+                bookmaker="kalshi",
+                captured_at=NOW,
+                valid_until=None,
+                probability=out.current_probability,
+                yes_bid=out.current_yes_bid,
+                yes_ask=out.current_yes_ask,
+            )
+        ]
+        for out in market.outcomes
+    }
+    name, _ = _snapshot_series_for_market(market, market.outcomes, readings)
+    assert name == PEOPLE[0]
 
 
 @pytest.mark.parametrize(

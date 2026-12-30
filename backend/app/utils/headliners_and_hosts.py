@@ -35,6 +35,7 @@ from app.utils.roundup_containers import (
     validate_roundup_definition,
 )
 from app.utils.roundup_page_percent import (
+    as_on_their_pages,
     book_columns,
     percent_on_its_page,
     percent_text,
@@ -221,7 +222,7 @@ def select_headliners_and_hosts(
 ) -> RoundupMembers | RoundupRefusal:
     matched_markets: list[Mapping[str, Any]] = []
     card_title = "Headliners & hosts"
-    for m in markets:
+    for m in as_on_their_pages(markets):
         if not isinstance(m, Mapping) or not isinstance(m.get("id"), int):
             continue
         if str(m.get("status") or "open").strip().lower() != "open":

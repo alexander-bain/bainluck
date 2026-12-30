@@ -35,6 +35,7 @@ from app.utils.roundup_containers import (
     validate_roundup_definition,
 )
 from app.utils.roundup_page_percent import (
+    as_on_their_pages,
     book_columns,
     percent_on_its_page,
     percent_text,
@@ -356,7 +357,7 @@ def select_league_award_ladders(
         return RoundupRefusal([("unsupported_sport", sport)])
 
     buckets: dict[str, tuple[str, list[Mapping[str, Any]]]] = {}
-    for m in markets:
+    for m in as_on_their_pages(markets):
         if not isinstance(m, Mapping) or not isinstance(m.get("id"), int):
             continue
         classified = _classify_award(m, sport)

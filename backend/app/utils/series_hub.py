@@ -53,6 +53,7 @@ from app.utils.container_presentation import (
 from app.utils.field_band import _validate_narrative_copy
 from app.utils.postseason_series import PlayoffSeries, certain_to_be_played
 from app.utils.roundup_page_percent import (
+    as_on_their_pages,
     book_columns,
     percent_on_its_page,
     percent_text,
@@ -1011,7 +1012,7 @@ def _format_series_member_market(
     now: Optional[datetime] = None,
 ) -> dict[str, Any]:
     """Normalize a series market or prop/path market into a container member envelope."""
-    card = copy.deepcopy(dict(raw_market))
+    card = copy.deepcopy(as_on_their_pages((raw_market,))[0])
     mid = int(card.get("id") or card.get("market_id") or 0)
     card.setdefault("id", mid)
     card.setdefault("market_id", mid)

@@ -37,7 +37,13 @@ from app.utils.lopsided_group_guard import (
     repair_lopsided_group,
 )
 from app.utils.odds_math import devig_consensus
-from app.utils.roundup_page_percent import book_columns, move_on_its_page
+from app.utils.outcome_display import open_kalshi_yes_bid
+from app.utils.roundup_page_percent import (
+    as_on_their_pages,
+    book_columns,
+    move_on_its_page,
+    nobody_bids,
+)
 
 if TYPE_CHECKING:
     from app.utils.roundup_containers import (
@@ -132,6 +138,7 @@ TRAP_KEYS = (
     "transient_venue_correction",
     "below_min_move",
     "collapsed_deadline_duplicate",
+    "nobody_bids",
 )
 
 
@@ -914,7 +921,7 @@ def select_biggest_movers(
     trap_counts: dict[str, int] = {k: 0 for k in TRAP_KEYS}
     qualified_raw: list[dict[str, Any]] = []
 
-    for raw_market in markets:
+    for raw_market in as_on_their_pages(markets):
         if not isinstance(raw_market, Mapping):
             continue
         try:
@@ -938,6 +945,13 @@ def select_biggest_movers(
                 continue
 
             start_obs, now_obs = resolved
+            # The reading comes from its history, so the answer's own quote is asked for here.
+            if any(
+                out.get("name") == raw_market.get("outcome_name") and nobody_bids(raw_market, out)
+                for out in _iter_outcome_dicts(raw_market)
+            ):
+                trap_counts["nobody_bids"] += 1
+                continue
             # The percent that the market's own page prints, while the page still shows this
             # reading, and the earlier one on the same scale. Without that there is no move.
             move = move_on_its_page(
@@ -1307,6 +1321,8 @@ def _snapshot_series_for_market(
         ranked_outcomes = sorted(
             outcomes,
             key=lambda o: (
+                # An answer that nobody bids on has no number on the page, so it can't lead.
+                open_kalshi_yes_bid(market, o) == 0,
                 -(float(getattr(o, "current_probability", None) or 0.0)),
                 int(getattr(o, "id", 0)),
             ),

@@ -33,6 +33,7 @@ from app.utils.roundup_containers import (
     validate_roundup_definition,
 )
 from app.utils.roundup_page_percent import (
+    as_on_their_pages,
     book_columns,
     percent_on_its_page,
     percent_text,
@@ -556,7 +557,7 @@ def select_league_division_races(
         return RoundupRefusal([("unsupported_sport", sport)])
 
     grouped: dict[str, list[Mapping[str, Any]]] = {d: [] for d in cfg["divisions"]}
-    for m in markets:
+    for m in as_on_their_pages(markets):
         if not isinstance(m, Mapping) or not isinstance(m.get("id"), int):
             continue
         div = _match_league_and_division(m, sport)

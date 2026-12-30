@@ -34,6 +34,7 @@ from app.utils.roundup_containers import (
     validate_roundup_definition,
 )
 from app.utils.roundup_page_percent import (
+    as_on_their_pages,
     book_columns,
     percent_on_its_page,
     percent_text,
@@ -257,7 +258,7 @@ def select_ceremony_award_categories(
 
     grouped: dict[str, dict[str, tuple[Mapping[str, Any], str, dict[str, tuple[str, float]]]]] = {}
 
-    for m in markets:
+    for m in as_on_their_pages(markets):
         if not isinstance(m, Mapping) or not isinstance(m.get("id"), int):
             continue
         title = str(m.get("name") or m.get("title") or "").strip()

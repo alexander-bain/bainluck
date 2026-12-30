@@ -44,6 +44,7 @@ from app.utils.roundup_containers import (
     validate_roundup_definition,
 )
 from app.utils.roundup_page_percent import (
+    as_on_their_pages,
     book_columns,
     game_side_percent,
     price_on_its_page,
@@ -195,7 +196,7 @@ def _extract_yardstick_candidates(
     min_volume_24h: float,
 ) -> list[YardstickItem]:
     pool: list[YardstickItem] = []
-    for raw in items:
+    for raw in as_on_their_pages(items):
         if not isinstance(raw, Mapping) or not isinstance(raw.get("id"), int):
             continue
         item_id = int(raw["id"])

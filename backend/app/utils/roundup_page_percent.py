@@ -71,6 +71,43 @@ def book_columns(market: Any, outcome: Any) -> dict[str, float]:
     return book if ask is None else {**book, "current_yes_ask": ask}
 
 
+def nobody_bids(market: Mapping[str, Any], answer: Any) -> bool:
+    """Whether the page prints no number for this answer, whatever price is stored (418-A)."""
+    if not isinstance(answer, Mapping):
+        return False
+    listing = SimpleNamespace(source=market.get("source"), status=market.get("status"))
+    book = SimpleNamespace(
+        current_yes_bid=_chance(answer.get("current_yes_bid")),
+        is_winner=answer.get("is_winner"),
+        resolution_source=answer.get("resolution_source"),
+    )
+    return open_kalshi_yes_bid(listing, book) == 0
+
+
+def as_on_their_pages(markets: Iterable[Any]) -> list[Any]:
+    """The markets a card picks from, without the prices that their pages hold back.
+
+    Every selector starts here, so an answer that nobody bids on can't be a row, a leader or
+    a move. It stays in its list, where it takes no share.
+    """
+    screened = []
+    for market in markets:
+        if isinstance(market, Mapping):
+            market = {
+                **market,
+                **{
+                    field: [
+                        {**a, "probability": None} if nobody_bids(market, a) else a
+                        for a in market[field]
+                    ]
+                    for field in ("outcomes", "top_outcomes")
+                    if isinstance(market.get(field), (list, tuple))
+                },
+            }
+        screened.append(market)
+    return screened
+
+
 def _rows_of(market: Mapping[str, Any], answers: Iterable[Any]) -> list[dict]:
     """The answers as the page prepares them for its rule, unpriced ones included."""
     listing = SimpleNamespace(source=market.get("source"), status=market.get("status"))
@@ -99,23 +136,23 @@ def _price_in(
     probability: float,
     market: Mapping[str, Any],
     is_the_answer: Callable[[str], bool],
-) -> tuple[bool, PagePrice | None]:
-    """Whether the market prices this answer so, and its share of 100 if it has one."""
+) -> tuple[dict | None, PagePrice | None]:
+    """The answer that the market prices so, and its share of 100 if it has one."""
     listed = market.get("outcomes")
     answers = listed or market.get("top_outcomes") or ()
     rows = _rows_of(market, answers)
-    answer = next(
-        (
-            row
-            for row in rows
-            if row["probability"] is not None
-            and abs(row["probability"] - probability) < _SAME_PRICE
-            and is_the_answer(str(row.get("name") or ""))
-        ),
-        None,
-    )
-    if answer is None:
-        return False, None
+    priced_so = [
+        row
+        for row in rows
+        if row["probability"] is not None
+        and abs(row["probability"] - probability) < _SAME_PRICE
+        and is_the_answer(str(row.get("name") or ""))
+    ]
+    if not priced_so:
+        return None, None
+    answer = min(priced_so, key=lambda row: bool(row.get("kalshi_no_bid")))
+    if answer.get("kalshi_no_bid"):
+        return answer, None
     # A short list, or one with an answer of unknown price, is never scaled up to 100.
     normalize_display_probs(
         rows,
@@ -125,27 +162,34 @@ def _price_in(
     )
     shared = answer.get("rendered_percent")
     if shared is None:
-        return True, None
-    return True, PagePrice(float(answer["probability"]), int(shared))
+        return answer, None
+    return answer, PagePrice(float(answer["probability"]), int(shared))
 
 
 def price_on_its_page(
     probability: float,
     markets: Iterable[Mapping[str, Any]],
     is_the_answer: Callable[[str], bool],
-) -> PagePrice:
+) -> PagePrice | None:
     """The chance and percent on the page of the first market pricing this answer so.
 
     ``markets`` come in the order the card would link to them. Name and price must both
     match: two answers at one price can print two numbers, and a blended chance belongs to
-    no page.
+    no page. ``None`` when the only page with this price holds it back: nobody bids on it.
     """
+    withheld = False
     for market in markets:
-        found, shared = _price_in(probability, market, is_the_answer)
+        answer, shared = _price_in(probability, market, is_the_answer)
         if shared is not None:
             return shared
-        if found:
+        if answer is None:
+            continue
+        if not answer.get("kalshi_no_bid"):
             break
+        withheld = True
+    else:
+        if withheld:
+            return None
     return PagePrice(probability, whole_percent(probability))
 
 
@@ -168,14 +212,19 @@ def move_on_its_page(
     list of 124 is up 7 in shares (42 to 49), and never 55 to 49. While the page prints the
     reading itself, both ends are readings. When it prints a share, the earlier end has to
     be a share too, which takes every answer's earlier reading (``answers_then``). Two
-    shares that move against the readings say nothing about this answer.
+    shares that move against the readings say nothing about this answer. Neither end may be
+    a price that nobody bid on.
     """
     percent = percent_on_its_page(now, (market,), is_the_answer)
+    if percent is None:
+        return None
+    answer, earlier = _price_in(
+        then, {**market, "outcomes": answers_then, "top_outcomes": None}, is_the_answer
+    )
+    if answer is not None and answer.get("kalshi_no_bid"):
+        return None
     if abs(percent - now * 100) < 1:
         return Move(whole_percent(then), percent)
-    if not answers_then:
-        return None
-    _, earlier = _price_in(then, {**market, "outcomes": answers_then}, is_the_answer)
     if earlier is None or (percent - earlier.percent) * (now - then) < 0:
         return None
     return Move(earlier.percent, percent)
@@ -185,9 +234,10 @@ def percent_on_its_page(
     probability: float,
     markets: Iterable[Mapping[str, Any]],
     is_the_answer: Callable[[str], bool],
-) -> int:
+) -> int | None:
     """The whole percent of :func:`price_on_its_page`."""
-    return price_on_its_page(probability, markets, is_the_answer).percent
+    price = price_on_its_page(probability, markets, is_the_answer)
+    return None if price is None else price.percent
 
 
 def game_side_percent(side: float, other: float) -> int:

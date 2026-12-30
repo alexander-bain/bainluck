@@ -41,6 +41,7 @@ from app.utils.roundup_containers import (
     validate_roundup_definition,
 )
 from app.utils.roundup_page_percent import (
+    as_on_their_pages,
     book_columns,
     move_on_its_page,
     percent_text,
@@ -371,7 +372,7 @@ def select_long_shot_movers(
 ) -> RoundupMembers | RoundupRefusal:
     effective_now = _coerce_utc(now)
     raw_movers: list[LongShotMover] = []
-    for m in markets:
+    for m in as_on_their_pages(markets):
         mover = _extract_best_mover_from_market(
             m,
             now=effective_now,
