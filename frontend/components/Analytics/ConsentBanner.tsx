@@ -119,7 +119,8 @@ export function ConsentBanner() {
               </button>
               <button
                 onClick={() => {
-                  rememberMetaAccepted();
+                  // Only a yes given with the Meta wording on screen covers it.
+                  if (fromMetaAd || showDetails) rememberMetaAccepted();
                   setConsent('all');
                 }}
                 className="px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-white bg-graphite hover:bg-ink rounded-lg transition-colors"
@@ -175,8 +176,8 @@ export function ConsentBanner() {
                     If you come from one of our ads on Facebook or Instagram, we tell
                     Meta when you play your fifth card, so it can show our ads to people
                     who like to play. Meta&apos;s code also collects your IP address, browser and
-                    device details and the page address, and uses cookies. Decline or
-                    choose Analytics only before then, and it does not load.
+                    device details and the page address, and uses cookies. Press
+                    Decline before then, and it does not load.
                   </p>
                 </div>
 

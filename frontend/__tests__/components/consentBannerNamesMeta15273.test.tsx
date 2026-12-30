@@ -78,6 +78,28 @@ describe("the privacy notice names Meta to Meta ad visitors", () => {
     expect(mockSetConsent).toHaveBeenLastCalledWith("all");
   });
 
+  it("does not take an ordinary Accept as a yes to telling Meta", async () => {
+    await open("");
+    await press("Accept");
+    expect(mockSetConsent).toHaveBeenLastCalledWith("all");
+    expect(metaWasAccepted()).toBe(false);
+  });
+
+  it("takes an Accept with Details open, where Meta is named", async () => {
+    await open("");
+    await press("Details");
+    await press("Accept");
+    expect(metaWasAccepted()).toBe(true);
+  });
+
+  it("explains how to stop it with a button that every screen size shows", async () => {
+    await open("?utm_source=meta&utm_medium=paid");
+    await press("Details");
+    const panel = host.querySelector('[data-testid="consent-details-panel"]')?.textContent ?? "";
+    expect(panel).toContain("Press Decline before then");
+    expect(panel).not.toContain("Analytics only");
+  });
+
   it("counts only paid links from Facebook or Instagram", () => {
     expect(isMetaAdVisit("?utm_source=meta&utm_medium=paid_social")).toBe(true);
     expect(isMetaAdVisit("?utm_source=instagram&utm_medium=paid")).toBe(true);
