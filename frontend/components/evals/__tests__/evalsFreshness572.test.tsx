@@ -148,13 +148,13 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
       expect(summaryFigures[3].getAttribute("data-truth")).toBe("reviewed");
       expect(summaryFigures[3].getAttribute("data-as-of")).toBe("2026-12-30");
       expect(summaryFigures[3].getAttribute("data-source")).toContain(
-        "/tree/63b85050ac/backend/scripts/evals"
+        "/tree/ae8ec70d14/backend/scripts/evals"
       );
-      const unregLink = lib.el.querySelector('a[data-unregistered-sha="63b85050ac"]');
+      const unregLink = lib.el.querySelector('a[data-unregistered-sha="ae8ec70d14"]');
       expect(unregLink).not.toBeNull();
-      expect(unregLink?.getAttribute("href")).toContain("/tree/63b85050ac/backend/scripts/evals");
+      expect(unregLink?.getAttribute("href")).toContain("/tree/ae8ec70d14/backend/scripts/evals");
       expect(unregLink?.parentElement?.textContent).toContain("Dec 30");
-      expect(unregLink?.parentElement?.textContent).toContain("63b85050ac");
+      expect(unregLink?.parentElement?.textContent).toContain("ae8ec70d14");
 
       const row = lib.el.querySelector('[data-family="guess_card_quality"]');
       expect(row).not.toBeNull();

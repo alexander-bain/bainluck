@@ -89,7 +89,7 @@ describe("the committed scoreboard", () => {
       asOf: "2026-12-30",
       source: sourceLink("scoreboard-unregistered"),
     });
-    expect(unreg.source.href).toContain("/tree/63b85050ac/backend/scripts/evals");
+    expect(unreg.source.href).toContain("/tree/ae8ec70d14/backend/scripts/evals");
     expect(unreg.source.href).not.toBe(inv.source.href);
   });
 });
