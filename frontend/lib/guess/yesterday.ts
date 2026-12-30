@@ -1,6 +1,6 @@
 // What someone back for today's game got yesterday, in one line for the top of card 1 (#15273).
 //
-// It is read from the games this browser already keeps (470: A). Yesterday's answers are scored on
+// It is read from the games this browser already keeps (470: A). The answers are scored on
 // yesterday's cards, which are asked for as anyone can. Nothing about the player is sent or stored,
 // and a browser with no finished five cards from yesterday asks for nothing.
 
@@ -25,7 +25,7 @@ export function daysInARow(day: string): number {
 const asked = new Map<string, Promise<string | null>>();
 
 /** Forget everything, as a fresh page does. */
-export function resetYesterdayForTests(): void {
+export function resetGreetingForTests(): void {
   asked.clear();
 }
 

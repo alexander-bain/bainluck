@@ -16,7 +16,7 @@ import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer, saveGame, saveGuessLastSignedIn, type Phase } from "@/lib/guess/storage";
 import type { GamePack, PackCard, PlayerEntry } from "@/lib/guess/types";
 import { resetVersionsForTests } from "@/lib/guess/versions";
-import { daysInARow, resetYesterdayForTests, yesterdayLine } from "@/lib/guess/yesterday";
+import { daysInARow, resetGreetingForTests, yesterdayLine } from "@/lib/guess/yesterday";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -67,7 +67,7 @@ describe("#15273: a greeting for someone who played yesterday", () => {
     });
     window.localStorage.clear();
     window.sessionStorage.clear();
-    resetYesterdayForTests();
+    resetGreetingForTests();
     resetVersionsForTests();
     resetDailyFunnelAttributionForTests();
     packVersion = undefined;
@@ -113,7 +113,7 @@ describe("#15273: a greeting for someone who played yesterday", () => {
   it("says the points of a finished game, and no score at all for none right", async () => {
     const me = played(YESTERDAY, 8, { answers: 15, phase: "results" });
     expect(await yesterdayLine(TODAY)).toBe(`You scored ${totalPoints(packOf(YESTERDAY), me)} yesterday. Day 2!`);
-    resetYesterdayForTests();
+    resetGreetingForTests();
     played(YESTERDAY, 0);
     expect(await yesterdayLine(TODAY)).toBe("Welcome back! Day 2!");
   });
@@ -139,11 +139,11 @@ describe("#15273: a greeting for someone who played yesterday", () => {
     played(YESTERDAY, 3, { version: "one" });
     packVersion = "two";
     expect(await yesterdayLine(TODAY)).toBeNull();
-    resetYesterdayForTests();
+    resetGreetingForTests();
     packVersion = "one";
     status = 503;
     expect(await yesterdayLine(TODAY)).toBeNull();
-    resetYesterdayForTests();
+    resetGreetingForTests();
     status = 200;
     expect(await yesterdayLine(TODAY)).toBe("You got 3 of 5 yesterday. Day 2!");
   });
@@ -160,7 +160,7 @@ describe("#15273: a greeting for someone who played yesterday", () => {
       });
     }
     jest.mocked(Math.random).mockRestore();
-    return host.querySelector('[data-testid="identity-word"]')?.textContent ?? null;
+    return host.querySelector('[data-testid="identity-row-guessing-game"] [data-testid="identity-word"]')?.textContent ?? null;
   }
 
   it("takes the place of the line above an ad visitor's card 1", async () => {
