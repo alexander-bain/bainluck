@@ -23,12 +23,13 @@ LAST_SERVED_DAY = MODELS[LEGACY_MODEL].shutdown - timedelta(days=1)
 
 @pytest.fixture(autouse=True)
 def approved_launch(monkeypatch):
-    """The one-off was approved on one model at one pair of rates. That model is no
-    longer any task's default (#11042) and stops being served on its shutdown date, so
-    the worker runs only where the task's variable names it, on a day before that date.
-    Both are fixed here; with the real clock these tests went red on the shutdown date."""
+    """The one-off was approved on one model at one pair of rates. Its task is held on
+    that model (#11042, Decision 922 C) until the model's shutdown date, when the
+    registry resolves the task to the replacement and the worker stops by design. So
+    the worker runs on a day before that date, with no variable moving its task. Both
+    are fixed here; with the real clock these tests went red on the shutdown date."""
     monkeypatch.delenv("LLM_MODEL", raising=False)
-    monkeypatch.setenv(MODEL_VARIABLE, LEGACY_MODEL)
+    monkeypatch.delenv(MODEL_VARIABLE, raising=False)
     clock = SimpleNamespace(day=LAST_SERVED_DAY - timedelta(days=30))
 
     class Clock(datetime):
@@ -636,11 +637,13 @@ def test_the_worker_still_names_the_model_and_rates_it_was_approved_on():
     assert (worker.MODEL, worker.RATES) == (LEGACY_MODEL, (0.15, 0.60))
 
 
-async def test_without_the_variable_the_worker_stops_before_it_buys_anything(
+async def test_once_its_task_is_moved_the_worker_stops_before_it_buys_anything(
     journal, market_block, monkeypatch
 ):
-    """The registry's default is no longer the approved model: nothing is asked, booked or written."""
-    monkeypatch.delenv(MODEL_VARIABLE)
+    """The task's own variable releases it to the replacement, which the plan never
+    approved: nothing is asked, booked or written."""
+    assert resolve_model(worker.TASK, today=worker.datetime.now(timezone.utc).date()) == worker.MODEL
+    monkeypatch.setenv(MODEL_VARIABLE, REPLACEMENT_MODEL)
     assert resolve_model(worker.TASK) == REPLACEMENT_MODEL != worker.MODEL
     with pytest.raises(worker.PilotStopped, match="differ from the approved plan"):
         worker.preflight({})
@@ -660,7 +663,7 @@ async def test_without_the_variable_the_worker_stops_before_it_buys_anything(
 async def test_the_approved_model_is_asked_through_its_last_day_and_never_after(
     journal, market_block, approved_launch
 ):
-    """On the shutdown date the variable means the replacement, which the plan never approved."""
+    """On the shutdown date the hold ends: the task means the replacement, which the plan never approved."""
     approved_launch.day = LAST_SERVED_DAY
     report = await market_block.run(1)
     assert market_block.calls == {1: 1} and report["counts"] == {"written": 1}

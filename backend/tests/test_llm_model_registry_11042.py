@@ -7,9 +7,10 @@ pin the three rules in ``app.services.llm_models``:
 * the call sites cannot name a model or a token limit themselves. The model
   literal guard scans both ``backend/app`` and ``backend/scripts`` recursively;
 * with no config var set, every task asks its registered default. Since 2026-12-30
-  that is the replacement for every task without a Claude entry (owner-directed),
-  in a reasoning-model request shape; the old model is nobody's default and stays
-  recorded so a config var can put a task back on it until its shutdown date;
+  (Decision 922 C) that is the replacement, in a reasoning-model request shape, for
+  24 tasks; five named tasks are held on the old model until their checks are done,
+  and it stays recorded so a config var can put any task back on it until its
+  shutdown date;
 * an unknown model refuses and a response with no usage has an unknown cost,
   which stops the CU v2 batch instead of counting as free.
 
@@ -340,39 +341,63 @@ def test_a_shut_down_model_is_never_requested_on_or_after_its_date(monkeypatch):
     assert resolve_model("classify", today=SHUTDOWN) == REPLACEMENT_MODEL
 
 
-def test_the_old_model_is_nobodys_default_and_is_still_there_to_roll_back_to(monkeypatch):
-    """Owner-directed, 2026-12-30: no task asks for the retiring model unless a variable
-    says so. It stays recorded, with its date and its replacement, so that variable works
-    until the date and stops meaning the old model on it."""
-    assert LEGACY_MODEL not in {default_model_for_task(task) for task in TASKS}
-    others = sorted(t for t in TASKS if MODELS[default_model_for_task(t)].provider != "anthropic")
-    assert len(others) == len(TASKS) - 5
+HELD_ON_THE_OLD_MODEL = {
+    "cu_v2",
+    "audit_match",
+    "oscars_category_preview",
+    "oscars_movers_summary",
+    "radar_scout_report",
+}
+
+
+def test_five_tasks_are_held_on_the_old_model_and_every_other_one_asks_the_replacement(monkeypatch):
+    """Decision 922 C (ruled 2026-12-30): 24 tasks move to the replacement by default
+    and five named tasks stay on the old model until their checks are done. The old
+    model stays recorded, with its date and its replacement, so a variable can put any
+    task back on it until the date."""
+    others = {t for t in TASKS if MODELS[default_model_for_task(t)].provider != "anthropic"}
+    held = {t for t in others if default_model_for_task(t) == LEGACY_MODEL}
+    moved = others - held
+    assert held == HELD_ON_THE_OLD_MODEL
+    assert (len(TASKS), len(TASKS) - len(others), len(held), len(moved)) == (34, 5, 5, 24)
+    new_shape = {"model": REPLACEMENT_MODEL, "max_completion_tokens": 50, "reasoning_effort": "none", "temperature": 0.2}
+    old_shape = {"model": LEGACY_MODEL, "max_tokens": 50, "temperature": 0.2}
+
+    def asked(task, day):
+        return chat_request_kwargs(task, max_output_tokens=50, temperature=0.2, today=day)
+
     for day in (BEFORE_SHUTDOWN, date(2027, 1, 13), SHUTDOWN, date(2027, 6, 1)):
-        for task in others:
+        for task in sorted(moved):
             assert default_model_for_task(task) == REPLACEMENT_MODEL
-            assert chat_request_kwargs(task, max_output_tokens=50, temperature=0.2, today=day) == {
-                "model": REPLACEMENT_MODEL,
-                "max_completion_tokens": 50,
-                "reasoning_effort": "none",
-                "temperature": 0.2,
-            }
+            assert asked(task, day) == new_shape, (task, day)
+        for task in sorted(held):
+            # Nothing holds past the shutdown date: the date check moves the five too.
+            assert asked(task, day) == (old_shape if day < SHUTDOWN else new_shape), (task, day)
     legacy = MODELS[LEGACY_MODEL]
     assert (legacy.shutdown, legacy.replacement) == (SHUTDOWN, REPLACEMENT_MODEL)
     assert (legacy.input_per_m, legacy.output_per_m) == (0.15, 0.60)
     assert MODELS[REPLACEMENT_MODEL].shutdown is None
-    # The rollback, one task at a time, takes the old request shape with it.
+    # The rollback, one moved task at a time, takes the old request shape with it.
     monkeypatch.setenv("LLM_MODEL_HOOKS", LEGACY_MODEL)
-    assert chat_request_kwargs("hooks", max_output_tokens=50, temperature=0.2, today=BEFORE_SHUTDOWN) == {
-        "model": LEGACY_MODEL,
-        "max_tokens": 50,
-        "temperature": 0.2,
-    }
+    assert asked("hooks", BEFORE_SHUTDOWN) == old_shape
     assert resolve_model("classify", today=BEFORE_SHUTDOWN) == REPLACEMENT_MODEL
     # On and after the date the same variable asks the replacement, in its shape.
     for day in (SHUTDOWN, date(2027, 6, 1)):
-        assert chat_request_kwargs("hooks", max_output_tokens=50, temperature=0.2, today=day)["model"] == (
-            REPLACEMENT_MODEL
-        )
+        assert asked("hooks", day) == new_shape
+
+
+@pytest.mark.parametrize("task", sorted(HELD_ON_THE_OLD_MODEL))
+def test_a_held_task_is_released_by_its_own_variable_and_no_other_task_moves(monkeypatch, task):
+    """The owner's switch for one held group is one config line (805 A)."""
+    monkeypatch.setenv(f"LLM_MODEL_{task.upper()}", REPLACEMENT_MODEL)
+    assert chat_request_kwargs(task, max_output_tokens=50, temperature=0.2, today=BEFORE_SHUTDOWN) == {
+        "model": REPLACEMENT_MODEL,
+        "max_completion_tokens": 50,
+        "reasoning_effort": "none",
+        "temperature": 0.2,
+    }
+    for other in HELD_ON_THE_OLD_MODEL - {task}:
+        assert resolve_model(other, today=BEFORE_SHUTDOWN) == LEGACY_MODEL
 
 
 def test_the_rollback_for_every_task_leaves_the_claude_tasks_alone(monkeypatch):
@@ -497,15 +522,10 @@ class _RecordingClient:
 
 
 @pytest.mark.parametrize(
-    "day,pinned,expected",
-    [
-        (BEFORE_SHUTDOWN, None, REPLACEMENT_MODEL),
-        (BEFORE_SHUTDOWN, LEGACY_MODEL, LEGACY_MODEL),
-        (SHUTDOWN, LEGACY_MODEL, REPLACEMENT_MODEL),
-        (SHUTDOWN, None, REPLACEMENT_MODEL),
-    ],
+    "day,pinned",
+    [(BEFORE_SHUTDOWN, None), (BEFORE_SHUTDOWN, LEGACY_MODEL), (SHUTDOWN, LEGACY_MODEL), (SHUTDOWN, None)],
 )
-def test_five_scripts_follow_the_registry_and_book_their_own_tasks(monkeypatch, day, pinned, expected):
+def test_five_scripts_follow_the_registry_and_book_their_own_tasks(monkeypatch, day, pinned):
     from types import SimpleNamespace
 
     if pinned:
@@ -546,8 +566,11 @@ def test_five_scripts_follow_the_registry_and_book_their_own_tasks(monkeypatch, 
     tasks = ["hooks", "hooks", "audit_match", "social_ground_truth", "enrich_ground_truth"]
     assert {task for (_, task), spend in ledger.tasks.items() if spend > 0} == set(tasks)
     assert len(client.calls) == 5
-    for call, limit in zip(client.calls, (150, 50, 800, 4000, 300)):
-        assert call["model"] == expected
+    for call, task, limit in zip(client.calls, tasks, (150, 50, 800, 4000, 300)):
+        # Before the date: the old model where it is pinned, and for the held audit task.
+        old = day < SHUTDOWN and (pinned == LEGACY_MODEL or task in HELD_ON_THE_OLD_MODEL)
+        expected = LEGACY_MODEL if old else REPLACEMENT_MODEL
+        assert call["model"] == expected, task
         if expected == LEGACY_MODEL:
             assert call["max_tokens"] == limit and "max_completion_tokens" not in call
         else:
@@ -643,19 +666,7 @@ def _profiles(write_session):
     return out
 
 
-async def test_cu_v2_default_records_the_replacement_and_its_cost(monkeypatch):
-    client, write_session = _install(monkeypatch, usage=_Usage(900, 260))
-    stats = await enrich_cu_v2_profiles(limit=1)
-    call = client.calls[0]
-    assert call["model"] == REPLACEMENT_MODEL and call["max_completion_tokens"] == 500
-    assert call["reasoning_effort"] == "none" and "max_tokens" not in call
-    assert [p["model"] for p in _profiles(write_session)] == [REPLACEMENT_MODEL]
-    assert stats["estimated_cost_usd"] == pytest.approx((900 * 0.10 + 260 * 0.50) / 1e6)
-    assert stats["cost_unknown_responses"] == 0
-
-
-async def test_cu_v2_pinned_back_records_the_legacy_model_and_its_cost(monkeypatch):
-    monkeypatch.setenv("LLM_MODEL_CU_V2", LEGACY_MODEL)
+async def test_cu_v2_default_records_the_legacy_model_and_its_cost(monkeypatch):
     client, write_session = _install(monkeypatch, usage=_Usage(900, 260))
     stats = await enrich_cu_v2_profiles(limit=1)
     assert client.calls[0]["model"] == LEGACY_MODEL and client.calls[0]["max_tokens"] == 500
@@ -719,7 +730,7 @@ async def test_cu_v2_a_malformed_answer_with_known_usage_is_still_paid_for(monke
     client, _ = _install(monkeypatch, usage=_Usage(900, 260), rows=1, contents=[_MALFORMED])
     stats = await enrich_cu_v2_profiles(limit=1)
     assert len(client.calls) == 1 and stats["errors"] == 1
-    assert stats["estimated_cost_usd"] == pytest.approx((900 * 0.10 + 260 * 0.50) / 1e6)
+    assert stats["estimated_cost_usd"] == pytest.approx((900 * 0.15 + 260 * 0.60) / 1e6)
     assert (stats["input_tokens"], stats["output_tokens"]) == (900, 260)
 
 
