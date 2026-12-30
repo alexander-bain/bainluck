@@ -741,3 +741,78 @@ class TestFirstLiveAttachmentOrientation:
         assert wp_snap["away_win_probability"] == exp_away_prob
         assert wp_snap["game_state"]["home_score"] == exp_home_score
         assert wp_snap["game_state"]["away_score"] == exp_away_score
+
+    @pytest.mark.asyncio
+    async def test_swapped_tbd_attach_then_followup_exact_zero_end_to_end(self, monkeypatch):
+        """End-to-end #16899 guard: fails if orient_espn_event_to_row OR is-not-None is reverted."""
+        kickoff = datetime.now(timezone.utc) - timedelta(minutes=12)
+        existing = _make_tbd_row(
+            home="Utah Utes",
+            away="TBD",
+            home_team_id=UTAH_TEAM_ID,
+            away_team_id=TBD_TEAM_ID,
+            commence_time=kickoff,
+            external_id=None,
+        )
+        session = _FakeRegistrySession(
+            structured_candidates=[existing],
+            sport_id=SPORT_ID,
+            teams=_make_teams(include_miami=True),
+        )
+        # Provider reverses teams and reports its home (Miami) at 100%, 35-0.
+        ee = _make_live_espn_event(
+            home_team=_make_espn_team("2390", "Miami Hurricanes", "Miami", "MIA"),
+            away_team=_make_espn_team("254", "Utah Utes", "Utah", "UTAH"),
+            kickoff=kickoff,
+            home_win_probability=1.0,
+            home_score=35,
+            away_score=0,
+        )
+
+        wp_writes = []
+        wp_snaps = []
+
+        async def _capture_write(
+            sess, event, source, prob, *, publication_writer=None, values=None, trace_inputs=None
+        ):
+            wp_writes.append({"prob": prob, "values": values, "witness": trace_inputs()})
+
+        async def _capture_wp_snapshot(sess, **kwargs):
+            wp_snaps.append(kwargs)
+            return None, False
+
+        monkeypatch.setattr(
+            "app.utils.nonvenue_live_push.write_nonvenue_probability", _capture_write
+        )
+        monkeypatch.setattr(
+            "app.tasks.snapshots._create_or_update_win_prob_snapshot", _capture_wp_snapshot
+        )
+
+        # First live update attaches via event_registry and orients ee onto the row.
+        stats: dict = {}
+        await create_events_from_unmatched_espn(session, [], [ee], NCAAF, stats)
+        assert stats["espn_events_attached"] == 1
+        assert existing.home_team_name == "Utah Utes"
+        assert existing.away_team_name == "Miami Hurricanes"
+        assert wp_writes[0]["prob"] == 0.0
+        assert wp_writes[0]["witness"]["home_score"] == 0
+        assert wp_writes[0]["witness"]["away_score"] == 35
+
+        # Follow-up poll by espn_id repeats the same reading; away must remain 1.0 (not None).
+        existing.status = "live"
+        changed = await write_espn_win_probability(
+            session, existing, ee, "espn_id", set(), stats
+        )
+        assert changed is True
+        snapshots = [obj for obj in session.added if isinstance(obj, ESPNSnapshot)]
+        assert len(snapshots) == 2
+        for snap in snapshots:
+            assert snap.home_win_probability == 0.0
+            assert snap.away_win_probability == 1.0
+            assert snap.home_score == 0
+            assert snap.away_score == 35
+        assert len(wp_snaps) == 1
+        assert wp_snaps[0]["home_win_probability"] == 0.0
+        assert wp_snaps[0]["away_win_probability"] == 1.0
+        assert wp_snaps[0]["game_state"]["home_score"] == 0
+        assert wp_snaps[0]["game_state"]["away_score"] == 35
