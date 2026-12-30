@@ -5024,7 +5024,18 @@ def _winner_boards_first(
         wordings=[[(t, e) for t, e in wording] for wording in wordings],
         names_it=names_every_word,
         is_decided=_search_board_is_decided,
+        review_leads=_is_the_reviewed_title_board,
     )
+
+
+def _is_the_reviewed_title_board(market) -> bool:
+    """#16893: the board a review named the title's own ("NFL Super Bowl Winner"), while
+    it is that board. Once the sportsbook has rolled it to another edition it is counted
+    by its words like any other (`_is_current_2027_super_bowl`). The number is asked
+    first, so no other row's columns are read."""
+    return getattr(
+        market, "id", None
+    ) == SUPER_BOWL_2027_BOARD_ID and _is_current_2027_super_bowl(market)
 
 
 def _query_topic_match(market, expanded: list[tuple[str, str | None]]) -> bool:

@@ -1034,6 +1034,8 @@ def compose_container_caption(
         )
 
         gated_on = discover_collection_explanations_enabled()
+        if "readings" in raw_caption and not gated_on:
+            return None
         commentary_raw = str(raw_caption.get("commentary") or "").strip()
         if gated_on and explanation_repeats_card_numbers(commentary_raw):
             return None
@@ -1044,6 +1046,8 @@ def compose_container_caption(
         caption = sanitize_grouping_caption(words, members=members)["caption"]
         if caption is not None:
             caption["order"] = {key: raw_caption.get(key) for key in ORDER_FIELDS}
+            if "readings" in raw_caption:
+                caption["order"]["readings"] = raw_caption["readings"]
             if gated_on and raw_caption.get("facts_as_of") is not None:
                 caption["facts_as_of"] = raw_caption.get("facts_as_of")
         return caption

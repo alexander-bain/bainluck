@@ -304,7 +304,7 @@ enum DiscoverGroupRows {
                         probability: rung.probability,
                         movement: matching?.movement ?? rung.movement,
                         sourceMark: data.resolvedSourceMark(for: matching),
-                        renderedPercent: matching?.renderedPercent
+                        renderedPercent: DiscoverOptionPercent14071.of(rung.label, at: rung.probability, in: data)
                     )
                 }
             } else if let rung = markedRung(in: points) {
@@ -317,7 +317,7 @@ enum DiscoverGroupRows {
                     probability: rung.probability,
                     movement: matching?.movement ?? rung.movement,
                     sourceMark: data.resolvedSourceMark(for: matching),
-                    renderedPercent: matching?.renderedPercent
+                    renderedPercent: DiscoverOptionPercent14071.of(rung.label, at: rung.probability, in: data)
                 )
             }
         }
