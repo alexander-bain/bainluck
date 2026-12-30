@@ -55,6 +55,15 @@ SYSTEM = (
 
 _LINK_RE = re.compile(r"https?:|www\.|\S+@\S+", re.IGNORECASE)
 
+#: Any word of betting, solicitation or not ("a safe bet" goes too): the game is not one, and a bot's
+#: line is shown as it came. This adds to the reader-language check the card writer uses.
+_BETTING_RE = re.compile(
+    r"\b(?:bets?|bett(?:ing|ors?)|wager\w*|gambl\w*|odds|parlays?|punt(?:s|ers?|ing)?|book(?:ie|maker)s?|"
+    r"sports?\s?books?|casinos?|lotter(?:y|ies)|jackpots?|payouts?|money\s?lines?|point spreads?|over/under|stak(?:e|es|ed|ing)|"
+    r"(?:put|lay|risk|place)\s+(?:(?:your|some|my|real|the)\s+)*(?:money|cash|dollars?|bucks|\$))",
+    re.IGNORECASE,
+)
+
 
 def snapshot_identity(day_iso: str) -> str:
     return f"{SNAPSHOT_PREFIX}{day_iso}"
@@ -109,7 +118,7 @@ def clean_reason(raw: Any) -> str:
     from app.utils.guess_daily_writer import has_banned_reader_language
 
     line = " ".join(raw.split()) if isinstance(raw, str) else ""
-    if len(line) > MAX_REASON_CHARS or _LINK_RE.search(line) or has_banned_reader_language(line):
+    if len(line) > MAX_REASON_CHARS or _LINK_RE.search(line) or _BETTING_RE.search(line) or has_banned_reader_language(line):
         return ""
     return line
 
