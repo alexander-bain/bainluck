@@ -621,3 +621,197 @@ def test_cli_refuses_ambiguous_multi_grader_file_and_succeeds_with_reviewer(tmp_
     assert payload["train_labels"] == 1
     assert payload["holdout_labels"] == 0
     assert payload["dropped_no_label_time"] == 0
+
+
+def test_disjoint_market_multi_grader_rejected_without_reviewer(tmp_path):
+    """Checker #8209998199: two graders on disjoint markets must NOT pool silently."""
+    import json
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    import pytest
+
+    from scripts.replay_discover_ranking import (
+        AmbiguousMultiGraderError,
+        load_labels_from_file,
+        partition_label_rows,
+    )
+
+    pt = ZoneInfo("America/Los_Angeles")
+    t_before = datetime(2024, 12, 28, 16, 55, 0, tzinfo=pt).astimezone(timezone.utc)
+    t_cutoff = datetime(2024, 12, 28, 17, 0, 0, tzinfo=pt).astimezone(timezone.utc)
+    rows = [
+        _make_discover_row(row_id=1, market_id=101, reviewer="grader_a", created_at=t_before, current_label="fine", current_answer="keep"),
+        _make_discover_row(row_id=2, market_id=202, reviewer="grader_b", created_at=t_before, current_label="love", current_answer="great"),
+    ]
+    p = tmp_path / "disjoint.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    with pytest.raises(AmbiguousMultiGraderError):
+        load_labels_from_file(str(p))
+    with pytest.raises(AmbiguousMultiGraderError):
+        partition_label_rows(rows, t_cutoff)
+
+    train, holdout, dropped, excluded = partition_label_rows(rows, t_cutoff, reviewer="grader_a")
+    assert set(train) == {101}
+    assert holdout == {}
+    assert dropped == 0
+    assert excluded == 1
+
+
+def test_two_records_same_reviewer_selects_newer_pre_cutoff_row_over_post_cutoff_edit(tmp_path, monkeypatch):
+    """Checker #8209998199: 16/16 matrix across edit time, record order, and ID order (JSONL + DB + CLI)."""
+    import asyncio
+    import json
+    import subprocess
+    import sys
+    from contextlib import asynccontextmanager
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+
+    from app.services import database as db_mod
+    from scripts import export_discover_labeled_dataset as export_mod
+    from scripts import replay_discover_ranking as replay_mod
+
+    pt = ZoneInfo("America/Los_Angeles")
+    t_a_first = datetime(2024, 12, 28, 16, 56, 0, tzinfo=pt).astimezone(timezone.utc)
+    t_a_rev1 = datetime(2024, 12, 28, 16, 58, 0, tzinfo=pt).astimezone(timezone.utc)
+    t_a_web = datetime(2024, 12, 28, 16, 59, 0, tzinfo=pt).astimezone(timezone.utc)
+    t_cutoff = datetime(2024, 12, 28, 17, 0, 0, tzinfo=pt).astimezone(timezone.utc)
+    t_a_post_edits = [
+        t_cutoff,
+        datetime(2024, 12, 28, 17, 1, 0, tzinfo=pt).astimezone(timezone.utc),
+    ]
+    t_b = t_cutoff
+
+    active_rows: list[dict] = []
+
+    @asynccontextmanager
+    async def _fake_session_maker():
+        yield object()
+
+    async def _fake_export_rows(_db, *, since, limit, surface, reviewer, labels, before=None):
+        out = []
+        for r in active_rows:
+            if reviewer and r.get("reviewer") != reviewer:
+                continue
+            if before is not None:
+                from app.utils.discover_round import reconstruct_discover_judgment_as_of
+
+                rec = reconstruct_discover_judgment_as_of(
+                    label=r["label"],
+                    created_at=r["created_at"],
+                    label_metadata=r["label_metadata"],
+                    before=before,
+                )
+                if rec is None:
+                    continue
+                copy = dict(r)
+                copy["label"] = rec["label"]
+                copy["label_metadata"] = rec["label_metadata"]
+                out.append(copy)
+            else:
+                out.append(dict(r))
+        return out
+
+    monkeypatch.setattr(db_mod, "async_session_maker", _fake_session_maker)
+    monkeypatch.setattr(export_mod, "export_rows", _fake_export_rows)
+
+    snap = tmp_path / "snap.jsonl"
+    snap.write_text(json.dumps(build_demo_snapshot()[0] | {"market_id": 777}) + "\n")
+    backend = Path(__file__).resolve().parents[1]
+
+    count = 0
+    for post_edit_at in t_a_post_edits:
+        for order_variant in (0, 1):
+            for a1_id, a2_id in ((10, 20), (20, 10)):
+                for b_id in (30, 5):
+                    count += 1
+                    row_a1 = _make_discover_row(
+                        row_id=a1_id,
+                        market_id=777,
+                        reviewer="grader_a",
+                        created_at=t_a_first,
+                        current_label="bad",
+                        current_answer="dull",
+                        revised_at=post_edit_at,
+                        earlier_answers=[
+                            {"answer": "keep", "at": t_a_first.isoformat()},
+                            {"answer": "fix", "at": t_a_rev1.isoformat()},
+                        ],
+                    )
+                    # Separate newer web Discover row for A at 4:59 PM PT.
+                    row_a2 = _make_discover_row(
+                        row_id=a2_id,
+                        market_id=777,
+                        reviewer="grader_a",
+                        created_at=t_a_web,
+                        current_label="love",
+                        current_answer="great",
+                    )
+                    row_b = _make_discover_row(
+                        row_id=b_id,
+                        market_id=777,
+                        reviewer="grader_b",
+                        created_at=t_b,
+                        current_label="kill",
+                        current_answer="skip",
+                    )
+                    rows = [row_b, row_a1, row_a2] if order_variant == 0 else [row_a2, row_b, row_a1]
+                    active_rows[:] = rows
+
+                    # JSONL loader + partition_label_rows MUST choose 4:59 PM ('love'/'great'),
+                    # never the 4:56 PM row reconstructed back to 4:58 PM ('bad'/'fix').
+                    lbls = tmp_path / f"two_a_{count}.jsonl"
+                    lbls.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+                    raw_rows = replay_mod.load_rows_from_file(str(lbls))
+                    train_j, holdout_j, dropped_j, excluded_j = replay_mod.partition_label_rows(
+                        raw_rows, t_cutoff, reviewer="grader_a"
+                    )
+                    assert dropped_j == 0
+                    assert excluded_j == 1
+                    assert holdout_j == {}
+                    assert train_j[777]["label"] == "love"
+                    assert train_j[777]["label_metadata"]["discover_answer"] == "great"
+
+                    # Direct bounded load_labels_from_file agrees 100%.
+                    bounded_j = replay_mod.load_labels_from_file(
+                        str(lbls), reviewer="grader_a", cutoff=t_cutoff
+                    )
+                    assert bounded_j[777]["label"] == "love"
+                    assert bounded_j[777]["label_metadata"]["discover_answer"] == "great"
+
+                    # DB loader (unbounded rows -> partition_label_rows) agrees 100%.
+                    db_rows = asyncio.run(replay_mod.load_label_rows_from_db(120, reviewer="grader_a"))
+                    train_d, holdout_d, dropped_d, excluded_d = replay_mod.partition_label_rows(
+                        db_rows, t_cutoff, reviewer="grader_a"
+                    )
+                    assert dropped_d == 0
+                    assert excluded_d == 0  # filtered by reviewer in export_rows
+                    assert holdout_d == {}
+                    assert train_d[777]["label"] == "love"
+                    assert train_d[777]["label_metadata"]["discover_answer"] == "great"
+
+                    # CLI command agrees on one representative case per post-edit time.
+                    if order_variant == 0 and a1_id == 10 and b_id == 30:
+                        proc = subprocess.run(
+                            [
+                                sys.executable,
+                                "scripts/replay_discover_ranking.py",
+                                "--snapshot-file", str(snap),
+                                "--labels-file", str(lbls),
+                                "--reviewer", "grader_a",
+                                "--cutoff", t_cutoff.isoformat(),
+                                "--json",
+                            ],
+                            capture_output=True, text=True, cwd=backend, timeout=60,
+                        )
+                        assert proc.returncode == 0, proc.stderr
+                        payload = json.loads(proc.stdout)
+                        assert payload["train_labels"] == 1
+                        assert payload["holdout_labels"] == 0
+                        assert payload["excluded_other_reviewer"] == 1
+                        assert payload["dropped_no_label_time"] == 0
+    assert count == 16

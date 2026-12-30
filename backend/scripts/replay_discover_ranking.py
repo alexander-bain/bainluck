@@ -174,16 +174,22 @@ def select_labels_for_replay_with_stats(
         filtered_rows.append((mid, row))
 
     if reviewer_filter is None:
+        all_reviewers: set[str] = set()
+        for revs in reviewers_by_market.values():
+            all_reviewers.update(revs)
         ambiguous = {
             mid: sorted(revs)
             for mid, revs in sorted(reviewers_by_market.items())
             if len(revs) > 1
         }
-        if ambiguous:
-            preview = ", ".join(
-                f"market {mid} ({'/'.join(r or '<blank>' for r in revs)})"
-                for mid, revs in list(ambiguous.items())[:5]
-            )
+        if ambiguous or len(all_reviewers) > 1:
+            if ambiguous:
+                preview = ", ".join(
+                    f"market {mid} ({'/'.join(r or '<blank>' for r in revs)})"
+                    for mid, revs in list(ambiguous.items())[:5]
+                )
+            else:
+                preview = ", ".join(r or "<blank>" for r in sorted(all_reviewers)[:5])
             raise AmbiguousMultiGraderError(
                 "Ambiguous multi-grader labels detected without --reviewer: "
                 f"{preview}. Pass --reviewer <grader> to keep graders separate "
@@ -233,6 +239,89 @@ def select_labels_for_replay_with_stats(
         "selected_markets": len(labels),
     }
     return labels, stats
+
+
+def partition_label_rows(
+    rows: list[dict[str, Any]],
+    cutoff: "datetime",
+    *,
+    reviewer: str | None = None,
+) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]], int, int]:
+    """Filter by ``reviewer``, reconstruct every row as of ``cutoff``, THEN pick winner per market (#16928).
+
+    Returns ``(train_by_market, holdout_by_market, dropped_no_label_time, excluded_other_reviewer)``.
+    Ensures a separate newer pre-cutoff record for the same reviewer is never
+    shadowed by a post-cutoff edit on an older record.
+    """
+    reviewer_filter = str(reviewer).strip() if reviewer else None
+    cutoff_utc = _to_utc(cutoff)
+
+    excluded_other_reviewer = 0
+    dropped_no_time = 0
+    reviewers_seen: set[str] = set()
+    reviewers_by_market: dict[int, set[str]] = {}
+    filtered: list[tuple[int, dict[str, Any]]] = []
+
+    for row in rows:
+        raw_mid = row.get("market_id")
+        if raw_mid is None:
+            continue
+        mid = int(raw_mid)
+        row_reviewer = str(row.get("reviewer") or "").strip()
+        if reviewer_filter is not None:
+            if row_reviewer != reviewer_filter:
+                excluded_other_reviewer += 1
+                continue
+        else:
+            reviewers_seen.add(row_reviewer)
+            reviewers_by_market.setdefault(mid, set()).add(row_reviewer)
+        filtered.append((mid, row))
+
+    if reviewer_filter is None and len(reviewers_seen) > 1:
+        ambiguous = {
+            mid: sorted(revs)
+            for mid, revs in sorted(reviewers_by_market.items())
+            if len(revs) > 1
+        }
+        preview = (
+            ", ".join(
+                f"market {mid} ({'/'.join(r or '<blank>' for r in revs)})"
+                for mid, revs in list(ambiguous.items())[:5]
+            )
+            if ambiguous
+            else ", ".join(r or "<blank>" for r in sorted(reviewers_seen)[:5])
+        )
+        raise AmbiguousMultiGraderError(
+            "Ambiguous multi-grader labels detected without --reviewer: "
+            f"{preview}. Pass --reviewer <grader> to keep graders separate "
+            "before cutoff reconstruction."
+        )
+
+    best_train: dict[int, tuple[tuple[float, int], dict[str, Any]]] = {}
+    best_holdout: dict[int, tuple[tuple[float, int], dict[str, Any]]] = {}
+    for mid, row in filtered:
+        cleaned, eff_utc, had_time = _reconstruct_row_for_cutoff(row, cutoff_utc)
+        if not had_time:
+            dropped_no_time += 1
+            continue
+        rid = _row_id_int(row)
+        if cleaned is not None:
+            ts = eff_utc.timestamp() if eff_utc is not None else float("-inf")
+            key = (ts, rid)
+            prev = best_train.get(mid)
+            if prev is None or key > prev[0]:
+                best_train[mid] = (key, cleaned)
+        else:
+            unbounded_cleaned, unbounded_eff, _ = _reconstruct_row_for_cutoff(row, None)
+            ts = unbounded_eff.timestamp() if unbounded_eff is not None else float("-inf")
+            key = (ts, rid)
+            prev = best_holdout.get(mid)
+            if prev is None or key > prev[0]:
+                best_holdout[mid] = (key, unbounded_cleaned if unbounded_cleaned is not None else row)
+
+    train = {mid: pair[1] for mid, pair in best_train.items()}
+    holdout = {mid: pair[1] for mid, pair in best_holdout.items()}
+    return train, holdout, dropped_no_time, excluded_other_reviewer
 
 
 def select_labels_for_replay(
@@ -579,10 +668,20 @@ def compare_configs(
     top_k: int,
     split: str | None,
     cutoff: "datetime | None" = None,
+    label_rows: list[dict[str, Any]] | None = None,
+    reviewer: str | None = None,
 ) -> dict[str, Any]:
-    train_labels, holdout_labels, dropped_labels = (
-        partition_labels(labels_by_market, cutoff) if cutoff else ({}, {}, 0)
-    )
+    excluded_other_reviewer: int | None = None
+    if cutoff and label_rows is not None:
+        train_labels, holdout_labels, dropped_labels, excluded_other_reviewer = (
+            partition_label_rows(label_rows, cutoff, reviewer=reviewer)
+        )
+    elif cutoff:
+        train_labels, holdout_labels, dropped_labels = partition_labels(
+            labels_by_market, cutoff
+        )
+    else:
+        train_labels, holdout_labels, dropped_labels = {}, {}, 0
     results = []
     for config in configs:
         reranked = rerank(rows, config)
@@ -617,7 +716,7 @@ def compare_configs(
                 ],
             }
         )
-    return {
+    out = {
         "candidate_count": len(rows),
         "top_k": top_k,
         "split": split or "all",
@@ -628,6 +727,9 @@ def compare_configs(
         "dropped_no_label_time": dropped_labels if cutoff else None,
         "configs": results,
     }
+    if excluded_other_reviewer is not None:
+        out["excluded_other_reviewer"] = excluded_other_reviewer
+    return out
 
 
 def format_table(comparison: dict[str, Any]) -> str:
@@ -722,13 +824,13 @@ async def load_snapshot_from_db(run_id: str | None) -> tuple[str | None, list[di
     return run_id, rows
 
 
-async def load_labels_from_db(
+async def load_label_rows_from_db(
     days: int,
     *,
     reviewer: str | None = None,
     cutoff: "datetime | None" = None,
     surface: str | None = None,
-) -> dict[int, dict[str, Any]]:
+) -> list[dict[str, Any]]:
     from datetime import timedelta
 
     from app.services.database import async_session_maker
@@ -736,7 +838,7 @@ async def load_labels_from_db(
 
     since = datetime.now(timezone.utc) - timedelta(days=days)
     async with async_session_maker() as db:
-        rows = await export_rows(
+        return await export_rows(
             db,
             since=since,
             limit=5000,
@@ -745,6 +847,18 @@ async def load_labels_from_db(
             labels=None,
             before=cutoff,
         )
+
+
+async def load_labels_from_db(
+    days: int,
+    *,
+    reviewer: str | None = None,
+    cutoff: "datetime | None" = None,
+    surface: str | None = None,
+) -> dict[int, dict[str, Any]]:
+    rows = await load_label_rows_from_db(
+        days, reviewer=reviewer, cutoff=cutoff, surface=surface
+    )
     return select_labels_for_replay(rows, reviewer=reviewer, cutoff=cutoff)
 
 
@@ -1057,6 +1171,7 @@ def main() -> int:
                 file=sys.stderr,
             )
 
+    raw_label_rows: list[dict[str, Any]] | None = None
     try:
         if args.demo:
             run_id = "demo"
@@ -1065,30 +1180,42 @@ def main() -> int:
         elif args.snapshot_file:
             run_id = args.snapshot_file
             rows = load_rows_from_file(args.snapshot_file)
-            labels = (
-                load_labels_from_file(args.labels_file, reviewer=args.reviewer)
-                if args.labels_file
-                else {}
-            )
+            if args.labels_file:
+                raw_label_rows = load_rows_from_file(args.labels_file)
+                labels = select_labels_for_replay(raw_label_rows, reviewer=args.reviewer)
+            else:
+                labels = {}
         else:
             run_id, rows = asyncio.run(load_snapshot_from_db(args.run_id))
             if not rows:
                 print("No snapshot rows found. Run the snapshot task or pass --demo.")
                 return 1
-            labels = (
-                load_labels_from_file(args.labels_file, reviewer=args.reviewer)
-                if args.labels_file
-                else asyncio.run(
-                    load_labels_from_db(args.label_days, reviewer=args.reviewer)
+            if args.labels_file:
+                raw_label_rows = load_rows_from_file(args.labels_file)
+                labels = select_labels_for_replay(raw_label_rows, reviewer=args.reviewer)
+            else:
+                raw_label_rows = asyncio.run(
+                    load_label_rows_from_db(args.label_days, reviewer=args.reviewer)
                 )
-            )
+                labels = select_labels_for_replay(raw_label_rows, reviewer=args.reviewer)
     except AmbiguousMultiGraderError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    comparison = compare_configs(
-        rows, configs, labels, top_k=args.top_k, split=args.split, cutoff=cutoff
-    )
+    try:
+        comparison = compare_configs(
+            rows,
+            configs,
+            labels,
+            top_k=args.top_k,
+            split=args.split,
+            cutoff=cutoff,
+            label_rows=raw_label_rows,
+            reviewer=args.reviewer,
+        )
+    except AmbiguousMultiGraderError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if args.reviewer:
         comparison["reviewer"] = args.reviewer
     comparison["run_id"] = run_id
