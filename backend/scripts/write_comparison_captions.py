@@ -14,6 +14,11 @@ Not yet, though: a page that is open streams new chances by itself, and it does 
 this check on them. ``test_none_is_stored_before_an_open_page_can_check_it`` fails as
 long as that is so, and the change that teaches the page the check takes it out.
 
+--discover-fields uses saved collections with a 'field' snapshot (the open
+market's id, market_type, market_metadata, outcome_count and complete outcomes).
+Each outcome needs id, name, probability and observed_at, matching the roundup
+rows. This mode uses fixed copy, with no drafts or live reads.
+
 --drafts takes a file of {slug: "two sentences"} from a person. A draft is used only when
 the fact sheet proves every word of it.
 """
@@ -49,9 +54,10 @@ async def load_facts(
     db: Any, rows: Sequence[Mapping[str, Any]], *, now: datetime
 ) -> Facts:
     """What the database holds about these rows. Only ids join, never names."""
+    from sqlalchemy import func, select
+
     from app.models.models import FuturesMarket, FuturesOutcome, Team
     from app.utils.futures_unsupported_price import market_is_proved_exclusive_field
-    from sqlalchemy import func, select
 
     ids = [row.get("outcome_id") for row in rows]
     if not ids or not all(ids):
@@ -181,6 +187,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--source-file", type=Path)
     inputs.add_argument("--live", action="store_true")
+    parser.add_argument("--discover-fields", action="store_true")
     parser.add_argument("--slug", action="append", default=[])
     parser.add_argument("--drafts", type=Path)
     parser.add_argument("--out", type=Path)
@@ -190,6 +197,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Write verified captions to the bounded Redis explanation cache.",
     )
     args = parser.parse_args(argv)
+    if args.discover_fields and (args.live or args.drafts):
+        parser.error("--discover-fields requires --source-file without drafts")
 
     now = datetime.now(UTC)
     drafts = json.loads(args.drafts.read_text(encoding="utf-8")) if args.drafts else {}
@@ -199,7 +208,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         saved = json.loads(args.source_file.read_text(encoding="utf-8"))
         # A saved file is judged at the time it was saved.
         now = datetime.fromisoformat(saved["saved_at"])
-        written = write_saved(saved, drafts, now=now)
+        if args.discover_fields:
+            from scripts.discover_field_caption import write_field_caption
+
+            written = {
+                item["slug"]: write_field_caption(item, now=now)
+                for item in saved["collections"]
+            }
+        else:
+            written = write_saved(saved, drafts, now=now)
     cached = publish_written_cache(written) if args.publish_cache else 0
     report = {
         "written_at": now.isoformat(),
