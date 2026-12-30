@@ -354,3 +354,67 @@ def test_market_cards_query_explicitly_projects_event_id():
     sql = str(stmt.compile())
     assert "futures_markets.event_id" in sql
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("venue", ["kalshi", "polymarket"])
+async def test_stale_quote_past_7_days_stays_withheld_and_exact_7_days_included(
+    projection_deps, venue
+):
+    """Checker #8221178538: 34/26/21/14/12% with 5th leg aged 7d+1s or 8d stays withheld
+    (preview remains 34/26/21, never rewritten to 32/24/20 or 11%); exact 7d stays included.
+    """
+    entries = [
+        (1001, "Ashfern", 0.34),
+        (1002, "Pinecrest", 0.26),
+        (1003, "Lakeside", 0.21),
+        (1004, "Hillside", 0.14),
+        (1005, "Riverton", 0.12),
+    ]
+
+    def _build(perm, fifth_age: timedelta):
+        m = _market(10, "Which town hosts the autumn classic?", list(perm), source=venue)
+        for o in m.outcomes:
+            if o.id == 1005:
+                stale_ts = FROZEN_NOW - fifth_age
+                o.last_updated = stale_ts
+                o.price_changed_at = stale_ts
+                o.volume_24h_at = stale_ts
+        return m
+
+    # 8 days stale: test ALL 120 permutations.
+    for perm in itertools.permutations(entries):
+        m = _build(perm, timedelta(days=8))
+        db = AsyncMock()
+        db.execute.return_value = _execute_result([m])
+        items, states = await route._market_cards(db, [10], FROZEN_NOW)
+        assert states == {"futures-10": "updated"}
+        data = items[0]["data"]
+        assert "1005" not in data["outcome_rendered_percents"]
+        assert data["outcome_rendered_percents"] == {}
+        assert [row["id"] for row in data["top_outcomes"]] == [1001, 1002, 1003]
+        assert [row["rendered_percent"] for row in data["top_outcomes"]] == [34, 26, 21]
+
+    # 7d + 1s stale: still withheld across representative orders.
+    for perm in (entries, list(reversed(entries)), entries[2:] + entries[:2]):
+        m = _build(perm, timedelta(days=7, seconds=1))
+        db = AsyncMock()
+        db.execute.return_value = _execute_result([m])
+        items, _ = await route._market_cards(db, [10], FROZEN_NOW)
+        data = items[0]["data"]
+        assert data["outcome_rendered_percents"] == {}
+        assert [row["rendered_percent"] for row in data["top_outcomes"]] == [34, 26, 21]
+
+    # Exact 7d (7d + 0s): included!
+    for perm in (entries, list(reversed(entries)), entries[2:] + entries[:2]):
+        m = _build(perm, timedelta(days=7))
+        db = AsyncMock()
+        db.execute.return_value = _execute_result([m])
+        items, _ = await route._market_cards(db, [10], FROZEN_NOW)
+        data = items[0]["data"]
+        percents = data["outcome_rendered_percents"]
+        assert "1005" in percents
+        assert sum(percents.values()) == 100
+        for row in data["top_outcomes"]:
+            assert row["rendered_percent"] == percents[str(row["id"])]
+
+

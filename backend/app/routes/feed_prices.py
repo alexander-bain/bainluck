@@ -207,6 +207,7 @@ def _whole_field_rendered_percents(market, prices_screen) -> dict[str, int]:
     Computing `normalize_display_probs` over the full eligible field lets clients
     update every outcome row to the exact integer percents served by the market page.
     """
+    from app.routes.feed import _resolve_stale_ids
     from app.utils.futures_price_screen import (
         dated_trade_points,
         served_outcome_probability,
@@ -216,11 +217,12 @@ def _whole_field_rendered_percents(market, prices_screen) -> dict[str, int]:
     if mutually_exclusive is not True:
         return {}
 
-    board_status = served_market_status(
+    status_view = (
         market
         if "event_id" in getattr(market, "__dict__", {})
         else _MarketStatusView(market)
     )
+    board_status = served_market_status(status_view)
     market_is_open = board_status == "open"
     raw_outcomes = list(getattr(market, "outcomes", None) or ())
     if len(raw_outcomes) < 2:
@@ -256,7 +258,12 @@ def _whole_field_rendered_percents(market, prices_screen) -> dict[str, int]:
     if not valid_outcomes:
         return {}
 
+    # #7537 / #8237 / #14071: apply the same >7-day stale-quote exclusion as
+    # `feed.py` (`_resolve_stale_ids`) before whole-field normalization so a
+    # refresh never restores a quote the page and feed snapshot withheld.
+    stale_ids = _resolve_stale_ids(status_view, valid_outcomes)
     withheld_ids = set(prices_screen) if prices_screen is not None else set()
+    effective_withheld = withheld_ids | stale_ids
     trades = dated_trade_points(prices_screen)
     rows: list[dict] = []
     source_outcomes: dict = {}
@@ -265,8 +272,12 @@ def _whole_field_rendered_percents(market, prices_screen) -> dict[str, int]:
         if oid is None:
             continue
         source_outcomes[oid] = o
-        prob = served_outcome_probability(
-            oid, getattr(o, "current_probability", None), prices_screen
+        prob = (
+            None
+            if oid in stale_ids
+            else served_outcome_probability(
+                oid, getattr(o, "current_probability", None), prices_screen
+            )
         )
         rows.append(
             {
@@ -286,11 +297,14 @@ def _whole_field_rendered_percents(market, prices_screen) -> dict[str, int]:
         is_winner_of=lambda r: bool(r.get("is_winner"))
         and r.get("resolution_source") is not None,
     )
-    mark_kalshi_ask_ceilings(market, rows, source_outcomes)
+    mark_kalshi_ask_ceilings(
+        market, rows, source_outcomes, stale_outcome_ids=stale_ids
+    )
     field_complete = not trades and display_field_is_complete(
         market,
         [source_outcomes[r["id"]] for r in rows if r["id"] in source_outcomes],
-        withheld_ids=withheld_ids,
+        withheld_ids=effective_withheld,
+        stale_outcome_ids=stale_ids,
     )
     normalize_display_probs(
         rows,
@@ -301,7 +315,8 @@ def _whole_field_rendered_percents(market, prices_screen) -> dict[str, int]:
     return {
         str(row["id"]): int(row["rendered_percent"])
         for row in rows
-        if row.get("rendered_percent") is not None
+        if row["id"] not in stale_ids
+        and row.get("rendered_percent") is not None
         and row.get("probability") is not None
         and not row.get("kalshi_no_bid")
     }
