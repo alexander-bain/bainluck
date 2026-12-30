@@ -1,12 +1,12 @@
 """What tomorrow's Daily opens on, for the score of someone who has finished today's five cards (#15273).
 
-The set for tomorrow is written in the evening and locks at midnight Pacific, so there are two
-answers during a day:
+Only a card picked by hand for the day is ever named. Those are published ahead of time, in this
+repo's ``daily_lead_questions.json``. The set for tomorrow is written in the evening and locks at
+midnight Pacific, and nothing in it is given out: it only says whether the picked card still leads.
 
-- Once it is written, its own first card.
-- Before that, the card picked by hand for the day (``daily_lead_questions.json``), when it passes
-  the checks the writer makes before it puts that card first: live prices, never played before, and
-  no story played in the last seven days.
+- Once the set is written, the picked card has to be its first card.
+- Before that, the picked card has to pass the checks the writer makes before it puts that card
+  first: live prices, never played before, and no story played in the last seven days.
 
 Prices move until midnight, and a pair whose sides draw too close is dropped then. So a pair needs
 ``CLEAR_GAP`` points between its sides here, more than the game itself asks for. Whenever the
@@ -68,42 +68,50 @@ async def _played_before(db: AsyncSession, day: date) -> Any:
     return played
 
 
-def _written_first_card(edition: GuessDailyEdition) -> Optional[Mapping[str, Any]]:
+def _leads_the_written_set(card: Mapping[str, Any], edition: GuessDailyEdition) -> bool:
+    from app.utils.guess_daily_writer import card_claim_fingerprint
+
     if not _is_draft_edition(edition):
-        return None
+        return False
     entry = edition.pack_json.get("draft_day_entry")
     easy = (entry.get("step_cards") or {}).get("easy") if isinstance(entry, Mapping) else None
-    return easy[0] if easy and isinstance(easy[0], Mapping) else None
+    return bool(
+        easy
+        and isinstance(easy[0], Mapping)
+        and card_claim_fingerprint(easy[0]) == card_claim_fingerprint(card)
+    )
 
 
 async def _read(db: AsyncSession, day: date, now: datetime) -> Optional[str]:
     # A day in the repo's own schedule is played as scheduled, whatever was written for it.
     if day.isoformat() in load_daily_schedule()["days"]:
         return None
+    picked = load_daily_lead_questions().get(day)
+    if picked is None or picked.get("kind") != "versus":
+        return None
+    card = lead_card_for_writer(picked)
     edition = await db.scalar(select(GuessDailyEdition).where(GuessDailyEdition.day_pt == day))
-    picked = load_daily_lead_questions().get(day) if edition is None else None
-    card = picked if edition is None else _written_first_card(edition)
-    if card is None or card.get("kind") != "versus":
+    if edition is not None and not _leads_the_written_set(card, edition):
         return None
 
     markets = await load_site_market_details(db, sorted(lead_question_market_ids(card)))
-    if picked is not None:
+    if edition is None:
         played = await _played_before(db, day)
         if played is None:
             return None
         refusal = lead_question_refusal(
             picked, day=day, market_details=markets, reference_time=now, played_fps=played
         )
-        if refusal is None and not story_clusters(
-            lead_card_for_writer(picked), markets
-        ).isdisjoint(played.recent_clusters):
+        if refusal is None and not story_clusters(card, markets).isdisjoint(
+            played.recent_clusters
+        ):
             refusal = "story_played_in_the_last_week"
         if refusal is not None:
             logger.info("guess_tomorrow day=%s refused=%s", day.isoformat(), refusal)
             return None
 
     resolved = resolve_card_from_markets(
-        {"id": "tomorrow", **lead_card_for_writer(card)}, markets, now, day_seed=day.isoformat()
+        {"id": "tomorrow", **card}, markets, now, day_seed=day.isoformat()
     )
     if resolved is None:
         return None

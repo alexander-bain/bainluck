@@ -150,21 +150,35 @@ def test_before_the_set_is_written_it_is_the_picked_card(ask):
     assert ask() == {"day": "2025-03-02", "short": LINE}
 
 
-def test_once_the_set_is_written_it_is_its_own_first_card(ask, site):
-    site["edition"] = _draft(_card("Another pair opens the day"))
-    assert ask() == {"day": "2025-03-02", "short": "Another pair opens the day"}
+def _another_pair() -> dict:
+    card = _card("A pair nobody has seen yet")
+    card["options"][0] = {**card["options"][0], "market_id": 7}
+    return card
+
+
+def test_once_the_set_is_written_it_still_has_to_lead(ask, site):
+    site["edition"] = _draft(_card("Reworded by the writer"))
+    # The words are the published ones, whatever the written set holds.
+    assert ask() == {"day": "2025-03-02", "short": LINE}
 
 
 @pytest.mark.parametrize(
     "edition",
     [
+        _draft(_another_pair()),  # the picked card was passed over
         _draft(None),  # the writer failed, so the stock will fill the day
         _draft(_card(), status="frozen"),
-        _draft({**_card(), "kind": "side"}),
     ],
 )
-def test_a_written_set_without_a_clear_first_pair_says_nothing(ask, site, edition):
+def test_a_written_set_that_another_card_leads_says_nothing(ask, site, edition):
     site["edition"] = edition
+    assert ask() == 404
+
+
+def test_nothing_from_the_written_set_is_ever_given_out(ask, site):
+    """The route is open to anyone, so without a published card it has nothing to say."""
+    site["leads"] = {}
+    site["edition"] = _draft(_another_pair())
     assert ask() == 404
 
 
