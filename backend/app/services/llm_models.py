@@ -379,6 +379,8 @@ _TASK_DEFAULT_EFFORT: dict[str, str] = {
     # Call 187: "high second look". The Daily's two verification calls (the grounding
     # check and the day-overlap check) share this task and this effort.
     "guess_daily_second_look": "high",
+    # One short game a night, held under $1 for all three bots (#15273).
+    "guess_bot_play": "low",
 }
 
 

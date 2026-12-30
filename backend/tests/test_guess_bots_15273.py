@@ -401,3 +401,23 @@ def test_the_app_and_the_schedule_have_them():
     beat = celery_app.conf.beat_schedule["play-guess-bots"]
     assert beat["task"] in celery_app.tasks
     assert beat["schedule"].hour == {8, 10, 13}
+
+
+def test_each_bot_is_asked_at_low_effort_in_its_own_makers_shape(monkeypatch):
+    """One registered effort for the task: the night's cost rests on it, and "max" is the
+    first model's own default."""
+    from app.services.llm_models import chat_request_kwargs
+
+    for name in ("LLM_MODEL", "LLM_MODEL_GUESS_BOT_PLAY", "LLM_EFFORT_GUESS_BOT_PLAY"):
+        monkeypatch.delenv(name, raising=False)
+    sent = {
+        bot.key: chat_request_kwargs(
+            "guess_bot_play", max_output_tokens=50, temperature=0.0, model_override=bot.model
+        )
+        for bot in guess_bots.BOTS
+    }
+    assert sent == {
+        "fable": {"model": STRONGEST_MODEL, "max_tokens": 50, "output_config": {"effort": "low"}},
+        "astra": {"model": ASTRA_MODEL, "max_completion_tokens": 50, "reasoning_effort": "low"},
+        "gemini": {"model": GEMINI_MODEL, "max_completion_tokens": 50, "reasoning_effort": "low"},
+    }
