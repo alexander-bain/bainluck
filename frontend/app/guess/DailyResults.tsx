@@ -786,7 +786,7 @@ export function dailyResults(daily: Daily) {
                         data-mark={mark}
                         className={`h-4 w-full rounded-md ${
                           mark === "hit"
-                            ? "bg-accent-success"
+                            ? "bg-accent-live"
                             : mark === "close"
                               ? "bg-accent-warning"
                               : "border-2 border-surface-border bg-surface-elevated"
@@ -846,7 +846,7 @@ export function dailyResults(daily: Daily) {
                       data-mark={mark}
                       className={`h-4 w-full rounded-md ${
                         mark === "hit"
-                          ? "bg-accent-success"
+                          ? "bg-accent-live"
                           : mark === "close"
                             ? "bg-accent-warning"
                             : "border-2 border-surface-border bg-surface-elevated"
@@ -875,8 +875,8 @@ export function dailyResults(daily: Daily) {
                   data-testid="highlight-sharpest"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-black uppercase tracking-wide text-accent-success">
-                      Sharpest call
+                    <span className="text-xs font-black uppercase tracking-wide text-kit-accent">
+                      Best call
                     </span>
                     <span className="text-xs font-black tabular-nums text-text-primary">
                       +{callSheet.sharpestCall.points}

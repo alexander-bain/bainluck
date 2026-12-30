@@ -27,9 +27,10 @@ jest.mock("@/lib/analytics/core", () => ({
   trackEvent: jest.fn(),
 }));
 
+import tailwindConfig from "../../tailwind.config";
 import ChanceGame from "@/app/guess/ChanceGame";
 import { FriendCard } from "@/app/guess/FriendCard";
-import { emptyEntry, fullGuess, totalPoints } from "@/lib/guess/engine";
+import { emptyEntry, fullGuess, pointsFor, totalPoints } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
@@ -51,16 +52,27 @@ function makePack(): GamePack {
   };
 }
 
-function makePlayer(pack: GamePack, name: string, missIndex: number, entryId?: number) {
+function makePlayer(pack: GamePack, name: string, missIndex: number | null, entryId?: number, closeIndex?: number) {
   const entry = emptyEntry(pack, name, entryId ? "server" : "here");
   if (entryId) entry.entryId = entryId;
   pack.cards.forEach((c, idx) => {
     const right = fullGuess(c);
-    if (idx === missIndex) {
+    if (missIndex !== null && idx === missIndex) {
       if (c.kind === "side") entry.guesses[idx] = right === 1 ? 0 : 1;
       else if (c.kind === "versus" || c.kind === "four" || c.kind === "leader") entry.guesses[idx] = right === 0 ? 1 : 0;
       else if (c.kind === "chance") entry.guesses[idx] = right >= 50 ? 10 : 90;
       else entry.guesses[idx] = right;
+    } else if (closeIndex !== undefined && idx === closeIndex && c.kind === "chance") {
+      // Pick a guess whose server-formula points fall in [8, 11] -> "close" mark (bg-accent-warning).
+      let closePick = right;
+      for (let g = 0; g <= 100; g += 1) {
+        const pts = pointsFor(c, g);
+        if (pts >= 8 && pts < 12) {
+          closePick = g;
+          break;
+        }
+      }
+      entry.guesses[idx] = closePick;
     } else {
       entry.guesses[idx] = right;
     }
@@ -181,11 +193,23 @@ describe("Your Call Sheet 15-card results (#15273)", () => {
     const rankPill = host.querySelector('[data-testid="results-global-rank-pill"]');
     expect(rankPill?.textContent).toBe("2nd of 14 today");
     expect(rankPill?.textContent).not.toBe("--");
-    expect(host.querySelectorAll('[data-testid="results-mark-grid"] [data-mark]')).toHaveLength(pack.cards.length);
+    const marks = Array.from(host.querySelectorAll('[data-testid="results-mark-grid"] [data-mark]'));
+    expect(marks).toHaveLength(pack.cards.length);
+    for (const el of marks) {
+      const m = el.getAttribute("data-mark");
+      expect(el.className).not.toContain("bg-accent-success");
+      if (m === "hit") expect(el.className).toContain("bg-accent-live");
+      else if (m === "close") expect(el.className).toContain("bg-accent-warning");
+      else expect(el.className).toContain("bg-surface-elevated");
+    }
+    expect(host.innerHTML).not.toContain("accent-success");
     expect(host.querySelector('[data-testid="results-best-topic-pill"]')).not.toBeNull();
 
-    // Beat 2: sharpest + twist + 2-mode toggle defaulting to 1-card highlight
-    expect(host.querySelector('[data-testid="highlight-sharpest"]')).not.toBeNull();
+    // Beat 2: best call + twist + 2-mode toggle defaulting to 1-card highlight
+    const bestEl = host.querySelector('[data-testid="highlight-sharpest"]');
+    expect(bestEl).not.toBeNull();
+    expect(bestEl?.textContent).toContain("Best call");
+    expect(bestEl?.textContent).not.toContain("Sharpest call");
     expect(host.querySelector('[data-testid="highlight-twist"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="share-mode-highlight"]')?.getAttribute("aria-selected")).toBe("true");
     expect(host.querySelector('[data-testid="share-highlight-panel"]')).not.toBeNull();
@@ -333,5 +357,117 @@ describe("Your Call Sheet 15-card results (#15273)", () => {
     expect(host.querySelector('[data-testid="friend-card-answered"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="friend-compare"]')?.textContent?.length).toBeGreaterThan(0);
     expect(host.querySelector('[data-testid="friend-card-play"]')).not.toBeNull();
+  });
+
+  test("all-hit (15/15) and mixed games use defined visible fill tokens (bg-accent-live/warning/surface-elevated) in both solo and group layouts", async () => {
+    const colors = (tailwindConfig.theme?.extend?.colors ?? {}) as Record<string, Record<string, string>>;
+    expect(colors.accent?.live).toBeTruthy();
+    expect(colors.accent?.warning).toBeTruthy();
+    expect(colors.surface?.elevated).toBeTruthy();
+    expect(colors.kit?.accent).toBeTruthy();
+    expect(colors.accent?.success).toBeUndefined();
+
+    const pack = makePack();
+    const chanceIdx = pack.cards.findIndex((c) => c.kind === "chance");
+
+    for (const mode of ["solo", "group"] as const) {
+      for (const variant of ["perfect", "mixed"] as const) {
+        window.localStorage.clear();
+        saveBetCheckAnswer("no");
+        const me =
+          variant === "perfect"
+            ? makePlayer(pack, mode === "solo" ? "You" : "Maya", null)
+            : makePlayer(pack, mode === "solo" ? "You" : "Maya", 1, undefined, chanceIdx);
+        const friend = makePlayer(pack, "Sam", 2, 701);
+        const myPoints = totalPoints(pack, me);
+        const friendPoints = totalPoints(pack, friend);
+        const groupCode = `${mode}_${variant}`;
+
+        saveGame({
+          packId: pack.id,
+          groupCode,
+          boardEntryId: 702,
+          boardEntryKey: "k-702",
+          boardNickname: mode === "solo" ? "Row Two" : "Maya",
+          phase: "results",
+          index: pack.cards.length - 1,
+          turn: 0,
+          here: [me],
+          link: [],
+        });
+
+        globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes("/api/guess/board")) {
+            return mockJsonResponse(200, {
+              day: pack.id,
+              edition_code: pack.code,
+              steps: pack.steps.map((st) => ({ name: st.name })),
+              page: 1,
+              page_size: 20,
+              total_pages: 1,
+              total_count: 10,
+              entries: [
+                { entry_id: 702, rank: 1, nickname: "Row Two", points: myPoints, is_me: true, is_group: mode === "group" },
+              ],
+              me: { entry_id: 702, rank: 1, nickname: "Row Two", points: myPoints, is_me: true, is_group: mode === "group" },
+            });
+          }
+          if (url.includes(`/api/guess/groups/${groupCode}`)) {
+            const entries =
+              mode === "group"
+                ? [
+                    { entry_id: 701, nickname: "Sam", points: friendPoints, answers: friend.guesses, step_times: friend.times },
+                    { entry_id: 702, nickname: "Maya", points: myPoints, answers: me.guesses, step_times: me.times },
+                  ]
+                : [{ entry_id: 702, nickname: "Row Two", points: myPoints, answers: me.guesses, step_times: me.times }];
+            return mockJsonResponse(200, {
+              group_code: groupCode,
+              day: pack.id,
+              edition_code: pack.code,
+              entries,
+            });
+          }
+          return mockJsonResponse(200, { ok: true });
+        }) as typeof fetch;
+
+        await act(async () => {
+          root!.render(<ChanceGame pack={pack} isLegacyPack={false} isToday={true} initialGroupCode={groupCode} />);
+        });
+        await flushUi(10);
+
+        const markNodes = Array.from(host.querySelectorAll('[data-testid="results-mark-grid"] [data-mark]'));
+        expect(markNodes).toHaveLength(15);
+        expect(host.innerHTML).not.toContain("accent-success");
+
+        const hits = markNodes.filter((n) => n.getAttribute("data-mark") === "hit");
+        const closes = markNodes.filter((n) => n.getAttribute("data-mark") === "close");
+        const misses = markNodes.filter((n) => n.getAttribute("data-mark") === "miss");
+
+        if (variant === "perfect") {
+          expect(hits).toHaveLength(15);
+        } else {
+          expect(hits.length).toBeGreaterThan(0);
+          expect(misses.length).toBeGreaterThan(0);
+          expect(closes.length).toBeGreaterThan(0);
+        }
+
+        for (const el of hits) {
+          expect(el.className).toContain("bg-accent-live");
+        }
+        for (const el of closes) {
+          expect(el.className).toContain("bg-accent-warning");
+        }
+        for (const el of misses) {
+          expect(el.className).toContain("border-surface-border");
+          expect(el.className).toContain("bg-surface-elevated");
+        }
+
+        await act(async () => {
+          root!.unmount();
+        });
+        root = createRoot(host);
+      }
+    }
   });
 });
