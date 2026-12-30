@@ -16,8 +16,11 @@ import {
 import type { RoastFaceVote } from "@/lib/guess/api";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { shareMessage } from "@/lib/guess/link";
-import { cardOneVersion } from "@/lib/guess/versions";
+import { hasShortQuestion } from "@/lib/guess/shortQuestion";
+import { isSurprise } from "@/lib/guess/surprise";
+import { cardOneVersion, cardOneWords, surpriseSendVersion } from "@/lib/guess/versions";
 import {
+  CARD_SURPRISE_TAG,
   comparePicks,
   ONE_QUESTION_PASSED_ON_TAG,
   ONE_QUESTION_TAG,
@@ -36,7 +39,7 @@ import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
 import { DOTS, GameBoardWithGraphs, HOUSE_DOT } from "./DailyBoard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AdVisitorIdentity } from "./FirstScreenHero";
-import { AskAFriend, FriendAsk, questionShareUrl } from "./OneQuestion";
+import { AskAFriend, CountSurprise, FriendAsk, questionShareUrl, SurpriseSendRow } from "./OneQuestion";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
 import PureLuckFace from "./PureLuckFace";
 import { ReturnForecastCard } from "./ReturnForecastCard";
@@ -85,8 +88,8 @@ export function withoutMarketWord(text: string): string {
   return OWN_MARKET.reduce((words, [found, instead]) => words.replace(found, instead), text);
 }
 
-// "The Grammy host market closes March 31" says the same thing to an ad visitor. It needs a date
-// after it, and a market people trade in (stock, housing) keeps its name.
+// "The Grammy host market closes March 31" made people think of a prediction market too. It needs a
+// date after it, and a market people trade in (stock, housing) keeps its name. On card 1, for everyone (ruling 923).
 const CLOSING_MARKET =
   /\b([\w'-]+ )?market (closes|ends|settles|resolves)(?= (?:on |by |in )?(?:January|February|March|April|May|June|July|August|September|October|November|December|\d{4})\b)/gi;
 const TRADED_MARKET = /^(?:stock|share|bond|housing|jobs?|labor|crypto|oil|gold|futures|options|prediction|betting) $/i;
@@ -114,14 +117,18 @@ export function dailyCard(daily: Daily) {
   const adFirstCard = game.index === 0 && opensOnCard;
   const askedPick = game.index === 0 ? friendPick : null;
   // Four versions of an ad visitor's card 1 run at the same time (`lib/guess/versions.ts`).
-  const look = adFirstCard && adGame && askedPick === null && hasTwoAnswers(card) && answersInOneTap
-    ? cardOneVersion(pack.id)
-    : "a";
+  const inCardOneTests = adFirstCard && adGame && askedPick === null && answersInOneTap;
+  const look = inCardOneTests && hasTwoAnswers(card) ? cardOneVersion(pack.id) : "a";
+  // On any of the four, half see the question by its short name, with its full words small under it.
+  const shortWords = inCardOneTests && hasTwoAnswers(card) && hasShortQuestion(card) && cardOneWords(pack.id) === "b";
   const splitScreen = look === "c" || look === "d";
   // The clover only plays against one or two people, and its line counts the cards to the score.
   const cloverOnCard = look === "d" && coinOn && adScoreAfterFive;
+  const question = splitScreen ? `${card.prompt.trim().replace(/([^.?!])$/, "$1.")} Tap one.` : card.prompt;
+  // Of two things to choose between, each answer carries its own short name, and the question stays.
+  const shortHead = shortWords && card.kind === "side";
   const firstCardContext = game.index === 0 ? withoutMarketWord(card.context) : card.context;
-  const context = game.index === 0 && adGame ? withoutClosingMarket(firstCardContext) : firstCardContext;
+  const context = game.index === 0 ? withoutClosingMarket(firstCardContext) : firstCardContext;
   // The play screen has to fit a phone with the answer in view above the Lock in
   // button, so the head is kept short: tags, the place in the step, the sentence.
   const cardHead = (answered: boolean) => (
@@ -143,11 +150,16 @@ export function dailyCard(daily: Daily) {
         </div>
       )}
       <h2
-        className={`font-black leading-tight text-text-primary ${answered ? "text-lg" : card.prompt.length > 36 ? "text-xl" : "text-2xl"}`}
+        className={`font-black leading-tight text-text-primary ${answered ? "text-lg" : !shortHead && card.prompt.length > 36 ? "text-xl" : "text-2xl"}`}
         data-testid="prompt"
       >
-        {!answered && splitScreen ? `${card.prompt.trim().replace(/([^.?!])$/, "$1.")} Tap one.` : card.prompt}
+        {answered ? card.prompt : shortHead ? card.short : question}
       </h2>
+      {shortHead && !answered && (
+        <p className="mt-1 text-sm font-semibold leading-snug text-text-secondary" data-testid="full-words">
+          {question}
+        </p>
+      )}
       {card.sub && !answered && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
       {context && (answered || look === "a") && (
         <p className="mt-1.5 text-sm leading-snug text-text-secondary" data-testid="context">
@@ -286,9 +298,9 @@ export function dailyCard(daily: Daily) {
             )}
             {cardHead(false)}
             {splitScreen && hasTwoAnswers(card) ? (
-              <CardOneSplit card={card} onAnswer={answerInOneTap} clover={cloverOnCard} />
+              <CardOneSplit card={card} onAnswer={answerInOneTap} clover={cloverOnCard} short={shortWords} />
             ) : (
-              <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} />
+              <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} short={shortWords} />
             )}
           </section>
           {splitScreen ? null : answersInOneTap ? (
@@ -377,27 +389,40 @@ export function dailyCard(daily: Daily) {
         : selfVerdictMiss === 1
           ? "1 point away."
           : `${selfVerdictMiss} points away.`;
+    const keptHere =
+      game.here.length === 1 && kept.some((answer) => answer.index === game.index && answer.pick === selfGuess);
+    const canSendCard = !isLegacyPack && !groupCode && game.here.length === 1 && isTap(card) && selfGuess !== null;
+    const cardSent = (method: "native_share" | "copy") => {
+      recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+      recordDailyFunnelStep("question_share", { roundKey: pack.id });
+      trackGuessLinkShare({
+        guess_day: pack.id,
+        share_method: method,
+        share_surface: "one_question",
+        has_group: false,
+        is_legacy_pack: false,
+      });
+    };
+    // An answer on the way to the score that surprised someone who came from an ad or from a friend.
+    // A card that a friend sent has its own button, beside how the two compared.
+    const surprised =
+      canSendCard && opensOnCard && game.index < pack.perRound && askedPick === null && !keptHere && isSurprise(card, selfGuess);
+    const sendSurprise = surprised && (!adGame || surpriseSendVersion(pack.id) === "b");
     // The day's lead question is the one worth sending by itself. A friend who was sent it gets this
     // beside how they compared, above the button for the next card, and can pass it on (#15273).
-    const sendCardOne = game.index === 0 &&
-      !isLegacyPack && !groupCode && game.here.length === 1 && isTap(card) && selfGuess !== null && (
-        <AskAFriend
-          label={askedPick === null ? undefined : "Ask another friend"}
-          text={questionShareText(card, selfGuess)}
-          url={questionShareUrl(pack, selfGuess, askedPick === null ? ONE_QUESTION_TAG : ONE_QUESTION_PASSED_ON_TAG)}
-          onSent={(method) => {
-            recordFunnelStep("G", "invite_sent", { flushImmediately: true });
-            recordDailyFunnelStep("question_share", { roundKey: pack.id });
-            trackGuessLinkShare({
-              guess_day: pack.id,
-              share_method: method,
-              share_surface: "one_question",
-              has_group: false,
-              is_legacy_pack: false,
-            });
-          }}
-        />
-      );
+    const sendCardOne = game.index === 0 && canSendCard && !sendSurprise && (
+      <AskAFriend
+        label={askedPick === null ? undefined : "Ask another friend"}
+        text={questionShareText(card, selfGuess)}
+        url={questionShareUrl(pack, selfGuess, askedPick === null ? ONE_QUESTION_TAG : ONE_QUESTION_PASSED_ON_TAG)}
+        onSent={cardSent}
+      />
+    );
+    const nextButton = (
+      <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => next(0)} data-testid="next-button">
+        {nextWord}
+      </button>
+    );
     return (
       <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4">
         <div className="mx-auto max-w-md space-y-2">
@@ -435,7 +460,7 @@ export function dailyCard(daily: Daily) {
             <div className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3">{pureLuckIntro}</div>
           )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
-            {game.here.length === 1 && kept.some((answer) => answer.index === game.index && answer.pick === selfGuess) && (
+            {keptHere && (
               <p className="text-sm font-semibold text-text-primary" data-testid="kept-answer-note">
                 You already answered this one, from your friend&apos;s link.
               </p>
@@ -454,7 +479,7 @@ export function dailyCard(daily: Daily) {
             <CardReveal card={card} slots={slots} />
             {note && askedPick === null && (
               <p className="text-center text-base font-black text-text-primary" data-testid="tap-note">
-                {note}
+                {sendSurprise ? `${note} Would a friend get it?` : note}
               </p>
             )}
             {/* A tap card's answer already shows who tapped what, so the chips are for sliders. */}
@@ -473,17 +498,25 @@ export function dailyCard(daily: Daily) {
                 {line.text}
               </p>
             )}
-            <div className={GAME_STICKY_CTA_CLASS} data-testid="next-button-sticky">
-              {onToToday ? (
-                <a className={`${PRIMARY} flex items-center justify-center shadow-lg`} href={todaysGameAfterQuestion()} data-testid="todays-game-link">
-                  Play today&apos;s game
-                </a>
-              ) : (
-                <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => next(0)} data-testid="next-button">
-                  {nextWord}
-                </button>
-              )}
-            </div>
+            {surprised && adGame && <CountSurprise round={pack.id} />}
+            {sendSurprise ? (
+              <SurpriseSendRow
+                next={nextButton}
+                text={questionShareText(card, selfGuess)}
+                url={questionShareUrl(pack, selfGuess, adGame ? CARD_SURPRISE_TAG : ONE_QUESTION_PASSED_ON_TAG, game.index)}
+                onSent={cardSent}
+              />
+            ) : (
+              <div className={GAME_STICKY_CTA_CLASS} data-testid="next-button-sticky">
+                {onToToday ? (
+                  <a className={`${PRIMARY} flex items-center justify-center shadow-lg`} href={todaysGameAfterQuestion()} data-testid="todays-game-link">
+                    Play today&apos;s game
+                  </a>
+                ) : (
+                  nextButton
+                )}
+              </div>
+            )}
             {askedPick === null && sendCardOne}
             <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
             {!isLegacyPack && browserSaved && game.index === 0 && (

@@ -822,6 +822,26 @@ async def test_scheduled_day_short_by_one_or_two_keeps_remaining_written_cards_a
         day_entry = sched["days"][day_key]
         day_entry["spares"] = {"easy": [], "medium": [], "hard": []}
 
+        # Both historical leaders in this small bank repeat a subject in a
+        # healthy slot. Supply a distinct prior leader for the two-slot repair.
+        prior = sched["days"][min(sched["days"])]
+        spare = {
+            "id": "kite-race",
+            "kind": "leader",
+            "market_id": 999_888_402,
+            "topic": day_entry["step_cards"]["medium"][1]["topic"],
+            "prompt": "Which kite is most likely to win the race?",
+            "short": "Kite race",
+            "context": "The first kite across the line wins.",
+            "emoji": "🪁",
+            "options": [
+                {"label": name, "outcome_name": name, "short": name, "emoji": "🪁"}
+                for name in ("Darter", "Skylark", "Zephyr", "Swoop")
+            ],
+        }
+        spares = prior.get("spares") or {}
+        monkeypatch.setitem(prior, "spares", {**spares, "medium": [*spares.get("medium", []), spare]})
+
         details = _build_full_bank_details(
             sched, stamp=(clock["now"] - timedelta(hours=1)).isoformat()
         )

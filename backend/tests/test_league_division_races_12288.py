@@ -153,7 +153,7 @@ async def test_nba_division_races_orders_tightest_first_and_emits_clear_context_
     feed_item, container = compose_division_races_card_and_container(producer, result)
     ctx = feed_item["context_summary"]
     assert "The Hawks lead the Southeast at 42%" in ctx
-    assert "9 points ahead of the Heat" in ctx
+    assert "8 points ahead of the Heat" in ctx  # 42% and 34% on the card
     assert feed_item["data"]["roundup"]["context_line"] == ctx
     assert container["context_line"] == ctx
     assert not FORBIDDEN_COPY_RE.search(ctx)

@@ -26,7 +26,9 @@ Privacy & safety invariants:
   Friends who open that link land on ``utm_source=share utm_content=one_question``,
   or on ``one_question_back`` when they had already answered that card. A
   ``question_share`` on one of those rows is a friend passing it on; whoever opens
-  that link lands on ``one_question_passed_on``.
+  that link lands on ``one_question_passed_on``. From an ad visitor it can also be any of the
+  first five cards, sent from an answer that had just surprised them: those friends land on
+  ``card_surprise``.
   Days stored before these steps existed read as 0.
 - Each stored count also writes one ``daily_funnel_count`` line to the private
   server log with that campaign row's running totals for the Pacific day. It
@@ -38,7 +40,8 @@ Privacy & safety invariants:
   opens that link lands on their own row, ``utm_source=share``
   ``utm_content=five_card_surprise`` (``five_card_question`` while it sent card 1
   only, ``five_card`` while it sent the whole game). ``_b`` or ``_c`` on the end says
-  which version of the invitation sent it (``frontend/lib/guess/fiveCardInvite.ts``). For ``_b`` on a
+  which version of the invitation sent it (``frontend/lib/guess/fiveCardInvite.ts``), and ``_other``
+  that the sender was in none, as in a new tab. For ``_b`` on a
   phone, ``five_card_share`` is Messages opening with the text written, since whether it was
   sent stays on the phone: compare the friends who arrive. When it was one of cards 2 to 5
   they answer it before the game, and that answer is their ``card_1``.

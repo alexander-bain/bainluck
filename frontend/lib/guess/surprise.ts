@@ -7,7 +7,7 @@
 // fifteen-card games, which is too few people to say "most" about.
 
 import { fullGuess, isTap, isValidGuess } from "./engine";
-import type { GamePack, TapCard } from "./types";
+import type { GamePack, PackCard, TapCard } from "./types";
 
 export interface CardToSend {
   index: number;
@@ -21,6 +21,14 @@ export function tapGap(card: TapCard, pick: number): number {
   const numbers = card.options.map((option) => (typeof option === "number" ? option : option.percent));
   if (pick !== right) return Math.abs(numbers[right] - numbers[pick]);
   return Math.min(...numbers.filter((_, i) => i !== right).map((n) => Math.abs(numbers[right] - n)));
+}
+
+/** A miss by fewer points than this is a close call, not a surprise. */
+export const SURPRISE_POINTS = 10;
+
+/** Whether the answer just shown surprised this player: they tapped the other one, and not by a little. */
+export function isSurprise(card: PackCard, pick: number | null): boolean {
+  return isTap(card) && isValidGuess(card, pick) && pick !== fullGuess(card) && tapGap(card, pick) >= SURPRISE_POINTS;
 }
 
 /** The card to put on the button, from the first step. The earlier card wins a tie. */

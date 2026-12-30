@@ -103,6 +103,7 @@ test('the review job requires a new bot verdict on the reviewed head', async () 
     commit_id: head,
     state: 'APPROVED',
     submitted_at: '2000-01-01T00:00:01Z',
+    body: `Reviewed head ${head}.\n\nVerified: scope.`,
   };
   async function failuresFor(reviews, since = startedAt) {
     const failures = [];
@@ -126,6 +127,10 @@ test('the review job requires a new bot verdict on the reviewed head', async () 
   for (const [description, reviews] of [
     ['no review', []],
     ['another head', [{...result, commit_id: 'b'.repeat(40)}]],
+    // #16990: stamped at this head by a push that landed mid-review, read at another.
+    ['a verdict that names another head', [{...result, body: `Reviewed head ${'b'.repeat(40)}.`}]],
+    ['a verdict that names no head', [{...result, body: 'Looks good.'}]],
+    ['a verdict with no body', [{...result, body: undefined}]],
     ['an earlier review', [{...result, submitted_at: startedAt}]],
     ['human approval', [{...result, user: {login: repo.owner}}]],
     ['a comment', [{...result, state: 'COMMENTED'}]],
@@ -274,7 +279,25 @@ test('native cap, trusted policy, exact checkout and CI skip are wired in the wo
   assert.match(review, /--model claude-sonnet-5-5/);
   assert.match(review, /--max-turns 60/);
   assert.match(review, /startsWith\(steps.select.outputs.branch, 'codex\/eval-reviewer-'\) && '--max-budget-usd 0\.40'/);
-  assert.match(review, /cancel-in-progress: false/);
+  // A study run is never cancelled in flight (75-A), and neither is any review by a
+  // label, a reopen or a CI completion. Run, not read: only a push to an ordinary PR
+  // supersedes the review of the head it replaced (#11042).
+  const cancel = review.match(/^  cancel-in-progress: \$\{\{ (.+) \}\}$/m)?.[1];
+  assert.ok(cancel, 'cancel-in-progress is one expression');
+  const cancels = (event_name, action, labels, from = 'owner/repo') => Boolean(new Function('github', 'contains', `return (${
+    cancel.replaceAll('github.event.pull_request.labels.*.name', 'github.event.pull_request.labels.map(l => l.name)')})`)(
+    {event_name, repository: 'owner/repo', event: {action, ...(labels && {pull_request: {
+      labels: labels.map(name => ({name})), head: {repo: {full_name: from}}}})}},
+    (list, value) => list.includes(value)));
+  assert.equal(cancels('pull_request', 'synchronize', ['tier-b', 'eval-candidate']), false);
+  assert.equal(cancels('pull_request', 'synchronize', ['eval-candidate']), false);
+  assert.equal(cancels('workflow_run', 'completed'), false);
+  for (const action of ['labeled', 'reopened', 'ready_for_review', 'opened']) {
+    assert.equal(cancels('pull_request', action, ['tier-b']), false, action);
+  }
+  assert.equal(cancels('pull_request', 'synchronize', ['tier-b']), true);
+  // The group is the branch name alone: a fork's push under the same name cancels nothing.
+  assert.equal(cancels('pull_request', 'synchronize', ['tier-b'], 'fork/repo'), false);
   assert.match(ci, /change-scope:\n(?:\s+#.*\n)*\s+if:.*!contains\(github.event.pull_request.labels\.\*\.name, 'eval-candidate'\)/);
   assert.match(ci, /search-recall:\n\s+needs:.*\n\s+if:.*!contains\(github.event.pull_request.labels\.\*\.name, 'eval-candidate'\)/);
 });

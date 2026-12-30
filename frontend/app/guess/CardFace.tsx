@@ -45,6 +45,8 @@ interface FaceProps {
   onChange: (value: number) => void;
   /** Taller answers with bigger words, on a card with two answers. */
   big?: boolean;
+  /** Each of two answers by its short name, with its full words small under it. */
+  short?: boolean;
 }
 
 // ---- tap cards --------------------------------------------------------------
@@ -122,7 +124,19 @@ function SideFace({ card, value, onChange, big }: { card: SideCard; value: numbe
   );
 }
 
-function VersusFace({ card, value, onChange, big }: { card: VersusCard; value: number | null; onChange: (value: number) => void; big?: boolean }) {
+function VersusFace({
+  card,
+  value,
+  onChange,
+  big,
+  short,
+}: {
+  card: VersusCard;
+  value: number | null;
+  onChange: (value: number) => void;
+  big?: boolean;
+  short?: boolean;
+}) {
   return (
     <div className="space-y-1.5">
       {card.options.map((option, i) => (
@@ -132,12 +146,19 @@ function VersusFace({ card, value, onChange, big }: { card: VersusCard; value: n
               or
             </div>
           )}
-          <Tap place={i} value={value} onChange={onChange} label={option.label} tall={big}>
+          <Tap place={i} value={value} onChange={onChange} label={short ? `${option.short}. ${option.label}` : option.label} tall={big}>
             <span className="flex items-center gap-3">
               <span className={big ? "text-5xl" : "text-4xl"} aria-hidden="true">
                 {option.emoji}
               </span>
-              <span className={`min-w-0 flex-1 font-black leading-snug ${big ? "text-xl" : "text-base"}`}>{option.label}</span>
+              <span className={`min-w-0 flex-1 font-black leading-snug ${big || short ? "text-xl" : "text-base"}`}>
+                {short ? option.short : option.label}
+                {short && (
+                  <span className={`block text-sm font-semibold ${value === i ? "text-white" : "text-text-secondary"}`} data-testid="full-words">
+                    {option.label}
+                  </span>
+                )}
+              </span>
             </span>
           </Tap>
         </div>
@@ -409,14 +430,14 @@ function DuoFace({ card, value, onChange }: { card: DuoCard; value: number; onCh
   );
 }
 
-export default function CardFace({ card, value, onChange, big }: FaceProps) {
+export default function CardFace({ card, value, onChange, big, short }: FaceProps) {
   // A guess left over from another card never reaches this one.
   const safe = isValidGuess(card, value) ? value : startGuess(card);
   switch (card.kind) {
     case "side":
       return <SideFace card={card} value={safe} onChange={onChange} big={big} />;
     case "versus":
-      return <VersusFace card={card} value={safe} onChange={onChange} big={big} />;
+      return <VersusFace card={card} value={safe} onChange={onChange} big={big} short={short} />;
     case "four":
       return <FourFace card={card} value={safe} onChange={onChange} />;
     case "leader":
