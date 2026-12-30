@@ -158,14 +158,20 @@ def _passes_liquidity_guard(market: Mapping[str, Any], min_volume: float) -> boo
 
 
 def _prior_reading(out: Mapping[str, Any]) -> Any:
-    """The answer's reading a day ago, or the current one less the change since."""
+    """The answer's reading a day ago, or the current one less the change since.
+
+    Both are stored with six decimals, and so is their difference: 0.27 less 0.15 is 0.12,
+    not the 0.12000000000000002 of a float, which is over the 12% limit (#14071).
+    """
     for key in ("prior_24h_probability", "probability_24h_ago"):
         if out.get(key) is not None:
             return out[key]
     if out.get("probability") is None or out.get("probability_change_24h") is None:
         return None
     try:
-        return float(out["probability"]) - float(out["probability_change_24h"])
+        return round(
+            float(out["probability"]) - float(out["probability_change_24h"]), 6
+        )
     except (TypeError, ValueError):
         return None
 

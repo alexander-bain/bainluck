@@ -69,7 +69,7 @@ export function AdOpenerCard({
     return (
       <div className="mx-auto max-w-md space-y-2 px-1 pb-4" data-testid="ad-opener">
         {theirs === null ? (
-          <AdVisitorIdentity scoreAfter={pack.cards.length > pack.perRound ? pack.perRound + 1 : null} />
+          <AdVisitorIdentity gameDay={pack.id} scoreAfter={pack.cards.length > pack.perRound ? pack.perRound + 1 : null} />
         ) : (
           <FriendAsk card={card} pick={theirs} />
         )}
