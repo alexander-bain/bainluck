@@ -39,7 +39,7 @@ import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
 import { DOTS, GameBoardWithGraphs, HOUSE_DOT } from "./DailyBoard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AdVisitorIdentity } from "./FirstScreenHero";
-import { AskAFriend, CountSurprise, FriendAsk, questionShareUrl, SurpriseSendRow } from "./OneQuestion";
+import { AskAFriend, CountSurprise, FriendAsk, questionShareUrl, SendRow } from "./OneQuestion";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
 import { PinnedNext } from "./PinnedNext";
 import PureLuckFace from "./PureLuckFace";
@@ -285,7 +285,7 @@ export function dailyCard(daily: Daily) {
           {askedPick !== null ? (
             <FriendAsk card={card} pick={askedPick} />
           ) : answersFirst ? (
-            <AdVisitorIdentity scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
+            <AdVisitorIdentity gameDay={adGame ? pack.id : null} scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
           ) : (
             aroundCard
           )}
@@ -504,7 +504,7 @@ export function dailyCard(daily: Daily) {
             )}
             {surprised && adGame && <CountSurprise round={pack.id} />}
             {sendSurprise ? (
-              <SurpriseSendRow
+              <SendRow
                 next={nextButton}
                 text={questionShareText(card, selfGuess)}
                 url={questionShareUrl(pack, selfGuess, adGame ? CARD_SURPRISE_TAG : ONE_QUESTION_PASSED_ON_TAG, game.index)}

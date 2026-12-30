@@ -8,11 +8,21 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
-import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { dailyFunnelStepCounted, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { isMetaAdVisit } from "@/lib/metaAdVisit";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
-import { AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, drawVersion, resumeVersions } from "@/lib/guess/versions";
+import { loadBots, type BotGame } from "@/lib/guess/bots";
+import { addToCrowd, loadCrowd, rightOfFirstTen, type Crowd } from "@/lib/guess/crowd";
+import {
+  AFTER_FIVE_TEST,
+  AFTER_FIVE_VERSIONS,
+  drawVersion,
+  resumeVersions,
+  RIVALS_TEST,
+  RIVALS_VERSIONS,
+  versionOf,
+} from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
@@ -286,6 +296,8 @@ export interface DailyGameProps {
   autoStartFromDoor?: boolean;
   /** Ad visitors open on card 1 and are told there is no betting, with no bet check (#15273). */
   startedFromAd?: boolean;
+  /** A friend sent this visitor an ad's own question, answered before the day's cards (#15273). */
+  startedFromFriend?: boolean;
   /** The answer to card 1 that a friend sent with it. This visitor opens on that card (#15273). */
   friendPick?: number | null;
   /** Their own answer to one of cards 2 to 5, given from a friend's link before the game (#15273). */
@@ -298,6 +310,8 @@ export interface DailyGameProps {
   showDailyEmailReminder?: boolean;
 }
 
+const NO_BOTS: BotGame[] = [];
+
 export function useDailyGame({
   pack,
   packVersion = null,
@@ -307,6 +321,7 @@ export function useDailyGame({
   isToday = true,
   autoStartFromDoor = false,
   startedFromAd = false,
+  startedFromFriend = false,
   friendPick = null,
   keptAnswer = null,
   initialGroupError = null,
@@ -316,7 +331,7 @@ export function useDailyGame({
   examples,
   showDailyEmailReminder = SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
 }: DailyGameProps) {
-  const fromFriend = friendPick !== null || keptAnswer !== null;
+  const fromFriend = startedFromFriend || friendPick !== null || keptAnswer !== null;
   const isDesktop = useIsDesktopGuess();
   const boardVisibilityNotice = isLegacyPack
     ? null
@@ -1544,6 +1559,8 @@ export function useDailyGame({
           };
           gameRef.current = restoredResultsGame;
           setGame(restoredResultsGame);
+          // Still an ad visitor's game after a reload, or its next save would forget that.
+          setAdGame(effectiveLocal.betCheckBeforeCardTwo === true);
           setRefusedBoardName(effectiveLocal.refusedBoardName ?? null);
           const nextPendingJoin = versionMismatch || effectiveLocal.packChanged ? false : visit.needsAddTap;
           pendingJoinBoardRef.current = nextPendingJoin;
@@ -1681,6 +1698,40 @@ export function useDailyGame({
     total > pack.perRound &&
     stepIsTaps(pack, 0);
   const adFiveCards = adScoreAfterFive && game.index + 1 === pack.perRound;
+  // The version with rivals. Both are asked for with card 5, so the crowd is there with the score.
+  const wantsBots =
+    adGame &&
+    isToday &&
+    !isLegacyPack &&
+    game.here.length === 1 &&
+    (game.phase === "results" || game.index + 1 >= pack.perRound) &&
+    versionOf(RIVALS_TEST, RIVALS_VERSIONS, pack.id) === "b";
+  // A finished game is saved in a group of its own, so only the crowd, which comes before that, asks for none.
+  const wantsCrowd = wantsBots && adScoreAfterFive;
+  const [loadedCrowd, setLoadedCrowd] = useState<{ day: string; crowd: Crowd | null } | null>(null);
+  const crowd = wantsCrowd && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
+  const [loadedBots, setLoadedBots] = useState<{ pack: GamePack; bots: BotGame[] } | null>(null);
+  const bots = wantsBots && loadedBots?.pack === pack ? loadedBots.bots : NO_BOTS;
+  useEffect(() => {
+    if (!wantsCrowd) return;
+    let current = true;
+    void loadCrowd(pack.id).then((found) => {
+      if (current) setLoadedCrowd({ day: pack.id, crowd: found });
+    });
+    return () => {
+      current = false;
+    };
+  }, [wantsCrowd, pack.id]);
+  useEffect(() => {
+    if (!wantsBots) return;
+    let current = true;
+    void loadBots(pack).then((found) => {
+      if (current) setLoadedBots({ pack, bots: found });
+    });
+    return () => {
+      current = false;
+    };
+  }, [wantsBots, pack]);
   // From then on, today counts for the streak of whoever is signed in, now or later on (570: A).
   // All fifteen are saved as a finished game instead.
   const adFiveCardsDone =
@@ -2390,10 +2441,19 @@ export function useDailyGame({
         if (firstTime && isMetaAdVisit()) {
           void import("@/lib/metaSignal").then((m) => m.tellMetaCardFivePlayed()).catch(() => {});
         }
+        if (adFiveCards) drawVersion(RIVALS_TEST, RIVALS_VERSIONS, pack.id);
       } else if (game.index === 5 && !isLegacyPack && isToday) {
-        recordCardSixForVersions(pack.id);
+        recordDailyFunnelStep("card_6", { roundKey: pack.id });
+        if (dailyFunnelStepCounted("five_card_result", pack.id)) {
+          recordDailyFunnelStep("five_card_continue", { roundKey: pack.id });
+        }
       } else if (game.index === 9 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_10", { roundKey: pack.id });
+        const right =
+          game.here.length === 1
+            ? rightOfFirstTen(pack, game.here[0].guesses.map((v, c) => (c === game.index ? guess : v)))
+            : null;
+        if (right !== null) addToCrowd(pack.id, right);
       }
       trackGuessStepCardAnswer({
         guess_day: pack.id,
@@ -2422,7 +2482,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [card, draftAt, pack, kept, game.turn, game.here.length, game.index, isLegacyPack, isToday, friendPick]);
+  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards]);
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
@@ -5313,7 +5373,7 @@ export function useDailyGame({
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
     setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
-    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, fiveCardStreak, betCheckAnswer, boardGraphsOpen,
+    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, fiveCardStreak, crowd, bots, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,

@@ -128,14 +128,16 @@ describe("#15273: three ways on from an ad visitor's five-card score", () => {
     else expect(line).toContain("[@media(max-height:599px)]:hidden");
     expect(counted()).toEqual([[version, "five_card_result"]]);
 
-    // Every way on leads to card 6, which only this count has.
+    // Every way on leads to card 6, counting both general card_6 and matched five_card_continue.
     await click("round-button");
     expect(find("prompt")?.textContent).toBe(PACK.cards[5].prompt);
     await answer();
     await settle(() => counted().length > 1);
     expect(counted()).toEqual([[version, "five_card_result"], [version, "card_6"]]);
     const funnel = jest.mocked(globalThis.fetch).mock.calls.filter(([input]) => String(input).includes("/api/guess/funnel/event"));
-    expect(funnel.map(([, init]) => JSON.parse(String(init?.body)).step)).not.toContain("card_6");
+    const funnelSteps = funnel.map(([, init]) => JSON.parse(String(init?.body)).step);
+    expect(funnelSteps.filter((s) => s === "card_6")).toHaveLength(1);
+    expect(funnelSteps.filter((s) => s === "five_card_continue")).toHaveLength(1);
   });
 
   it("shows the same version after a reload, counted once", async () => {
@@ -151,11 +153,17 @@ describe("#15273: three ways on from an ad visitor's five-card score", () => {
     expect(counted()).toEqual([["c", "five_card_result"]]);
   });
 
-  it("draws nothing for an ordinary visitor", async () => {
+  it("draws nothing for an ordinary visitor and never emits five_card_continue on card 6", async () => {
     await open("/guess?from=start");
     await playToScore();
     expect(find("five-card-result")).toBeNull();
     expect(find("round-button")?.textContent).toBe("On to Medium");
     expect(counted()).toEqual([]);
+    await click("round-button");
+    await answer();
+    const funnel = jest.mocked(globalThis.fetch).mock.calls.filter(([input]) => String(input).includes("/api/guess/funnel/event"));
+    const funnelSteps = funnel.map(([, init]) => JSON.parse(String(init?.body)).step);
+    expect(funnelSteps).toContain("card_6");
+    expect(funnelSteps).not.toContain("five_card_continue");
   });
 });

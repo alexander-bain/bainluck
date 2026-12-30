@@ -96,7 +96,8 @@ class ModelSpec:
     #: After this date the provider no longer serves the model.
     shutdown: Optional[date] = None
     replacement: Optional[str] = None
-    #: Provider family: ``"openai"`` (Chat Completions) or ``"anthropic"`` (Messages).
+    #: Provider family: ``"openai"`` (Chat Completions), ``"anthropic"`` (Messages) or
+    #: ``"google"`` (Chat Completions, sent to Google's own address by the caller's client).
     provider: str = "openai"
     #: Anthropic adaptive-thinking effort level (``output_config.effort``):
     #: ``"low" | "medium" | "high" | "xhigh" | "max"``.
@@ -137,6 +138,10 @@ CLAUDE_HAIKU_MODEL = "claude-haiku-5-5"
 #: adaptive thinking always on, billed as output, counts toward max_tokens;
 #: effort via output_config.effort ("max"); temperature/top_p/top_k & forced tool_choice unsupported.
 STRONGEST_MODEL = "claude-fable-5-2"
+#: The two others who play the Daily beside it (#15273). List prices read Dec 30, 2026:
+#: Astra $8/$40 (developers.openai.com), Gemini Carbon $4/$20 (Google's pricing page).
+ASTRA_MODEL = "gpt-6.3-astra"
+GEMINI_MODEL = "gemini-4-carbon"
 
 #: Rates from the provider model pages as recorded in #11042 (2026-10-14) and
 #: #13102 (2026-11-19). Re-check them at the canary: a lower listed rate does
@@ -193,6 +198,22 @@ MODELS: dict[str, ModelSpec] = {
         effort="max",
         supports_sampling=False,
     ),
+    ASTRA_MODEL: ModelSpec(
+        model=ASTRA_MODEL,
+        reasoning=True,
+        input_per_m=8.00,
+        output_per_m=40.00,
+        reasoning_effort="low",
+        provider="openai",
+    ),
+    GEMINI_MODEL: ModelSpec(
+        model=GEMINI_MODEL,
+        reasoning=True,
+        input_per_m=4.00,
+        output_per_m=20.00,
+        reasoning_effort="low",
+        provider="google",
+    ),
 }
 
 #: The active-call inventory (#11042 slice 1): task -> the reader it feeds.
@@ -236,6 +257,8 @@ TASKS: dict[str, str] = {
     "guess_daily_second_look": "Nightly /guess second-look prompt-vs-outcome grounding check (#14495)",
     # utils/guess_rodeo_bank.py (#14919, Decision 671: A)
     "guess_rodeo_writer": "Stage 2 Rodeo single-card statement writer (#14919)",
+    # tasks/guess_bots.py (#15273)
+    "guess_bot_play": "An AI bot's own game on the day's fifteen /guess cards, once a night (#15273)",
     # utils/card_lines_writer.py (Call 383 Part 2, #15876)
     "discover_card_lines": "Discover card two-line name and second-line writer (#15876)",
     # Offline and scheduled ground-truth extraction scripts.
@@ -261,6 +284,7 @@ _TASK_DEFAULT_MODEL: dict[str, str] = {
     "guess_daily_second_look": STRONGEST_MODEL,
     "guess_rodeo_writer": STRONGEST_MODEL,
     "discover_card_lines": STRONGEST_MODEL,
+    "guess_bot_play": STRONGEST_MODEL,
     "cu_v2": LEGACY_MODEL,
     "audit_match": LEGACY_MODEL,
     "oscars_category_preview": LEGACY_MODEL,
@@ -355,6 +379,8 @@ _TASK_DEFAULT_EFFORT: dict[str, str] = {
     # Call 187: "high second look". The Daily's two verification calls (the grounding
     # check and the day-overlap check) share this task and this effort.
     "guess_daily_second_look": "high",
+    # One short game a night, held under $1 for all three bots (#15273).
+    "guess_bot_play": "low",
 }
 
 
@@ -578,6 +604,12 @@ def estimate_cost_usd(
         return None
     if prompt < 0 or completion < 0:
         return None
+    if spec.provider == "google":
+        # Google bills thinking as output. Where it is in the total and not in the completion
+        # count, the difference is still charged.
+        total_tokens = getattr(usage, "total_tokens", None)
+        if isinstance(total_tokens, int) and not isinstance(total_tokens, bool):
+            completion = max(completion, total_tokens - prompt)
     cache_write_tok = 0
     cache_read_tok = 0
     if is_anthropic_usage or spec.provider == "anthropic":
