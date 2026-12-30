@@ -199,7 +199,7 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("five-card-bar")).not.toBeNull();
     // None of the five answers was lost or asked for again, and nothing was counted twice.
     expect(find("five-card-bar-score")?.textContent).toBe(`You got ${RIGHT} of 5`);
-    expect(counted()).toEqual([["b", "five_card_result"]]);
+    expect(counted()).toEqual([["b", "five_card_result"], ["b", "five_card_share"]]);
     expect(funnel().filter((step) => step === "five_card_result")).toHaveLength(1);
   });
 
