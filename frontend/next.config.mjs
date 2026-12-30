@@ -18,7 +18,7 @@ const nextConfig = {
     return {
       // Preserve existing share URLs and their query parameters. The plain
       // /guess request goes straight to its prerendered page.
-      beforeFiles: ["s", "n", "day", "group"].map((key) => ({
+      beforeFiles: ["s", "n", "day", "group", "ask"].map((key) => ({
         source: "/guess",
         has: [{ type: "query", key }],
         destination: "/guess/shared",

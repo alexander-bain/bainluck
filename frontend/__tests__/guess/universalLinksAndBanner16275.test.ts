@@ -72,7 +72,7 @@ describe("#16275 — AASA Universal Links cover /guess queries and subroutes", (
       /source:\s*"\/\.well-known\/apple-app-site-association"[\s\S]{0,200}?"Content-Type"[\s\S]{0,80}?"application\/json"/,
     );
     expect(nextConfig).toContain('destination: "/guess/shared"');
-    for (const key of ["s", "n", "day", "group"]) {
+    for (const key of ["s", "n", "day", "group", "ask"]) {
       expect(nextConfig).toContain(`"${key}"`);
     }
   });

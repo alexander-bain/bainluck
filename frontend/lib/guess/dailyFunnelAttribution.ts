@@ -187,7 +187,7 @@ export function dailyFunnelStepCounted(step: DailyFunnelStep, roundKey: string):
  */
 export function recordDailyFunnelStep(
   step: DailyFunnelStep,
-  options: { roundKey?: string; search?: string | null; viewportWidth?: number } = {},
+  options: { roundKey?: string; search?: string | null; viewportWidth?: number; versionStep?: string } = {},
 ): boolean {
   const roundKey = (options.roundKey || "daily").trim() || "daily";
   const dedupKey = `${roundKey}:${step}`;
@@ -204,7 +204,8 @@ export function recordDailyFunnelStep(
 
   firedSteps.add(dedupKey);
   // For a visit that drew a version of a screen. Everyone else has drawn none, so this does nothing.
-  countVersionStep(step, roundKey, utm);
+  // `versionStep` is the name a test counts this step by, where it isn't the funnel's own.
+  countVersionStep(options.versionStep ?? step, roundKey, utm);
 
   if (typeof fetch !== "function") return false;
 
