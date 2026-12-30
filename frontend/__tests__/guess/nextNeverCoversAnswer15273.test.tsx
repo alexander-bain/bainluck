@@ -168,17 +168,15 @@ describe("the button under an answer", () => {
     expect(host.querySelector('[data-testid="next"]')!.className).not.toContain("max-md:static");
   });
 
-  it("gives up the first line, then the button, never the percentages", () => {
+  it("shows the button too when both fit, and never gives up the answer's first line for it", () => {
     const clear = { top: 60, bottom: 420 };
-    const read = { top: 160, bottom: 330 };
     // All of it fits as it is, or with a move.
-    expect(scrollForAnswer(100, read, { top: 350, bottom: 402 }, clear)).toBe(0);
-    expect(scrollForAnswer(100, read, { top: 370, bottom: 422 }, clear)).toBe(10);
-    // The button and the percentages fit without the first line.
-    expect(scrollForAnswer(100, read, { top: 440, bottom: 492 }, clear)).toBe(80);
-    // The button doesn't fit: the answer from its first line.
-    expect(scrollForAnswer(100, read, { top: 560, bottom: 612 }, clear)).toBe(0);
-    expect(scrollForAnswer(-100, { top: -40, bottom: 130 }, { top: 360, bottom: 412 }, clear)).toBe(-168);
+    expect(scrollForAnswer(100, { top: 350, bottom: 402 }, clear)).toBe(0);
+    expect(scrollForAnswer(100, { top: 370, bottom: 422 }, clear)).toBe(10);
+    // They don't fit together: the answer from its first line.
+    expect(scrollForAnswer(100, { top: 440, bottom: 492 }, clear)).toBe(0);
+    expect(scrollForAnswer(100, { top: 560, bottom: 612 }, clear)).toBe(0);
+    expect(scrollForAnswer(-100, { top: 360, bottom: 412 }, clear)).toBe(-168);
   });
 
   it("never moves the page later, under someone who is reading", async () => {

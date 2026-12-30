@@ -150,15 +150,14 @@ export function pinnedButtonCovers(cta: HTMLElement | null): boolean {
  *
  * The question may have left the page scrolled past where the answer starts. So the page goes back
  * far enough to show the answer from its first line (`first`), and to a button in its own place
- * under it (`button`; null while it is pinned, and so on screen anyway). When the two don't fit
- * together, the first line gives way, then the button: the percentages and explanation (`read`) never do.
+ * under it (`button`; null while it is pinned, and so on screen anyway) when the two fit together.
+ * When they don't, the answer wins.
  */
-export function scrollForAnswer(first: number, read: Span, button: Span | null, clear: Span): number {
+export function scrollForAnswer(first: number, button: Span | null, clear: Span): number {
   const most = first - VIEW_MARGIN_PX - clear.top;
   if (button) {
     const least = button.bottom + VIEW_MARGIN_PX - clear.bottom;
     if (least <= most) return Math.round(Math.min(Math.max(0, least), most));
-    if (least <= read.top - VIEW_MARGIN_PX - clear.top) return Math.round(least);
   }
   return Math.round(Math.min(0, most));
 }
@@ -186,5 +185,5 @@ export function scrollForAnswerOnPage(cta: HTMLElement | null, inItsPlace: boole
   const first = Math.min(read.top, verdict?.top ?? read.top);
   // The board counts as stuck over the page when it is above the answer, and never otherwise.
   const under = boardIsAbove(answer) ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
-  return scrollForAnswer(first, read, inItsPlace ? button : null, clearArea(cta.ownerDocument, win.innerHeight, under));
+  return scrollForAnswer(first, inItsPlace ? button : null, clearArea(cta.ownerDocument, win.innerHeight, under));
 }
