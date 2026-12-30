@@ -18,15 +18,28 @@ from app.services import get_db
 from app.utils.aggregation import newest_source_reading_time
 from app.utils.discover_image_policy import apply_discover_image_policy_in_place
 from app.utils.draw_priced_winner import printable_away
+from app.utils.duplicate_condition_outcomes import drop_duplicate_legs
+from app.utils.futures_liveness import served_market_status
 from app.utils.futures_market_snapshot import from_plain, to_plain
 from app.utils.game_state import normalize_live_game_state
 from app.utils.hero_probability import resolve_hero
+from app.utils.outcome_display import (
+    display_field_is_complete,
+    drop_dominant_field_outcomes,
+    drop_incoherent_near_certain,
+    drop_unbacked_legs,
+    is_field_outcome,
+    is_placeholder_outcome_name,
+    mark_kalshi_ask_ceilings,
+    normalize_display_probs,
+)
 from app.utils.personalization import PersonalizationContext
 from app.utils.proven_duplicates import (
     folded_probability_sources_with_revision,
 )
 from app.utils.settled_feed_price_card import settled_feed_price_card
 from app.utils.source_mark import single_source_observation
+from app.utils.superseded_name_twins import drop_superseded_name_twins
 
 router = APIRouter()
 MAX_IDENTITIES = 50
@@ -174,6 +187,110 @@ async def _event_cards(db, ids, now):
     return items, dispositions
 
 
+def _whole_field_rendered_percents(market, prices_screen) -> dict[str, int]:
+    """Compute whole-field served integer percentages matching `_format_market_detail` (#14071).
+
+    `top_outcomes` on `/api/feed/price-cards` remains the 3-row preview contract,
+    so a 5+ option market omits at least two shares during a live price tick.
+    Computing `normalize_display_probs` over the full eligible field lets clients
+    update every outcome row to the exact integer percents served by the market page.
+    """
+    from app.utils.futures_price_screen import (
+        dated_trade_points,
+        served_outcome_probability,
+    )
+
+    mutually_exclusive = getattr(market, "mutually_exclusive", True)
+    if mutually_exclusive is not True:
+        return {}
+
+    board_status = served_market_status(market)
+    market_is_open = board_status == "open"
+    raw_outcomes = list(getattr(market, "outcomes", None) or ())
+    if len(raw_outcomes) < 2:
+        return {}
+
+    valid_outcomes = [
+        o
+        for o in drop_unbacked_legs(
+            drop_superseded_name_twins(
+                drop_duplicate_legs(raw_outcomes, lambda o: getattr(o, "external_id", None)),
+                name_of=lambda o: getattr(o, "name", None),
+                external_id_of=lambda o: getattr(o, "external_id", None),
+                is_winner_of=lambda o: getattr(o, "is_winner", None),
+                resolution_source_of=lambda o: getattr(o, "resolution_source", None),
+            ),
+            lambda o: getattr(o, "external_id", None),
+            market_is_open=market_is_open,
+            is_winner_of=lambda o: bool(getattr(o, "is_winner", False)),
+        )
+        if not is_placeholder_outcome_name(getattr(o, "name", None))
+    ]
+    valid_outcomes = drop_incoherent_near_certain(
+        valid_outcomes,
+        lambda o: (
+            float(o.current_probability)
+            if getattr(o, "current_probability", None) is not None
+            else None
+        ),
+        mutually_exclusive=True,
+        market_is_open=market_is_open,
+        is_winner_of=lambda o: bool(getattr(o, "is_winner", False)),
+    )
+    if not valid_outcomes:
+        return {}
+
+    withheld_ids = set(prices_screen) if prices_screen is not None else set()
+    trades = dated_trade_points(prices_screen)
+    rows: list[dict] = []
+    source_outcomes: dict = {}
+    for o in valid_outcomes:
+        oid = getattr(o, "id", None)
+        if oid is None:
+            continue
+        source_outcomes[oid] = o
+        prob = served_outcome_probability(
+            oid, getattr(o, "current_probability", None), prices_screen
+        )
+        rows.append(
+            {
+                "id": oid,
+                "name": getattr(o, "name", "") or "",
+                "probability": float(prob) if prob is not None else None,
+                "is_winner": getattr(o, "is_winner", None),
+                "resolution_source": getattr(o, "resolution_source", None),
+            }
+        )
+
+    has_named_outcome = any(not is_field_outcome(r.get("name")) for r in rows)
+    rows = drop_dominant_field_outcomes(
+        rows,
+        lambda r: r.get("name"),
+        lambda r: 1.0 if has_named_outcome and r.get("probability") == 1.0 else None,
+        is_winner_of=lambda r: bool(r.get("is_winner"))
+        and r.get("resolution_source") is not None,
+    )
+    mark_kalshi_ask_ceilings(market, rows, source_outcomes)
+    field_complete = not trades and display_field_is_complete(
+        market,
+        [source_outcomes[r["id"]] for r in rows if r["id"] in source_outcomes],
+        withheld_ids=withheld_ids,
+    )
+    normalize_display_probs(
+        rows,
+        mutually_exclusive=True,
+        field_complete=field_complete,
+        question=getattr(market, "name", None),
+    )
+    return {
+        str(row["id"]): int(row["rendered_percent"])
+        for row in rows
+        if row.get("rendered_percent") is not None
+        and row.get("probability") is not None
+        and not row.get("kalshi_no_bid")
+    }
+
+
 async def _market_cards(db, ids, now):
     from app.routes.feed import (
         _futures_feed_load_options,
@@ -227,6 +344,7 @@ async def _market_cards(db, ids, now):
         price_refresh=True,
     )
     by_id = {market.id: market for market in snapshots}
+    raw_by_id = {market.id: market for market in eligible}
     for item in items:
         # #14080: the picture the list would show now. The page takes it when another
         # name leads, so the old leader's logo never stands beside the new one's number.
@@ -241,12 +359,25 @@ async def _market_cards(db, ids, now):
         data["outcome_observed_at"] = clocks  # Deprecated ordering alias.
         data["outcome_clock_kind"] = "row_revision"
         data["external_id"] = market.external_id
+        # #14071: carry whole-field served integer percents so 5+ outcome cards
+        # stay reconciled to 100 after a live tick without widening top_outcomes.
+        whole_percents = (
+            {}
+            if data.get("field_price_coverage_incomplete")
+            else _whole_field_rendered_percents(
+                raw_by_id[market.id], screened.get(market.id)
+            )
+        )
+        data["outcome_rendered_percents"] = whole_percents
         trades = dated_trade_points(screened.get(market.id))
         for outcome in data.get("top_outcomes") or []:
+            oid_key = str(outcome["id"])
+            if oid_key in whole_percents:
+                outcome["rendered_percent"] = whole_percents[oid_key]
             # The ordering alias below may be a revision. Expose only the
             # observation bound to the accepted price as caption evidence.
             outcome["observed_at"] = single_source_observation(outcome.get("source_mark"))
-            outcome["price_revision_at"] = clocks.get(str(outcome["id"]))
+            outcome["price_revision_at"] = clocks.get(oid_key)
             trade = trades.get(outcome["id"])
             outcome["price_observed_at"] = (
                 trade.observed_at.isoformat() if trade else outcome["price_revision_at"]
@@ -296,6 +427,7 @@ async def _market_cards(db, ids, now):
                 "external_id": market.external_id,
                 "canonical_market_key": market.canonical_market_key,
                 "top_outcomes": [],
+                "outcome_rendered_percents": {},
                 "outcome_count": len(market.outcomes),
                 "field_price_coverage_incomplete": True,
                 "outcome_revision_at": clocks,
