@@ -37,6 +37,7 @@ from app.utils.lopsided_group_guard import (
     repair_lopsided_group,
 )
 from app.utils.odds_math import devig_consensus
+from app.utils.roundup_page_percent import percent_on_its_page
 
 if TYPE_CHECKING:
     from app.utils.roundup_containers import (
@@ -934,11 +935,17 @@ def select_biggest_movers(
 
             start_obs, now_obs = resolved
             start_pct = rendered_percent(start_obs.probability)
-            now_pct = rendered_percent(now_obs.probability)
-            if start_pct is None or now_pct is None:
+            # The percent that the market's own page prints, while the page still shows this
+            # reading. The earlier reading is on no page any more and is rounded as usual.
+            now_pct = percent_on_its_page(
+                now_obs.probability,
+                (raw_market,),
+                str(raw_market.get("outcome_name") or "").__eq__,
+            )
+            if start_pct is None:
                 trap_counts["missing_window_start_observation"] += 1
                 continue
-            if now_pct <= 0 or now_pct >= 100:
+            if not 0 < rendered_percent(now_obs.probability) < 100 or not 0 < now_pct < 100:
                 trap_counts["settled_or_closed"] += 1
                 continue
 
@@ -1656,6 +1663,7 @@ async def _load_db_inputs(
                     "event_status": ev.get("status") if ev else None,
                     "status": mkt.status,
                     "settled_at": mkt.settled_at,
+                    "mutually_exclusive": getattr(mkt, "mutually_exclusive", None),
                     "prices_withheld": bool(
                         getattr(mkt, "prices_withheld", False)
                         or (isinstance(mkt.market_metadata, Mapping) and mkt.market_metadata.get("prices_withheld"))
@@ -1670,6 +1678,7 @@ async def _load_db_inputs(
                         {
                             "id": oid,
                             "name": o.name,
+                            "probability": getattr(o, "current_probability", None),
                             "is_winner": o.is_winner,
                             "resolution_source": o.resolution_source,
                             "team_id": _safe_int(getattr(o, "team_id", None)),

@@ -31,6 +31,7 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
+from app.utils.roundup_page_percent import percent_on_its_page, percent_text
 
 __all__ = [
     "CANDIDATE_OPENING_WEEKEND_SLATE_PATH",
@@ -105,6 +106,7 @@ class OpeningWeekendFilm:
     film_title: str
     bracket_label: str
     probability: float
+    percent: int
     volume_24h: float
     card: Mapping[str, Any]
 
@@ -311,6 +313,9 @@ def select_opening_weekend_slate(
             film_title=film_title,
             bracket_label=bracket_label,
             probability=prob,
+            percent=percent_on_its_page(
+                prob, (m,), lambda name, bracket=bracket_label: format_box_office_bracket(name) == bracket
+            ),
             volume_24h=vol24,
             card=dict(m),
         )
@@ -330,7 +335,7 @@ def select_opening_weekend_slate(
     )
     shown = ordered[: max(2, int(max_card_rows))]
     lead = shown[0]
-    lead_pct = int(round(lead.probability * 100))
+    lead_pct = percent_text(lead.probability, lead.percent)
     record_millions, record_display = _load_domestic_opening_record()
     _, lead_floor_millions = _bracket_sort_millions(lead.bracket_label)
     n_other = len(shown) - 1
@@ -339,7 +344,7 @@ def select_opening_weekend_slate(
 
     if lead_floor_millions > record_millions and lead.bracket_label.endswith("+"):
         floor_tok = lead.bracket_label[:-1]
-        cand_title = f"{lead.film_title} is {lead_pct}% to open above {floor_tok}"
+        cand_title = f"{lead.film_title} is {lead_pct} to open above {floor_tok}"
         card_title = _assert_clean_copy(
             cand_title if len(cand_title) <= 45 else "Opening-weekend box office forecasts"
         )
@@ -349,11 +354,11 @@ def select_opening_weekend_slate(
         )
     else:
         second = shown[1]
-        second_pct = int(round(second.probability * 100))
+        second_pct = percent_text(second.probability, second.percent)
         card_title = _assert_clean_copy("Opening-weekend box office forecasts")
         context_line = _assert_clean_copy(
-            f"{lead.film_title} leads at {lead_pct}% for {lead.bracket_label}. "
-            f"{second.film_title} is {second_pct}% for {second.bracket_label}."
+            f"{lead.film_title} leads at {lead_pct} for {lead.bracket_label}. "
+            f"{second.film_title} is {second_pct} for {second.bracket_label}."
         )
     footer = _assert_clean_copy("Domestic opening-weekend forecast.")
 
@@ -364,7 +369,7 @@ def select_opening_weekend_slate(
             "bracket": _assert_clean_copy(f.bracket_label),
             "label": _assert_clean_copy(f"{f.film_title} · {f.bracket_label}"),
             "probability": round(f.probability, 4),
-            "rendered_percent": int(round(f.probability * 100)),
+            "rendered_percent": f.percent,
             "destination": market_destination(f.market_id),
         }
         for f in shown
@@ -442,6 +447,7 @@ async def produce_opening_weekend_slate(
             "source": m.source,
             "status": m.status,
             "name": m.name,
+            "mutually_exclusive": m.mutually_exclusive,
             "volume": m.volume,
             "volume_24h": m.volume_24h,
             "updated_at": m.updated_at.isoformat() if m.updated_at else None,

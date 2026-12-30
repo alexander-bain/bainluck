@@ -43,6 +43,7 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
+from app.utils.roundup_page_percent import game_side_percent, price_on_its_page
 
 __all__ = [
     "CANDIDATE_AS_LIKELY_AS_PATH",
@@ -84,6 +85,7 @@ class YardstickItem:
     label: str
     reason_phrase: str
     probability: float
+    percent: int
     activity_weight: float
     destination: dict[str, Any]
     card: Mapping[str, Any]
@@ -220,10 +222,10 @@ def _extract_yardstick_candidates(
             short_ht = short_team_name(ht, str(raw.get("sport") or ""))
             short_at = short_team_name(at, str(raw.get("sport") or ""))
             event_sides = (
-                (f"{short_ht} beat {short_at}", f"a {short_ht} home win", hp_f),
-                (f"{short_at} win at {short_ht}", f"a {short_at} road win", ap_f),
+                (f"{short_ht} beat {short_at}", f"a {short_ht} home win", hp_f, ap_f),
+                (f"{short_at} win at {short_ht}", f"a {short_at} road win", ap_f, hp_f),
             )
-            for side_label, side_phrase, p_val in event_sides:
+            for side_label, side_phrase, p_val, other in event_sides:
                 if min_prob <= p_val <= max_prob:
                     pool.append(
                         YardstickItem(
@@ -234,6 +236,7 @@ def _extract_yardstick_candidates(
                             label=side_label,
                             reason_phrase=side_phrase,
                             probability=p_val,
+                            percent=game_side_percent(p_val, other),
                             activity_weight=5000.0,
                             destination=event_destination(item_id),
                             card=dict(raw),
@@ -262,7 +265,10 @@ def _extract_yardstick_candidates(
             top_out = outcomes[0]
             if not isinstance(top_out, Mapping) or top_out.get("probability") is None:
                 continue
-            p_val = float(top_out["probability"])
+            # The page's own price, so a row under "all about 40%" opens a page near 40%.
+            p_val, p_pct = price_on_its_page(
+                float(top_out["probability"]), (raw,), str(top_out.get("name") or "").__eq__
+            )
             if not (min_prob <= p_val <= max_prob):
                 continue
             oname = str(top_out.get("name") or "").strip()
@@ -281,6 +287,7 @@ def _extract_yardstick_candidates(
                     label=plain,
                     reason_phrase=r_phrase,
                     probability=p_val,
+                    percent=p_pct,
                     activity_weight=v24,
                     destination=market_destination(item_id),
                     card=dict(raw),
@@ -403,7 +410,7 @@ def select_cross_domain_yardsticks(
             "label": _assert_clean_copy(c.label),
             "subject": _assert_clean_copy(c.label),
             "probability": round(c.probability, 4),
-            "rendered_percent": int(round(c.probability * 100)),
+            "rendered_percent": c.percent,
             "destination": c.destination,
         }
         for c in best_band
@@ -519,6 +526,7 @@ async def produce_cross_domain_yardsticks(
                 "category": m.category,
                 "status": m.status,
                 "name": m.name,
+                "mutually_exclusive": m.mutually_exclusive,
                 "volume": m.volume,
                 "volume_24h": m.volume_24h,
                 "updated_at": m.updated_at.isoformat() if m.updated_at else None,

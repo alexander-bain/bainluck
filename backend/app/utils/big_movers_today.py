@@ -39,6 +39,7 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
+from app.utils.roundup_page_percent import percent_on_its_page, percent_text
 
 __all__ = [
     "CANDIDATE_BIG_MOVERS_TODAY_PATH",
@@ -80,6 +81,7 @@ class MoverCandidate:
     outcome_name: str
     display_label: str
     probability: float
+    percent: int
     delta: float
     abs_delta_pts: int
     signed_delta_pts: int
@@ -307,6 +309,7 @@ def select_big_movers_today(
                 outcome_name=str(out.get("name") or "").strip(),
                 display_label=label,
                 probability=prob,
+                percent=percent_on_its_page(prob, (m,), str(out.get("name") or "").__eq__),
                 delta=delta,
                 abs_delta_pts=abs_pts,
                 signed_delta_pts=signed_pts,
@@ -345,7 +348,6 @@ def select_big_movers_today(
         )
     shown = repaired_movers
     top = shown[0]
-    top_now_pct = int(round(top.probability * 100))
     verb = "jumped" if top.signed_delta_pts > 0 else "dropped"
 
     if repaired_hit is not None:
@@ -353,7 +355,7 @@ def select_big_movers_today(
     else:
         card_title = _assert_clean_copy("Today's biggest moves")
     context_line = _assert_clean_copy(
-        f"{top.display_label} {verb} {top.abs_delta_pts} points to {top_now_pct}%."
+        f"{top.display_label} {verb} {top.abs_delta_pts} points to {percent_text(top.probability, top.percent)}."
     )
     footer = _assert_clean_copy("24-hour move in points.")
 
@@ -368,7 +370,7 @@ def select_big_movers_today(
                 "outcome": c.outcome_name,
                 "category": c.category,
                 "probability": round(c.probability, 4),
-                "rendered_percent": int(round(c.probability * 100)),
+                "rendered_percent": c.percent,
                 "delta_points": c.signed_delta_pts,
                 "delta_label": _assert_clean_copy(pts_text),
                 "destination": market_destination(c.market_id),
@@ -458,6 +460,7 @@ async def produce_big_movers_today(
             "group_id": m.group_id,
             "canonical_market_key": m.canonical_market_key,
             "name": m.name,
+            "mutually_exclusive": m.mutually_exclusive,
             "volume": m.volume,
             "volume_24h": m.volume_24h,
             "updated_at": m.updated_at.isoformat() if m.updated_at else None,

@@ -33,6 +33,7 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
+from app.utils.roundup_page_percent import percent_on_its_page, percent_text
 
 __all__ = [
     "CANDIDATE_CEREMONY_AWARD_CATEGORIES_PATH",
@@ -107,6 +108,7 @@ class CeremonyCategoryRow:
     category_label: str
     leader_name: str
     probability: float
+    percent: int
     primary_market_id: int
     contributing_ids: tuple[int, ...]
     priority: int
@@ -353,6 +355,7 @@ def select_ceremony_award_categories(
 
         blended_contenders.sort(key=lambda item: (-item[1], item[0]))
         leader_name, leader_prob = blended_contenders[0]
+        leader_key = _normalize_contender_key(leader_name)
         prio = _CATEGORY_PRIORITY.get(cat_key, 50)
         category_rows.append(
             CeremonyCategoryRow(
@@ -360,6 +363,14 @@ def select_ceremony_award_categories(
                 category_label=display_cat,
                 leader_name=leader_name,
                 probability=leader_prob,
+                percent=percent_on_its_page(
+                    leader_prob,
+                    (by_src[s][0] for s in (primary_src, *sources_sorted)),
+                    lambda name, key=leader_key: _normalize_contender_key(
+                        _clean_contender_name(name) or ""
+                    )
+                    == key,
+                ),
                 primary_market_id=primary_id,
                 contributing_ids=contrib_ids,
                 priority=prio,
@@ -379,8 +390,8 @@ def select_ceremony_award_categories(
     lead = shown[0]
     most_open = min(shown, key=lambda r: r.probability)
     lead_short = display_award_leader(lead.leader_name)
-    lead_pct = int(round(lead.probability * 100))
-    open_pct = int(round(most_open.probability * 100))
+    lead_pct = percent_text(lead.probability, lead.percent)
+    open_pct = percent_text(most_open.probability, most_open.percent)
 
     stage_word = "Winner" if target_stage == "winner" else "Nomination"
     candidate_title = f"{lead_short} leads {lead.category_label}"
@@ -391,12 +402,12 @@ def select_ceremony_award_categories(
     )
     if most_open.category_key != lead.category_key:
         context_line = _assert_clean_copy(
-            f"{lead_short} is at {lead_pct}%. "
-            f"{most_open.category_label} is wide open at {open_pct}%."
+            f"{lead_short} is at {lead_pct}. "
+            f"{most_open.category_label} is wide open at {open_pct}."
         )
     else:
         context_line = _assert_clean_copy(
-            f"{lead_short} leads {lead.category_label} at {lead_pct}%."
+            f"{lead_short} leads {lead.category_label} at {lead_pct}."
         )
     footer = _assert_clean_copy(
         "One winner per category."
@@ -413,7 +424,7 @@ def select_ceremony_award_categories(
                 f"{r.category_label} · {display_award_leader(r.leader_name)}"
             ),
             "probability": round(r.probability, 4),
-            "rendered_percent": int(round(r.probability * 100)),
+            "rendered_percent": r.percent,
             "destination": market_destination(r.primary_market_id),
         }
         for r in shown
@@ -506,6 +517,7 @@ async def produce_ceremony_award_categories(
             "source": m.source,
             "status": m.status,
             "name": m.name,
+            "mutually_exclusive": m.mutually_exclusive,
             "volume": m.volume,
             "volume_24h": m.volume_24h,
             "updated_at": m.updated_at.isoformat() if m.updated_at else None,

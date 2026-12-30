@@ -33,6 +33,7 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
+from app.utils.roundup_page_percent import percent_on_its_page, percent_text
 
 __all__ = [
     "CANDIDATE_AI_RACE_PATH",
@@ -165,12 +166,15 @@ class BenchmarkStanding:
     track: str
     leader_lab: str
     leader_probability: float
+    leader_percent: int
     runner_up_lab: Optional[str]
     runner_up_probability: Optional[float]
+    runner_up_percent: Optional[int]
     primary_market_id: int
     contributing_market_ids: tuple[int, ...]
     primary_card: dict[str, Any]
-    blended_labs: tuple[tuple[str, float], ...] = ()
+    #: Every lab with the percent it prints, highest chance first.
+    blended_labs: tuple[tuple[str, int], ...] = ()
 
 
 def _assert_clean_copy(text: str) -> str:
@@ -353,6 +357,14 @@ def _resolve_slot(
     )
     primary_card = dict(by_source[primary_src][0])
     contrib_ids = tuple(sorted(int(by_source[s][0]["id"]) for s in sources_sorted))
+    percents = [
+        percent_on_its_page(
+            probability,
+            (by_source[s][0] for s in (primary_src, *sources_sorted)),
+            lambda name, lab=lab: _canonical_lab(name) == lab,
+        )
+        for lab, probability in blended
+    ]
 
     return (
         BenchmarkStanding(
@@ -361,12 +373,16 @@ def _resolve_slot(
             track=track,
             leader_lab=leader_lab,
             leader_probability=leader_prob,
+            leader_percent=percents[0],
             runner_up_lab=runner_lab,
             runner_up_probability=runner_prob,
+            runner_up_percent=percents[1],
             primary_market_id=int(primary_card["id"]),
             contributing_market_ids=contrib_ids,
             primary_card=primary_card,
-            blended_labs=tuple(blended),
+            blended_labs=tuple(
+                (lab, percent) for (lab, _), percent in zip(blended, percents, strict=True)
+            ),
         ),
         None,
     )
@@ -385,12 +401,12 @@ def _compose_title_and_context_line(standings: Sequence[BenchmarkStanding]) -> t
             third_probs: list[int] = []
             for s in standings:
                 if len(s.blended_labs) >= 3:
-                    lab3, prob3 = s.blended_labs[2]
+                    lab3, percent3 = s.blended_labs[2]
                     if common_third is None:
                         common_third = lab3
                     elif common_third != lab3:
                         common_third = ""
-                    third_probs.append(max(1, int(round(prob3 * 100))))
+                    third_probs.append(max(1, percent3))
                 else:
                     common_third = ""
             raw_title = f"{ov_lab} leads overall; {cd_lab} leads coding"
@@ -411,21 +427,21 @@ def _compose_title_and_context_line(standings: Sequence[BenchmarkStanding]) -> t
                     (s for s in standings if s.track == "coding"),
                     key=lambda s: s.leader_probability,
                 )
-                ov_pct = int(round(ov_top.leader_probability * 100))
-                cd_pct = int(round(cd_top.leader_probability * 100))
+                ov_pct = percent_text(ov_top.leader_probability, ov_top.leader_percent)
+                cd_pct = percent_text(cd_top.leader_probability, cd_top.leader_percent)
                 ctx = _assert_clean_copy(
-                    f"{ov_lab} reaches {ov_pct}% in overall rankings. {cd_lab} leads coding at {cd_pct}%."
+                    f"{ov_lab} reaches {ov_pct} in overall rankings. {cd_lab} leads coding at {cd_pct}."
                 )
             return card_title, ctx
     top = standings[0]
     low = min(standings, key=lambda s: s.leader_probability)
-    top_pct = int(round(top.leader_probability * 100))
-    low_pct = int(round(low.leader_probability * 100))
+    top_pct = percent_text(top.leader_probability, top.leader_percent)
+    low_pct = percent_text(low.leader_probability, low.leader_percent)
     return (
         "The AI model race",
         _assert_clean_copy(
-            f"{top.leader_lab} leads {top.benchmark_label} at {top_pct}%. "
-            f"{low.benchmark_label} is closest at {low_pct}%."
+            f"{top.leader_lab} leads {top.benchmark_label} at {top_pct}. "
+            f"{low.benchmark_label} is closest at {low_pct}."
         ),
     )
 
@@ -484,7 +500,7 @@ def select_tech_ai_race(
 
     rows: list[dict[str, Any]] = []
     for s in card_standings:
-        pct = int(round(s.leader_probability * 100))
+        pct = s.leader_percent
         row: dict[str, Any] = {
             "market_id": s.primary_market_id,
             "label": _assert_clean_copy(f"{s.benchmark_label} · {s.leader_lab}"),
@@ -494,9 +510,9 @@ def select_tech_ai_race(
             "rendered_percent": pct,
             "destination": market_destination(s.primary_market_id),
         }
-        if s.runner_up_lab and s.runner_up_probability is not None:
+        if s.runner_up_lab and s.runner_up_percent is not None:
             row["runner_up_label"] = _assert_clean_copy(
-                f"{s.runner_up_lab} {int(round(s.runner_up_probability * 100))}%"
+                f"{s.runner_up_lab} {percent_text(s.runner_up_probability, s.runner_up_percent)}"
             )
         rows.append(row)
 
@@ -577,6 +593,7 @@ async def produce_tech_ai_race(
         {
             "id": int(m.id),
             "name": m.name,
+            "mutually_exclusive": getattr(m, "mutually_exclusive", None),
             "status": m.status,
             "source": m.source,
             "category": m.category,

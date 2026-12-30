@@ -34,6 +34,7 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
+from app.utils.roundup_page_percent import percent_on_its_page, percent_text
 
 __all__ = [
     "CANDIDATE_HEADLINERS_AND_HOSTS_PATH",
@@ -123,6 +124,7 @@ _ARTIST_ALIASES: dict[str, str] = {
 class StageContender:
     artist: str
     probability: float
+    percent: int
     primary_market_id: int
     outcome_id: Optional[int] = None
 
@@ -287,6 +289,13 @@ def select_headliners_and_hosts(
     for _, art_map, _, _ in by_source.values():
         all_artists.update(art_map.keys())
 
+    def _percent(artist: str, probability: float) -> int:
+        return percent_on_its_page(
+            probability,
+            (by_source[s][0] for s in (primary_src, *sources_sorted)),
+            lambda name: _canonical_artist(name) == artist,
+        )
+
     contenders: list[StageContender] = []
     divergence_reasons: list[tuple[Any, ...]] = []
     effective_max_prob = min(float(max_prob), 0.90) if multi_appearance else float(max_prob)
@@ -313,6 +322,7 @@ def select_headliners_and_hosts(
                     StageContender(
                         artist=artist,
                         probability=prob,
+                        percent=_percent(artist, prob),
                         primary_market_id=primary_id,
                         outcome_id=oid,
                     )
@@ -327,6 +337,7 @@ def select_headliners_and_hosts(
                     StageContender(
                         artist=artist,
                         probability=prob,
+                        percent=_percent(artist, prob),
                         primary_market_id=mkt_id,
                         outcome_id=oid,
                     )
@@ -343,7 +354,7 @@ def select_headliners_and_hosts(
     contenders.sort(key=lambda c: (-c.probability, c.artist))
     shown = contenders[: max(2, int(max_card_rows))]
     top = shown[0]
-    top_pct = int(round(top.probability * 100))
+    top_pct = percent_text(top.probability, top.percent)
     if multi_appearance:
         dynamic_title = _assert_clean_copy(
             "Who joins the Super Bowl halftime show"
@@ -351,19 +362,19 @@ def select_headliners_and_hosts(
             else f"Who joins {card_title}"
         )
         context_line = _assert_clean_copy(
-            f"{top.artist} leads at {top_pct}%. More than one guest can appear, "
+            f"{top.artist} leads at {top_pct}. More than one guest can appear, "
             f"so these do not add up to 100%."
         )
         footer = _assert_clean_copy("More than one guest can appear.")
     else:
         runner = shown[1]
-        gap_pts = int(round((top.probability - runner.probability) * 100))
+        gap_pts = top.percent - runner.percent
         cand_title = f"{top.artist} leads {card_title.lower()}"
         dynamic_title = _assert_clean_copy(
             cand_title if len(cand_title) <= 45 else card_title
         )
         context_line = _assert_clean_copy(
-            f"{top.artist} leads at {top_pct}%, {gap_pts} points ahead of {runner.artist}."
+            f"{top.artist} leads at {top_pct}, {gap_pts} points ahead of {runner.artist}."
         )
         footer = _assert_clean_copy("One host is chosen.")
 
@@ -379,7 +390,7 @@ def select_headliners_and_hosts(
                 "label": _assert_clean_copy(c.artist),
                 "artist": c.artist,
                 "probability": round(c.probability, 4),
-                "rendered_percent": int(round(c.probability * 100)),
+                "rendered_percent": c.percent,
                 "independent": multi_appearance,
                 "destination": market_destination(c.primary_market_id),
             }

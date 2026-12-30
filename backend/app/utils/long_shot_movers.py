@@ -40,6 +40,7 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
+from app.utils.roundup_page_percent import percent_on_its_page, percent_text, whole_percent
 from app.utils.tonights_games import _parse_dt
 
 __all__ = [
@@ -209,8 +210,8 @@ def _extract_best_mover_from_market(
         if not (0.0 < prior_p <= max_prior_prob and min_current_prob <= cur_p < 1.0):
             continue
 
-        prior_pct = int(round(prior_p * 100))
-        cur_pct = int(round(cur_p * 100))
+        prior_pct = whole_percent(prior_p)
+        cur_pct = percent_on_its_page(cur_p, (market,), str(out.get("name") or "").__eq__)
         raw_gain_pts = (cur_p - prior_p) * 100.0
         gain_pts = cur_pct - prior_pct
         if raw_gain_pts < (min_gain_points - 1e-9) or gain_pts < min_gain_points:
@@ -291,8 +292,8 @@ def _blend_cross_source_twins(
         prior_p = float(prior_val)
         if not (0.0 < prior_p <= max_prior_prob and min_current_prob <= cur_p < 1.0):
             continue
-        prior_pct = int(round(prior_p * 100))
-        cur_pct = int(round(cur_p * 100))
+        prior_pct = whole_percent(prior_p)
+        cur_pct = whole_percent(cur_p)
         raw_gain_pts = (cur_p - prior_p) * 100.0
         gain_pts = cur_pct - prior_pct
         if raw_gain_pts < (min_gain_points - 1e-9) or gain_pts < min_gain_points:
@@ -397,8 +398,8 @@ def select_long_shot_movers(
     else:
         card_title = _assert_clean_copy("Long shots waking up")
     context_line = _assert_clean_copy(
-        f"{top.subject} was {top.prior_pct}% yesterday. "
-        f"Now it is {top.current_pct}%, up {top.gain_points} points."
+        f"{top.subject} was {percent_text(top.prior_prob, top.prior_pct)} yesterday. "
+        f"Now it is {percent_text(top.current_prob, top.current_pct)}, up {top.gain_points} points."
     )
     footer = _assert_clean_copy("24-hour move in points.")
 
@@ -413,7 +414,7 @@ def select_long_shot_movers(
                 "probability": round(mv.current_prob, 4),
                 "rendered_percent": mv.current_pct,
                 "delta_points": mv.gain_points,
-                "delta_label": _assert_clean_copy(f"+{mv.gain_points} pts from {mv.prior_pct}%"),
+                "delta_label": _assert_clean_copy(f"+{mv.gain_points} pts from {percent_text(mv.prior_prob, mv.prior_pct)}"),
                 "destination": market_destination(mv.market_id),
             }
         )
@@ -499,6 +500,7 @@ async def produce_long_shot_movers(
         {
             "id": int(m.id),
             "name": m.name,
+            "mutually_exclusive": m.mutually_exclusive,
             "status": m.status,
             "source": m.source,
             "category": m.category,
