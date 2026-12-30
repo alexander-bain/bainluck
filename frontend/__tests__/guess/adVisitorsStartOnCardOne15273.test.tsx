@@ -264,18 +264,19 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
       "The Wembanyama MVP and DPOY market closes June 20, 2027, and the Grammy Awards host market closes March 31, 2027.",
       "The Wembanyama MVP and DPOY guess closes June 20, 2027, and the Grammy Awards host guess closes March 31, 2027.",
     ],
+    ["This market closes on March 1.", "This guess closes on March 1."],
     ["The stock market closes December 31, 2026.", "The stock market closes December 31, 2026."],
     ["The market closes higher on the day.", "The market closes higher on the day."],
     ["", ""],
-  ])("an ad visitor's card 1 reads %s as %s", (written, shown) => {
+  ])("a card reads %s as %s", (written, shown) => {
     expect(withoutClosingMarket(written)).toBe(shown);
   });
 
-  it("changes the closing dates on card 1 for an ad visitor only", async () => {
+  it("says a guess closes, not a market, to an ad visitor and to everyone else, on any card", async () => {
     const written = "The host market closes March 31, 2027.";
     const pack: GamePack = {
       ...PACK,
-      cards: PACK.cards.map((card, i) => (i === 0 ? { ...card, context: written } : card)),
+      cards: PACK.cards.map((card, i) => (i < 2 ? { ...card, context: written } : card)),
     };
     const served = globalThis.fetch;
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
@@ -286,13 +287,16 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
 
     await open(`/guess${META_AD}`);
     expect(find("context")?.textContent).toBe("The host guess closes March 31, 2027.");
+    await answerInOneTap();
+    await nextCard();
+    expect(find("context")?.textContent).toBe("The host guess closes March 31, 2027.");
     await close();
     window.localStorage.clear();
 
     await open("/guess?from=start");
     await settle(() => false);
     await click(find("bet-check-no"));
-    expect(find("context")?.textContent).toBe(written);
+    expect(find("context")?.textContent).toBe("The host guess closes March 31, 2027.");
   });
 
   it("explains Pure Luck to an ad visitor under card 1 and beside its first score", async () => {

@@ -23,7 +23,7 @@ import { recordFunnelStep } from "@/lib/funnelCount";
 import CardFace from "./CardFace";
 import CardReveal, { RevealVerdictBar } from "./CardReveal";
 import { DOTS } from "./DailyBoard";
-import { withoutMarketWord } from "./DailyCard";
+import { withoutClosingMarket, withoutMarketWord } from "./DailyCard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AskAFriend, FriendAsk, questionShareUrl } from "./OneQuestion";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
@@ -45,7 +45,7 @@ export function FriendCard({
 }) {
   const [mine, setMine] = useState<number | null>(answered);
   const card = pack.cards[asked.index];
-  const context = card.context ? withoutMarketWord(card.context) : "";
+  const context = card.context ? withoutClosingMarket(withoutMarketWord(card.context)) : "";
 
   const answer = (value: number) => {
     // It is the first card this visitor answers, whatever its place in the day's fifteen.
