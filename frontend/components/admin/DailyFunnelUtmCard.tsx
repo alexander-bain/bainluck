@@ -528,7 +528,7 @@ function formatRawStepCount(
     return { text: "n/a", tracked: false, numeric: 0 };
   }
   const numeric = typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
-  if (Array.isArray(trackedSteps) && trackedSteps.length > 0 && !trackedSteps.includes(key) && numeric === 0) {
+  if (Array.isArray(trackedSteps) && !trackedSteps.includes(key) && numeric === 0) {
     return { text: "n/a", tracked: false, numeric: 0 };
   }
   return { text: numeric.toLocaleString(), tracked: true, numeric };

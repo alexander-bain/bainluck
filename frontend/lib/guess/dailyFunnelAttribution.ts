@@ -62,6 +62,12 @@ const UTM_SAFE_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 let inMemoryUtm: DailyFunnelUtmTags | null = null;
 let inMemoryDeviceClass: DailyFunnelDeviceClass | null = null;
 const firedSteps = new Set<string>();
+const firedStepUtm = new Map<string, string>();
+
+function utmAttributionKey(utm: DailyFunnelUtmTags | null): string {
+  if (!utm) return "";
+  return `${utm.utm_source}|${utm.utm_medium}|${utm.utm_campaign}|${utm.utm_content}`;
+}
 
 function resolveApiBase(): string {
   const envBase =
@@ -178,9 +184,16 @@ export function recordSurpriseForVersions(roundKey: string): void {
   countVersionStep("surprise", roundKey, utm);
 }
 
-/** Whether this page load has counted `step` for that day's cards. A reload starts over. */
+/**
+ * Whether this page load counted `step` for that day's cards under the current
+ * attribution. A reload starts over, and switching to a different ad link in the
+ * same tab no longer matches the earlier ad's counted result.
+ */
 export function dailyFunnelStepCounted(step: DailyFunnelStep, roundKey: string): boolean {
-  return firedSteps.has(`${roundKey}:${step}`);
+  const key = `${roundKey}:${step}`;
+  if (!firedSteps.has(key)) return false;
+  if (inMemoryUtm === null) return false;
+  return firedStepUtm.get(key) === utmAttributionKey(inMemoryUtm);
 }
 
 /**
@@ -206,6 +219,7 @@ export function recordDailyFunnelStep(
   }
 
   firedSteps.add(dedupKey);
+  firedStepUtm.set(dedupKey, utmAttributionKey(utm));
   // For a visit that drew a version of a screen. Everyone else has drawn none, so this does nothing.
   countVersionStep(step, roundKey, utm);
 
@@ -249,4 +263,5 @@ export function resetDailyFunnelAttributionForTests(): void {
   inMemoryUtm = null;
   inMemoryDeviceClass = null;
   firedSteps.clear();
+  firedStepUtm.clear();
 }

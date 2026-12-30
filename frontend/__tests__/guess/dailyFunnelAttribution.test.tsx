@@ -6,6 +6,7 @@ import DailyFunnelUtmCard, {
 } from "@/components/admin/DailyFunnelUtmCard";
 import {
   captureDailyFunnelAttribution,
+  dailyFunnelStepCounted,
   detectDeviceClass,
   parseDailyFunnelUtmFromSearch,
   recordDailyFunnelStep,
@@ -1288,6 +1289,163 @@ describe("board_posted restoration guard (#16804)", () => {
       const trackedNa = (byDayRows[0].textContent?.match(/n\/a/g) ?? []).length;
       const legacyNa = (byDayRows[1].textContent?.match(/n\/a/g) ?? []).length;
       expect(legacyNa).toBeGreaterThan(trackedNa);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
+
+  test("Checker #8230601431: missing day with tracked_steps=[] shows n/a (not 0), measured stop shows 0, and dailyFunnelStepCounted ties five_card_result to its ad", async () => {
+    resetDailyFunnelAttributionForTests();
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 202,
+      json: async () => ({ accepted: true }),
+    }) as unknown as Response) as typeof fetch;
+
+    // Ad A earns five_card_result -> counted under Ad A, NOT under Ad B in same tab.
+    recordDailyFunnelStep("five_card_result", {
+      roundKey: "2024-12-11",
+      search: "?utm_source=meta&utm_medium=paid_social&utm_campaign=c1&utm_content=ad_a",
+      viewportWidth: 390,
+    });
+    expect(dailyFunnelStepCounted("five_card_result", "2024-12-11")).toBe(true);
+
+    // Switching the same tab to paid link B updates attribution -> Ad B has NOT earned five_card_result.
+    captureDailyFunnelAttribution(
+      "?utm_source=meta&utm_medium=paid_social&utm_campaign=c1&utm_content=ad_b",
+      390,
+    );
+    expect(dailyFunnelStepCounted("five_card_result", "2024-12-11")).toBe(false);
+
+    // Full reload clears in-memory state too -> Ad B has NOT earned five_card_result.
+    resetDailyFunnelAttributionForTests();
+    captureDailyFunnelAttribution(
+      "?utm_source=meta&utm_medium=paid_social&utm_campaign=c1&utm_content=ad_b",
+      390,
+    );
+    expect(dailyFunnelStepCounted("five_card_result", "2024-12-11")).toBe(false);
+
+    // Render 2-day report: Day 1 measured stop (card_6=0, five_card_continue=0), Day 2 missing (tracked_steps: []).
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <DailyFunnelUtmCard
+            data={{
+              ...SAMPLE_DATA,
+              window_days: 2,
+              start_day: "2024-12-10",
+              end_day: "2024-12-11",
+              summary_totals: {
+                landing: 1,
+                card_1_tap: 1,
+                card_1: 1,
+                card_2: 1,
+                card_5: 1,
+                five_card_result: 1,
+                five_card_continue: 0,
+                card_6: 0,
+                card_10: 0,
+                card_15_finish: 0,
+                board_posted: 0,
+                share: 0,
+                results_card_share: null,
+              },
+              tracked_steps: [
+                "landing", "card_1_tap", "card_1", "card_2", "card_5",
+                "five_card_result", "five_card_continue", "card_6", "card_10",
+                "card_15_finish", "board_posted", "share",
+              ],
+              rows: [],
+              by_day: [
+                {
+                  day_pt: "2024-12-11",
+                  counts: {
+                    landing: 1,
+                    card_1_tap: 1,
+                    card_1: 1,
+                    card_2: 1,
+                    card_5: 1,
+                    five_card_result: 1,
+                    five_card_continue: 0,
+                    card_6: 0,
+                    card_10: 0,
+                    card_15_finish: 0,
+                    board_posted: 0,
+                    share: 0,
+                    results_card_share: null,
+                  },
+                  tracked_steps: [
+                    "landing", "card_1_tap", "card_1", "card_2", "card_5",
+                    "five_card_result", "five_card_continue", "card_6", "card_10",
+                    "card_15_finish", "board_posted", "share",
+                  ],
+                  capped: false,
+                },
+                {
+                  day_pt: "2024-12-10",
+                  counts: {
+                    landing: 0,
+                    card_1_tap: 0,
+                    card_1: 0,
+                    card_2: 0,
+                    card_5: 0,
+                    five_card_result: 0,
+                    five_card_continue: 0,
+                    card_6: 0,
+                    card_10: 0,
+                    card_15_finish: 0,
+                    board_posted: 0,
+                    share: 0,
+                    results_card_share: null,
+                  },
+                  tracked_steps: [],
+                  capped: false,
+                },
+              ],
+            }}
+            loading={false}
+            error={undefined}
+            days={2}
+            onDaysChange={jest.fn()}
+            utmSource=""
+            onUtmSourceChange={jest.fn()}
+            utmCampaign=""
+            onUtmCampaignChange={jest.fn()}
+            deviceClass=""
+            onDeviceClassChange={jest.fn()}
+          />,
+        );
+      });
+
+      const tables = host.querySelectorAll("table");
+      const byDayTable = tables[tables.length - 1];
+      const headers = Array.from(byDayTable.querySelectorAll("thead th")).map((th) => th.textContent?.trim());
+      const c6Idx = headers.indexOf("C6");
+      const contIdx = headers.indexOf("5C cont.");
+      const resShareIdx = headers.indexOf("Card sh.");
+      expect(c6Idx).toBeGreaterThan(0);
+      expect(contIdx).toBeGreaterThan(0);
+      expect(resShareIdx).toBeGreaterThan(0);
+
+      const rows = Array.from(byDayTable.querySelectorAll("tbody tr"));
+      const measuredCells = Array.from(rows[0].querySelectorAll("td")).map((td) => td.textContent?.trim());
+      const missingCells = Array.from(rows[1].querySelectorAll("td")).map((td) => td.textContent?.trim());
+
+      // Measured stop day shows genuine "0" for C6 and 5C cont., and "n/a" for unwired Card sh.
+      expect(measuredCells[c6Idx]).toBe("0");
+      expect(measuredCells[contIdx]).toBe("0");
+      expect(measuredCells[resShareIdx]).toBe("n/a");
+
+      // Missing day (tracked_steps: []) shows "n/a" for C6, 5C cont., and Card sh.
+      expect(missingCells[c6Idx]).toBe("n/a");
+      expect(missingCells[contIdx]).toBe("n/a");
+      expect(missingCells[resShareIdx]).toBe("n/a");
     } finally {
       await act(async () => {
         root.unmount();
