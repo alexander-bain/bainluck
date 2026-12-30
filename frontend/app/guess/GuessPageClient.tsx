@@ -29,7 +29,15 @@ import { adOpenerFrom, fetchAdOpener, keepAdOpenerAnswered } from "@/lib/guess/a
 import { hasTwoAnswers } from "@/lib/guess/engine";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
-import { CARD_ONE_TEST, CARD_ONE_VERSIONS, drawVersion, resumeVersions } from "@/lib/guess/versions";
+import { hasShortQuestion } from "@/lib/guess/shortQuestion";
+import {
+  CARD_ONE_TEST,
+  CARD_ONE_VERSIONS,
+  CARD_ONE_WORDS_TEST,
+  CARD_ONE_WORDS_VERSIONS,
+  drawVersion,
+  resumeVersions,
+} from "@/lib/guess/versions";
 
 import { AdOpenerCard } from "./AdOpenerCard";
 import DailyGame from "./DailyGame";
@@ -164,6 +172,9 @@ export default function GuessPage({
         fromPaidAd && isToday && asked === null && !loadGame(resp.pack) && !loadPendingGroup(resp.pack.id);
       if (newAdGame && !params.has("opener") && resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])) {
         drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, resp.pack.id);
+        if (hasShortQuestion(resp.pack.cards[0])) {
+          drawVersion(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, resp.pack.id);
+        }
       } else if (fromPaidAd) {
         resumeVersions();
       }

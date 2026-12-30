@@ -11,12 +11,16 @@ jest.mock("@/hooks", () => ({
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { GUESS_PACK } from "@/lib/guess/pack";
+import { hasShortQuestion } from "@/lib/guess/shortQuestion";
 import { loadGame } from "@/lib/guess/storage";
-import type { GamePack } from "@/lib/guess/types";
+import type { GamePack, SideCard, VersusCard } from "@/lib/guess/types";
 import {
   CARD_ONE_TEST,
   CARD_ONE_VERSIONS,
+  CARD_ONE_WORDS_TEST,
+  CARD_ONE_WORDS_VERSIONS,
   cardOneVersion,
+  cardOneWords,
   countVersionStep,
   drawVersion,
   resumeVersions,
@@ -35,12 +39,14 @@ const answer = (status: number) => ({ ok: status < 300, status, json: async () =
 const settle = async () => {
   for (let i = 0; i < 6; i++) await Promise.resolve();
 };
-function sent(): { version: string; steps: string[]; [key: string]: unknown }[] {
+function sentByAll(): { test: string; version: string; steps: string[]; [key: string]: unknown }[] {
   return jest
     .mocked(globalThis.fetch)
     .mock.calls.filter(([input]) => String(input).includes("/api/guess/versions/step"))
     .map(([, init]) => JSON.parse(String(init?.body)));
 }
+/** What one test counted. A visit is in both of card 1's tests. */
+const sent = (test: string = CARD_ONE_TEST) => sentByAll().filter((message) => message.test === test);
 /** 0 draws a, 0.4 draws b, 0.6 draws c, 0.9 draws d. */
 const draw = (roll: number) => jest.spyOn(Math, "random").mockReturnValue(roll);
 
@@ -213,6 +219,12 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
       await act(settle);
     }
   }
+  /** A tab that already drew card 1's usual words, so a test of the look sees only the look. */
+  const usualWords = () =>
+    window.sessionStorage.setItem(
+      VERSIONS_STORE,
+      JSON.stringify({ [CARD_ONE_WORDS_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
+    );
   const tap = async (place: number) => act(async () => find(`tap-${place}`)?.click());
 
   beforeEach(() => {
@@ -265,6 +277,7 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
   });
 
   it("c is the ad's split screen, where each half is an answer", async () => {
+    usualWords();
     draw(0.6);
     await open(`/guess${AD}`);
     expect(find("ad-visitor-identity")).not.toBeNull();
@@ -290,6 +303,7 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
   });
 
   it("d is the split screen with the ad's clover to beat on it", async () => {
+    usualWords();
     draw(0.9);
     await open(`/guess${AD}`);
     expect(find("ad-visitor-identity")).not.toBeNull();
@@ -309,6 +323,7 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
     for (const [roll, version] of [[0, "a"], [0.4, "b"], [0.6, "c"], [0.9, "d"]] as const) {
       window.localStorage.clear();
       window.sessionStorage.clear();
+      usualWords();
       resetVersionsForTests();
       resetDailyFunnelAttributionForTests();
       jest.mocked(globalThis.fetch).mockClear();
@@ -365,6 +380,103 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
     expect(read.mock.calls.map(([key]) => key)).not.toContain(VERSIONS_STORE);
     expect(find("card-one-split")).toBeNull();
     expect(window.sessionStorage.getItem(VERSIONS_STORE)).toBeNull();
-    expect(sent()).toEqual([]);
+    expect(sentByAll()).toEqual([]);
+  });
+
+  describe("the short first question", () => {
+    const KITES: SideCard = { ...side, prompt: "The kite club wins the town cup by June 2027", short: "Kite club wins the cup", sub: undefined };
+    const PIE: VersusCard = {
+      ...versus,
+      options: [
+        { ...versus.options[0], label: "The kite club wins the town cup by June 2027", short: "Kite club wins" },
+        { ...versus.options[1], label: "The town runs out of pie before March 2027", short: "Pie runs out" },
+      ],
+    };
+    const opensOn = (card: SideCard | VersusCard, code: string): GamePack => ({
+      ...MATCHUP,
+      code,
+      cards: [card, ...GUESS_PACK.cards.filter((other) => other.id !== card.id)],
+    });
+
+    it("fits a card only when its short names have eight words at most, and fewer than the full words", () => {
+      expect(hasShortQuestion(KITES)).toBe(true);
+      expect(hasShortQuestion(PIE)).toBe(true);
+      expect(hasShortQuestion({ ...KITES, short: "One two three four five six seven eight" })).toBe(true);
+      expect(hasShortQuestion({ ...KITES, prompt: `${KITES.prompt} or later`, short: "One two three four five six seven eight nine" })).toBe(false);
+      expect(hasShortQuestion({ ...KITES, short: KITES.prompt.split(" ").slice(0, 3).join(" "), prompt: "Three words only" })).toBe(false);
+      expect(hasShortQuestion({ ...KITES, short: " " })).toBe(false);
+      expect(hasShortQuestion({ ...PIE, options: [PIE.options[0], { ...PIE.options[1], short: PIE.options[1].label }] })).toBe(false);
+    });
+
+    it("stands large above the full question, which stays on the screen, and is counted in its own test", async () => {
+      PACK = opensOn(KITES, "words");
+      draw(0.6);
+      await open(`/guess${AD}`);
+      expect(find("card-one-split")).not.toBeNull();
+      expect(find("prompt")?.textContent).toBe(KITES.short);
+      expect(find("full-words")?.textContent).toBe(`${KITES.prompt}. Tap one.`);
+      jest.setSystemTime(Date.now() + 1000);
+      await tap(1);
+      expect(find("reveal")).not.toBeNull();
+      expect(find("prompt")?.textContent).toBe(KITES.prompt);
+      expect(find("full-words")).toBeNull();
+      expect(loadGame(PACK)?.here[0].guesses[0]).toBe(1);
+      expect(sent(CARD_ONE_WORDS_TEST).map((message) => [message.version, ...message.steps])).toEqual([["b", "landing"], ["b", "card_1"]]);
+      expect(sent().map((message) => [message.version, ...message.steps])).toEqual([["c", "landing"], ["c", "card_1"]]);
+    });
+
+    it("names each of two answers in short, with its full words under it, on every look", async () => {
+      PACK = opensOn(PIE, "wordsm");
+      for (const look of CARD_ONE_VERSIONS) {
+        window.localStorage.clear();
+        window.sessionStorage.clear();
+        resetVersionsForTests();
+        resetDailyFunnelAttributionForTests();
+        await open(`/guess${AD}&look=${look}&words=b`);
+        const split = look === "c" || look === "d";
+        expect(find("card-one-split") !== null).toBe(split);
+        expect(find("prompt")?.textContent).toBe(split ? `${PIE.prompt} Tap one.` : PIE.prompt);
+        PIE.options.forEach((option, place) => {
+          expect(find(`tap-${place}`)?.textContent).toBe(`${option.emoji}${option.short}${option.label}`);
+          expect(find(`tap-${place}`)?.getAttribute("aria-label")).toBe(`${option.short}. ${option.label}`);
+        });
+        await act(async () => root?.unmount());
+        root = null;
+      }
+      expect(sentByAll()).toEqual([]);
+    });
+
+    it("leaves half the ad visitors, and everyone else, on the full question", async () => {
+      PACK = opensOn(KITES, "words");
+      draw(0.4);
+      await open(`/guess${AD}`);
+      expect(find("prompt")?.textContent).toBe(KITES.prompt);
+      expect(find("full-words")).toBeNull();
+      expect(sent(CARD_ONE_WORDS_TEST).map((message) => [message.version, ...message.steps])).toEqual([["a", "landing"]]);
+      await act(async () => root?.unmount());
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      resetVersionsForTests();
+      draw(0.9);
+      await open("/guess?from=start&words=b");
+      expect(find("full-words")).toBeNull();
+      expect(cardOneWords(DAY)).toBe("a");
+    });
+
+    it("isn't tested on a day whose first card has no short name that fits", async () => {
+      PACK = opensOn({ ...KITES, short: KITES.prompt }, "wordsn");
+      draw(0.9);
+      await open(`/guess${AD}`);
+      expect(find("prompt")?.textContent).toBe(`${KITES.prompt}. Tap one.`);
+      expect(sent()).toHaveLength(1);
+      expect(sent(CARD_ONE_WORDS_TEST)).toEqual([]);
+    });
+
+    it("draws apart from the look", () => {
+      jest.spyOn(Math, "random").mockReturnValueOnce(0.9).mockReturnValueOnce(0);
+      drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, DAY);
+      drawVersion(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, DAY);
+      expect([cardOneVersion(DAY), cardOneWords(DAY)]).toEqual(["d", "a"]);
+    });
   });
 });
