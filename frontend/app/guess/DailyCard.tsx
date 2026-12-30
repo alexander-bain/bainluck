@@ -4,6 +4,7 @@ import {
   fullPoints,
   guessLabel,
   fullGuess,
+  hasTwoAnswers,
   isTap,
   isValidGuess,
   joinNames,
@@ -15,7 +16,8 @@ import {
 import type { RoastFaceVote } from "@/lib/guess/api";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { shareMessage } from "@/lib/guess/link";
-import { cardOneVersion } from "@/lib/guess/versions";
+import { hasShortQuestion } from "@/lib/guess/shortQuestion";
+import { cardOneVersion, cardOneWords } from "@/lib/guess/versions";
 import {
   comparePicks,
   ONE_QUESTION_PASSED_ON_TAG,
@@ -112,10 +114,17 @@ export function dailyCard(daily: Daily) {
   const opensOnCard = adGame || friendGame;
   const adFirstCard = game.index === 0 && opensOnCard;
   const askedPick = game.index === 0 ? friendPick : null;
-  // Three versions of an ad visitor's card 1 run at the same time (`lib/guess/versions.ts`).
-  const look = adFirstCard && adGame && askedPick === null && card.kind === "versus" && answersInOneTap
-    ? cardOneVersion(pack.id)
-    : "a";
+  // Four versions of an ad visitor's card 1 run at the same time (`lib/guess/versions.ts`).
+  const inCardOneTests = adFirstCard && adGame && askedPick === null && answersInOneTap;
+  const look = inCardOneTests && hasTwoAnswers(card) ? cardOneVersion(pack.id) : "a";
+  // On any of the four, half see the question by its short name, with its full words small under it.
+  const shortWords = inCardOneTests && hasTwoAnswers(card) && hasShortQuestion(card) && cardOneWords(pack.id) === "b";
+  const splitScreen = look === "c" || look === "d";
+  // The clover only plays against one or two people, and its line counts the cards to the score.
+  const cloverOnCard = look === "d" && coinOn && adScoreAfterFive;
+  const question = splitScreen ? `${card.prompt.trim().replace(/([^.?!])$/, "$1.")} Tap one.` : card.prompt;
+  // Of two things to choose between, each answer carries its own short name, and the question stays.
+  const shortHead = shortWords && card.kind === "side";
   const firstCardContext = game.index === 0 ? withoutMarketWord(card.context) : card.context;
   const context = game.index === 0 && adGame ? withoutClosingMarket(firstCardContext) : firstCardContext;
   // The play screen has to fit a phone with the answer in view above the Lock in
@@ -139,12 +148,16 @@ export function dailyCard(daily: Daily) {
         </div>
       )}
       <h2
-        className={`font-black leading-tight text-text-primary ${answered ? "text-lg" : card.prompt.length > 36 ? "text-xl" : "text-2xl"}`}
+        className={`font-black leading-tight text-text-primary ${answered ? "text-lg" : !shortHead && card.prompt.length > 36 ? "text-xl" : "text-2xl"}`}
         data-testid="prompt"
       >
-        {card.prompt}
-        {!answered && look === "c" && " Tap one."}
+        {answered ? card.prompt : shortHead ? card.short : question}
       </h2>
+      {shortHead && !answered && (
+        <p className="mt-1 text-sm font-semibold leading-snug text-text-secondary" data-testid="full-words">
+          {question}
+        </p>
+      )}
       {card.sub && !answered && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
       {context && (answered || look === "a") && (
         <p className="mt-1.5 text-sm leading-snug text-text-secondary" data-testid="context">
@@ -269,11 +282,11 @@ export function dailyCard(daily: Daily) {
           {askedPick !== null ? (
             <FriendAsk card={card} pick={askedPick} />
           ) : answersFirst ? (
-            <AdVisitorIdentity scoreAfter={adScoreAfterFive ? pack.perRound : null} />
+            <AdVisitorIdentity scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
           ) : (
             aroundCard
           )}
-          <section className={look === "c" ? "mt-2 space-y-2" : `${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
+          <section className={splitScreen ? "mt-2 space-y-2" : `${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
             {game.index === 0 && game.here.length >= 2 && (
               <p className="rounded-2xl bg-surface-elevated px-3 py-2 text-sm font-bold text-text-primary" data-testid="pass-phone-notice">
                 {isDesktop
@@ -282,13 +295,13 @@ export function dailyCard(daily: Daily) {
               </p>
             )}
             {cardHead(false)}
-            {look === "c" && card.kind === "versus" ? (
-              <CardOneSplit card={card} onAnswer={answerInOneTap} />
+            {splitScreen && hasTwoAnswers(card) ? (
+              <CardOneSplit card={card} onAnswer={answerInOneTap} clover={cloverOnCard} short={shortWords} />
             ) : (
-              <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} />
+              <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} short={shortWords} />
             )}
           </section>
-          {look === "c" ? null : answersInOneTap ? (
+          {splitScreen ? null : answersInOneTap ? (
             <p className="mt-3 text-center text-base font-bold text-text-primary" data-testid="one-tap-hint">
               Tap your answer
             </p>

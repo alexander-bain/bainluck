@@ -8,15 +8,33 @@
  *
  * A test is `card_one_N`, `after_five_N` or `share_N`; the server refuses any other name. To start a new
  * one, take the next number, so its counts never mix with an earlier one's.
- * To end one, take its draw out of `GuessPageClient.tsx` and keep the winner's look.
+ * To end one, take out its `drawVersion` call and keep the winner's look.
  */
 
 import { isPaidAdLink } from "./adLink";
 
-/** Card 1. a: as it was. b: no small text, bigger answers. c: the ad's own split screen. */
+/**
+ * Card 1, for both kinds a day can open on: one question to put above or below 50%, and the more
+ * likely of two. a: as it was. b: no small text, bigger answers. c: the ad's own split screen.
+ * d (added December 30): c with the clover ad's opponent on it. Compare it from its own start.
+ */
 export const CARD_ONE_TEST = "card_one_1";
-export const CARD_ONE_VERSIONS = ["a", "b", "c"] as const;
+export const CARD_ONE_VERSIONS = ["a", "b", "c", "d"] as const;
 export type CardOneVersion = (typeof CARD_ONE_VERSIONS)[number];
+
+/**
+ * Card 1's words. a: the full question. b: the card's short name for it, eight words at most, large,
+ * with the full question small under it. Drawn apart from the four looks above, so every visit counts
+ * in both tests. Only a card whose short names fit is in it (`hasShortQuestion`).
+ */
+export const CARD_ONE_WORDS_TEST = "card_one_2";
+export const CARD_ONE_WORDS_VERSIONS = ["a", "b"] as const;
+export type CardOneWordsVersion = (typeof CARD_ONE_WORDS_VERSIONS)[number];
+
+/** The way on from the five-card score. a: ten more to rank. b: card 6's question. c: five more. */
+export const AFTER_FIVE_TEST = "after_five_1";
+export const AFTER_FIVE_VERSIONS = ["a", "b", "c"] as const;
+export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 
 export const VERSIONS_STORE = "bl_guess_versions";
 
@@ -49,7 +67,7 @@ interface Drawn {
   told: string[];
   /** The ad the visit's first step came from. Every later step goes to the same ad. */
   tags?: AdTags;
-  /** This tab was shown a version by `look`, so nothing more of it counts. */
+  /** This tab was shown a version by its link, so nothing more of it counts. */
   out?: boolean;
 }
 
@@ -88,20 +106,25 @@ function keep(): void {
   }
 }
 
-/** `?look=b` on an ad's link shows one version, for a picture or a check. */
-function lookAsked(): string | null {
+/**
+ * `?look=b` on an ad's link shows one version, for a picture or a check. Card 1's words have their
+ * own, `&words=b`, so that each look can be seen with both.
+ */
+function asked(name: "look" | "words"): string | null {
   const params = new URLSearchParams(window.location.search);
-  return isPaidAdLink(params) ? params.get("look") : null;
+  return isPaidAdLink(params) ? params.get(name) : null;
 }
 
-/** A tab that has used `look` stops counting for good, also for a version it drew before. */
+const anyAsked = () => asked("look") !== null || asked("words") !== null;
+
+/** A tab that has used either stops counting for good, also for a version it drew before. */
 function isLooking(): boolean {
   const rows = Object.values(all());
-  if (lookAsked() !== null && rows.some((one) => !one.out)) {
+  if (anyAsked() && rows.some((one) => !one.out)) {
     for (const one of rows) one.out = true;
     keep();
   }
-  return lookAsked() !== null || rows.some((one) => one.out);
+  return anyAsked() || rows.some((one) => one.out);
 }
 
 /** Picks up what this tab drew before a reload. Only an ad visitor's game reads the tab's storage. */
@@ -124,11 +147,14 @@ export function drawVersion(test: string, versions: readonly string[], round: st
 export function versionOf<V extends string>(test: string, versions: readonly V[], round: string): V | "a" {
   if (typeof window === "undefined") return "a";
   const mine = all()[test];
-  const version = lookAsked() ?? (mine?.round === round ? mine.version : "a");
+  const version = asked(test === CARD_ONE_WORDS_TEST ? "words" : "look") ?? (mine?.round === round ? mine.version : "a");
   return versions.find((one) => one === version) ?? "a";
 }
 
 export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
+export const cardOneWords = (round: string): CardOneWordsVersion =>
+  versionOf(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, round);
+export const afterFiveVersion = (round: string): AfterFiveVersion => versionOf(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, round);
 
 /**
  * Counts a step for every test this visit is in, once a visit, reloads included. The visit keeps the

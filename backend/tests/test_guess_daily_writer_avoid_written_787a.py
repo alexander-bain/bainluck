@@ -366,6 +366,9 @@ async def test_run_write_guess_daily_cards_protects_dec17_through_jan1_and_dec24
         lambda day, **_kw: [555001, 555002],
     )
     monkeypatch.setattr(guess_tasks, "write_guess_daily_day", _fake_write_day)
+    # These are real dates, and this test is only about the avoid list. A hand-picked first
+    # card for one of them would read its two markets from a session this test doesn't have.
+    monkeypatch.setattr(guess_tasks, "load_daily_lead_questions", lambda: {})
 
     dummy_client = SimpleNamespace()
     for probe_day in (before_day, first_day, first_day + timedelta(days=8), last_day, after_day):
