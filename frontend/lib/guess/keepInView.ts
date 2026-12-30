@@ -170,8 +170,8 @@ export function scrollForAnswer(first: number, read: Span, button: Span | null, 
 export function scrollForAnswerOnPage(cta: HTMLElement | null, inItsPlace: boolean): number {
   const win = cta?.ownerDocument.defaultView;
   const read = answerToRead(cta);
+  if (!cta || !win || !read || win.innerWidth >= PHONE_BELOW_PX) return 0;
   const button = spanOf(cta);
-  if (!cta || !win || !read || !button || win.innerWidth >= PHONE_BELOW_PX) return 0;
   const verdict = spanOf(cta.closest("section")!.querySelector('[data-testid="reveal-verdict"]'));
   const first = Math.min(read.top, verdict?.top ?? read.top);
   return scrollForAnswer(first, read, inItsPlace ? button : null, clearArea(cta.ownerDocument, win.innerHeight, first));
