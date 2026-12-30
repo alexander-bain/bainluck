@@ -3087,10 +3087,10 @@ async def _build_stock_pack(
             except GuessEditionUnavailableError:
                 continue
 
-        repeated = [
-            step for step, cards in picks.items() for card in cards
-            if recent and not story_clusters(card, known).isdisjoint(recent)
-        ]
+        repeated = sum(
+            not story_clusters(card, known).isdisjoint(recent)
+            for cards in picks.values() for card in cards if recent
+        )
         if repeated:
             # An event link may appear only at pricing. Withhold recent spares
             # so a blocked later slot can reopen an earlier choice. Keep the
@@ -3100,13 +3100,15 @@ async def _build_stock_pack(
             except GuessEditionUnavailableError:
                 logger.debug("Daily stock: fresh_batch_insufficient")
             else:
-                repeated = []
-        if best is None or len(repeated) < best_repeats:
-            best, best_repeats = built, len(repeated)
+                repeated = 0
+        if best is None or repeated < best_repeats:
+            best, best_repeats = built, repeated
             if selected_out is not None:
                 selected_out.update(picks)
-        if count is None or not any(
-            len(bank_entry["spares"].get(step, ())) > count for step in repeated
+        # A spare in an earlier step can release the only fresh option in
+        # another. Stop once fresh, or once every step has exhausted its pool.
+        if not best_repeats or count is None or not any(
+            len(pool or ()) > count for pool in (bank_entry.get("spares") or {}).values()
         ):
             break
     if best is not None:

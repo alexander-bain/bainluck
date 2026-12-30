@@ -256,6 +256,65 @@ async def test_easy_preserves_the_last_fresh_hard_market_across_stock_reads(monk
     assert (planned_repeats, built_repeats) == ((100, 100) if case == "thin" else (0, 0))
 
 
+async def test_seventh_easy_spare_can_prevent_a_hard_repeat_at_pricing(monkeypatch):
+    entry, details, card = _synthetic_day()
+
+    def stock(base):
+        return {
+            **entry,
+            "step_cards": {
+                "easy": [
+                    card(base + 1, "side"), _pair(card, base + 4, base + 5),
+                    card(base + 2, "side"), _pair(card, base + 6, base + 7),
+                    card(base + 3, "side"),
+                ],
+                "medium": [
+                    card(base + i, "leader" if i == 10 else "four") for i in range(10, 15)
+                ],
+                "hard": [card(base + i, "chance") for i in range(20, 25)],
+            },
+            "spares": {},
+        }
+
+    older, yesterday = stock(100), stock(200)
+    older["spares"]["easy"] = [_pair(card, i, i + 1) for i in range(301, 314, 2)]
+    recent = daily._scheduled_primary_fps(yesterday)
+    details[302]["event_id"] = details[120]["event_id"] = 90
+    for mid in range(303, 314, 2):
+        details[mid]["status"] = "closed"
+
+    batches = []
+
+    async def load(db, ids):
+        batches.append(set(ids))
+        return {mid: details[mid] for mid in ids}
+
+    monkeypatch.setattr(daily, "load_site_market_details", load)
+    monkeypatch.setattr(daily, "is_live_taste_scoring_enabled", lambda: False)
+    monkeypatch.setattr(daily, "_draw_random_games_curve", lambda *_: {})
+    repeats = second_reads = 0
+    for offset in range(100):
+        day = date(2025, 1, 1) + timedelta(days=offset)
+        schedule = {"days": {
+            (day - timedelta(days=8)).isoformat(): older,
+            (day - timedelta(days=1)).isoformat(): yesterday,
+        }}
+        bank = daily.synthesize_daily_schedule_day(day, schedule)
+        assert bank and len(bank["spares"]["hard"]) == 5
+        batches.clear()
+        selected = {}
+        pack, _ = await daily._build_stock_pack(None, day, bank, None, _NOW, selected)
+        assert len(pack["cards"]) == 15
+        assert 1 <= len(batches) <= 2
+        if len(batches) == 2:
+            second_reads += 1
+            assert batches[0].isdisjoint(batches[1])
+            assert {104, 105, 106, 107} <= batches[0] | batches[1]
+        repeats += len(daily._scheduled_primary_fps({"step_cards": selected}) & recent)
+    assert repeats == 0
+    assert second_reads > 0
+
+
 def test_simulated_stock_days_do_not_cool_unplayed_alternatives(monkeypatch):
     entry, details, card = _synthetic_day()
     first = entry["step_cards"]["hard"][0]
