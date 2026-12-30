@@ -51,12 +51,17 @@ Privacy & safety invariants:
   against ``five_card_result``. A result brought back by a reload is not counted as seen
   again unless it is tapped there. Neither says the app was installed: App Store Connect
   counts that, under the campaign ``web-five-card-get-the-app``.
-- ``card_6`` is Card 6 locked in (separating five-card continuation
-  ``card_6 / five_card_result`` and ``card_6 / card_5`` from Round-2 slider
-  survival ``card_10 / card_6``).
-- ``results_card_share`` is a single highlight card shared from the fifteen-card
-  results screen (distinct from full-game ``share`` and five-card
-  ``five_card_share``). Pre-existing rows never backfill ``0`` for either step.
+- ``five_card_continue`` is Card 6 locked in on a visit that reached
+  ``five_card_result``, so ``five_card_continue / five_card_result`` measures
+  matched paid-checkpoint continuation without mixing in ordinary direct games.
+- ``card_6`` is Card 6 locked in across all visits (separating general
+  ``card_6 / card_5`` continuation from Round-2 slider survival
+  ``card_10 / card_6``).
+- ``results_card_share`` is reserved for a single highlight card shared from the
+  fifteen-card results screen (distinct from full-game ``share`` and five-card
+  ``five_card_share``). Until a live client action emits it, it stays in
+  ``UNWIRED_FUNNEL_STEPS`` and reports ``null`` (unavailable) rather than ``0``.
+  Pre-existing rows never backfill ``0`` for any newly added step.
 - ``five_card_remind_seen`` and ``five_card_remind_tap`` are "Remind me tomorrow", which
   takes that line's place on Android and in Instagram's browser on an iPhone, counted the
   same way. A tap opens a calendar with the note filled in and does not say it was saved.
@@ -102,6 +107,7 @@ DAILY_FUNNEL_STEPS: Tuple[str, ...] = (
     "card_4",
     "card_5",
     "five_card_result",
+    "five_card_continue",
     "five_card_share",
     "card_6",
     "card_10",
@@ -114,6 +120,13 @@ DAILY_FUNNEL_STEPS: Tuple[str, ...] = (
     "five_card_app_tap",
     "five_card_remind_seen",
     "five_card_remind_tap",
+)
+#: Steps accepted by the ingest schema whose live client action is not yet wired.
+#: Kept out of automatic ``row_tracked_steps`` and reported as ``None`` rather than
+#: ``0`` so unmeasured steps never masquerade as measured zeroes.
+UNWIRED_FUNNEL_STEPS: frozenset[str] = frozenset({"results_card_share"})
+WIRED_FUNNEL_STEPS: Tuple[str, ...] = tuple(
+    s for s in DAILY_FUNNEL_STEPS if s not in UNWIRED_FUNNEL_STEPS
 )
 DAILY_FUNNEL_DEVICES: Tuple[str, ...] = ("mobile", "tablet", "desktop", "unknown")
 PER_CARD_DROPOFF_SEQUENCE: Tuple[str, ...] = (
@@ -134,6 +147,7 @@ DailyFunnelStep = Literal[
     "card_4",
     "card_5",
     "five_card_result",
+    "five_card_continue",
     "five_card_share",
     "card_6",
     "card_10",
@@ -257,9 +271,17 @@ def _tracked_steps_for_row(
         explicit = raw_row_tracked.get(dim_key)
         if isinstance(explicit, list):
             return {
-                s for s in explicit if isinstance(s, str) and s in DAILY_FUNNEL_STEPS
+                s
+                for s in explicit
+                if isinstance(s, str)
+                and s in DAILY_FUNNEL_STEPS
+                and s not in UNWIRED_FUNNEL_STEPS
             }
-    return {s for s in DAILY_FUNNEL_STEPS if s in step_map}
+    return {
+        s
+        for s in DAILY_FUNNEL_STEPS
+        if s in step_map and s not in UNWIRED_FUNNEL_STEPS
+    }
 
 
 def _matched_pair_pct(
@@ -303,8 +325,10 @@ def _matched_sum_pair_pct(
     return _pct(num, den)
 
 
-_STAGE_1_STEPS = frozenset({"landing", "card_5", "five_card_result", "five_card_share", "card_6", "card_10"})
-_STAGE_2_STEPS = frozenset({"card_5", "card_6", "card_15_finish", "share", "results_card_share"})
+_STAGE_1_STEPS = frozenset(
+    {"landing", "card_5", "five_card_result", "five_card_continue", "five_card_share", "card_6", "card_10"}
+)
+_STAGE_2_WIRED_STEPS = frozenset({"card_5", "card_6", "card_15_finish", "share"})
 
 
 def compute_checkpoint_bridge(
@@ -312,21 +336,26 @@ def compute_checkpoint_bridge(
 ) -> Dict[str, Any]:
     """Compute the two-stage 5-card -> 15-card checkpoint scorecard over matched tracked days.
 
-    Pre-existing day rows missing newly added steps (``card_6``, ``results_card_share``,
-    ``five_card_result``, ``five_card_share``) yield ``None`` for ratios that require them
-    rather than backfilling zeros.
+    - ``round_2_continuation_from_five_card_result`` divides ``five_card_continue``
+      (visits that reached ``five_card_result`` and continued to Card 6) by
+      ``five_card_result``, preventing unmatched organic/direct ``card_6`` visits
+      from inflating paid continuation above 100%.
+    - ``results_total_share_rate`` stays ``None`` while ``results_card_share`` is
+      unwired/untracked rather than reading ``0`` without a measurement.
+    - Pre-existing day rows missing newly added steps yield ``None`` for ratios that
+      require them rather than backfilling zeros.
     """
     stage_1_measured_days = sum(
         1 for rec in day_records if _STAGE_1_STEPS.issubset(rec["tracked_steps"])
     )
     stage_2_measured_days = sum(
-        1 for rec in day_records if _STAGE_2_STEPS.issubset(rec["tracked_steps"])
+        1 for rec in day_records if _STAGE_2_WIRED_STEPS.issubset(rec["tracked_steps"])
     )
     return {
         "stage_1_five_card": {
             "five_card_completion_rate": _matched_pair_pct(day_records, "card_5", "landing"),
             "round_2_continuation_from_five_card_result": _matched_pair_pct(
-                day_records, "card_6", "five_card_result"
+                day_records, "five_card_continue", "five_card_result"
             ),
             "round_2_continuation_from_card_5": _matched_pair_pct(
                 day_records, "card_6", "card_5"
@@ -760,6 +789,25 @@ def _empty_step_counts() -> Dict[str, int]:
     return {step: 0 for step in DAILY_FUNNEL_STEPS}
 
 
+def _empty_wired_step_counts() -> Dict[str, int]:
+    return {step: 0 for step in WIRED_FUNNEL_STEPS}
+
+
+def _counts_with_unwired_null(
+    counts: Dict[str, int],
+    tracked_steps: set[str],
+) -> Dict[str, Optional[int]]:
+    """Return raw counts with unwired/untracked zero steps exposed as ``None`` (unavailable)."""
+    out: Dict[str, Optional[int]] = {}
+    for step in DAILY_FUNNEL_STEPS:
+        val = int(counts.get(step, 0) or 0)
+        if step in UNWIRED_FUNNEL_STEPS and step not in tracked_steps and val == 0:
+            out[step] = None
+        else:
+            out[step] = val
+    return out
+
+
 def _apply_increment_to_payload(
     existing_payload: Optional[Dict[str, Any]],
     *,
@@ -799,11 +847,13 @@ def _apply_increment_to_payload(
             )
             if isinstance(existing_tracked, list):
                 row_tracked_steps[k] = [
-                    s for s in DAILY_FUNNEL_STEPS if s in existing_tracked
+                    s
+                    for s in WIRED_FUNNEL_STEPS
+                    if s in existing_tracked
                 ]
             else:
                 row_tracked_steps[k] = [
-                    s for s in DAILY_FUNNEL_STEPS if s in v
+                    s for s in WIRED_FUNNEL_STEPS if s in v
                 ]
 
     dim_key = _compose_dim_key(
@@ -818,15 +868,16 @@ def _apply_increment_to_payload(
 
     bucket = rows.get(dim_key)
     if bucket is None:
-        # Brand-new row initialized from zero post-upgrade tracks all steps.
-        bucket = _empty_step_counts()
+        # Brand-new row initialized from zero post-upgrade tracks all wired steps.
+        # Unwired steps (e.g. results_card_share) are never backfilled to 0.
+        bucket = _empty_wired_step_counts()
         rows[dim_key] = bucket
-        row_tracked_steps[dim_key] = list(DAILY_FUNNEL_STEPS)
+        row_tracked_steps[dim_key] = list(WIRED_FUNNEL_STEPS)
     bucket[step] = bucket.get(step, 0) + 1
 
     common_tracked_steps = [
         s
-        for s in DAILY_FUNNEL_STEPS
+        for s in WIRED_FUNNEL_STEPS
         if row_tracked_steps and all(s in ts for ts in row_tracked_steps.values())
     ]
     prev_capped = bool(existing_payload.get("capped", False)) if isinstance(existing_payload, dict) else False
@@ -857,7 +908,7 @@ def _log_running_totals(
     if parsed is None:
         return
     src, med, camp, content, dev = parsed
-    totals = " ".join(f"{s}={counts.get(s, 0)}" for s in DAILY_FUNNEL_STEPS)
+    totals = " ".join(f"{s}={counts.get(s, 0)}" for s in WIRED_FUNNEL_STEPS)
     logger.info(
         "daily_funnel_count day_pt=%s utm_source=%s utm_medium=%s utm_campaign=%s "
         "utm_content=%s device=%s step=%s %s",
@@ -1071,7 +1122,7 @@ async def get_daily_funnel_summary(
             by_day_rows.append(
                 {
                     "day_pt": day.isoformat(),
-                    "counts": day_counts,
+                    "counts": _counts_with_unwired_null(day_counts, set()),
                     "capped": day_capped,
                     "tracked_steps": [],
                     "checkpoint_bridge": compute_checkpoint_bridge([]),
@@ -1180,34 +1231,40 @@ async def get_daily_funnel_summary(
         by_day_rows.append(
             {
                 "day_pt": day.isoformat(),
-                "counts": day_counts,
+                "counts": _counts_with_unwired_null(day_counts, resolved_day_tracked),
                 "capped": day_capped,
                 "tracked_steps": [s for s in DAILY_FUNNEL_STEPS if s in resolved_day_tracked],
                 "checkpoint_bridge": compute_checkpoint_bridge([day_record]),
             }
         )
 
-    rows_payload = [
-        {
-            "utm_source": src,
-            "utm_medium": med,
-            "utm_campaign": camp,
-            "utm_content": content,
-            "device_class": dev,
-            "counts": counts,
-            "rates": _matched_rates_for_days(
-                grouped_day_records[(src, med, camp, content, dev)]
-            ),
-            "checkpoint_bridge": compute_checkpoint_bridge(
-                grouped_day_records[(src, med, camp, content, dev)]
-            ),
-        }
-        for (src, med, camp, content, dev), counts in grouped_rows.items()
-    ]
+    summary_tracked_set: set[str] = set()
+    for rec in day_records:
+        summary_tracked_set.update(rec["tracked_steps"])
+
+    rows_payload = []
+    for (src, med, camp, content, dev), counts in grouped_rows.items():
+        row_recs = grouped_day_records[(src, med, camp, content, dev)]
+        row_tracked_set: set[str] = set()
+        for rec in row_recs:
+            row_tracked_set.update(rec["tracked_steps"])
+        rows_payload.append(
+            {
+                "utm_source": src,
+                "utm_medium": med,
+                "utm_campaign": camp,
+                "utm_content": content,
+                "device_class": dev,
+                "counts": _counts_with_unwired_null(counts, row_tracked_set),
+                "tracked_steps": [s for s in DAILY_FUNNEL_STEPS if s in row_tracked_set],
+                "rates": _matched_rates_for_days(row_recs),
+                "checkpoint_bridge": compute_checkpoint_bridge(row_recs),
+            }
+        )
     rows_payload.sort(
         key=lambda r: (
-            -r["counts"]["landing"],
-            -r["counts"]["card_15_finish"],
+            -(r["counts"]["landing"] or 0),
+            -(r["counts"]["card_15_finish"] or 0),
             r["utm_source"],
             r["utm_campaign"],
             r["device_class"],
@@ -1232,7 +1289,8 @@ async def get_daily_funnel_summary(
         },
         "start_day": start_day.isoformat(),
         "end_day": target_end.isoformat(),
-        "summary_totals": summary_totals,
+        "summary_totals": _counts_with_unwired_null(summary_totals, summary_tracked_set),
+        "tracked_steps": [s for s in DAILY_FUNNEL_STEPS if s in summary_tracked_set],
         "conversion_rates": _matched_rates_for_days(day_records),
         "checkpoint_bridge": compute_checkpoint_bridge(day_records),
         "per_card_dropoff": compute_per_card_dropoff(
