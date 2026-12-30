@@ -85,10 +85,12 @@ def test_post_records_aggregate_counts_without_pii():
             "card_5",
             "five_card_result",
             "five_card_share",
+            "card_6",
             "card_10",
             "card_15_finish",
             "board_posted",
             "share",
+            "results_card_share",
             "question_share",
             "five_card_app_seen",
             "five_card_app_tap",
@@ -131,10 +133,12 @@ def test_post_records_aggregate_counts_without_pii():
         "card_5": 1,
         "five_card_result": 1,
         "five_card_share": 1,
+        "card_6": 1,
         "card_10": 1,
         "card_15_finish": 1,
         "board_posted": 1,
         "share": 1,
+        "results_card_share": 1,
         "question_share": 1,
         "five_card_app_seen": 1,
         "five_card_app_tap": 1,
@@ -299,13 +303,13 @@ def test_each_stored_count_logs_running_totals_per_ad_without_pii(caplog):
     assert lines[1] == (
         "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_b device=mobile step=landing "
-        "landing=1 card_1_tap=0 card_1=0 card_2=0 card_3=0 card_4=0 card_5=0 five_card_result=0 five_card_share=0 card_10=0 card_15_finish=0 board_posted=0 share=0 question_share=0 five_card_app_seen=0 five_card_app_tap=0 five_card_remind_seen=0 five_card_remind_tap=0"
+        "landing=1 card_1_tap=0 card_1=0 card_2=0 card_3=0 card_4=0 card_5=0 five_card_result=0 five_card_share=0 card_6=0 card_10=0 card_15_finish=0 board_posted=0 share=0 results_card_share=0 question_share=0 five_card_app_seen=0 five_card_app_tap=0 five_card_remind_seen=0 five_card_remind_tap=0"
     )
     assert " step=card_1_tap landing=2 card_1_tap=1 card_1=0 card_2=0 " in lines[3]
     assert lines[4] == (
         "daily_funnel_count day_pt=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_a device=mobile step=card_1 "
-        "landing=2 card_1_tap=1 card_1=1 card_2=0 card_3=0 card_4=0 card_5=0 five_card_result=0 five_card_share=0 card_10=0 card_15_finish=0 board_posted=0 share=0 question_share=0 five_card_app_seen=0 five_card_app_tap=0 five_card_remind_seen=0 five_card_remind_tap=0"
+        "landing=2 card_1_tap=1 card_1=1 card_2=0 card_3=0 card_4=0 card_5=0 five_card_result=0 five_card_share=0 card_6=0 card_10=0 card_15_finish=0 board_posted=0 share=0 results_card_share=0 question_share=0 five_card_app_seen=0 five_card_app_tap=0 five_card_remind_seen=0 five_card_remind_tap=0"
     )
     assert "SecretBrowser" not in " ".join(lines)
     assert "203.0.113.42" not in " ".join(lines)
@@ -1168,3 +1172,157 @@ def test_pinned_mobile_visit_shows_no_false_loss_while_new_tablet_and_real_stop_
         assert ad_b_mobile["summary_totals"]["card_1"] == 1
         assert ad_b_mobile["summary_totals"]["card_2"] == 0
         assert ad_b_mobile["conversion_rates"]["card_1_to_card_2"] == 0.0
+
+
+def test_checkpoint_bridge_card_6_and_results_card_share_and_partial_day_safety():
+    """PR 1 (#15273): card_6 & results_card_share + two-stage checkpoint_bridge with #16854 safety."""
+    day_legacy = date(2024, 12, 10)
+    day_tracked = date(2024, 12, 11)
+    store: dict[str, dict] = {}
+    gens: dict[str, int] = {}
+
+    # Seed a legacy pre-upgrade row missing card_6 and results_card_share.
+    legacy_key = "meta|paid_social|camp_b|ad_1|mobile"
+    legacy_steps = {
+        s: 0
+        for s in guess_funnel.DAILY_FUNNEL_STEPS
+        if s not in ("card_6", "results_card_share")
+    }
+    legacy_steps.update(
+        {
+            "landing": 100,
+            "card_5": 50,
+            "five_card_result": 40,
+            "five_card_share": 8,
+            "card_10": 20,
+            "card_15_finish": 10,
+            "share": 2,
+        }
+    )
+    store[guess_funnel.snapshot_identity_for_day(day_legacy)] = {
+        "day_pt": day_legacy.isoformat(),
+        "distinct_keys": 1,
+        "capped": False,
+        "rows": {legacy_key: legacy_steps},
+    }
+    gens[guess_funnel.snapshot_identity_for_day(day_legacy)] = 1
+
+    async def _fake_read(_db, identity, **_kw):
+        payload = store.get(identity)
+        if payload is None:
+            return SimpleNamespace(status="missing", ok=False, envelope=None)
+        return SimpleNamespace(
+            status="ok",
+            ok=True,
+            envelope=SimpleNamespace(payload=payload, generation=gens[identity]),
+        )
+
+    async def _fake_publish(_db, envelope, expected_generation=None):
+        store[envelope.identity] = envelope.payload
+        gens[envelope.identity] = envelope.generation
+        return {"status": "ok"}
+
+    app = _build_app()
+    with patch.object(guess_funnel, "read_snapshot", side_effect=_fake_read), \
+         patch.object(guess_funnel, "publish_cas_snapshot", side_effect=_fake_publish), \
+         patch.object(guess_funnel, "_now_utc", return_value=datetime(2024, 12, 11, 20, 0, tzinfo=timezone.utc)), \
+         patch.object(guess_funnel, "_check_admin_secret", return_value=None):
+        client = TestClient(app)
+
+        # Extra identifying fields rejected (extra="forbid").
+        bad = client.post(
+            "/api/guess/funnel/event",
+            json={"step": "card_6", "user_id": "nope", "day_pt": day_tracked.isoformat()},
+        )
+        assert bad.status_code == 422
+
+        # Post-upgrade event hitting legacy day row MUST freeze its old row_tracked_steps
+        # and never backfill 0 for untracked steps.
+        with patch.object(guess_funnel, "_now_utc", return_value=datetime(2024, 12, 10, 20, 0, tzinfo=timezone.utc)):
+            mid_upgrade = client.post(
+                "/api/guess/funnel/event",
+                json={
+                    "step": "card_6",
+                    "utm_source": "meta",
+                    "utm_medium": "paid_social",
+                    "utm_campaign": "camp_b",
+                    "utm_content": "ad_1",
+                    "device_class": "mobile",
+                },
+            )
+        assert mid_upgrade.status_code == 202
+        legacy_payload = store[guess_funnel.snapshot_identity_for_day(day_legacy)]
+        assert "results_card_share" not in legacy_payload["rows"][legacy_key]
+        assert "card_6" not in legacy_payload["row_tracked_steps"][legacy_key]
+        assert "results_card_share" not in legacy_payload["row_tracked_steps"][legacy_key]
+
+        # Legacy day alone: card_6 / results_card_share ratios MUST be None (never fabricated).
+        legacy_res = client.get(
+            f"/api/admin/analytics/daily-funnel?days=1&end_day={day_legacy.isoformat()}"
+        )
+        assert legacy_res.status_code == 200, legacy_res.text
+        legacy_summary = legacy_res.json()
+        ls1 = legacy_summary["checkpoint_bridge"]["stage_1_five_card"]
+        ls2 = legacy_summary["checkpoint_bridge"]["stage_2_fifteen_card"]
+        assert ls1["five_card_completion_rate"] == 50.0
+        assert ls1["five_card_share_rate"] == 20.0
+        assert ls1["round_2_continuation_from_five_card_result"] is None
+        assert ls1["round_2_continuation_from_card_5"] is None
+        assert ls1["round_2_survival_rate"] is None
+        assert ls1["measured_days"] == 0
+        assert ls2["full_finish_from_card_5"] == 20.0
+        assert ls2["full_finish_from_card_6"] is None
+        assert ls2["results_total_share_rate"] is None
+        assert ls2["measured_days"] == 0
+
+        # Tracked post-upgrade day counts:
+        # landing=10, card_5=8, five_card_result=5, five_card_share=2,
+        # card_6=4, card_10=2, card_15_finish=2, share=1, results_card_share=1.
+        events = (
+            [("landing", 10), ("card_5", 8), ("five_card_result", 5), ("five_card_share", 2),
+             ("card_6", 4), ("card_10", 2), ("card_15_finish", 2), ("share", 1), ("results_card_share", 1)]
+        )
+        for step, count in events:
+            for _ in range(count):
+                r = client.post(
+                    "/api/guess/funnel/event",
+                    json={
+                        "step": step,
+                        "utm_source": "meta",
+                        "utm_medium": "paid_social",
+                        "utm_campaign": "camp_b",
+                        "utm_content": "ad_1",
+                        "device_class": "mobile",
+                    },
+                )
+                assert r.status_code == 202
+
+        # Mixed 2-day window: ratios involving card_6 / results_card_share MUST use ONLY day_tracked.
+        mixed = client.get(
+            f"/api/admin/analytics/daily-funnel?days=2&end_day={day_tracked.isoformat()}"
+        ).json()
+        s1 = mixed["checkpoint_bridge"]["stage_1_five_card"]
+        s2 = mixed["checkpoint_bridge"]["stage_2_fifteen_card"]
+        assert s1["measured_days"] == 1
+        assert s2["measured_days"] == 1
+        assert s1["five_card_completion_rate"] == 52.7  # (50+8)/(100+10) = 58/110
+        assert s1["round_2_continuation_from_five_card_result"] == 80.0  # 4/5
+        assert s1["round_2_continuation_from_card_5"] == 50.0  # 4/8
+        assert s1["round_2_survival_rate"] == 50.0  # 2/4
+        assert s1["five_card_share_rate"] == 22.2  # (8+2)/(40+5) = 10/45
+        assert s2["full_finish_from_card_5"] == 20.7  # (10+2)/(50+8) = 12/58
+        assert s2["full_finish_from_card_6"] == 50.0  # 2/4
+        assert s2["results_total_share_rate"] == 100.0  # (1+1)/2
+
+        # Row-level and by_day checkpoint_bridge are also attached.
+        assert mixed["rows"][0]["checkpoint_bridge"]["stage_2_fifteen_card"]["results_total_share_rate"] == 100.0
+        by_day_map = {d["day_pt"]: d["checkpoint_bridge"] for d in mixed["by_day"]}
+        assert by_day_map[day_legacy.isoformat()]["stage_1_five_card"]["round_2_survival_rate"] is None
+        assert by_day_map[day_tracked.isoformat()]["stage_1_five_card"]["round_2_survival_rate"] == 50.0
+
+        # Zero-denominator safety.
+        zero_bridge = guess_funnel.compute_checkpoint_bridge(
+            [{"day_pt": "2024-12-12", "counts": guess_funnel._empty_step_counts(), "tracked_steps": set(guess_funnel.DAILY_FUNNEL_STEPS)}]
+        )
+        assert zero_bridge["stage_1_five_card"]["round_2_survival_rate"] is None
+        assert zero_bridge["stage_2_fifteen_card"]["results_total_share_rate"] is None

@@ -1137,6 +1137,10 @@ describe("board_posted restoration guard (#16804)", () => {
     expect(useDailySource).toMatch(
       /else if \(game\.index === 1 && !isLegacyPack && isToday\) \{\s+recordDailyFunnelStep\("card_2", \{ roundKey: pack\.id \}\);/,
     );
+    expect(useDailySource).toMatch(
+      /else if \(game\.index === 5 && !isLegacyPack && isToday\) \{\s+recordDailyFunnelStep\("card_6", \{ roundKey: pack\.id \}\);/,
+    );
+    expect(useDailySource).not.toContain("recordCardSixForVersions");
     const shareCalls = resultsSource.match(/recordDailyFunnelStep\("share"/g) ?? [];
     expect(shareCalls).toHaveLength(2);
     expect(resultsSource).not.toContain('recordDailyFunnelStep("board_posted"');
@@ -1144,5 +1148,80 @@ describe("board_posted restoration guard (#16804)", () => {
     expect(cardSource).not.toMatch(/\bdark:/);
     expect(cardSource).not.toMatch(/\bbg-slate-/);
     expect(cardSource).not.toMatch(/#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b/);
+  });
+
+  test("card_6 and results_card_share emit once per round with credentials omitted and render checkpoint scorecard", async () => {
+    resetDailyFunnelAttributionForTests();
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    globalThis.fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return { ok: true, status: 202, json: async () => ({ accepted: true }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+    expect(recordDailyFunnelStep("card_6", { roundKey: "2024-12-11", search: "?utm_source=meta&utm_campaign=c1", viewportWidth: 390 })).toBe(true);
+    expect(recordDailyFunnelStep("card_6", { roundKey: "2024-12-11" })).toBe(false);
+    expect(recordDailyFunnelStep("results_card_share", { roundKey: "2024-12-11" })).toBe(true);
+    expect(recordDailyFunnelStep("results_card_share", { roundKey: "2024-12-11" })).toBe(false);
+
+    expect(calls).toHaveLength(2);
+    for (const c of calls) {
+      expect(c.init?.credentials).toBe("omit");
+      expect(c.init?.keepalive).toBe(true);
+    }
+    expect(JSON.parse(String(calls[0].init?.body)).step).toBe("card_6");
+    expect(JSON.parse(String(calls[1].init?.body)).step).toBe("results_card_share");
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <DailyFunnelUtmCard
+            data={{
+              ...SAMPLE_DATA,
+              checkpoint_bridge: {
+                stage_1_five_card: {
+                  five_card_completion_rate: 52.7,
+                  round_2_continuation_from_five_card_result: 80,
+                  round_2_continuation_from_card_5: 50,
+                  round_2_survival_rate: null,
+                  five_card_share_rate: 22.2,
+                  measured_days: 1,
+                },
+                stage_2_fifteen_card: {
+                  full_finish_from_card_5: 20.7,
+                  full_finish_from_card_6: 50,
+                  results_total_share_rate: 100,
+                  measured_days: 1,
+                },
+              },
+            }}
+            loading={false}
+            error={undefined}
+            days={7}
+            onDaysChange={jest.fn()}
+            utmSource=""
+            onUtmSourceChange={jest.fn()}
+            utmCampaign=""
+            onUtmCampaignChange={jest.fn()}
+            deviceClass=""
+            onDeviceClassChange={jest.fn()}
+          />,
+        );
+      });
+      const bridge = host.querySelector('[data-testid="daily-funnel-checkpoint-bridge"]');
+      expect(bridge).not.toBeNull();
+      expect(bridge?.textContent).toContain("5-Card to 15-Card Checkpoint Scorecard");
+      expect(bridge?.textContent).toContain("80.0%");
+      expect(bridge?.textContent).toContain("n/a");
+      expect(bridge?.textContent).toContain("100.0%");
+      expect(bridge?.textContent).not.toMatch(/—|–/);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
   });
 });

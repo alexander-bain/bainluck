@@ -24,10 +24,12 @@ export const DAILY_FUNNEL_STEPS = [
   "card_5",
   "five_card_result",
   "five_card_share",
+  "card_6",
   "card_10",
   "card_15_finish",
   "board_posted",
   "share",
+  "results_card_share",
   "question_share",
   "five_card_app_seen",
   "five_card_app_tap",
@@ -163,7 +165,7 @@ export function captureDailyFunnelAttribution(
   return inMemoryUtm;
 }
 
-/** Card 6 counts only for the versions of what comes before it. The Daily funnel has no such step. */
+/** Preserved helper; `useDailyGame` now calls `recordDailyFunnelStep("card_6", ...)` directly. */
 export function recordCardSixForVersions(roundKey: string): void {
   const utm = inMemoryUtm ?? captureDailyFunnelAttribution();
   countVersionStep("card_6", roundKey, utm);
