@@ -940,3 +940,68 @@ def test_recognized_club_alias_still_joins_primary_names():
         ("rival", alias, "Valley Owls", None),
     ])
     assert subjects["full"] == subjects["short"] != subjects["rival"]
+
+
+@pytest.mark.parametrize("city_first", [True, False], ids=["lead-in", "trailing"])
+@pytest.mark.parametrize("reader", ["catalog", "ids", "pairs"])
+def test_shared_city_cannot_merge_distinct_clubs(db, city_first, reader):
+    """The city is a split clue even when it occurs only below the ranking cutoff."""
+    from itertools import permutations, product
+
+    from tools.research_loop.atomize import _make_alias_subject_id
+    from tools.research_loop.combo_engine import _rank_atoms
+    from tools.research_loop.single_engine import fetch_atoms_by_ids, fetch_catalog_atoms
+    from tools.research_loop.split_guard import story_components
+
+    clubs = ("Maple Harbor Falcons", "Maple Harbor Owls")
+    for club in clubs:
+        atom(db, f"Will {club} win the Lake League?", club, pred="sports_title", domain="sports")
+    if reader != "pairs":
+        for i in range(21):
+            atom(db, f"Exhibit {i} opens", f"Exhibit {i}", pred="general")
+    for club in clubs:
+        title = (
+            f"Playing in Maple Harbor, will {club} win the River Cup?"
+            if city_first
+            else f"Will {club} win the River Cup playing in Maple Harbor?"
+        )
+        atom(db, title, club, pred="sports_title", domain="sports", horizon="year")
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute("UPDATE market_atoms SET market_id=CAST(atom_id AS INTEGER)+1")
+        aliases = {
+            aid: _make_alias_subject_id(title)
+            for aid, title in conn.execute(
+                "SELECT atom_id, raw_title FROM market_atoms WHERE raw_title LIKE '%Maple Harbor%'"
+            )
+        }
+        conn.executemany(
+            "UPDATE market_atoms SET alias_subject_id=? WHERE atom_id=?",
+            [(alias, aid) for aid, alias in aliases.items()],
+        )
+        assert list(aliases.values()).count("ent_maple_harbor") == (2 if city_first else 0)
+        if reader == "pairs":
+            frames = _load_valid_atoms(conn, require_semantics=True)
+        elif reader == "ids":
+            items = list(fetch_atoms_by_ids(conn, [str(i) for i in range(25)]).values())
+        else:
+            items = fetch_catalog_atoms(conn)
+        if city_first:
+            conn.execute("UPDATE market_atoms SET is_sealed_eval=1 WHERE atom_id='0'")
+            assert set(aliases) <= story_components(conn)[0]
+
+    if reader != "pairs":
+        _assert_distinct_club_orders(items)
+        return
+
+    assert len(frames) == 4
+    for order, prices in product(
+        permutations(frames), [(0.32, 0.4), (0.4, 0.32), (0.6, 0.68), (0.68, 0.6)]
+    ):
+        pool = [dict(row) for row in order]
+        for row in pool:
+            if row["atom_id"] in ("0", "1"):
+                row["p_market"] = prices[int(row["atom_id"])]
+        assert any(
+            card.generator == "G1_parallel_family" and set(card.atom_ids) == {"0", "1"}
+            for card in _rank_atoms(pool, require_semantics=True)
+        )

@@ -46,7 +46,8 @@ def _identity_keys(alias: str | None, primary: str | None) -> set[str]:
 
     Both the canonical patterns and the ent_ fallback can find a league or
     opponent first. A recognized alias must match the primary itself. For a
-    generated phrase, allow a multiword short form at a word boundary.
+    generated phrase, require a multiword suffix. A shared prefix can be
+    just the city, omitting the part that distinguishes the clubs.
     Exposure checks still use every clue through subject_keys.
     """
     names = subject_keys(primary) - {"unknown"}
@@ -68,7 +69,7 @@ def _identity_keys(alias: str | None, primary: str | None) -> set[str]:
     alias_words = re.findall(r"[^\W_]+", phrase)
     short, long = sorted((name_words, alias_words), key=len)
     width = len(short)
-    if width >= 2 and short in (long[:width], long[-width:]):
+    if width >= 2 and short == long[-width:]:
         names.add(subject_key(phrase))
     return names
 
