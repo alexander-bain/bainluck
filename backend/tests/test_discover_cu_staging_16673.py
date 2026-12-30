@@ -127,11 +127,14 @@ def test_one_stale_quote_withholds_its_contender_whole_and_stages_the_rest():
         "state": "staged",
         "blocked_by": "quote_age",
         "compared": 4,
+        "compared_entity_ids": [2, 3, 4, 5],
+        "compared_market_ids": [str(i * 10 + j) for i in range(2, 6) for j in range(3)],
         "withheld": [
             {
                 "entity_id": 1,
                 "name": "Lakehaven",
                 "reason": "stale_quote",
+                "unsent_quotes": [],
                 "market_ids": ["10", "11", "12"],
                 "outcome_ids": ["1001", "1101", "1201"],
             }
@@ -270,6 +273,114 @@ def _sixth_and_seventh():
             m["outcomes"][0]["name"] = name
             rows.append(m)
     return rows
+
+
+def _eight():
+    return {
+        **_seven(),
+        8: dict(
+            id=8,
+            canonical_name="Harrow Point",
+            kind="team",
+            source_team_id=108,
+            sport_key="fiction",
+            slug=None,
+            external_ref=None,
+        ),
+    }
+
+
+def _eighth(curve=(0.50, 0.30, 0.10)):
+    rows = []
+    for j, p in enumerate(curve):
+        m = market(80 + j, 10 + j * 2)
+        leg(m, 1, p)
+        m["outcomes"][0]["name"] = "Harrow Point"
+        rows.append(m)
+    return rows
+
+
+def eight_with_the_eighth_stale(seventh_first=0.52):
+    """Eight contenders, the eighth stale: seven are compared and the table draws six.
+
+    The seventh's first rung is ``seventh_first``. At 0.52 it is the row left undrawn;
+    at 0.58 it has passed the third contender (0.56), which is left undrawn instead.
+    """
+    rows = [*ladder(), *_sixth_and_seventh(), *_eighth()]
+    first = of(rows, 7)[0]["outcomes"][0]
+    first.update(
+        current_probability=seventh_first,
+        current_yes_bid=seventh_first - 0.02,
+        current_yes_ask=seventh_first + 0.02,
+    )
+    age(of(rows, 8)[1], 13)
+    result = build_cu_comparisons(
+        rows, _eight(), TEAMS, as_of=NOW, reserved_market_ids=(), stage_partial=True
+    )
+    (card,) = result.staged
+    return card
+
+
+def test_a_staged_card_records_the_whole_comparison_and_not_only_the_rows_it_draws():
+    """The Checker's case on #16973. The table has room for six rows, and which six
+    moves with the prices. What is compared does not: the record of it is the same
+    before and after a contender passes another into the rows."""
+    before, crossed = eight_with_the_eighth_stale(), eight_with_the_eighth_stale(0.58)
+    assert shown(before) == {1, 2, 3, 4, 5, 6} and shown(crossed) == {1, 2, 4, 5, 6, 7}
+    assert before["market_ids"] != crossed["market_ids"]
+    for card in (before, crossed):
+        review = card["review"]
+        assert review["compared"] == 7 and len(card["rows"]) == 6
+        assert review["compared_entity_ids"] == [1, 2, 3, 4, 5, 6, 7]
+        assert review["compared_market_ids"] == [
+            str(i * 10 + j) for i in range(1, 8) for j in range(3)
+        ]
+        assert set(card["market_ids"]) < set(review["compared_market_ids"])
+        assert [w["entity_id"] for w in review["withheld"]] == [8]
+        assert not {"80", "81", "82"} & set(review["compared_market_ids"])
+    assert before["review"] == crossed["review"]
+
+
+def test_a_podiums_whole_comparison_is_its_fields_and_the_contenders_kept():
+    rows = podium()
+    age(rows[1], 13, option=2)
+    (card,) = stage(rows).staged
+    review = card["review"]
+    assert review["compared_market_ids"] == sorted(card["market_ids"], key=int)
+    assert review["compared_entity_ids"] == sorted(shown(card)) and review["compared"] == 4
+
+
+@pytest.mark.parametrize(
+    "blank, unsent",
+    [
+        (("current_yes_bid",), ["current_yes_bid"]),
+        (("current_yes_ask",), ["current_yes_ask"]),
+        (("current_probability",), ["current_probability"]),
+        (("current_yes_bid", "current_probability"), ["current_yes_bid", "current_probability"]),
+    ],
+)
+def test_a_card_says_which_quotes_the_venue_did_not_send(blank, unsent):
+    """A blank bid beside a probability is an incomplete quote. The reason staging gives
+    is the same one ("missing_probability"), so the record says which quotes are blank."""
+    rows = ladder()
+    for quote in blank:
+        of(rows, 5)[1]["outcomes"][0][quote] = None
+    (card,) = stage(rows).staged
+    (left_out,) = card["review"]["withheld"]
+    assert left_out["reason"] == "missing_probability"
+    assert left_out["unsent_quotes"] == unsent
+
+
+def test_the_unsent_quotes_are_each_contenders_own():
+    rows = [*ladder(), *_sixth_and_seventh()]
+    age(of(rows, 4)[0], 13)
+    of(rows, 5)[2]["outcomes"][0]["current_yes_ask"] = None
+    (card,) = build_cu_comparisons(
+        rows, _seven(), TEAMS, as_of=NOW, reserved_market_ids=(), stage_partial=True
+    ).staged
+    assert [
+        (w["entity_id"], w["reason"], w["unsent_quotes"]) for w in card["review"]["withheld"]
+    ] == [(4, "stale_quote", []), (5, "missing_probability", ["current_yes_ask"])]
 
 
 # ------------------------------------------------------------------ the exact name
@@ -1304,6 +1415,71 @@ def test_a_repeated_option_still_stops_the_field(twin, fault):
     option_of(rows[1], 2)["external_id"] = option_of(rows[1], twin)["external_id"]
     result = stage(rows)
     assert not result.staged and result.staged_rejections == {"wrong_outcome": 1}
+
+
+_NOT_OPTIONS = {
+    "one None": lambda legs: [None],
+    "None": lambda legs: None,
+    "none at all": lambda legs: [],
+    "an empty option": lambda legs: [{}],
+    "a number": lambda legs: [1],
+    "text": lambda legs: "abc",
+    "zero": lambda legs: 0,
+    "a mapping": lambda legs: {"a": 1},
+    "a list inside": lambda legs: [[]],
+    "an option with no number": lambda legs: [{"id": None}],
+    "None before the options": lambda legs: [None, *legs],
+    "None after the options": lambda legs: [*legs, None],
+    "options with no quotes": lambda legs: [{"id": o["id"], "name": o["name"]} for o in legs],
+}
+_SHAPES = {
+    "sample": lambda: sample(),
+    "ladder": lambda: ladder(),
+    "pairs": lambda: two_sided(ladder()),
+    "podium": lambda: podium(),
+    "field ladder": lambda: ladder_of_fields(),
+}
+
+
+@pytest.mark.parametrize("broken", list(_NOT_OPTIONS))
+@pytest.mark.parametrize("shape", list(_SHAPES))
+def test_a_market_whose_options_are_not_options_is_refused_and_never_stops_the_pass(
+    shape, broken
+):
+    """The Checker's input check on 3e14de566b, and its neighbours. Staging read a
+    market's options before its book did, so `outcomes = [None]` raised where the
+    readers' pass records `missing_legs`. Every shape here, on the first, middle and
+    last market of every kind of group: nothing raises, nothing is staged, and the
+    readers' cards and counts are the ones the pass without staging gives."""
+    count = len(_SHAPES[shape]())
+    for at in sorted({0, count // 2, count - 1}):
+        rows = _SHAPES[shape]()
+        rows[at]["outcomes"] = _NOT_OPTIONS[broken](rows[at]["outcomes"])
+        plain = build(deepcopy(rows))
+        result = stage(rows)
+        assert result.cards == plain.cards
+        assert result.group_rejections == plain.group_rejections
+        assert result.market_rejections == plain.market_rejections
+        assert not result.staged
+
+
+def test_a_market_with_no_options_key_at_all_is_refused_too():
+    for make in _SHAPES.values():
+        rows = make()
+        del rows[-1]["outcomes"]
+        plain = build(deepcopy(rows))
+        result = stage(rows)
+        assert (result.cards, result.group_rejections) == (plain.cards, plain.group_rejections)
+        assert not result.staged
+
+
+def test_the_checkers_own_case_keeps_two_cards_and_records_missing_legs():
+    rows = sample()
+    rows[0]["outcomes"] = [None]
+    result = stage(rows)
+    assert len(result.cards) == 2 and not result.staged
+    assert result.group_rejections == {"missing_legs": 1}
+    assert result.staged_rejections == {"missing_legs": 1}
 
 
 # ------------------------------------ a fault of its own never rescues a refused group

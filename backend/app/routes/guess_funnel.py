@@ -37,7 +37,10 @@ Privacy & safety invariants:
   Neither is a finish: ``card_15_finish`` still means all fifteen cards. A friend who
   opens that link lands on their own row, ``utm_source=share``
   ``utm_content=five_card_surprise`` (``five_card_question`` while it sent card 1
-  only, ``five_card`` while it sent the whole game). When it was one of cards 2 to 5
+  only, ``five_card`` while it sent the whole game). ``_b`` or ``_c`` on the end says
+  which version of the invitation sent it (``frontend/lib/guess/fiveCardInvite.ts``). For ``_b`` on a
+  phone, ``five_card_share`` is Messages opening with the text written, since whether it was
+  sent stays on the phone: compare the friends who arrive. When it was one of cards 2 to 5
   they answer it before the game, and that answer is their ``card_1``.
   A row stored before these two steps existed never tracks them as a zero.
 - ``five_card_app_seen`` is the small "Get the app" line under that same result, the first

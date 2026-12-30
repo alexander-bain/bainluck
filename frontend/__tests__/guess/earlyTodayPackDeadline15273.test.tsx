@@ -5,6 +5,8 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
+// No version of card 1 is drawn here, so every ad visitor sees it as it was. `cardOneVersions15273` has the rest.
+jest.mock("@/lib/guess/versions", () => ({ ...jest.requireActual("@/lib/guess/versions"), drawVersion: jest.fn() }));
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
   useScrollDepth: jest.fn(),

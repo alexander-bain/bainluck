@@ -114,7 +114,12 @@ def _number(value):
     return point
 
 
-def _book(m, now):
+def _book(m, now, *, any_age=False):
+    """When this market stops being showable. Refuses it by raising.
+
+    ``any_age`` sets aside only the age of its quotes, for ``_leg_faults`` to ask what
+    else is wrong with a leg already known to be stale.
+    """
     meta = m["market_metadata"]
     _require(
         m.get("status") == "open"
@@ -168,8 +173,10 @@ def _book(m, now):
             "settled",
         )
         stamp = instant(o.get("last_updated"))
-        _require(stamp and now - MAX_AGE < stamp <= now, "quote_age")
-        deadlines.append(stamp + MAX_AGE)
+        in_date = stamp and now - MAX_AGE < stamp <= now
+        _require(in_date or any_age, "quote_age")
+        if in_date:
+            deadlines.append(stamp + MAX_AGE)
         bid, p, ask = (
             _number(o.get(k)) for k in ("current_yes_bid", "current_probability", "current_yes_ask")
         )
@@ -901,21 +908,22 @@ def _leg_faults(market, leg, now):
 
     A fault of its own excuses a leg from that one check and from no other. So each
     time the book stops on one, the leg is put to it again with that fault set aside:
-    a stale quote as if it had just arrived, an unsent one as ``_as_if_priced``. A wide
+    a stale quote whatever its age, an unsent one as ``_as_if_priced``. A wide
     or crossed book behind a stale stamp or a missing probability still refuses the
     group.
     """
     found, probe = set(), leg
     while probe is not None:
         try:
-            _book({**market, "outcomes": [probe]}, now)
+            _book({**market, "outcomes": [probe]}, now, any_age=_STALE in found)
             break
         except Rejected as exc:
             reason = _WITHHELD_ALONE.get(str(exc))
             if reason is None or reason in found:
                 raise
             found.add(reason)
-            probe = {**probe, "last_updated": now} if reason == _STALE else _as_if_priced(probe)
+            if reason == _UNPRICED:
+                probe = _as_if_priced(probe)
     return found
 
 
@@ -1065,8 +1073,10 @@ def _fields_without_faults(key, entries, entities, now):
             not market_is_proved_exclusive_field(market["market_type"], market["market_metadata"]),
             "proved_field_is_one_book",
         )
-        by_entity = _align(market, subjects, entities)
+        # The book before the options, as the readers' table reads them: a field whose
+        # options are not options at all is refused there and never reaches `_align`.
         found = _own_faults(market, now)
+        by_entity = _align(market, subjects, entities)
         bound.append((market, level, by_entity, found))
         for eid, option in by_entity.items():
             legs[eid].append(option["id"])
@@ -1127,8 +1137,10 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
     _require(veto in (None, "mixed_wording"), veto)
     fields = entries[0][0]["market_type"] == "field"
     isolate = _fields_without_faults if fields else _claims_without_faults
-    # Two things a table asks of every market before it prints one: that no option of
-    # the group is filed under two markets, and that no two contenders share a name.
+    kept, worded, faults, legs, markets = isolate(key, entries, entities, now)
+    # Two more things a table asks of every market before it prints one: that no option
+    # of the group is filed under two markets, and that no two contenders share a name.
+    # After the books are read, which refuse a market whose legs are not legs at all.
     for market, _level, _subjects in entries:
         _require(
             all(o.get("id") not in duplicate_legs for o in market.get("outcomes") or ()),
@@ -1136,7 +1148,6 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
         )
     named = [entities[eid]["canonical_name"] for eid in {i for _, _, ids in entries for i in ids}]
     _require(len(set(named)) == len(named), "ambiguous_name")
-    kept, worded, faults, legs, markets = isolate(key, entries, entities, now)
     left_out = {eid: reason for eid, reason in faults.items() if reason is not None}
     # A staged card always says who it left out. With nobody at fault there is none.
     _require(left_out, blocked_by)
@@ -1155,15 +1166,29 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
         (gate for gate, reason in _WITHHELD_ALONE.items() if reason in left_out.values()),
         blocked_by,
     )
+    # Which quotes the venue did not send, per contender: a blank bid beside a
+    # probability is an incomplete quote and not a contender with no price.
+    unsent = defaultdict(set)
+    for market, _level, _subjects in entries:
+        for option in market["outcomes"]:
+            for eid in left_out:
+                if option["id"] in legs[eid]:
+                    unsent[eid].update(q for q in _QUOTES if not _sent(option.get(q)))
     card["review"] = dict(
         state="staged",
         blocked_by=refused_by,
         compared=len(faults) - len(left_out),
+        # The whole comparison, before the table keeps the six rows it has room for.
+        # Which six those are moves with the prices; the comparison is the same one,
+        # and a review of it is asked for once (the Checker's case on #16973).
+        compared_entity_ids=sorted(eid for eid, reason in faults.items() if reason is None),
+        compared_market_ids=sorted({str(market["id"]) for market, _l, _s in kept}, key=int),
         withheld=[
             dict(
                 entity_id=eid,
                 name=entities[eid]["canonical_name"],
                 reason=reason,
+                unsent_quotes=[q for q in _QUOTES if q in unsent[eid]],
                 market_ids=[str(x) for x in sorted(markets[eid])],
                 outcome_ids=[str(x) for x in sorted(legs[eid])],
             )

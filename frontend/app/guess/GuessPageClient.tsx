@@ -26,6 +26,7 @@ import {
 import type { GamePack, VersusCard } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
 import { adOpenerFrom, fetchAdOpener, keepAdOpenerAnswered } from "@/lib/guess/adOpener";
+import { hasTwoAnswers } from "@/lib/guess/engine";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
 import { CARD_ONE_TEST, CARD_ONE_VERSIONS, drawVersion, resumeVersions } from "@/lib/guess/versions";
@@ -161,7 +162,7 @@ export default function GuessPage({
       // test, and neither is one whose ad asks its own question first.
       const newAdGame =
         fromPaidAd && isToday && asked === null && !loadGame(resp.pack) && !loadPendingGroup(resp.pack.id);
-      if (newAdGame && !params.has("opener") && resp.pack.cards[0]?.kind === "versus") {
+      if (newAdGame && !params.has("opener") && resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])) {
         drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, resp.pack.id);
       } else if (fromPaidAd) {
         resumeVersions();

@@ -43,7 +43,7 @@ interface FaceProps {
   /** The guess being made. `null` on a tap card until something is tapped. */
   value: number | null;
   onChange: (value: number) => void;
-  /** Taller answers with bigger words, on a card of two. */
+  /** Taller answers with bigger words, on a card with two answers. */
   big?: boolean;
 }
 
@@ -98,23 +98,23 @@ function SubjectPicture({ topic, emoji, extras }: { topic: string; emoji: string
   );
 }
 
-function SideFace({ card, value, onChange }: { card: SideCard; value: number | null; onChange: (value: number) => void }) {
+function SideFace({ card, value, onChange, big }: { card: SideCard; value: number | null; onChange: (value: number) => void; big?: boolean }) {
   return (
     <div className="space-y-2">
       <SubjectPicture topic={card.topic} emoji={card.emoji} extras={card.extras} />
       <div className="grid grid-cols-2 gap-2">
-        <Tap place={0} value={value} onChange={onChange} label="Below 50 percent" center>
+        <Tap place={0} value={value} onChange={onChange} label="Below 50 percent" center tall={big}>
           <span className="block text-2xl" aria-hidden="true">
             ⬇️
           </span>
-          <span className="block text-lg font-black">Below 50%</span>
+          <span className={`block font-black ${big ? "text-xl" : "text-lg"}`}>Below 50%</span>
           <span className={`block text-sm font-semibold ${value === 0 ? "text-white" : "text-text-secondary"}`}>less likely than not</span>
         </Tap>
-        <Tap place={1} value={value} onChange={onChange} label="Above 50 percent" center>
+        <Tap place={1} value={value} onChange={onChange} label="Above 50 percent" center tall={big}>
           <span className="block text-2xl" aria-hidden="true">
             ⬆️
           </span>
-          <span className="block text-lg font-black">Above 50%</span>
+          <span className={`block font-black ${big ? "text-xl" : "text-lg"}`}>Above 50%</span>
           <span className={`block text-sm font-semibold ${value === 1 ? "text-white" : "text-text-secondary"}`}>more likely than not</span>
         </Tap>
       </div>
@@ -414,7 +414,7 @@ export default function CardFace({ card, value, onChange, big }: FaceProps) {
   const safe = isValidGuess(card, value) ? value : startGuess(card);
   switch (card.kind) {
     case "side":
-      return <SideFace card={card} value={safe} onChange={onChange} />;
+      return <SideFace card={card} value={safe} onChange={onChange} big={big} />;
     case "versus":
       return <VersusFace card={card} value={safe} onChange={onChange} big={big} />;
     case "four":
