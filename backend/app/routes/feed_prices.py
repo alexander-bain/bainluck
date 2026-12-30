@@ -26,6 +26,7 @@ from app.utils.proven_duplicates import (
     folded_probability_sources_with_revision,
 )
 from app.utils.settled_feed_price_card import settled_feed_price_card
+from app.utils.source_mark import single_source_observation
 
 router = APIRouter()
 MAX_IDENTITIES = 50
@@ -242,6 +243,9 @@ async def _market_cards(db, ids, now):
         data["external_id"] = market.external_id
         trades = dated_trade_points(screened.get(market.id))
         for outcome in data.get("top_outcomes") or []:
+            # The ordering alias below may be a revision. Expose only the
+            # observation bound to the accepted price as caption evidence.
+            outcome["observed_at"] = single_source_observation(outcome.get("source_mark"))
             outcome["price_revision_at"] = clocks.get(str(outcome["id"]))
             trade = trades.get(outcome["id"])
             outcome["price_observed_at"] = (

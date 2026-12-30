@@ -507,7 +507,11 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
     : null;
   const rawCaption = object(row.caption) ?? object(header?.caption);
   let admittedCaption: CollectionCaption | null = null;
-  if (rawCaption && rawCaption.no_number_verified === true && text(rawCaption.commentary) && !/\d/.test(rawCaption.commentary)) {
+  // Field readings are specific to the Discover bars. Never strip their
+  // binding and show the words alone over a different collection projection.
+  const fieldBound = "readings" in (object(rawCaption?.order) ?? {});
+  if (rawCaption && !fieldBound && rawCaption.no_number_verified === true &&
+      text(rawCaption.commentary) && !/\d/.test(rawCaption.commentary)) {
     const rawFigs = Array.isArray(rawCaption.figures) ? rawCaption.figures : [];
     const parsedFigs: CollectionCaptionFigure[] = [];
     for (const f of rawFigs) {

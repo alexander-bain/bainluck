@@ -14,6 +14,15 @@ from app.utils import guess_daily_writer as writer
 from app.utils.task_verdict import FAILED, verdict_for
 
 
+@pytest.fixture(autouse=True)
+def _no_hand_picked_first_cards(monkeypatch):
+    """These tests write whatever day it is now, which may have a hand-picked first card.
+
+    Its two markets would be read from the stand-in sessions here.
+    """
+    monkeypatch.setattr(guess_tasks, "load_daily_lead_questions", lambda: {})
+
+
 class QueryCanceledError(Exception):
     pgcode = "57014"
 

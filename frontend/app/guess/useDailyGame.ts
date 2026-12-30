@@ -8,9 +8,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
-import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
-import { resumeVersions } from "@/lib/guess/versions";
+import { AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, drawVersion, resumeVersions } from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
@@ -70,6 +71,8 @@ import {
   type PublicBoardResponse,
 } from "@/lib/guess/api";
 import { decodeGroup, encodeGroup, mergeFromLink, uniqueName } from "@/lib/guess/link";
+import { clearFriendAnswers, loadFriendAnswers, withStoredAnswers } from "@/lib/guess/friendAnswers";
+import type { FriendQuestion } from "@/lib/guess/oneQuestion";
 import { clearFailedCardRating, enqueueFailedCardRating, flushPendingCardRatings } from "@/lib/guess/ratingRetry";
 import { askAboutDay, chanceOnCard, type ShownChance } from "@/lib/guess/playChances";
 import { roastHistory } from "@/lib/guess/roast";
@@ -284,6 +287,8 @@ export interface DailyGameProps {
   startedFromAd?: boolean;
   /** The answer to card 1 that a friend sent with it. This visitor opens on that card (#15273). */
   friendPick?: number | null;
+  /** Their own answer to one of cards 2 to 5, given from a friend's link before the game (#15273). */
+  keptAnswer?: FriendQuestion | null;
   initialGroupError?: string | null;
   earlierDayNotice?: string | null;
   expiredDayNotice?: string | null;
@@ -302,6 +307,7 @@ export function useDailyGame({
   autoStartFromDoor = false,
   startedFromAd = false,
   friendPick = null,
+  keptAnswer = null,
   initialGroupError = null,
   earlierDayNotice = null,
   expiredDayNotice = null,
@@ -309,6 +315,7 @@ export function useDailyGame({
   examples,
   showDailyEmailReminder = SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
 }: DailyGameProps) {
+  const fromFriend = friendPick !== null || keptAnswer !== null;
   const isDesktop = useIsDesktopGuess();
   const boardVisibilityNotice = isLegacyPack
     ? null
@@ -760,6 +767,13 @@ export function useDailyGame({
   }, [adGame]);
   // The same for a game started from one question a friend sent. It is never counted as a paid visit.
   const [friendGame, setFriendGame] = useState(false);
+  // Answers they gave to a friend's card before the game got to it. The game uses each one there.
+  // They belong to this player, so the next one on this phone starts with none.
+  const [kept, setKept] = useState<FriendQuestion[]>(() => {
+    const stored = loadFriendAnswers(pack);
+    // A browser that refuses storage still has the one just given.
+    return keptAnswer && !stored.some((k) => k.index === keptAnswer.index) ? [...stored, keptAnswer] : stored;
+  });
   const [boardGraphsOpen, setBoardGraphsOpen] = useState(false);
 
   useEffect(() => {
@@ -1580,9 +1594,9 @@ export function useDailyGame({
         suppressAutoSubmitAfterExitRef.current = false;
         setSuppressAutoSubmitAfterExit(false);
         setBetCheckAnswer(null);
-        setBetCheckStage(startedFromAd || friendPick !== null || hasAnsweredBetCheck() ? "hidden" : "ask");
+        setBetCheckStage(startedFromAd || fromFriend || hasAnsweredBetCheck() ? "hidden" : "ask");
         setAdGame(startedFromAd);
-        setFriendGame(friendPick !== null);
+        setFriendGame(fromFriend);
         if (!autoStartedRef.current) {
           autoStartedRef.current = true;
           trackGuessGameStart({
@@ -1606,7 +1620,7 @@ export function useDailyGame({
     }
     setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
     setHydrated(true);
-  }, [pack, packVersion, initialGroupCode, isLegacyPack, loadBoard, autoStartFromDoor, startedFromAd, friendPick]);
+  }, [pack, packVersion, initialGroupCode, isLegacyPack, loadBoard, autoStartFromDoor, startedFromAd, fromFriend]);
 
   useEffect(() => {
     if (
@@ -2144,8 +2158,8 @@ export function useDailyGame({
     setSaveStatus("idle");
     setSaveError(null);
     setAdGame(startedFromAd);
-    setFriendGame(friendPick !== null);
-    if (!startedFromAd && friendPick === null && !hasAnsweredBetCheck()) {
+    setFriendGame(fromFriend);
+    if (!startedFromAd && !fromFriend && !hasAnsweredBetCheck()) {
       setBetCheckAnswer(null);
       setBetCheckStage("ask");
     } else {
@@ -2158,7 +2172,7 @@ export function useDailyGame({
       is_legacy_pack: isLegacyPack,
     });
     setGame((g) => ({ phase: "play", index: 0, turn: 0, here: all.map((n) => emptyEntry(pack, n, "here")), link: g.link }));
-  }, [cleanDraftName, nameDraft, names, storedEntries, game.link, pack, groupCode, isLegacyPack, effectiveReturnStage, rememberOwnedGroupReceipt, startedFromAd, friendPick]);
+  }, [cleanDraftName, nameDraft, names, storedEntries, game.link, pack, groupCode, isLegacyPack, effectiveReturnStage, rememberOwnedGroupReceipt, startedFromAd, fromFriend]);
 
   const carryOn = useCallback(() => {
     if (!saved) return;
@@ -2190,7 +2204,7 @@ export function useDailyGame({
     // The saved game decides whether it is an ad visitor's, not the link it was reopened from.
     const savedAdGame = saved.betCheckBeforeCardTwo === true;
     setAdGame(savedAdGame);
-    const savedFriendGame = saved.fromFriendQuestion === true || (friendPick !== null && !savedAdGame);
+    const savedFriendGame = saved.fromFriendQuestion === true || (fromFriend && !savedAdGame);
     setFriendGame(savedFriendGame);
     if (!savedAdGame && !savedFriendGame && saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
       setBetCheckAnswer(null);
@@ -2200,7 +2214,7 @@ export function useDailyGame({
     }
     setGame({ phase: saved.phase, index: saved.index, turn: saved.turn, here: saved.here, link: saved.link });
     setSaved(null);
-  }, [saved, packVersion, isLegacyPack, groupCode, loadBoard, effectiveReturnStage, markPackChanged, friendPick]);
+  }, [saved, packVersion, isLegacyPack, groupCode, loadBoard, effectiveReturnStage, markPackChanged, fromFriend]);
 
   const startOver = useCallback(() => {
     submitGenRef.current += 1;
@@ -2253,6 +2267,8 @@ export function useDailyGame({
     setSaveError(null);
     setBetCheckStage("hidden");
     setBetCheckAnswer(null);
+    clearFriendAnswers(pack.id);
+    setKept([]);
     setGame((g) => ({ ...FRESH, link: g.link }));
   }, [pack.id, packVersion, rememberOwnedGroupReceipt]);
 
@@ -2320,6 +2336,8 @@ export function useDailyGame({
     setRenameError(null);
     setSaveStatus("idle");
     setSaveError(null);
+    clearFriendAnswers(pack.id);
+    setKept([]);
     setGame((g) => ({
       ...FRESH,
       link: [
@@ -2340,8 +2358,13 @@ export function useDailyGame({
     window.scrollTo(0, 0);
   }, [isToday, isLegacyPack, boardNickname, boardEntryId, game.here, rememberOwnEntryIds, rememberOwnedGroupReceipt, pack.id, packVersion, restartAfterPackChange]);
 
-  const answerCard = useCallback((guess: number | null) => {
-    if (guess === null || !isValidGuess(card, guess)) return;
+  const answerCard = useCallback((tapped: number | null) => {
+    if (tapped === null || !isValidGuess(card, tapped)) return;
+    // The first answer to a friend's card stands, also when it was given in another tab while this
+    // card was up. Its result has been on screen since.
+    const known = game.turn === 0 ? withStoredAnswers(pack, kept) : kept;
+    if (known !== kept) setKept(known);
+    const guess = (game.turn === 0 ? known.find((k) => k.index === game.index)?.pick : undefined) ?? tapped;
     localInteractionGenRef.current += 1;
     const waited = shownAt.current.at === draftAt ? (Date.now() - shownAt.current.time) / 1000 : 0;
     const seconds = Math.max(0, Math.min(MAX_CARD_SECONDS, Math.round(waited * 10) / 10));
@@ -2362,6 +2385,8 @@ export function useDailyGame({
         recordDailyFunnelStep("card_4", { roundKey: pack.id });
       } else if (game.index === 4 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_5", { roundKey: pack.id });
+      } else if (game.index === 5 && !isLegacyPack && isToday) {
+        recordCardSixForVersions(pack.id);
       } else if (game.index === 9 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_10", { roundKey: pack.id });
       }
@@ -2392,7 +2417,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack, isToday, friendPick]);
+  }, [card, draftAt, pack, kept, game.turn, game.here.length, game.index, isLegacyPack, isToday, friendPick]);
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
@@ -2408,6 +2433,24 @@ export function useDailyGame({
     oneTapAnsweredAt.current = Date.now();
     answerCard(value);
   }, [answerCard, draftAt, game.index, setDraft]);
+
+  // One may have been answered in another tab since this game was opened.
+  useEffect(() => {
+    if (game.phase === "play") setKept((now) => withStoredAnswers(pack, now));
+  }, [game.phase, game.index, pack]);
+
+  // The card a friend sent, already answered: its result comes up without asking again. With more
+  // people on the phone the answer is the first one's, and the others still take their turns.
+  const keptPick =
+    game.phase === "play" && game.turn === 0 && game.here[0]?.guesses[game.index] === null
+      ? kept.find((answer) => answer.index === game.index)?.pick ?? null
+      : null;
+  useEffect(() => {
+    if (keptPick === null) return;
+    // The second half of a double tap on "Next card" must not skip past the result.
+    oneTapAnsweredAt.current = Date.now();
+    answerCard(keptPick);
+  }, [keptPick, answerCard]);
 
   const voteKey = useCallback((cardId: string, target: CardRatingTarget) => `${pack.id}:${cardId}:${target}`, [pack.id]);
 
@@ -2489,6 +2532,8 @@ export function useDailyGame({
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
       }
       if (adFiveCards && isToday) {
+        drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
+        drawVersion(INVITE_TEST, INVITE_VERSIONS, pack.id);
         recordDailyFunnelStep("five_card_result", { roundKey: pack.id });
       }
       if (game.index + 1 >= total) {
@@ -5277,7 +5322,7 @@ export function useDailyGame({
     handleUnblockName, flushDailyAndForecastPending, persistOddlyFunReminder, startReminderSignIn,
     activeRefusedBoardName, commitUnnamedPlayerName, renameUnnamedBoardEntry, renameConflictAndSave,
     retrySave, voteFun, hashPart, shareCarriesOwnAnswers, buildChallengeShareUrl, url, boardAdminModeration,
-    boardReport, boardBlock, friendPick, friendGame,
+    boardReport, boardBlock, friendPick, friendGame, kept,
   };
 }
 

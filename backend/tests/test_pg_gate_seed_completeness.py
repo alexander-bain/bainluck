@@ -48,6 +48,9 @@ from app.models.models import Base
 #: the discovery arm below fails if such a gate grows an INSERT and is not
 #: listed, so this list cannot silently fall behind.
 COVERED = (
+    # #16355: raw INSERTs verify DB CHECK constraints reject invalid rows on
+    # `research_trial_manifests` alongside immutability triggers and concurrency.
+    "test_research_trial_manifests_16355_pg.py",
     # 177-A: seeds `push_devices` and phone-owned `activitykit_registrations`
     # by raw INSERT to prove the migration's CHECKs and its downgrade.
     "test_push_devices_177a_pg.py",

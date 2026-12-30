@@ -431,29 +431,41 @@ def on_a_market_card(card: dict, surface: str) -> list[Shown]:
     Which of them it highlights is settled in the reader's browser, by today's date and
     by what the title asks, so all of them are read. A ladder's rungs and a board's rows
     arrive with words only. One that is also among the three highest answers is that
-    answer, and wears the whole percent served with it there. So does any other at the
-    same price, except on a race's board, where each row comes with its own share.
+    answer, and wears the whole percent served with it there. Any other wears the one on
+    its own board row, where a ladder with one winner sends each amount's share of 100,
+    or else that of a highest answer at the same price. Not on a race's board: each of
+    its rows comes with its own share.
     """
     of, seen = ("market", card.get("id")), when(card.get("price_observed_at"))
     top, drawn = card.get("top_outcomes") or [], card.get("discover_card") or {}
     named = {_words(row["name"]): row for row in reversed(top)}
-    at_price = {row.get("probability"): row for row in reversed(top)}
+    at_price = {
+        row.get("probability"): row["rendered_percent"]
+        for row in reversed(top)
+        if row.get("rendered_percent") is not None
+    }
+    on_board = {
+        (_words(row["label"]), row.get("probability")): row.get("rendered_percent")
+        for row in reversed(drawn.get("distribution_outcomes") or [])
+    }
     rows = [*top, *(drawn.get("threshold_points") or [])]
-    if drawn.get("suggested_format") == "outcome_distribution":
+    is_a_board = drawn.get("suggested_format") == "outcome_distribution"
+    if is_a_board:
         rows += drawn.get("distribution_outcomes") or []
+    is_a_races_board = is_a_board and drawn.get("field_is_a_race") is True
     numbers = []
     for row in rows:
         chance, whole = row.get("probability"), row.get("rendered_percent")
         if chance is None:
             continue
         answer = row if "name" in row else named.get(_words(row["label"]), {})
-        if whole is None and drawn.get("field_is_a_race") is not True:
-            same = (
-                answer
-                if answer.get("probability") == chance
-                else at_price.get(chance, {})
-            )
-            whole = same.get("rendered_percent")
+        if whole is None and not is_a_races_board:
+            if answer.get("probability") == chance:
+                whole = answer.get("rendered_percent")
+            if whole is None and "label" in row:
+                whole = on_board.get((_words(row["label"]), chance))
+            if whole is None:
+                whole = at_price.get(chance)
         name, text = answer.get("name") or row["label"], printed(chance, whole)
         numbers.append(Shown(surface, of, answer.get("id"), name, chance, text, seen))
     return list(dict.fromkeys(numbers))
