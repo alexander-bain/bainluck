@@ -1306,6 +1306,71 @@ def test_a_repeated_option_still_stops_the_field(twin, fault):
     assert not result.staged and result.staged_rejections == {"wrong_outcome": 1}
 
 
+_NOT_OPTIONS = {
+    "one None": lambda legs: [None],
+    "None": lambda legs: None,
+    "none at all": lambda legs: [],
+    "an empty option": lambda legs: [{}],
+    "a number": lambda legs: [1],
+    "text": lambda legs: "abc",
+    "zero": lambda legs: 0,
+    "a mapping": lambda legs: {"a": 1},
+    "a list inside": lambda legs: [[]],
+    "an option with no number": lambda legs: [{"id": None}],
+    "None before the options": lambda legs: [None, *legs],
+    "None after the options": lambda legs: [*legs, None],
+    "options with no quotes": lambda legs: [{"id": o["id"], "name": o["name"]} for o in legs],
+}
+_SHAPES = {
+    "sample": lambda: sample(),
+    "ladder": lambda: ladder(),
+    "pairs": lambda: two_sided(ladder()),
+    "podium": lambda: podium(),
+    "field ladder": lambda: ladder_of_fields(),
+}
+
+
+@pytest.mark.parametrize("broken", list(_NOT_OPTIONS))
+@pytest.mark.parametrize("shape", list(_SHAPES))
+def test_a_market_whose_options_are_not_options_is_refused_and_never_stops_the_pass(
+    shape, broken
+):
+    """The Checker's input check on 3e14de566b, and its neighbours. Staging read a
+    market's options before its book did, so `outcomes = [None]` raised where the
+    readers' pass records `missing_legs`. Every shape here, on the first, middle and
+    last market of every kind of group: nothing raises, nothing is staged, and the
+    readers' cards and counts are the ones the pass without staging gives."""
+    count = len(_SHAPES[shape]())
+    for at in sorted({0, count // 2, count - 1}):
+        rows = _SHAPES[shape]()
+        rows[at]["outcomes"] = _NOT_OPTIONS[broken](rows[at]["outcomes"])
+        plain = build(deepcopy(rows))
+        result = stage(rows)
+        assert result.cards == plain.cards
+        assert result.group_rejections == plain.group_rejections
+        assert result.market_rejections == plain.market_rejections
+        assert not result.staged
+
+
+def test_a_market_with_no_options_key_at_all_is_refused_too():
+    for make in _SHAPES.values():
+        rows = make()
+        del rows[-1]["outcomes"]
+        plain = build(deepcopy(rows))
+        result = stage(rows)
+        assert (result.cards, result.group_rejections) == (plain.cards, plain.group_rejections)
+        assert not result.staged
+
+
+def test_the_checkers_own_case_keeps_two_cards_and_records_missing_legs():
+    rows = sample()
+    rows[0]["outcomes"] = [None]
+    result = stage(rows)
+    assert len(result.cards) == 2 and not result.staged
+    assert result.group_rejections == {"missing_legs": 1}
+    assert result.staged_rejections == {"missing_legs": 1}
+
+
 # ------------------------------------ a fault of its own never rescues a refused group
 
 _BASES = {

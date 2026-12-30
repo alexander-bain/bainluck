@@ -1065,8 +1065,10 @@ def _fields_without_faults(key, entries, entities, now):
             not market_is_proved_exclusive_field(market["market_type"], market["market_metadata"]),
             "proved_field_is_one_book",
         )
-        by_entity = _align(market, subjects, entities)
+        # The book before the options, as the readers' table reads them: a field whose
+        # options are not options at all is refused there and never reaches `_align`.
         found = _own_faults(market, now)
+        by_entity = _align(market, subjects, entities)
         bound.append((market, level, by_entity, found))
         for eid, option in by_entity.items():
             legs[eid].append(option["id"])
@@ -1127,8 +1129,10 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
     _require(veto in (None, "mixed_wording"), veto)
     fields = entries[0][0]["market_type"] == "field"
     isolate = _fields_without_faults if fields else _claims_without_faults
-    # Two things a table asks of every market before it prints one: that no option of
-    # the group is filed under two markets, and that no two contenders share a name.
+    kept, worded, faults, legs, markets = isolate(key, entries, entities, now)
+    # Two more things a table asks of every market before it prints one: that no option
+    # of the group is filed under two markets, and that no two contenders share a name.
+    # After the books are read, which refuse a market whose legs are not legs at all.
     for market, _level, _subjects in entries:
         _require(
             all(o.get("id") not in duplicate_legs for o in market.get("outcomes") or ()),
@@ -1136,7 +1140,6 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
         )
     named = [entities[eid]["canonical_name"] for eid in {i for _, _, ids in entries for i in ids}]
     _require(len(set(named)) == len(named), "ambiguous_name")
-    kept, worded, faults, legs, markets = isolate(key, entries, entities, now)
     left_out = {eid: reason for eid, reason in faults.items() if reason is not None}
     # A staged card always says who it left out. With nobody at fault there is none.
     _require(left_out, blocked_by)
