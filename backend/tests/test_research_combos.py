@@ -819,7 +819,7 @@ def test_shared_opponent_blocks_exposure_without_merging_the_primary_clubs(
         assert {"0", "1"} <= story_components(conn)[0]
         assert not fetch_atoms_by_ids(conn, ["0", "1"])
 
-    _assert_distinct_club_orders(items)
+    _assert_club_orders(items)
     assert len(set(ranking_subjects(list(by_id.values())).values())) == 2
     first, second = [a for a in frames if a["atom_id"] in ("0", "1")]
     assert subject_tokens(first).isdisjoint(subject_tokens(second))
@@ -862,7 +862,7 @@ def test_competition_title_cannot_merge_distinct_clubs(db, competition_first):
             conn.execute("UPDATE market_atoms SET is_sealed_eval=1 WHERE atom_id='0'")
             assert {"0", "1", "23", "24"} <= story_components(conn)[0]
 
-    _assert_distinct_club_orders(items)
+    _assert_club_orders(items)
     for pool in (items, [replace(it, primary_component_id="") for it in items]):
         subjects = ranking_subjects(pool)
         assert subjects["0"] == subjects["23"]
@@ -870,7 +870,7 @@ def test_competition_title_cannot_merge_distinct_clubs(db, competition_first):
         assert subjects["0"] != subjects["1"]
 
 
-def _assert_distinct_club_orders(items):
+def _assert_club_orders(items, *, same_club=False):
     from itertools import product
 
     from tools.research_loop.eval_harness import _compute_slice_metrics
@@ -880,6 +880,7 @@ def _assert_distinct_club_orders(items):
     catalog = {it.atom_id: it for it in items}
     for item in items:
         item.canonical_grade, item.ordinal_target = "keep", 1
+    results = []
     for rank, reverse in product(range(1, 20), (False, True)):
         order = ["0", *(str(i) for i in range(2, 25))]
         order.insert(rank, "1")
@@ -891,9 +892,12 @@ def _assert_distinct_club_orders(items):
         metrics = _compute_slice_metrics(pool, scores)
         assert len(selected) == 20
         assert metrics["raw_known_subject_slots"] == metrics["diverse_known_subject_slots"] == 20
-        assert metrics["unique_subjects_at_20"] == 20
         assert metrics["diverse_unique_subjects_at_20"] == 20
-        assert {"0", "1"} <= {s.atom_id for s in selected}
+        kept = {s.atom_id for s in selected}
+        assert "0" in kept
+        results.append((metrics["unique_subjects_at_20"], "1" in kept))
+    expected = (19, False) if same_club else (20, True)
+    assert results.count(expected) == 38
 
 
 def test_competition_exposure_cannot_swallow_a_nickname_bridge():
@@ -955,6 +959,36 @@ def test_recognized_club_alias_still_joins_primary_names():
 @pytest.mark.parametrize("reader", ["catalog", "ids", "pairs"])
 def test_shared_city_cannot_merge_distinct_clubs(db, clubs, priced, city_first, reader):
     """The city is a split clue even when it occurs only below the ranking cutoff."""
+    titles = [
+        f"Playing in Maple Harbor, will {club} win the River Cup?"
+        if city_first
+        else f"Will {club} win the River Cup playing in Maple Harbor?"
+        for club in clubs
+    ]
+    aliases = _check_club_bridge(
+        db, clubs, titles, priced, reader, same_club=False, shared_exposure=city_first
+    )
+    assert list(aliases.values()).count("ent_maple_harbor") == (2 if city_first else 0)
+
+
+@pytest.mark.parametrize("adjective", ["Unbeaten", "unbeaten"])
+@pytest.mark.parametrize("priced", [True, False], ids=["priced", "unpriced"])
+@pytest.mark.parametrize("reader", ["catalog", "ids", "pairs"])
+def test_adjective_cannot_break_a_nickname_bridge(db, adjective, priced, reader):
+    """A title-only adjective must not compete with the one actual full club name."""
+    full, short = "Maple Harbor Falcons", "Harbor Falcons"
+    titles = [
+        f"Will {short} ({full}) win the River Cup?",
+        f"Will {adjective} {short} win the River Cup?",
+    ]
+    aliases = _check_club_bridge(
+        db, (full, short), titles, priced, reader, same_club=True, shared_exposure=True
+    )
+    assert ("ent_unbeaten_harbor_falcons" in aliases.values()) == (adjective == "Unbeaten")
+
+
+def _check_club_bridge(db, clubs, titles, priced, reader, *, same_club, shared_exposure):
+    """Two monthly candidates and two annual clues, outside the raw top twenty."""
     from itertools import permutations, product
 
     from tools.research_loop.atomize import _make_alias_subject_id
@@ -967,16 +1001,10 @@ def test_shared_city_cannot_merge_distinct_clubs(db, clubs, priced, city_first, 
     if reader != "pairs":
         for i in range(21 if priced else 23):
             atom(db, f"Exhibit {i} opens", f"Exhibit {i}", pred="general")
-    connectors = []
-    for club in clubs:
-        title = (
-            f"Playing in Maple Harbor, will {club} win the River Cup?"
-            if city_first
-            else f"Will {club} win the River Cup playing in Maple Harbor?"
-        )
-        connectors.append(
-            atom(db, title, club, pred="sports_title", domain="sports", horizon="year")
-        )
+    connectors = [
+        atom(db, title, club, pred="sports_title", domain="sports", horizon="year")
+        for title, club in zip(titles, clubs, strict=True)
+    ]
     with closing(init_warehouse(db)) as conn, conn:
         conn.execute("UPDATE market_atoms SET market_id=CAST(atom_id AS INTEGER)+1")
         if not priced:
@@ -987,29 +1015,31 @@ def test_shared_city_cannot_merge_distinct_clubs(db, clubs, priced, city_first, 
         aliases = {
             aid: _make_alias_subject_id(title)
             for aid, title in conn.execute(
-                "SELECT atom_id, raw_title FROM market_atoms WHERE raw_title LIKE '%Maple Harbor%'"
+                "SELECT atom_id, raw_title FROM market_atoms WHERE atom_id IN ('0','1',?,?)",
+                connectors,
             )
         }
         conn.executemany(
             "UPDATE market_atoms SET alias_subject_id=? WHERE atom_id=?",
             [(alias, aid) for aid, alias in aliases.items()],
         )
-        assert list(aliases.values()).count("ent_maple_harbor") == (2 if city_first else 0)
+        assert len(aliases) == 4
         if reader == "pairs":
             frames = _load_valid_atoms(conn, require_semantics=True)
         elif reader == "ids":
             items = list(fetch_atoms_by_ids(conn, [str(i) for i in range(25)]).values())
         else:
             items = fetch_catalog_atoms(conn)
-        if city_first:
+        if shared_exposure:
             conn.execute("UPDATE market_atoms SET is_sealed_eval=1 WHERE atom_id='0'")
             assert set(aliases) <= story_components(conn)[0]
 
     if reader != "pairs":
-        _assert_distinct_club_orders(items)
-        return
+        _assert_club_orders(items, same_club=same_club)
+        return aliases
 
     assert {row["atom_id"] for row in frames} == (set(aliases) if priced else {"0", "1"})
+    pairs = 0
     for order, prices in product(
         permutations(frames), [(0.32, 0.4), (0.4, 0.32), (0.6, 0.68), (0.68, 0.6)]
     ):
@@ -1017,10 +1047,15 @@ def test_shared_city_cannot_merge_distinct_clubs(db, clubs, priced, city_first, 
         for row in pool:
             if row["atom_id"] in ("0", "1"):
                 row["p_market"] = prices[int(row["atom_id"])]
-        assert any(
-            card.generator == "G1_parallel_family" and set(card.atom_ids) == {"0", "1"}
-            for card in _rank_atoms(pool, require_semantics=True)
-        )
+        cards = _rank_atoms(pool, require_semantics=True)
+        parallel = [card for card in cards if card.generator == "G1_parallel_family"]
+        if same_club:
+            pairs += bool(parallel)
+        else:
+            pairs += any(set(card.atom_ids) == {"0", "1"} for card in parallel)
+    arrangements = 96 if priced else 8
+    assert pairs == (0 if same_club else arrangements)
+    return aliases
 
 
 def test_city_as_a_primary_cannot_certify_two_club_nicknames():

@@ -113,14 +113,14 @@ def subject_components(
             parent[key] = representative
         named[atom_id] = representative
 
-    # A generated phrase alone is only an exposure clue. Require both
-    # spellings as primary names and a single full name for the short one.
+    # A capitalized modifier can look like part of a full name. Only
+    # candidates seen as primary names can make a nickname ambiguous.
     for short, candidates in nicknames.items():
-        if short in primaries and len(candidates) == 1:
-            (full,) = candidates
-            if full in primaries:
-                a, b = root(short), root(full)
-                parent[max(a, b)] = min(a, b)
+        full_names = candidates & primaries
+        if short in primaries and len(full_names) == 1:
+            (full,) = full_names
+            a, b = root(short), root(full)
+            parent[max(a, b)] = min(a, b)
     return {atom: root(key) for atom, key in named.items()}
 
 
