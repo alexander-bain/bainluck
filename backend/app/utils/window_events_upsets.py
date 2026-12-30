@@ -33,6 +33,7 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
+from app.utils.roundup_page_percent import game_side_percent, percent_text
 from app.utils.window_events_closest import resolve_window
 
 __all__ = [
@@ -116,7 +117,9 @@ class UpsetStanding:
     favorite_score: Optional[int]
     period_label: Optional[str]
     pregame_prob: float
+    pregame_percent: int
     live_prob: float
+    live_percent: int
     swing_points: int
     leads_score: bool
     card: dict[str, Any]
@@ -195,7 +198,10 @@ def _extract_upset_candidate(
     if not leads_score and dog_live < min_live_prob_if_not_leading:
         return None
 
-    swing_pts = int(round((dog_live - dog_pre) * 100))
+    # The move is the difference of the two percents on the row, so the three add up.
+    pre_pct = game_side_percent(dog_pre, 1.0 - dog_pre)
+    live_pct = game_side_percent(dog_live, 1.0 - dog_live)
+    swing_pts = live_pct - pre_pct
     if swing_pts <= 0:
         return None
 
@@ -213,7 +219,9 @@ def _extract_upset_candidate(
         favorite_score=fav_score,
         period_label=period_raw or None,
         pregame_prob=dog_pre,
+        pregame_percent=pre_pct,
         live_prob=dog_live,
+        live_percent=live_pct,
         swing_points=swing_pts,
         leads_score=leads_score,
         card=dict(card),
@@ -270,8 +278,8 @@ def select_window_events_upsets(
     shown = repaired_upsets
 
     top = shown[0]
-    top_pre_pct = int(round(top.pregame_prob * 100))
-    top_live_pct = int(round(top.live_prob * 100))
+    top_pre_pct = percent_text(top.pregame_prob, top.pregame_percent)
+    top_live_pct = percent_text(top.live_prob, top.live_percent)
     is_plural = top.underdog_team.endswith("s") and top.underdog_team not in {
         "Jazz",
         "Wild",
@@ -293,22 +301,22 @@ def select_window_events_upsets(
         score_lead = f"Up {top.underdog_score}–{top.favorite_score}"
         if is_plural:
             context_line = _assert_clean_copy(
-                f"The {top.underdog_team} were {top_pre_pct}% before the game. "
-                f"{score_lead}, they are {top_live_pct}%."
+                f"The {top.underdog_team} were {top_pre_pct} before the game. "
+                f"{score_lead}, they are {top_live_pct}."
             )
         else:
             context_line = _assert_clean_copy(
-                f"{top.underdog_team} was {top_pre_pct}% before the game. "
-                f"{score_lead}, it is {top_live_pct}%."
+                f"{top.underdog_team} was {top_pre_pct} before the game. "
+                f"{score_lead}, it is {top_live_pct}."
             )
     else:
         if is_plural:
             context_line = _assert_clean_copy(
-                f"The {top.underdog_team} were {top_pre_pct}% before the game and are {top_live_pct}% now."
+                f"The {top.underdog_team} were {top_pre_pct} before the game and are {top_live_pct} now."
             )
         else:
             context_line = _assert_clean_copy(
-                f"{top.underdog_team} was {top_pre_pct}% before the game and is {top_live_pct}% now."
+                f"{top.underdog_team} was {top_pre_pct} before the game and is {top_live_pct} now."
             )
     footer = _assert_clean_copy("Live win chance.")
 
@@ -319,8 +327,8 @@ def select_window_events_upsets(
             if c.underdog_score is not None and c.favorite_score is not None
             else ""
         )
-        pre_pct = int(round(c.pregame_prob * 100))
-        live_pct = int(round(c.live_prob * 100))
+        pre_pct = c.pregame_percent
+        live_pct = c.live_percent
         row: dict[str, Any] = {
             "event_id": c.event_id,
             "label": _assert_clean_copy(
@@ -331,7 +339,7 @@ def select_window_events_upsets(
             "pregame_percent": pre_pct,
             "probability": round(c.live_prob, 4),
             "rendered_percent": live_pct,
-            "swing_label": _assert_clean_copy(f"+{c.swing_points} pts · {pre_pct}% pregame"),
+            "swing_label": _assert_clean_copy(f"+{c.swing_points} pts · {percent_text(c.pregame_prob, pre_pct)} pregame"),
             "swing_points": c.swing_points,
             "destination": event_destination(c.event_id),
         }

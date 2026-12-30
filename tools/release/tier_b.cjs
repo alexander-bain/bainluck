@@ -120,6 +120,19 @@ function categoryHits(category, files) {
   return hits;
 }
 
+// Whether a review's own first line names `head` as the commit it examined: the
+// full sha, or an abbreviation of 7 or more characters. GitHub stamps a review
+// with the PR's head at the moment it is submitted, not the commit the reviewer
+// read, so a push that lands mid-review moves an older commit's verdict onto the
+// new head (#16990). The stamp alone is therefore not evidence of a review.
+function reviewNamesHead(review, head) {
+  const sha = String(head || '');
+  if (!sha) return false;
+  const first = String(review?.body || '').split(/\r?\n/).map(line => line.trim()).find(line => line) || '';
+  return first.split(/[^0-9A-Za-z-]+/).some(word =>
+    word === sha || (/^[0-9a-f]{7,40}$/i.test(word) && sha.startsWith(word.toLowerCase())));
+}
+
 // The first non-empty line of the PR body, read as the 119-A declaration.
 function fableLine(body) {
   const first = String(body || '').split(/\r?\n/).map(line => line.trim()).find(line => line) || '';
@@ -171,10 +184,14 @@ function verdict(pr, reviews, files) {
       return {conclusion:'failure',summary:`The first line says \`Fable: not needed\`, but this PR touches paths that need Fable's ACCEPT under 119-A: ${hits.slice(0,10).join('; ')}${hits.length>10?` (+${hits.length-10} more)`:''}. Change the first line to \`Fable: needed (reader-visible | destructive | eval)\`, or take those files out.`};
     }
   }
-  const approval = [...latest.values()].find(review =>
+  const stamped = [...latest.values()].find(review =>
     review.user.login === 'claude[bot]' && review.user.login !== pr.user.login &&
     review.state === 'APPROVED' &&
     review.commit_id === pr.head.sha);
+  if (stamped && !reviewNamesHead(stamped, pr.head.sha)) {
+    return {conclusion:'failure',summary:`claude[bot]'s approval is recorded at this head, but its first line does not name this head as the commit it reviewed. GitHub records a review at whatever the head is when the review is submitted, so a push during a review carries the earlier revision's verdict onto the new head (#16990). tier-b requires claude[bot] approval of the current head; labels and human reviews cannot replace it.`};
+  }
+  const approval = stamped;
   if (approval && labelled && !/\blabel confirmed\b/i.test(String(approval.body || ''))) {
     return {conclusion:'failure',summary:`Approved at this head by ${approval.user.login}, but under 235: A a \`Fable: not needed (${labelled.category})\` PR needs the bot's approval to confirm the label ("Label confirmed: ..."). Ask for a fresh review, or change the first line to \`Fable: needed (...)\`.`};
   }
@@ -285,4 +302,4 @@ async function evaluate(github, context) {
     summary:'PR membership, head or labels changed during both evaluation attempts; re-evaluation required.'});
 }
 
-module.exports = {verdict,evaluate,fableLine,fableHits,fableCategory,categoryHits,FABLE_PATHS,ALWAYS_FABLE,PLUMBING};
+module.exports = {verdict,evaluate,reviewNamesHead,fableLine,fableHits,fableCategory,categoryHits,FABLE_PATHS,ALWAYS_FABLE,PLUMBING};

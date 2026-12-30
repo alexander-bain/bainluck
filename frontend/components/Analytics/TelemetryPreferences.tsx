@@ -53,7 +53,7 @@ export function telemetryStatusText(
     return 'Analytics is ON. Google Analytics loads on this site.';
   }
   if (consent === 'none') return 'Analytics is OFF. Google Analytics does not load.';
-  return "You haven't chosen yet, so nothing loads. Analytics is off until you turn it on.";
+  return "You haven't chosen yet. Analytics is off until you turn it on.";
 }
 
 export function TelemetryPreferences() {
@@ -106,6 +106,12 @@ export function TelemetryPreferences() {
       <p className="mt-2 text-sm text-text-primary leading-relaxed">
         We count how Bain Luck is used so we can make it better. The detailed
         kind of measuring is on only if you say yes, and you can switch it off.
+      </p>
+
+      <p className="mt-2 text-sm text-text-primary leading-relaxed">
+        Our ads work differently. If you come from one of our ads on Facebook or
+        Instagram, we tell Meta when you play your fifth card, unless you said no.
+        Press either button here and we stop.
       </p>
 
       <p className="mt-2 text-sm text-text-primary leading-relaxed">

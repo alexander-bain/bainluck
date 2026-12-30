@@ -15,6 +15,8 @@ import { discoverCrestBadge, teamShortNames } from "@/lib/teamShortName";
 import { resolveMatchupTeamColors, teamTextColor } from "@/lib/teamColors";
 import { KernelCard, type KernelState, type KernelGrade } from "./KernelCard";
 import type { AngleValue } from "./AngleBadge";
+import { renderedDuelPercents } from "@/lib/renderedPercent";
+import { kernelPercent } from "./kernelPercent";
 import { CATEGORY_GRADIENTS } from "../constants";
 
 export interface DuelKernelProps {
@@ -31,6 +33,9 @@ export interface DuelKernelProps {
   /** 0–1 win probabilities. */
   awayProb?: number | null;
   homeProb?: number | null;
+  /** The two whole percents served with the game. Used as a pair, or not at all. */
+  awayRenderedPercent?: number | null;
+  homeRenderedPercent?: number | null;
   /**
    * #6238 — may this card print an AWAY figure at all?
    *
@@ -129,8 +134,11 @@ export function DuelKernel(props: DuelKernelProps) {
     </div>
   );
 
-  const awayPct = awayProb != null ? Math.round(awayProb * 100) : null;
-  const homePct = homeProb != null ? Math.round(homeProb * 100) : null;
+  // Both sides are rounded together: a 62.5 / 37.5 game reads 63% and 37%, never 101 in all.
+  const served = [props.awayRenderedPercent, props.homeRenderedPercent];
+  const [awayPct, homePct] = served.every((percent) => percent != null)
+    ? served
+    : renderedDuelPercents(awayProb, homeProb);
 
   return (
     <KernelCard
@@ -159,10 +167,10 @@ export function DuelKernel(props: DuelKernelProps) {
         <div className="mt-0.5">
           <div className="mb-1 flex items-center justify-between text-sm">
             {!awayWithheld && (
-              <span className="font-bold" style={{ color: awayTextColor }}>{awayPct}%</span>
+              <span className="font-bold" style={{ color: awayTextColor }}>{kernelPercent(awayProb, awayPct)}</span>
             )}
             <span className="text-[10px] text-text-muted">Win Probability</span>
-            <span className="font-bold" style={{ color: homeTextColor }}>{homePct}%</span>
+            <span className="font-bold" style={{ color: homeTextColor }}>{kernelPercent(homeProb, homePct)}</span>
           </div>
           <div
             className={`flex h-2.5 overflow-hidden rounded-full ${awayWithheld ? "bg-surface-border/30 justify-end" : ""}`}

@@ -217,12 +217,30 @@ def test_assemble_day_entry_promotes_marquee_easy_opener(monkeypatch):
         _make_side_card("e5", 105, prompt="Will Taylor Swift win Album of the Year at the Grammys?", topic="Stars", pct=64),
     ]
     medium_cards = [
-        _make_four_card(f"m{i}", 200 + i, prompt=f"Who wins Major Event {i}?", topic=t)
-        for i, t in enumerate(("Sports", "Stars", "Odd stuff", "Sports", "Stars"), start=1)
+        _make_four_card(f"m{i}", 200 + i, prompt=prompt, topic=topic)
+        for i, (topic, prompt) in enumerate(
+            (
+                ("Sports", "Who wins the Pinehaven relay?"),
+                ("Stars", "Who wins the Lumora prize?"),
+                ("Odd stuff", "Who wins the Briarport kite race?"),
+                ("Sports", "Who wins the Rivermere sprint?"),
+                ("Stars", "Who wins the Silverfern music contest?"),
+            ),
+            start=1,
+        )
     ]
     hard_cards = [
-        _make_chance_card(f"h{i}", 300 + i, prompt=f"Will Major Story {i} happen?", topic=t, pct=30 + i * 7)
-        for i, t in enumerate(("Odd stuff", "Sports", "Stars", "Odd stuff", "Sports"), start=1)
+        _make_chance_card(f"h{i}", 300 + i, prompt=prompt, topic=topic, pct=30 + i * 7)
+        for i, (topic, prompt) in enumerate(
+            (
+                ("Odd stuff", "Will Mistvale see snow?"),
+                ("Sports", "Will Crestwick reach the finals?"),
+                ("Stars", "Will Orivelle release an album?"),
+                ("Odd stuff", "Will Doveshore open a pier?"),
+                ("Sports", "Will Windford host the race?"),
+            ),
+            start=1,
+        )
     ]
 
     market_details: dict[int, dict] = {}
@@ -257,6 +275,11 @@ def test_assemble_day_entry_promotes_marquee_easy_opener(monkeypatch):
         reference_time=ref_time,
     )
     assert entry is not None
+    assert [len(entry["step_cards"][step]) for step in ("easy", "medium", "hard")] == [
+        5,
+        5,
+        5,
+    ]
     # The obscure NHL shutout prop must NOT remain in the Card #1 opener slot.
     assert entry["step_cards"]["easy"][0]["id"] != "e1"
     assert "shutouts" not in entry["step_cards"]["easy"][0]["prompt"].lower()

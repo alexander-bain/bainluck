@@ -27352,6 +27352,8 @@ async def _build_related_futures(
                                 FuturesOddsSnapshot.bookmaker,
                                 FuturesOddsSnapshot.probability,
                                 FuturesOddsSnapshot.captured_at,
+                                FuturesOddsSnapshot.yes_bid,
+                                FuturesOddsSnapshot.yes_ask,
                             )
                             .where(
                                 FuturesOddsSnapshot.outcome_id.in_(sorted(set(_field_oids))),

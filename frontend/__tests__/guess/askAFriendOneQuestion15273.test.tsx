@@ -2,6 +2,8 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
+// Ad visitors here see every screen as it was. `shareAtTheSurprise15273` has the button beside "Next card".
+jest.mock("@/lib/guess/versions", () => ({ ...jest.requireActual("@/lib/guess/versions"), drawVersion: jest.fn() }));
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
   useScrollDepth: jest.fn(),

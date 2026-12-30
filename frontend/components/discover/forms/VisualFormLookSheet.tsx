@@ -39,6 +39,12 @@ import {
 import { renderedPercent } from "@/lib/renderedPercent";
 import { QuietFillPercentBox } from "@/components/discover/QuietFillPercentBox";
 
+/** The percent that a row prints for each stage, for ordering, cut-offs and leads. */
+const stage1Percent = (e: PairedSubjectEntry): number =>
+  e.stage_1_unfloored_percent ?? e.stage_1_rendered_percent ?? renderedPercent(e.stage_1_probability) ?? 0;
+const stage2Percent = (e: PairedSubjectEntry): number =>
+  e.stage_2_rendered_percent ?? renderedPercent(e.stage_2_probability) ?? 0;
+
 interface ArtThumbProps {
   entry: PairedSubjectEntry;
   kidSurface?: boolean;
@@ -961,9 +967,8 @@ function LeaderAndChasersSplitCard({
   const leaderS2 = formatStage2Display(leader, set, {
     simulateSettledStage1: simulateSettled,
   });
-  const runnerUpS2 = sorted[1]?.stage_2_probability ?? 0;
-  const leadMarginPts =
-    renderedPercent((leader.stage_2_probability ?? 0) - runnerUpS2) ?? 0;
+  // The difference of the two percents on the card, so the lead and the rows agree.
+  const leadMarginPts = stage2Percent(leader) - (sorted[1] ? stage2Percent(sorted[1]) : 0);
 
   return (
     <article
@@ -1092,10 +1097,10 @@ function PodiumAndTiersCard({
   const remaining = sorted.slice(3);
 
   const lockTier = remaining.filter(
-    (e) => (renderedPercent(e.stage_1_probability) ?? 0) >= 70,
+    (e) => stage1Percent(e) >= 70,
   );
   const bubbleTier = remaining.filter(
-    (e) => (renderedPercent(e.stage_1_probability) ?? 0) < 70,
+    (e) => stage1Percent(e) < 70,
   );
 
   // Order podium visual columns as #2 (left) · #1 (center, elevated) · #3 (right)
@@ -1486,21 +1491,16 @@ function BallotQuadrantMapCard({
   kidSurface?: boolean;
 }) {
   const sorted = sortPairedEntries(set.entries);
-  const s1Printed = (e: PairedSubjectEntry) =>
-    renderedPercent(e.stage_1_probability) ?? 0;
-  const s2Printed = (e: PairedSubjectEntry) =>
-    renderedPercent(e.stage_2_probability) ?? 0;
-
   const favorites = sorted.filter(
-    (e) => s1Printed(e) >= 75 && s2Printed(e) >= 10,
+    (e) => stage1Percent(e) >= 75 && stage2Percent(e) >= 10,
   );
   const safeNominees = sorted.filter(
-    (e) => s1Printed(e) >= 75 && s2Printed(e) < 10,
+    (e) => stage1Percent(e) >= 75 && stage2Percent(e) < 10,
   );
   const likelyNominees = sorted.filter(
-    (e) => s1Printed(e) >= 65 && s1Printed(e) < 75,
+    (e) => stage1Percent(e) >= 65 && stage1Percent(e) < 75,
   );
-  const bubbleWatch = sorted.filter((e) => s1Printed(e) < 65);
+  const bubbleWatch = sorted.filter((e) => stage1Percent(e) < 65);
 
   const quadrants = [
     {

@@ -18,6 +18,7 @@
 
 import { KernelCard, type KernelState, type KernelGrade } from "./KernelCard";
 import type { AngleValue } from "./AngleBadge";
+import { kernelPercent } from "./kernelPercent";
 
 export interface ContainerKernelProps {
   state: KernelState;
@@ -32,6 +33,8 @@ export interface ContainerKernelProps {
   headlinerLabel: string;
   /** 0–1 probability of the headliner (upcoming/live). */
   headlinerProbability?: number | null;
+  /** The whole percent served with it, as on the market's page. Absent: rounded here. */
+  headlinerRenderedPercent?: number | null;
   /** Headliner 24h/period movement in POINTS. */
   headlinerDeltaPoints?: number | null;
   /** Settled: the resolved headliner ("Scheffler won"). Replaces the probability. */
@@ -50,11 +53,6 @@ export interface ContainerKernelProps {
   grade?: KernelGrade | null;
 }
 
-function fmtPct(p: number | null | undefined): string | null {
-  if (p == null) return null;
-  return `${Math.round(p * 100)}%`;
-}
-
 function fmtDelta(pts: number | null | undefined): { text: string; up: boolean } | null {
   if (pts == null || Math.abs(pts) < 0.1) return null;
   const up = pts >= 0;
@@ -63,11 +61,11 @@ function fmtDelta(pts: number | null | undefined): { text: string; up: boolean }
 
 export function ContainerKernel(props: ContainerKernelProps) {
   const {
-    state, title, subtitle, headlinerLabel, headlinerProbability, headlinerDeltaPoints,
+    state, title, subtitle, headlinerLabel, headlinerProbability, headlinerRenderedPercent, headlinerDeltaPoints,
     headlinerResult, headlinerCorrect, marketCount, marketCountSuffix,
   } = props;
   const settled = state === "settled";
-  const pct = fmtPct(headlinerProbability);
+  const pct = kernelPercent(headlinerProbability, headlinerRenderedPercent);
   const delta = fmtDelta(headlinerDeltaPoints);
 
   const countLabel = `${marketCount} market${marketCount === 1 ? "" : "s"}${marketCountSuffix ? ` · ${marketCountSuffix}` : ""}`;

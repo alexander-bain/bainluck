@@ -3,7 +3,7 @@ Data Quality Watchdog — automated alerting for data pipeline health.
 
 Runs every 2 hours. Checks ingestion freshness, winner coverage, and snapshot
 sparsity. When a check fails:
-  1. GPT-4o-mini generates a diagnosis
+  1. The task's registered model generates a diagnosis
   2. Email alert sent to DAILY_DIGEST_RECIPIENTS
   3. The condition is reconciled onto the shared sentinel filing rail
      (``app.tasks.sentinel_filing``) — file OR comment, one open issue per

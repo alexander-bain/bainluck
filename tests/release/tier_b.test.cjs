@@ -7,18 +7,18 @@ test('Tier-B requires current-head claude[bot] approval and rejects self-approva
   assert.ok(fs.existsSync(file), 'Tier-B policy missing');
   const {verdict} = require(file);
   const pr = {user:{login:'alex'},head:{sha:'abc'},labels:[{name:'tier-b'}]};
-  assert.equal(verdict(pr, [{id:1,user:{login:'alex'},state:'APPROVED',commit_id:'abc'}]).conclusion,'failure');
-  assert.equal(verdict(pr, [{id:1,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'abc'}]).conclusion,'success');
+  assert.equal(verdict(pr, [{id:1,user:{login:'alex'},state:'APPROVED',commit_id:'abc',body:'Reviewed head abc'}]).conclusion,'failure');
+  assert.equal(verdict(pr, [{id:1,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'abc',body:'Reviewed head abc'}]).conclusion,'success');
 });
 test('stale, dismissed and superseded approvals cannot pass', () => {
   assert.ok(fs.existsSync(file), 'Tier-B policy missing');
   const {verdict} = require(file);
   const pr = {user:{login:'alex'},head:{sha:'abc'},labels:[{name:'tier-b'}]};
   for (const state of ['DISMISSED','CHANGES_REQUESTED']) {
-    assert.equal(verdict(pr,[{id:1,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'abc'},
-      {id:2,user:{login:'claude[bot]'},state,commit_id:'abc'}]).conclusion,'failure');
+    assert.equal(verdict(pr,[{id:1,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'abc',body:'Reviewed head abc'},
+      {id:2,user:{login:'claude[bot]'},state,commit_id:'abc',body:'Reviewed head abc'}]).conclusion,'failure');
   }
-  assert.equal(verdict(pr,[{id:1,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'old'}]).conclusion,'failure');
+  assert.equal(verdict(pr,[{id:1,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'old',body:'Reviewed head old'}]).conclusion,'failure');
   assert.equal(verdict({...pr,labels:[]},[]).conclusion,'success');
 });
 
@@ -80,7 +80,7 @@ test('policy files use the same current-head Claude approval as ordinary files',
     for (const login of ['claude[bot]', 'reviewer', 'github-actions[bot]']) {
       const pr={number:1,state:'open',user:{login:'alex'},head:{sha:'head'},labels:[{name:'tier-b'}]};
       const client=policyClient([pr]);
-      client.github.rest.pulls.listReviews=async()=>[{id:1,user:{login},state:'APPROVED',commit_id:'head'}];
+      client.github.rest.pulls.listReviews=async()=>[{id:1,user:{login},state:'APPROVED',commit_id:'head',body:'Reviewed head head'}];
       client.github.rest.pulls.listFiles=async()=>assert.fail(`file scope must not alter approval: ${filename}`);
       await evaluate(client.github,{repo,eventName:'pull_request_target',payload:{pull_request:{number:1}}});
       assert.equal(client.created[0].conclusion,login==='claude[bot]'?'success':'failure');
@@ -93,10 +93,10 @@ test('a human approval or a different bot never substitutes for Claude',()=>{
   const {verdict}=require(file);
   const pr={user:{login:'author'},head:{sha:'head'},labels:[{name:'tier-b'}]};
   for(const login of ['fable','alexander-bain','reviewer','github-actions[bot]']) {
-    assert.equal(verdict(pr,[{id:1,user:{login},state:'APPROVED',commit_id:'head'}]).conclusion,'failure');
+    assert.equal(verdict(pr,[{id:1,user:{login},state:'APPROVED',commit_id:'head',body:'Reviewed head head'}]).conclusion,'failure');
   }
   assert.equal(verdict({...pr,user:{login:'claude[bot]'}},
-    [{id:1,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'head'}]).conclusion,'failure');
+    [{id:1,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'head',body:'Reviewed head head'}]).conclusion,'failure');
 });
 
 // Count actual mock API requests, including publishes, on the population that
@@ -126,7 +126,7 @@ test('the retired alex-approved label has no approval effect or attribution look
   await evaluate(client.github,{repo,eventName:'pull_request_target',payload:{pull_request:{number:1}}});
   assert.equal(client.created[0].conclusion,'failure');
   client.github.rest.pulls.listReviews=async()=>[
-    {id:1,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'head'}];
+    {id:1,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'head',body:'Reviewed head head'}];
   await evaluate(client.github,{repo,eventName:'pull_request_target',payload:{pull_request:{number:1}}});
   assert.equal(client.created.at(-1).conclusion,'success');
 });
@@ -194,13 +194,13 @@ test('a stale reviewer run cannot approve the PR current head',async()=>{
   const {evaluate}=require(file);
   const {github,created}=policyClient(openPRs());
   github.rest.pulls.listReviews=async()=>[
-    {id:1,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'stale'}];
+    {id:1,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'stale',body:'Reviewed head stale'}];
   const payload=reviewerRun({head_sha:'stale',pull_requests:[{number:1,head:{sha:'stale'}}]});
   await evaluate(github,{repo,eventName:'workflow_run',payload});
   assert.equal(created[0].head_sha,'head-1');
   assert.equal(created[0].conclusion,'failure');
   github.rest.pulls.listReviews=async()=>[
-    {id:2,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'head-1'}];
+    {id:2,user:{login:'claude[bot]'},state:'APPROVED',commit_id:'head-1',body:'Reviewed head head-1'}];
   await evaluate(github,{repo,eventName:'workflow_run',payload});
   assert.equal(created.at(-1).head_sha,'head-1');
   assert.equal(created.at(-1).conclusion,'success');
@@ -276,4 +276,71 @@ test('the workflow uses a half-hour sweep, never pull_request_target, and keeps 
     const text=fs.readFileSync(path.join(workflowsDir,name),'utf8');
     assert.doesNotMatch(text,/^\s*pull_request_target:/m,`${name} must not trigger on pull_request_target`);
   }
+});
+
+// #16990: GitHub stamps a review with the PR's head at the moment the review is
+// submitted. A push that lands while the reviewer is still reading an older commit
+// therefore carries that commit's verdict onto the new head.
+test('a verdict stamped onto a newer push does not approve it',()=>{
+  const {verdict,reviewNamesHead}=require(file);
+  const older='53928e3182134934e7f74f0afd5ee5e8e4f415a4', newer='4357df1e47bd811b09efe048a20666ee6885b5d4';
+  const pr={user:{login:'author'},head:{sha:newer},labels:[{name:'tier-b'}]};
+  const bot=(id,state,commit_id,body)=>({id,user:{login:'claude[bot]'},state,commit_id,body});
+  // The race as it happened: read at the older head, submitted after the push.
+  const raced=bot(1,'APPROVED',newer,`Tier-B review at ${older} (head verified unchanged).\n\nVerified:\n- Scope`);
+  const refused=verdict(pr,[raced]);
+  assert.equal(refused.conclusion,'failure');
+  assert.match(refused.summary,/first line does not name this head/);
+  assert.match(refused.summary,/tier-b requires claude\[bot\] approval of the current head/);
+  // The same review while the head it names is still the head: an approval.
+  assert.equal(verdict({...pr,head:{sha:older}},[{...raced,commit_id:older}]).conclusion,'success');
+  // A real review of the new head, after the raced one, approves it.
+  assert.equal(verdict(pr,[raced,bot(2,'APPROVED',newer,`Reviewed head ${newer}.`)]).conclusion,'success');
+  // The stamp never stands in for the first line, and the first line never for the stamp.
+  for (const [why,body] of [
+    ['no body',undefined],['an empty body',''],['no commit named','Looks good to me.'],
+    ['the head named on a later line only',`Approved.\nReviewed head ${newer}.`],
+    ['an abbreviation of the older head',`Reviewed head ${older.slice(0,10)} (unmoved).`],
+    ['fewer than seven characters',`Reviewed head ${newer.slice(0,6)}.`],
+    ['the head with one character changed',`Reviewed head ${newer.slice(0,39)}0.`],
+    ['the head with a character appended',`Reviewed head ${newer}a.`],
+    ['a stretch from the middle of the head',`Reviewed head ${newer.slice(5,20)}.`],
+    ['the end of the head',`Reviewed head ${newer.slice(-12)}.`],
+  ]) assert.equal(verdict(pr,[bot(1,'APPROVED',newer,body)]).conclusion,'failure',why);
+  assert.equal(verdict(pr,[bot(1,'APPROVED',older,`Reviewed head ${newer}.`)]).conclusion,'failure','named but stamped elsewhere');
+  // How the reviewer has in fact written it: full or abbreviated, any case, any wording.
+  for (const body of [
+    `Reviewed head ${newer}.`,`Reviewed head ${newer}`,`Tier-B review at head ${newer.slice(0,10)}: approve. Head verified unmoved.`,
+    `Verified at head ${newer.slice(0,12)} (unmoved).`,`Approve at ${newer.slice(0,7)}.`,`**Reviewed head \`${newer.toUpperCase()}\`**`,
+    `\n\n  Reviewed head ${newer} (unchanged at review time).\r\nVerified:`,
+  ]) {
+    assert.equal(reviewNamesHead({body},newer),true,body);
+    assert.equal(verdict(pr,[bot(1,'APPROVED',newer,body)]).conclusion,'success',body);
+  }
+  assert.equal(reviewNamesHead({body:`Reviewed head ${newer}.`},''),false);
+  assert.equal(reviewNamesHead(undefined,newer),false);
+  // A request for changes stamped at the head still blocks, whatever its first line says.
+  assert.equal(verdict(pr,[bot(1,'APPROVED',newer,`Reviewed head ${newer}.`),bot(2,'CHANGES_REQUESTED',newer,`Reviewed head ${older}.`)]).conclusion,'failure');
+});
+
+test('the review workflow reads a verdict by the same rule in all three of its checks',()=>{
+  const {reviewNamesHead}=require(file);
+  const review=fs.readFileSync(path.resolve(__dirname,'../../.github/workflows/tier-b-review.yml'),'utf8');
+  const copies=[...review.matchAll(/^ +const namesHead = ([\s\S]*?toLowerCase\(\)\)\)\));\n/gm)].map(m=>m[1]);
+  assert.equal(copies.length,3,'select, recheck and submitted each carry the rule');
+  assert.equal(new Set(copies.map(c=>c.replace(/\s+/g,' '))).size,1,'the three copies are the same text');
+  assert.equal((review.match(/review\.commit_id === head && namesHead\(review, head\)/g)||[]).length,3);
+  assert.equal((review.match(/review\.commit_id === head/g)||[]).length,3,'no check reads the stamp alone');
+  const namesHead=new Function(`return (${copies[0]});`)();
+  const head='4357df1e47bd811b09efe048a20666ee6885b5d4', older='53928e3182134934e7f74f0afd5ee5e8e4f415a4';
+  for (const body of [undefined,'','Looks good.',`Reviewed head ${head}.`,`Reviewed head ${older}.`,`Approve at ${head.slice(0,7)}.`,
+    `Approve at ${head.slice(0,6)}.`,`Approved.\nReviewed head ${head}.`,`Reviewed head ${head.toUpperCase()}`,`Reviewed head ${head}a`,
+    `Tier-B review at ${older} (head verified unchanged).`,'Reviewed head head-1','Reviewed head head',
+    `Reviewed head ${head.slice(5,20)}.`,`Reviewed head ${head.slice(-12)}.`]) {
+    for (const sha of [head,'head-1','head']) {
+      assert.equal(namesHead({body},sha),reviewNamesHead({body},sha),`${body} at ${sha}`);
+    }
+  }
+  // The reviewer is told to write the line the checks read.
+  assert.match(review,/Begin the review body with exactly this line: Reviewed head \$\{\{ steps\.select\.outputs\.head \}\}\./);
 });
