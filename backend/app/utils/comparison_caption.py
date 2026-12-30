@@ -14,6 +14,7 @@ Pure: no database, network, clock or model, and nothing here can write a caption
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -41,6 +42,7 @@ class Hidden(str, Enum):
 
     UNREADABLE = "unreadable"
     OLD_FACTS = "old_facts"
+    READINGS = "missing_old_or_changed_readings"
     MEMBER_GONE = "named_member_settled_or_left"
     NEW_MEMBER = "a_new_member_joined"
     TIE = "tie"
@@ -126,6 +128,93 @@ def _moment(value: Any) -> datetime | None:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
+FIELD_MAX_AGE = timedelta(hours=6)
+_FIELD_DATE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)")
+
+
+def _fresh(value: Any, now: datetime) -> bool:
+    if not isinstance(value, str) or not _FIELD_DATE.fullmatch(value):
+        return False
+    try:
+        observed = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return timedelta(0) <= now - observed < FIELD_MAX_AGE
+
+
+def field_readings(
+    rows: Iterable[Any], *, now: datetime
+) -> list[dict[str, Any]] | None:
+    """Bind the whole Discover field to its displayed labels, percentages and dates.
+
+    Three or more priced outcomes avoid the market page's complement-pair rule.
+    Withhold boundary markers, secondary bars and any unknown reading. Six hours
+    is the futures cadence in the card's sourceAge module.
+    """
+    readings = []
+    if now.tzinfo is None:
+        return None
+    for row in rows:
+        if not isinstance(row, Mapping) or _has_result(row) or row.get("is_out"):
+            return None
+        mid, oid = row.get("market_id"), row.get("outcome_id")
+        label, chance = row.get("label"), row.get("probability")
+        if (
+            not all(type(key) is int and 0 < key < 2**53 for key in (mid, oid))
+            or not isinstance(label, str)
+            or not label.strip()
+            or row.get("secondary_probability") is not None
+            or row.get("event_id") is not None
+            or row.get("field_price_coverage_incomplete")
+            or type(chance) not in (int, float)
+            or not 0 < chance < 1
+        ):
+            return None
+        shown = rendered_percent(chance)
+        if not shown or shown >= 100:
+            return None
+        for key in ("rendered_percent", "unfloored_percent"):
+            override = row.get(key)
+            if override is not None and (
+                type(override) is not int or override != shown
+            ):
+                return None
+        stamp = row.get("observed_at")
+        if not _fresh(stamp, now):
+            return None
+        # A fallback update clock cannot repair missing source observations.
+        if row.get("source_mark") is not None:
+            mark = _mapping(row["source_mark"])
+            sources = mark.get("sources")
+            if (
+                mark.get("state") not in ("single", "blend")
+                or not isinstance(sources, list)
+                or not sources
+                or any(
+                    not _fresh(_mapping(source).get("observed_at"), now)
+                    for source in sources
+                )
+            ):
+                return None
+        readings.append(
+            {
+                "market_id": mid,
+                "outcome_id": oid,
+                "label": label,
+                "shown": shown,
+                "observed_at": stamp,
+            }
+        )
+    if (
+        not 3 <= len(readings) <= 8
+        or len({r["market_id"] for r in readings}) != 1
+        or len({r["outcome_id"] for r in readings}) != len(readings)
+        or len({r["label"].strip().casefold() for r in readings}) != len(readings)
+    ):
+        return None
+    return sorted(readings, key=lambda r: r["outcome_id"])
+
+
 def why_hidden(stored: Any, rows: Iterable[Any], *, now: datetime) -> Hidden | None:
     """Why this caption may not stand over these rows. ``None`` when it is still true.
 
@@ -138,6 +227,11 @@ def why_hidden(stored: Any, rows: Iterable[Any], *, now: datetime) -> Hidden | N
     """
     if not isinstance(stored, Mapping) or stored.get("kind") != COMPARISON_KIND:
         return Hidden.UNREADABLE
+    if "readings" in stored or stored.get("reason") == "discover_field":
+        rows = tuple(rows)
+        expected = field_readings(rows, now=now)
+        if not expected or stored.get("readings") != expected:
+            return Hidden.READINGS
     leaders, last = _ids(stored.get("leaders")), _ids(stored.get("last"))
     only = _ids(stored["only"]) if stored.get("only") is not None else ()
     holds_over = stored.get("holds_over")

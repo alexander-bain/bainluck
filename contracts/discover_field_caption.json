@@ -1,0 +1,132 @@
+{
+  "saved_at": "2020-06-01T12:00:00Z",
+  "collections": [
+    {
+      "slug": "invented-0",
+      "title": "Who will win best picture?",
+      "rows": [
+        {"market_id": 71, "outcome_id": 1, "label": "The Glass River", "probability": 0.565, "observed_at": "2020-06-01T11:00:00Z"},
+        {"market_id": 71, "outcome_id": 2, "label": "Violet Hour", "probability": 0.281, "observed_at": "2020-06-01T11:00:00Z"},
+        {"market_id": 71, "outcome_id": 3, "label": "Owl Season", "probability": 0.154, "observed_at": "2020-06-01T11:00:00Z"}
+      ],
+      "field": {
+        "id": 71,
+        "status": "open",
+        "market_type": "field",
+        "market_metadata": {"shape": {"expected_winners": 1, "exhaustive": true, "outcome_relation": "competitors"}},
+        "outcome_count": 3,
+        "outcomes": [
+          {"id": 1, "name": "The Glass River", "probability": 0.565, "observed_at": "2020-06-01T11:00:00Z"},
+          {"id": 2, "name": "Violet Hour", "probability": 0.281, "observed_at": "2020-06-01T11:00:00Z"},
+          {"id": 3, "name": "Owl Season", "probability": 0.154, "observed_at": "2020-06-01T11:00:00Z"}
+        ]
+      },
+      "kicker": "Film awards",
+      "expected": {
+        "commentary": "Only one entry can win. The Glass River has a better chance than all the others combined.",
+        "no_number_verified": true,
+        "member_ids": [71, 71, 71],
+        "figures": [],
+        "order": {
+          "leaders": ["1"],
+          "last": [],
+          "only": ["1", "2", "3"],
+          "holds_over": 50,
+          "readings": [
+            {"market_id": 71, "outcome_id": 1, "label": "The Glass River", "shown": 57, "observed_at": "2020-06-01T11:00:00Z"},
+            {"market_id": 71, "outcome_id": 2, "label": "Violet Hour", "shown": 28, "observed_at": "2020-06-01T11:00:00Z"},
+            {"market_id": 71, "outcome_id": 3, "label": "Owl Season", "shown": 15, "observed_at": "2020-06-01T11:00:00Z"}
+          ]
+        }
+      }
+    },
+    {
+      "slug": "invented-1",
+      "title": "Who will win the Harbor Cup?",
+      "rows": [
+        {"market_id": 72, "outcome_id": 1, "label": "Port Arden", "probability": 0.43, "observed_at": "2020-06-01T11:00:00Z"},
+        {"market_id": 72, "outcome_id": 2, "label": "Ember City", "probability": 0.28, "observed_at": "2020-06-01T11:00:00Z"},
+        {"market_id": 72, "outcome_id": 3, "label": "North Quay", "probability": 0.17, "observed_at": "2020-06-01T11:00:00Z"},
+        {"market_id": 72, "outcome_id": 4, "label": "Cedar Bay", "probability": 0.12, "observed_at": "2020-06-01T11:00:00Z"}
+      ],
+      "field": {
+        "id": 72,
+        "status": "open",
+        "market_type": "field",
+        "market_metadata": {"shape": {"expected_winners": 1, "exhaustive": true, "outcome_relation": "competitors"}},
+        "outcome_count": 4,
+        "outcomes": [
+          {"id": 1, "team_id": 21, "name": "Port Arden", "probability": 0.43, "observed_at": "2020-06-01T11:00:00Z"},
+          {"id": 2, "team_id": 22, "name": "Ember City", "probability": 0.28, "observed_at": "2020-06-01T11:00:00Z"},
+          {"id": 3, "team_id": 23, "name": "North Quay", "probability": 0.17, "observed_at": "2020-06-01T11:00:00Z"},
+          {"id": 4, "team_id": 24, "name": "Cedar Bay", "probability": 0.12, "observed_at": "2020-06-01T11:00:00Z"}
+        ]
+      },
+      "kicker": "Football",
+      "records": {
+        "21": {"league": "Harbor", "won": 18, "played": 20, "as_of": "2020-05-31T18:00:00Z"},
+        "22": {"league": "Harbor", "won": 15, "played": 20, "as_of": "2020-05-31T18:00:00Z"},
+        "23": {"league": "Harbor", "won": 11, "played": 20, "as_of": "2020-05-31T18:00:00Z"},
+        "24": {"league": "Harbor", "won": 7, "played": 20, "as_of": "2020-05-31T18:00:00Z"}
+      },
+      "expected": {
+        "commentary": "Port Arden and Ember City have the best chances to win. Both have won a larger share of their games than any other team here.",
+        "no_number_verified": true,
+        "member_ids": [72, 72, 72, 72],
+        "facts_as_of": "2020-05-31T18:00:00+00:00",
+        "figures": [],
+        "order": {
+          "leaders": ["1", "2"],
+          "last": [],
+          "only": ["1", "2", "3", "4"],
+          "holds_over": null,
+          "readings": [
+            {"market_id": 72, "outcome_id": 1, "label": "Port Arden", "shown": 43, "observed_at": "2020-06-01T11:00:00Z"},
+            {"market_id": 72, "outcome_id": 2, "label": "Ember City", "shown": 28, "observed_at": "2020-06-01T11:00:00Z"},
+            {"market_id": 72, "outcome_id": 3, "label": "North Quay", "shown": 17, "observed_at": "2020-06-01T11:00:00Z"},
+            {"market_id": 72, "outcome_id": 4, "label": "Cedar Bay", "shown": 12, "observed_at": "2020-06-01T11:00:00Z"}
+          ]
+        }
+      }
+    },
+    {
+      "slug": "invented-2",
+      "title": "Which lab will launch a lunar rover first?",
+      "rows": [
+        {"market_id": 73, "outcome_id": 1, "label": "Cirrus Labs", "probability": 0.61, "observed_at": "2020-06-01T11:00:00Z"},
+        {"market_id": 73, "outcome_id": 2, "label": "Beacon Works", "probability": 0.244, "observed_at": "2020-06-01T11:00:00Z"},
+        {"market_id": 73, "outcome_id": 3, "label": "Nova Harbor", "probability": 0.145, "observed_at": "2020-06-01T11:00:00Z"}
+      ],
+      "field": {
+        "id": 73,
+        "status": "open",
+        "market_type": "field",
+        "market_metadata": {"shape": {"expected_winners": 1, "exhaustive": true, "outcome_relation": "competitors"}},
+        "outcome_count": 3,
+        "outcomes": [
+          {"id": 1, "name": "Cirrus Labs", "probability": 0.61, "observed_at": "2020-06-01T11:00:00Z"},
+          {"id": 2, "name": "Beacon Works", "probability": 0.244, "observed_at": "2020-06-01T11:00:00Z"},
+          {"id": 3, "name": "Nova Harbor", "probability": 0.145, "observed_at": "2020-06-01T11:00:00Z"}
+        ]
+      },
+      "kicker": "Technology",
+      "expected": {
+        "commentary": "Only one entry can win. Cirrus Labs has a better chance than all the others combined.",
+        "no_number_verified": true,
+        "member_ids": [73, 73, 73],
+        "figures": [],
+        "order": {
+          "leaders": ["1"],
+          "last": [],
+          "only": ["1", "2", "3"],
+          "holds_over": 50,
+          "readings": [
+            {"market_id": 73, "outcome_id": 1, "label": "Cirrus Labs", "shown": 61, "observed_at": "2020-06-01T11:00:00Z"},
+            {"market_id": 73, "outcome_id": 2, "label": "Beacon Works", "shown": 24, "observed_at": "2020-06-01T11:00:00Z"},
+            {"market_id": 73, "outcome_id": 3, "label": "Nova Harbor", "shown": 15, "observed_at": "2020-06-01T11:00:00Z"}
+          ]
+        }
+      }
+    }
+  ]
+}

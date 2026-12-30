@@ -16,6 +16,7 @@
 
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import BainLuckMark from "@/components/BainLuckMark";
+import RankTableCard from "@/components/RankTableCard";
 import {
   ClaimKernel,
   DuelKernel,
@@ -23,6 +24,7 @@ import {
   QuantityKernel,
   ContainerKernel,
 } from "@/components/discover/kernels";
+import { INCOMPLETE_SHOWS, MODELS, SHOWS, SONGS, STANDINGS } from "./rankTableExamples";
 
 const NYY = "#132448";
 const BOS = "#BD3039";
@@ -356,6 +358,42 @@ function containerSettled() {
   );
 }
 
+// ── Rank table (#16554): #1, #2 and #3 side by side ──
+
+function RankTableSection() {
+  return (
+    <section aria-label="Rank table" className="mt-14">
+      <div className="text-sm font-semibold text-text-primary">Rank table · #1, #2, #3</div>
+      <p className="mt-1 max-w-[760px] text-sm leading-relaxed text-text-secondary">
+        One market for each place on one list. Every name and number here is made up. When a place, the favorite for #1
+        or a chance is missing, the ordinary card for #1 stays, as in the last example.
+      </p>
+      {/* On a phone the cards are as wide as in Discover. */}
+      <div className="-mx-6 mt-3.5 grid items-start gap-3 sm:mx-0 [grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr))]">
+        <RankTableCard board={SONGS} />
+        <RankTableCard board={SHOWS} />
+        <RankTableCard board={MODELS} />
+        <RankTableCard board={STANDINGS} />
+        <RankTableCard
+          board={INCOMPLETE_SHOWS}
+          otherwise={
+            <FieldKernel
+              state="upcoming"
+              title="Most watched show"
+              entrants={SHOWS.rows.map((row) => ({ name: row.name, probability: row.chances[0]?.probability ?? null }))}
+              stateLabel="10 shows"
+              timestamp="5m ago"
+              categorySlug="entertainment"
+              categoryLabel="Entertainment"
+              categoryEmoji="📺"
+            />
+          }
+        />
+      </div>
+    </section>
+  );
+}
+
 // ── The mixed-feed acceptance (design `2f`): all five kernels, one family ──
 
 function MixedFeed() {
@@ -449,6 +487,8 @@ export default function KernelsPreviewPage() {
           <MixedFeed />
         </div>
       </section>
+
+      <RankTableSection />
     </div>
   );
 }
