@@ -238,7 +238,9 @@ final class DailyGameBoardParity858ATests: XCTestCase {
     func testUnmatchedPlayerGetsWorkingSeeBoardButtonForOneScoreAndFullGroupOverlap() async throws {
         let edition = try makeEdition()
 
-        // Case A: 1 other score on today's board, viewer unmatched -> must show "See all 1 today · See board" (not "first to play").
+        // Case A: 1 other score on today's board, viewer unmatched, pure solo (groupCode: nil) ->
+        // "Everyone today" starts expanded in Section 3 with "See all 1 today · Hide board" (not "first to play"),
+        // collapses on tap to "See board", and re-expands on second tap.
         do {
             let (defaults, suite) = makeDefaults("UnmatchedOneScore")
             defer { defaults.removePersistentDomain(forName: suite) }
@@ -283,18 +285,25 @@ final class DailyGameBoardParity858ATests: XCTestCase {
                 }
             )
             defer { mounted.tearDown() }
-            let foundBtn = await pumpUntil(host: mounted.host) {
+            let foundExpanded = await pumpUntil(host: mounted.host) {
                 let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: mounted.host).joined(separator: " | ")
-                return s.contains("See all 1 today") && s.contains("See board")
+                return s.contains("See all 1 today") && s.contains("Hide board") && s.contains("Everyone today")
             }
-            XCTAssertTrue(foundBtn, "Unmatched 1-score board must show See all 1 today · See board")
-            let btn = try XCTUnwrap(findButton(id: "dailyGame12619.everyoneTodayLink", label: "See all 1 today · See board", in: mounted.host))
-            XCTAssertTrue(btn.accessibilityActivate())
-            let opened = await pumpUntil(host: mounted.host) {
+            XCTAssertTrue(foundExpanded, "Solo unmatched 1-score board must auto-expand Everyone today with Hide board")
+            let hideBtn = try XCTUnwrap(findButton(id: "dailyGame12619.everyoneTodayLink", label: "See all 1 today · Hide board", in: mounted.host))
+            XCTAssertTrue(hideBtn.accessibilityActivate())
+            let collapsed = await pumpUntil(host: mounted.host) {
+                let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: mounted.host).joined(separator: " | ")
+                return s.contains("See all 1 today") && s.contains("See board") && !s.contains("Everyone today")
+            }
+            XCTAssertTrue(collapsed, "Tapping Hide board must collapse Everyone today panel")
+            let showBtn = try XCTUnwrap(findButton(id: "dailyGame12619.everyoneTodayLink", label: "See all 1 today · See board", in: mounted.host))
+            XCTAssertTrue(showBtn.accessibilityActivate())
+            let reopened = await pumpUntil(host: mounted.host) {
                 let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: mounted.host).joined(separator: " | ")
                 return s.contains("Everyone today") && s.contains("Hide board")
             }
-            XCTAssertTrue(opened, "Tapping See board must open Everyone today panel")
+            XCTAssertTrue(reopened, "Tapping See board must reopen Everyone today panel")
         }
 
         // Case B: 2 scores both in group, viewer unmatched -> must NOT collapse to full overlap; button must render Everyone today.

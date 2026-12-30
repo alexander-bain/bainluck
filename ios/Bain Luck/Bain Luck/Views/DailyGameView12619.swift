@@ -71,7 +71,7 @@ struct DailyGameView12619: View {
     @State private var lastLoadedBoardKey: String?
     @State private var canReloadExistingBoard = false
     @State private var moreDetailsExpanded15642 = false
-    @State private var inlineLeaderboardExpanded = false
+    @State private var inlineLeaderboardExpandedOverride: Bool? = nil
     @State private var yourCardsExpanded15642 = false
     @State private var comeBackAskDismissed15642: Bool
     @State private var comeBackAskAcceptedInSession15642 = false
@@ -1863,7 +1863,36 @@ struct DailyGameView12619: View {
         let groupIds = resolvedGroupHumanEntryIds
         let fullOverlap = isFullDayOverlap(groupHumanEntryIds: groupIds)
         let groupRows = activeGroupAnnotatedRows()
-        let isInMultiPlayerGroup = groupRows.count >= 2
+        let distinctGroupHumanCount: Int = {
+            var seenPositiveIds = Set<Int>()
+            var seenZeroKeys = Set<String>()
+            for row in groupRows {
+                let entry = row.ranked.entry
+                if entry.entryId > 0 {
+                    seenPositiveIds.insert(entry.entryId)
+                } else {
+                    seenZeroKeys.insert(entry.nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                }
+            }
+            return seenPositiveIds.count + seenZeroKeys.count
+        }()
+        let isInMultiPlayerGroup = distinctGroupHumanCount >= 2
+        let isPendingJoinActive = activeGroupBoardCode.map { isPendingJoinBoard(for: $0) } ?? false
+        let isGroupBoardLoadedForCurrentDay: Bool = {
+            guard let code = activeGroupBoardCode,
+                  case .loaded(let board) = groupBoardVM.state else {
+                return false
+            }
+            guard board.groupCode == code else { return false }
+            if let targetDay = effectiveGroupDay {
+                return board.day == targetDay
+            }
+            return true
+        }()
+        let isSoloOrNoGroup = activeGroupBoardCode == nil
+            || (isGroupBoardLoadedForCurrentDay && !isInMultiPlayerGroup && !isPendingJoinActive)
+        let showGroupBoardCard = !isSoloOrNoGroup
+        let effectiveInlineLeaderboardExpanded = inlineLeaderboardExpandedOverride ?? isSoloOrNoGroup
         let hasSenderInGroup = groupRows.contains { $0.isSender }
         let humanMaxPts = groupRows.map(\.ranked.entry.points).max() ?? Int.min
         let activeGroupDayKey = effectiveGroupDay ?? currentBoardDayPT ?? ""
@@ -2124,9 +2153,13 @@ struct DailyGameView12619: View {
                     .accessibilityHidden(true)
             }
 
-            // 3. Your group + fixed-height rank/overlap slot directly beneath it.
-            if let activeGroupCode = activeGroupBoardCode {
-                if isPendingJoinBoard(for: activeGroupCode) {
+            // 3. Section 3 leaderboard: solo / 1-person-group players see "Everyone today"
+            // expanded immediately; active 2+ human groups (or pending joins) keep "Your group"
+            // at the top with a 1-tap inline "Everyone today" toggle directly beneath it.
+            // Background group board sync stays attached to dayRankSlot so a friend joining
+            // a saved code later automatically surfaces "Your group".
+            if showGroupBoardCard, let activeGroupCode = activeGroupBoardCode {
+                if isPendingJoinActive {
                     pendingJoinBoardPanel858A(groupCode: activeGroupCode)
                 }
 
@@ -2165,11 +2198,20 @@ struct DailyGameView12619: View {
                         )
                         : nil
                 )
-                .task(id: "\(activeGroupCode)|\(effectiveGroupDay ?? "")") {
-                    await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
+            }
+
+            dayRankSlot(
+                fullDayOverlap: fullOverlap,
+                isLeaderboardExpanded: effectiveInlineLeaderboardExpanded,
+                scrollProxy: scrollProxy
+            )
+                .task(id: "\(activeGroupBoardCode ?? "")|\(effectiveGroupDay ?? "")") {
+                    if let activeGroupCode = activeGroupBoardCode {
+                        await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
+                    }
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active {
+                    if phase == .active, let activeGroupCode = activeGroupBoardCode {
                         Task {
                             await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
                         }
@@ -2178,9 +2220,6 @@ struct DailyGameView12619: View {
                 .onChange(of: groupBoardVM.state) { _, _ in
                     syncWinnerCrownFromLoadedBoard()
                 }
-            }
-
-            dayRankSlot(fullDayOverlap: fullOverlap, scrollProxy: scrollProxy)
                 .task(id: "\(pack.id)|\(vm.edition?.day ?? "")") {
                     await autoSyncFinishedBoard(pack: pack)
                 }
@@ -2213,7 +2252,7 @@ struct DailyGameView12619: View {
                     await refreshStatsSlot15642(pack: pack, force: false)
                 }
 
-            if !fullOverlap && inlineLeaderboardExpanded {
+            if !fullOverlap && effectiveInlineLeaderboardExpanded {
                 DailyGamePublicBoardCard12619(
                     vm: publicBoardVM,
                     currentPlayerEntryId: currentPlayerPublicBoardEntryId,
@@ -2355,7 +2394,7 @@ struct DailyGameView12619: View {
 
                 if moreDetailsExpanded15642 {
                     VStack(alignment: .leading, spacing: 14) {
-                    if !fullOverlap && !inlineLeaderboardExpanded {
+                    if !fullOverlap && !effectiveInlineLeaderboardExpanded {
                         DailyGamePublicBoardCard12619(
                             vm: publicBoardVM,
                             currentPlayerEntryId: currentPlayerPublicBoardEntryId,
@@ -2843,7 +2882,11 @@ struct DailyGameView12619: View {
     }
 
     @ViewBuilder
-    private func dayRankSlot(fullDayOverlap: Bool, scrollProxy: ScrollViewProxy) -> some View {
+    private func dayRankSlot(
+        fullDayOverlap: Bool,
+        isLeaderboardExpanded: Bool,
+        scrollProxy: ScrollViewProxy
+    ) -> some View {
         let noun = vm.isShowingTodaysDaily
             ? "today"
             : "on \(DailyGameCopy12619.formattedBoardDay(currentBoardDayPT ?? ""))"
@@ -2882,7 +2925,7 @@ struct DailyGameView12619: View {
                             .frame(minHeight: 44, alignment: .leading)
                             .accessibilityIdentifier("dailyGame12619.firstToPlayToday")
                     } else if board.totalCount > 0 {
-                        let toggleSuffix = inlineLeaderboardExpanded ? "Hide board" : "See board"
+                        let toggleSuffix = isLeaderboardExpanded ? "Hide board" : "See board"
                         let buttonLabel = verifiedMe.map {
                             "\(DailyGamePublicBoardLogic12619.ordinal($0.rank)) of \(board.totalCount) \(noun) · \(toggleSuffix)"
                         } ?? "See all \(board.totalCount) \(noun) · \(toggleSuffix)"
@@ -2893,7 +2936,7 @@ struct DailyGameView12619: View {
                                 hasGroup: activeGroupBoardCode != nil,
                                 isLegacyPack: false
                             )
-                            inlineLeaderboardExpanded.toggle()
+                            inlineLeaderboardExpandedOverride = !isLeaderboardExpanded
                         } label: {
                             Text(buttonLabel)
                                 .font(.subheadline.weight(.bold))

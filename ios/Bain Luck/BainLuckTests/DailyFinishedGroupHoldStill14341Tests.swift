@@ -249,6 +249,7 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
         entries: [DailyGameGroupBoardEntry12619]?,
         shouldFailBoardRead: Bool = false,
         expectsCrownOfferBetweenRankAndCards: Bool = false,
+        expectsSoloSuppressionAfterLoad: Bool = false,
         scenario: String,
         size: DynamicTypeSize = .large,
         capturePrefix: String? = nil
@@ -366,6 +367,17 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
         await hosted.layout()
 
         let afterMap = rectsById(in: hosted.host.view)
+        if expectsSoloSuppressionAfterLoad {
+            XCTAssertNil(
+                afterMap["dailyGame12619.groupBoard"],
+                "[\(scenario)] Lonely 1-person group board must be suppressed once loaded"
+            )
+            XCTAssertNotNil(
+                afterMap["dailyGame.publicBoardCard"],
+                "[\(scenario)] Everyone today card must auto-expand in Section 3 for 1-person group"
+            )
+            return
+        }
         for id in trackedIds {
             let afterRect = try XCTUnwrap(
                 afterMap[id],
@@ -445,6 +457,7 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
 
         try await verifyFinishedGroupHoldsStill(
             entries: makeEntries(count: 1, mayaPoints: 190),
+            expectsSoloSuppressionAfterLoad: true,
             scenario: "1-player solo in group"
         )
 
@@ -558,8 +571,8 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
             "dailyGame12619.pureLuckBeatSentence",
             "dailyGame12619.nextCardsHoursLine",
             "dailyGame12619.challengeHero",
-            "dailyGame12619.groupBoard",
             "dailyGame12619.dayRankSlot",
+            "dailyGame.publicBoardCard",
             "dailyGame12619.yourCardsPanel",
             "dailyGame15642.statsSlot.signInAsk",
             "dailyGame15642.comeBackAskCard",
@@ -567,6 +580,7 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
             "dailyGame12619.moreDetails",
         ]
         let beforeMap = rectsById(in: hosted.host.view)
+        XCTAssertNil(beforeMap["dailyGame12619.groupBoard"], "[delayed-score] Solo 0-entry board must suppress lonely group card")
         var beforeRects: [String: CGRect] = [:]
         for id in trackedIds {
             beforeRects[id] = try XCTUnwrap(beforeMap[id], "[delayed-score] Missing \(id) before submit finishes")
@@ -577,6 +591,7 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
         await hosted.layout()
 
         let afterMap = rectsById(in: hosted.host.view)
+        XCTAssertNil(afterMap["dailyGame12619.groupBoard"], "[delayed-score] Solo 1-entry board must suppress lonely group card")
         for id in trackedIds {
             let afterRect = try XCTUnwrap(afterMap[id], "[delayed-score] Missing \(id) after submit finishes")
             let before = try XCTUnwrap(beforeRects[id])
@@ -687,8 +702,8 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
             "dailyGame12619.pureLuckBeatSentence",
             "dailyGame12619.nextCardsHoursLine",
             "dailyGame12619.challengeHero",
-            "dailyGame12619.groupBoard",
             "dailyGame12619.dayRankSlot",
+            "dailyGame.publicBoardCard",
             "dailyGame12619.yourCardsPanel",
             "dailyGame15642.statsSlot.signInAsk",
             "dailyGame15642.comeBackAskCard",
@@ -696,6 +711,7 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
             "dailyGame12619.moreDetails",
         ]
         let beforeMap = rectsById(in: hosted.host.view)
+        XCTAssertNil(beforeMap["dailyGame12619.groupBoard"], "[no-name-no-group] Solo 0-entry board must suppress lonely group card")
         var beforeRects: [String: CGRect] = [:]
         for id in trackedIds {
             beforeRects[id] = try XCTUnwrap(beforeMap[id], "[no-name-no-group] Missing \(id) before submit completes")
@@ -707,6 +723,7 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
         await hosted.layout()
 
         let afterMap = rectsById(in: hosted.host.view)
+        XCTAssertNil(afterMap["dailyGame12619.groupBoard"], "[no-name-no-group] Solo 1-entry board must suppress lonely group card")
         for id in trackedIds {
             let afterRect = try XCTUnwrap(afterMap[id], "[no-name-no-group] Missing \(id) after submit completes")
             let before = try XCTUnwrap(beforeRects[id])
@@ -721,7 +738,12 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
     }
 
     func testDelayedNonWinnerAndSoloWithCrownHardwareHoldStillWithoutEmptyGap14341() async throws {
-        func settledYourCardsMinY(entries: [DailyGameGroupBoardEntry12619], crownHardwareCapable: Bool, scenario: String) async throws -> CGFloat {
+        func settledYourCardsMinY(
+            entries: [DailyGameGroupBoardEntry12619],
+            crownHardwareCapable: Bool,
+            expectsSoloSuppressionAfterLoad: Bool = false,
+            scenario: String
+        ) async throws -> CGFloat {
             let edition = try makeEdition()
             let defaults = makeDefaults()
             let store = DailyGameGroupStore12619(defaults: defaults)
@@ -794,8 +816,13 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
             let cardsAfter = try XCTUnwrap(afterMap["dailyGame12619.yourCardsPanel"], "[\(scenario)] Missing yourCardsPanel after load")
             let thumbAfter = try XCTUnwrap(rectForLabel("Thumbs up Home opener", in: hosted.host.view), "[\(scenario)] Missing thumb after load")
             XCTAssertNil(afterMap["dailyGame.crownOfferCard"], "[\(scenario)] Non-winner/solo must not render crown offer")
-            XCTAssertEqual(cardsAfter.minY, cardsBefore.minY, accuracy: 1.0, "[\(scenario)] yourCardsPanel shifted from \(cardsBefore.minY) to \(cardsAfter.minY)")
-            XCTAssertEqual(thumbAfter.minY, thumbBefore.minY, accuracy: 1.0, "[\(scenario)] thumb shifted from \(thumbBefore.minY) to \(thumbAfter.minY)")
+            if expectsSoloSuppressionAfterLoad {
+                XCTAssertNil(afterMap["dailyGame12619.groupBoard"], "[\(scenario)] Lonely 1-person group board must be suppressed after load")
+                XCTAssertNotNil(afterMap["dailyGame.publicBoardCard"], "[\(scenario)] Everyone today must auto-expand for 1-person group")
+            } else {
+                XCTAssertEqual(cardsAfter.minY, cardsBefore.minY, accuracy: 1.0, "[\(scenario)] yourCardsPanel shifted from \(cardsBefore.minY) to \(cardsAfter.minY)")
+                XCTAssertEqual(thumbAfter.minY, thumbBefore.minY, accuracy: 1.0, "[\(scenario)] thumb shifted from \(thumbBefore.minY) to \(thumbAfter.minY)")
+            }
             return cardsAfter.minY
         }
 
@@ -819,11 +846,13 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
         let soloBaseline = try await settledYourCardsMinY(
             entries: makeEntries(count: 1, mayaPoints: 190),
             crownHardwareCapable: false,
+            expectsSoloSuppressionAfterLoad: true,
             scenario: "1-player solo baseline"
         )
         let soloWithCrownHardware = try await settledYourCardsMinY(
             entries: makeEntries(count: 1, mayaPoints: 190),
             crownHardwareCapable: true,
+            expectsSoloSuppressionAfterLoad: true,
             scenario: "1-player solo with crown hardware"
         )
         XCTAssertEqual(
@@ -940,8 +969,8 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
                 "dailyGame12619.pureLuckBeatSentence",
                 "dailyGame12619.nextCardsHoursLine",
                 "dailyGame12619.challengeHero",
-                "dailyGame12619.groupBoard",
                 "dailyGame12619.dayRankSlot",
+                "dailyGame.publicBoardCard",
                 "dailyGame12619.yourCardsPanel",
                 "dailyGame15642.statsSlot.signInAsk",
                 "dailyGame15642.comeBackAskCard",
@@ -949,6 +978,7 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
                 "dailyGame12619.moreDetails",
             ]
             let beforeMap = rectsById(in: hosted.host.view)
+            XCTAssertNil(beforeMap["dailyGame12619.groupBoard"], "[\(scenario)] Solo 0-entry board must suppress lonely group card")
             var beforeRects: [String: CGRect] = [:]
             for id in trackedIds {
                 beforeRects[id] = try XCTUnwrap(beforeMap[id], "[\(scenario)] Missing \(id) before failed submit")
@@ -963,6 +993,7 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
             await hosted.layout()
 
             let afterMap = rectsById(in: hosted.host.view)
+            XCTAssertNil(afterMap["dailyGame12619.groupBoard"], "[\(scenario)] Solo 0-entry board must suppress lonely group card")
             for id in trackedIds {
                 let afterRect = try XCTUnwrap(afterMap[id], "[\(scenario)] Missing \(id) after failed submit")
                 let before = try XCTUnwrap(beforeRects[id])
