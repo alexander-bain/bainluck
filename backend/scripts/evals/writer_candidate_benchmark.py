@@ -221,6 +221,11 @@ def judge_messages(item: Mapping[str, Any]) -> list[dict[str, str]]:
     ]
 
 
+def card_digest(item: Mapping[str, Any]) -> str:
+    """What the judge is shown for one item: the card and its prompt, never its key or its batch."""
+    return _digest(judge_messages(item))[:24]
+
+
 def parse_judge_grade(raw_text: str) -> str:
     text = str(raw_text or "").strip()
     start, end = text.find("{"), text.rfind("}")
@@ -341,15 +346,22 @@ def calibrate(
     judged: Mapping[str, str],
     spec: JudgeSpec,
     bar: CalibrationBar = CalibrationBar(),
+    *,
+    shown: Optional[Mapping[str, str]] = None,
 ) -> Calibration:
-    """Compare a judge's grades with a person's on the cards both graded."""
+    """Compare a judge's grades with a person's on the cards both graded.
+
+    Both are keyed ``"<batch id>/<item key>"``: an item key alone is a position in
+    one batch and repeats in every other. ``shown`` gives each key's card digest, so
+    the record says which cards the grades were for.
+    """
     confusion: dict[str, dict[str, int]] = {h: {j: 0 for j in THREE_WAY} for h in THREE_WAY}
     for key in set(human) & set(judged):
         confusion[three_way(human[key])][three_way(judged[key])] += 1
     return assess(
         spec, bar, confusion,
         ungraded_by_judge=len(set(human) - set(judged)),
-        grades_digest=_digest([(key, three_way(human[key])) for key in sorted(human)]),
+        grades_digest=_digest([(key, three_way(human[key]), (shown or {}).get(key)) for key in sorted(human)]),
     )
 
 
@@ -371,25 +383,38 @@ def require_calibrated(
     return calibration
 
 
+def batch_key(batch_id: Any, item_key: Any) -> str:
+    """One card's place in one batch. Empty when either part is missing."""
+    batch, key = str(batch_id or "").strip(), str(item_key or "").strip()
+    return f"{batch}/{key}" if batch and key else ""
+
+
 def load_label_items(paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
-    """Blind label items by key, from batch files in the ``/grade/label`` format."""
+    """Blind label items by ``"<batch id>/<item key>"``, from ``/grade/label`` batch files."""
     items: dict[str, dict[str, Any]] = {}
+    batches: set[str] = set()
     for path in paths:
         batch = json.loads(Path(path).read_text(encoding="utf-8"))
+        batch_id = str(batch.get("batch_id") or "").strip()
+        if not batch_id or batch_id in batches:
+            raise ValueError(f"missing or repeated batch id {batch_id!r} in {Path(path).name}")
+        batches.add(batch_id)
         for item in batch.get("items") or ():
-            key = str(item.get("item_key") or "")
+            key = batch_key(batch_id, item.get("item_key"))
             if not key or key in items:
-                raise ValueError(f"missing or repeated item key {key!r} in {Path(path).name}")
+                raise ValueError(f"missing or repeated item key {item.get('item_key')!r} in {Path(path).name}")
             items[key] = item
     return items
 
 
 def load_person_grades(path: Path, *, grader: str) -> dict[str, str]:
-    """One person's grades by item key, from a private ``/grade/label`` export.
+    """One person's grades by ``"<batch id>/<item key>"``, from a private ``/grade/label`` export.
 
-    Rows are ``{"item_key", "grade" or "answer", "grader"}``. Only ``grader``'s rows
-    count: a helper's grades never stand in for the owner's. A card the person graded
-    twice keeps the later row.
+    Rows are ``{"slate_id", "item_key", "grade" or "answer", "grader"}``. The slate is
+    the batch the person was shown: a row without one counts for no batch, and a grade
+    for one batch never stands for the card at the same position in another. Only
+    ``grader``'s rows count: a helper's grades never stand in for the owner's. A card
+    the person graded twice keeps the later row.
     """
     if not str(grader or "").strip():
         raise ValueError("name the grader whose grades count")
@@ -400,7 +425,7 @@ def load_person_grades(path: Path, *, grader: str) -> dict[str, str]:
         if str(row.get("grader") or "").strip() != grader:
             continue
         grade = str(row.get("grade") or row.get("answer") or "").strip().lower()
-        key = str(row.get("item_key") or "")
+        key = batch_key(row.get("slate_id"), row.get("item_key"))
         if key and grade in _FOLD:
             grades[key] = grade
     return grades
@@ -414,35 +439,45 @@ def judge_items(
     budget: JobBudget,
     known: Optional[Mapping[str, str]] = None,
 ) -> dict[str, Any]:
-    """The judge grades each item once, in key order, until the cap refuses.
+    """The judge grades each distinct card once, in key order, until the cap refuses.
 
-    ``known`` holds grades this same judge already gave: they are kept, not paid for
-    again. One unreadable answer or failed request never ends the run.
+    ``known`` holds grades this same judge already gave, by card digest: a grade is
+    kept only for the very card it was given for, wherever that card now sits, and is
+    not paid for again. A key is never enough: the same key in another batch is
+    another card. One unreadable answer or failed request never ends the run.
     """
-    grades: dict[str, str] = dict(known or {})
+    by_card: dict[str, str] = dict(known or {})
+    failed: set[str] = set()
+    grades: dict[str, str] = {}
     unreadable: list[str] = []
     stopped = ""
     for key in sorted(items):
-        if key in grades or stopped:
-            continue
-        try:
-            result = ask_judge(client, items[key], spec=spec, budget=budget)
-        except LLMCallRefused as exc:
-            stopped = f"stopped by the spending cap or a bound: {type(exc).__name__}"
-            continue
-        except Exception:  # noqa: BLE001 - one failed request never ends the run
+        shown = card_digest(items[key])
+        if shown not in by_card and shown not in failed and not stopped:
+            try:
+                result = ask_judge(client, items[key], spec=spec, budget=budget)
+            except LLMCallRefused as exc:
+                stopped = f"stopped by the spending cap or a bound: {type(exc).__name__}"
+                continue
+            except Exception:  # noqa: BLE001 - one failed request never ends the run
+                failed.add(shown)
+                unreadable.append(key)
+                continue
+            if result.model != spec.model:
+                stopped = f"stopped: the registry asked {result.model} instead of the judge that was named"
+                continue
+            try:
+                by_card[shown] = parse_judge_grade(_response_text(result.response))
+            except ValueError:
+                failed.add(shown)
+                unreadable.append(key)
+            if result.cost_usd is None:
+                stopped = "stopped: a response carried no usage, so its cost is unknown"
+        elif shown in failed:
             unreadable.append(key)
-            continue
-        if result.model != spec.model:
-            stopped = f"stopped: the registry asked {result.model} instead of the judge that was named"
-            continue
-        try:
-            grades[key] = parse_judge_grade(_response_text(result.response))
-        except ValueError:
-            unreadable.append(key)
-        if result.cost_usd is None:
-            stopped = "stopped: a response carried no usage, so its cost is unknown"
-    return {"spec": asdict(spec), "grades": grades, "unreadable": unreadable, "stopped": stopped}
+        if shown in by_card:
+            grades[key] = by_card[shown]
+    return {"spec": asdict(spec), "by_card": by_card, "grades": grades, "unreadable": unreadable, "stopped": stopped}
 
 
 # ---------------------------------------------------------------------------
@@ -1185,7 +1220,9 @@ def build_pair_manifest(
         row["writer"] = challenger if row["writer"] == "challenger" else DEFAULT_LABEL
         private[key] = row
         public_items.append({**item, "item_key": key})
-    batch_id = f"label-{writer.key_prefix}-pair-{_digest([results['inputs_digest'], challenger, used_seed])[:8]}"
+    # The id covers every card as shown and its key, so a person's grades for this
+    # batch can never be read against another set or another order of cards.
+    batch_id = f"label-{writer.key_prefix}-pair-{_digest([challenger, used_seed, public_items])[:12]}"
     key_file = {
         "batch_id": batch_id, "task": results["task"], "challenger": challenger, "seed": used_seed,
         "pairs": len(pairs), "left_out": dict(left_out), "items": private,
@@ -1244,14 +1281,18 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     human = {k: g for k, g in load_person_grades(Path(args.grades), grader=args.owner_grader).items() if k in items}
     judged_path = out_dir / f"judged-{args.task}-{args.judge}.json"
     judged = _read(judged_path) if judged_path.exists() else {}
-    known = judged.get("grades") if judged.get("spec") == asdict(spec) else {}
+    by_card = dict(judged.get("by_card") or {}) if judged.get("spec") == asdict(spec) else {}
+    graded_items = {key: items[key] for key in human}
     if args.live:
         client = _judge_client(spec, True)
         with capped_spend(out_dir, float(args.max_usd)) as budget:
-            judged = judge_items({k: items[k] for k in human}, spec=spec, client=client, budget=budget, known=known)
+            judged = judge_items(graded_items, spec=spec, client=client, budget=budget, known=by_card)
         _write(judged_path, judged)
-        known = judged["grades"]
-    calibration = calibrate(human, known or {}, spec)
+        by_card = judged["by_card"]
+    # A saved grade counts only for the very card it was given for, never for a key.
+    shown = {key: card_digest(item) for key, item in graded_items.items()}
+    judge_grades = {key: by_card[digest] for key, digest in shown.items() if digest in by_card}
+    calibration = calibrate(human, judge_grades, spec, shown=shown)
     _write(out_dir / f"calibration-{args.task}-{args.judge}.json", calibration.to_json())
     print(f"cards graded by both: {calibration.cards}")
     print(

@@ -280,8 +280,13 @@ def test_only_the_named_graders_rows_count(tmp_path):
         {"slate_id": "b", "item_key": "k2", "answer": "great", "grader": "owner"},
         {"slate_id": "b", "item_key": "k3", "grade": "skip", "grader": "owner"},
         {"slate_id": "b", "item_key": "", "grade": "keep", "grader": "owner"},
+        {"item_key": "k4", "grade": "keep", "grader": "owner"},
+        {"slate_id": "", "item_key": "k5", "grade": "keep", "grader": "owner"},
+        {"slate_id": "another", "item_key": "k1", "grade": "drop", "grader": "owner"},
     ]}))
-    assert bench.load_person_grades(export, grader="owner") == {"k1": "keep", "k2": "great"}
+    assert bench.load_person_grades(export, grader="owner") == {
+        "b/k1": "keep", "b/k2": "great", "another/k1": "drop",
+    }
     with pytest.raises(ValueError):
         bench.load_person_grades(export, grader=" ")
 
@@ -317,8 +322,10 @@ def test_the_judge_grades_each_card_once_and_one_bad_answer_does_not_end_the_run
         return '{"grade": "keep"}'
 
     clients = StandInClients(answer)
-    out = bench.judge_items(items, spec=spec(), client=clients.anthropic, budget=budget, known={"k0": "great"})
+    known = {bench.card_digest(items["k0"]): "great"}
+    out = bench.judge_items(items, spec=spec(), client=clients.anthropic, budget=budget, known=known)
     assert out["grades"] == {"k0": "great", "k2": "keep", "k4": "keep"}
+    assert out["by_card"] == {bench.card_digest(items[k]): g for k, g in out["grades"].items()}
     assert out["unreadable"] == ["k1", "k3"]
     assert len(clients.sent) == 4 and out["stopped"] == ""
     sent = clients.sent[0]
@@ -811,12 +818,31 @@ def test_no_model_is_asked_without_live_under_ci_or_from_a_test():
 
 def test_the_one_way_to_a_live_model_is_shut_in_this_test_run(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-value")
+    with pytest.raises(bench.LiveCallsDisabled):  # whatever the surroundings: hosted CI or a laptop
+        bench._build_clients(True)
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     with pytest.raises(bench.LiveCallsDisabled, match="test run"):
         bench._build_clients(True)
     with pytest.raises(bench.LiveCallsDisabled, match="--live"):
         bench._build_clients(False)
+    for name in ("CI", "GITHUB_ACTIONS"):
+        monkeypatch.setenv(name, "true")
+        with pytest.raises(bench.LiveCallsDisabled, match="under CI"):
+            bench._build_clients(True)
+        monkeypatch.delenv(name)
+
+
+def test_both_protections_hold_together_and_each_alone():
+    both = {"CI": "true", "PYTEST_CURRENT_TEST": "x"}
+    with pytest.raises(bench.LiveCallsDisabled, match="under CI"):
+        bench.assert_live_allowed(True, both)
+    with pytest.raises(bench.LiveCallsDisabled, match="test run"):
+        bench.assert_live_allowed(True, {"PYTEST_CURRENT_TEST": "x"})
+    with pytest.raises(bench.LiveCallsDisabled, match="under CI"):
+        bench.assert_live_allowed(True, {"GITHUB_ACTIONS": "1"})
+    for off in ("", "false", "0"):
+        bench.assert_live_allowed(True, {"CI": off, "GITHUB_ACTIONS": off})
 
 
 def test_provider_clients_are_made_in_one_place_and_every_request_goes_through_the_request_layer():
@@ -1025,6 +1051,184 @@ def test_a_manifest_needs_a_real_challenger_and_at_least_one_whole_pair(budget):
         bench.build_pair_manifest(results, challenger="sonnet")
 
 
+def test_the_same_card_under_two_keys_is_asked_once_whether_or_not_the_answer_can_be_read(budget):
+    writer = bench.RodeoWriter()
+    readable = writer.card_item(rodeo_input(), {"prompt": "A clear statement", "sub": "S."})
+    garbled = writer.card_item(rodeo_input(), {"prompt": "A garbled statement", "sub": "S."})
+    dropped = writer.card_item(rodeo_input(), {"prompt": "A dropped statement", "sub": "S."})
+    items = {"a/1": readable, "a/2": garbled, "a/3": dropped,
+             "b/1": dict(readable), "b/2": dict(garbled), "b/3": dict(dropped)}
+
+    def answer(payload):
+        text = payload["messages"][0]["content"]
+        if "dropped" in text:
+            raise RuntimeError("the provider hung up")
+        return "no json" if "garbled" in text else '{"grade": "keep"}'
+
+    clients = StandInClients(answer)
+    out = bench.judge_items(items, spec=spec(), client=clients.anthropic, budget=budget)
+    assert len(clients.sent) == 3
+    assert out["grades"] == {"a/1": "keep", "b/1": "keep"}
+    assert out["unreadable"] == ["a/2", "a/3", "b/2", "b/3"]
+    assert list(out["by_card"]) == [bench.card_digest(readable)]
+
+
+# --- grades belong to a batch, and a judge's grade to the very card it saw -----
+
+CLUBS_ONE = ["Harbor Gulls", "Quill Otters", "Tessaly Herons", "Marlow Owls", "Pine Hollow Badgers", "Cinder Rams"]
+CLUBS_TWO = ["Alder Creek Finches", "Brindle Wolves", "Copper Vale Lynx", "Dunmore Stags", "Elm Reach Kestrels",
+             "Fallow Hares"]
+
+
+def lines_batch(budget, clubs, seed=None) -> dict:
+    """A blind Discover card-lines batch of two cards per club, from stand-in writers."""
+
+    def answer(payload):
+        club = next(c for c in clubs if c in payload["messages"][0]["content"])
+        lead = "set to reach" if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else "to reach"
+        return json.dumps({"name_line": f"{club} {lead} the 2021 Summit Series", "second_line": ""})
+
+    inputs = [lines_input(7001 + i, f"Will the {club} reach the 2021 Summit Series?") for i, club in enumerate(clubs)]
+    results = run(bench.CARD_LINES_TASK, inputs, StandInClients(answer), budget)
+    return bench.build_pair_manifest(results, challenger="sonnet", seed=seed)[0]
+
+
+def save_batch(tmp_path, name: str, batch: dict, *, flips: tuple[int, ...] = ()):
+    """Write a batch and a person's balanced grades for it; return (items by key, grades by key)."""
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps(batch))
+    keys = [item["item_key"] for item in batch["items"]]
+    human = {key: ("keep" if (n % 2 == 0) != (n in flips) else "drop") for n, key in enumerate(keys)}
+    export = tmp_path / f"{name}-grades.json"
+    export.write_text(json.dumps({"grades": [
+        {"slate_id": batch["batch_id"], "item_key": key, "grade": grade, "grader": "owner"}
+        for key, grade in human.items()
+    ]}))
+    return path, export, human
+
+
+def test_two_batches_share_every_position_key_and_no_card(budget):
+    one, two = lines_batch(budget, CLUBS_ONE), lines_batch(budget, CLUBS_TWO)
+    assert one["batch_id"] != two["batch_id"]
+    assert [i["item_key"] for i in one["items"]] == [i["item_key"] for i in two["items"]]
+    assert not {bench.card_digest(i) for i in one["items"]} & {bench.card_digest(i) for i in two["items"]}
+
+
+def test_a_judge_grade_saved_for_one_batch_is_never_reused_for_another_batchs_cards(tmp_path, budget):
+    """The Checker's case: same judge, same directory, same keys, no card in common."""
+    one, two = lines_batch(budget, CLUBS_ONE), lines_batch(budget, CLUBS_TWO)
+    path_one, _, _ = save_batch(tmp_path, "one", one)
+    path_two, _, human_two = save_batch(tmp_path, "two", two, flips=(0, 1))
+    judge = spec(task=bench.CARD_LINES_TASK)
+
+    agrees = StandInClients(lambda payload: '{"grade": "keep"}')
+    first = bench.judge_items(bench.load_label_items([path_one]), spec=judge, client=agrees.anthropic, budget=budget)
+    assert len(agrees.sent) == len(one["items"]) == 12
+
+    grades_two = {f"{two['batch_id']}/{key}": grade for key, grade in human_two.items()}
+    items_two = bench.load_label_items([path_two])
+
+    def inverse(payload):
+        shown = json.loads(payload["messages"][0]["content"])["card"]["title"]
+        key = next(k for k, item in items_two.items() if item["card"]["title"] == shown)
+        return json.dumps({"grade": "drop" if grades_two[key] == "keep" else "keep"})
+
+    disagrees = StandInClients(inverse)
+    second = bench.judge_items(items_two, spec=judge, client=disagrees.anthropic, budget=budget, known=first["by_card"])
+    assert len(disagrees.sent) == 12, "every card of the second batch is new to the judge"
+    assert all(second["grades"][key] != grade for key, grade in grades_two.items())
+    loose = bench.CalibrationBar(min_cards=10, min_per_side=4)
+    result = bench.calibrate(grades_two, second["grades"], judge, loose)
+    assert not result.calibrated and result.use_agreement == 0.0
+
+
+def test_the_calibrate_command_ignores_saved_grades_for_cards_it_is_not_shown(tmp_path, budget, capsys):
+    one, two = lines_batch(budget, CLUBS_ONE), lines_batch(budget, CLUBS_TWO)
+    path_one, export_one, human_one = save_batch(tmp_path, "one", one)
+    path_two, export_two, _ = save_batch(tmp_path, "two", two)
+    out = tmp_path / "bench"
+    out.mkdir()
+    judge = spec(task=bench.CARD_LINES_TASK)
+    saved = {bench.card_digest(item): human_one[item["item_key"]] for item in one["items"]}
+    judged_path = out / "judged-discover_card_lines-sonnet.json"
+    judged_path.write_text(json.dumps({"spec": judge.__dict__, "by_card": saved, "grades": {}}))
+
+    def calibrate(items, export):
+        code = bench.main(["calibrate", "--task", bench.CARD_LINES_TASK, "--items", str(items), "--grades",
+                           str(export), "--owner-grader", "owner", "--judge", "sonnet", "--out-dir", str(out)])
+        return code, json.loads((out / "calibration-discover_card_lines-sonnet.json").read_text())
+
+    code, same_batch = calibrate(path_one, export_one)
+    assert same_batch["cards"] == 12 and same_batch["use_agreement"] == 1.0
+    code, other_batch = calibrate(path_two, export_two)
+    assert code == 1 and other_batch["cards"] == 0 and other_batch["ungraded_by_judge"] == 12
+    assert other_batch["grades_digest"] != same_batch["grades_digest"]
+
+
+def test_a_persons_grades_for_one_batch_never_count_for_another(tmp_path, budget):
+    """Same grader, same keys: the export for batch one says nothing about batch two."""
+    one, two = lines_batch(budget, CLUBS_ONE), lines_batch(budget, CLUBS_TWO)
+    path_one, export_one, human_one = save_batch(tmp_path, "one", one)
+    path_two, _, _ = save_batch(tmp_path, "two", two)
+    grades = bench.load_person_grades(export_one, grader="owner")
+    assert set(grades) == {f"{one['batch_id']}/{key}" for key in human_one}
+    assert not set(grades) & set(bench.load_label_items([path_two]))
+    assert set(grades) <= set(bench.load_label_items([path_one, path_two]))
+
+    out = tmp_path / "bench"
+    assert bench.main(["calibrate", "--task", bench.CARD_LINES_TASK, "--items", str(path_two), "--grades",
+                       str(export_one), "--owner-grader", "owner", "--judge", "sonnet", "--out-dir", str(out)]) == 1
+    saved = json.loads((out / "calibration-discover_card_lines-sonnet.json").read_text())
+    assert saved["cards"] == 0 and saved["ungraded_by_judge"] == 0
+
+
+def test_the_same_cards_in_another_order_keep_the_judges_grades_and_drop_the_persons(tmp_path, budget):
+    first = lines_batch(budget, CLUBS_ONE, seed=11)
+    again = lines_batch(budget, CLUBS_ONE, seed=12)
+    assert first["batch_id"] != again["batch_id"]
+    assert [i["card"] for i in first["items"]] != [i["card"] for i in again["items"]]
+    assert sorted(bench.card_digest(i) for i in first["items"]) == sorted(bench.card_digest(i) for i in again["items"])
+    path_first, export_first, _ = save_batch(tmp_path, "first", first)
+    path_again, _, _ = save_batch(tmp_path, "again", again)
+    judge = spec(task=bench.CARD_LINES_TASK)
+
+    def by_title(payload):
+        title = json.loads(payload["messages"][0]["content"])["card"]["title"]
+        return json.dumps({"grade": "great" if "set to reach" in title else "dull"})
+
+    asked = StandInClients(by_title)
+    saved = bench.judge_items(bench.load_label_items([path_first]), spec=judge, client=asked.anthropic, budget=budget)
+    silent = StandInClients(lambda payload: pytest.fail("a card the judge already graded was paid for again"))
+    items_again = bench.load_label_items([path_again])
+    resumed = bench.judge_items(items_again, spec=judge, client=silent.anthropic, budget=budget, known=saved["by_card"])
+    assert silent.sent == [] and len(resumed["grades"]) == 12
+    for key, item in items_again.items():
+        assert resumed["grades"][key] == ("great" if "set to reach" in item["card"]["title"] else "dull")
+    assert not set(bench.load_person_grades(export_first, grader="owner")) & set(items_again)
+
+
+def test_one_changed_word_on_one_card_makes_a_new_batch_and_a_new_card(budget):
+    results = paired_results(budget, bench.CARD_LINES_TASK)
+    before = bench.build_pair_manifest(results, challenger="sonnet", seed=7)[0]
+    changed = json.loads(json.dumps(results))
+    changed["rows"]["7001/sonnet"]["fields"]["second_line"] = "A new line."
+    after = bench.build_pair_manifest(changed, challenger="sonnet", seed=7)[0]
+    assert after["batch_id"] != before["batch_id"]
+    assert [i["item_key"] for i in after["items"]] == [i["item_key"] for i in before["items"]]
+    differing = [a for a, b in zip(after["items"], before["items"]) if bench.card_digest(a) != bench.card_digest(b)]
+    assert len(differing) == 1 and differing[0]["card"]["headline"] == "A new line."
+
+
+def test_a_batch_file_needs_an_id_and_two_files_may_not_share_one(tmp_path, budget):
+    batch = lines_batch(budget, CLUBS_ONE)
+    for name, payload in (("none", {**batch, "batch_id": ""}), ("a", batch), ("b", batch)):
+        (tmp_path / f"{name}.json").write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="batch id"):
+        bench.load_label_items([tmp_path / "none.json"])
+    with pytest.raises(ValueError, match="repeated batch id"):
+        bench.load_label_items([tmp_path / "a.json", tmp_path / "b.json"])
+
+
 # --- the commands -------------------------------------------------------------
 
 
@@ -1038,13 +1242,14 @@ def write_calibration_inputs(tmp_path, *, judge_agrees: bool):
     human = {key: ("keep" if n < 40 else "drop") for n, key in enumerate(sorted(items))}
     grades = tmp_path / "grades.json"
     grades.write_text(json.dumps({"grades": [
-        {"item_key": key, "grade": grade, "grader": "owner"} for key, grade in human.items()
+        {"slate_id": "label-test", "item_key": key, "grade": grade, "grader": "owner"} for key, grade in human.items()
     ]}))
     out = tmp_path / "bench"
     out.mkdir(exist_ok=True)
     judged = human if judge_agrees else {key: "keep" for key in human}
     (out / "judged-guess_rodeo_writer-sonnet.json").write_text(json.dumps({
-        "spec": spec().__dict__, "grades": judged, "unreadable": [], "stopped": "",
+        "spec": spec().__dict__, "by_card": {bench.card_digest(items[key]): grade for key, grade in judged.items()},
+        "grades": {}, "unreadable": [], "stopped": "",
     }))
     return ["calibrate", "--task", bench.RODEO_TASK, "--items", str(batch), "--grades", str(grades),
             "--owner-grader", "owner", "--judge", "sonnet", "--out-dir", str(out)], out
@@ -1086,7 +1291,20 @@ def test_score_refuses_without_a_passing_calibration_before_it_looks_for_a_key(t
     assert not (out / "scores-sonnet.json").exists()
 
 
-def test_run_and_score_ask_nobody_from_a_test_even_with_live(tmp_path, budget, capsys):
+@pytest.mark.parametrize(
+    "ci, reason",
+    [({}, "test run"), ({"CI": "true"}, "under CI"), ({"GITHUB_ACTIONS": "true"}, "under CI"),
+     ({"CI": "true", "GITHUB_ACTIONS": "true"}, "under CI")],
+    ids=["a test run alone", "CI", "GitHub Actions", "both"],
+)
+def test_run_and_score_ask_nobody_from_a_test_even_with_live(tmp_path, budget, capsys, monkeypatch, ci, reason):
+    """Hosted CI sets its own variables: the refusal names CI there and the test run elsewhere."""
+    for name in ("CI", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in ci.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-value")
+    monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-value")
     frozen = tmp_path / "frozen.json"
     frozen.write_text(json.dumps({
         "task": bench.RODEO_TASK, "frozen_at": "2021-01-05T12:00:00Z", "inputs": [rodeo_input()],
@@ -1095,7 +1313,7 @@ def test_run_and_score_ask_nobody_from_a_test_even_with_live(tmp_path, budget, c
     assert bench.main(["run", "--inputs", str(frozen), "--out-dir", str(out)]) == 2
     assert "--live" in capsys.readouterr().err
     assert bench.main(["run", "--inputs", str(frozen), "--out-dir", str(out), "--live"]) == 2
-    assert "test run" in capsys.readouterr().err
+    assert reason in capsys.readouterr().err
     assert not (out / "results.json").exists()
     assert bench.main(["run", "--inputs", str(frozen), "--out-dir", str(BACKEND / "data"), "--live"]) == 2
     assert "inside the repository" in capsys.readouterr().err
@@ -1104,7 +1322,10 @@ def test_run_and_score_ask_nobody_from_a_test_even_with_live(tmp_path, budget, c
     assert bench.main(argv) == 0
     (out / "results.json").write_text(json.dumps(results_for_scoring(budget)))
     assert bench.main(["score", "--judge", "sonnet", "--out-dir", str(out), "--live"]) == 2
-    assert "test run" in capsys.readouterr().err
+    assert reason in capsys.readouterr().err
+    assert not (out / "scores-sonnet.json").exists() and not (out / "spend.json").exists()
+    assert bench.main([*argv, "--live"]) == 2
+    assert reason in capsys.readouterr().err
 
 
 def test_manifest_writes_the_blind_batch_and_the_private_key_map_side_by_side(tmp_path, budget, capsys):
