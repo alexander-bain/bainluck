@@ -31,8 +31,15 @@ const read = () => {
       });
       await page.goto(`http://localhost:3199/guess?${q}`);
       await page.locator('[data-testid="ad-opener"] section button').first().click({ timeout: 20000 });
-      await page.locator('[data-testid="ad-opener-play"]').waitFor();
-      await page.locator('[data-testid="consent-banner"]').waitFor({ timeout: 8000 }).catch(() => {});
+      await page.locator('[data-testid="ad-opener-play"]').waitFor({ timeout: 6000 }).catch(async () => { row.stuckOn = await page.evaluate(() => document.querySelector("main")?.innerText.replace(/\s+/g, " ").slice(0, 200)); await page.locator('[data-testid="ad-opener"] section button').first().click({ timeout: 3000 }); await page.locator('[data-testid="ad-opener-play"]').waitFor({ timeout: 6000 }); });
+      await page.locator('[data-testid="consent-banner"]').waitFor({ timeout: 2500 }).catch(() => {});
+      // The site holds its notice back on this screen, so stand one in at the size measured on card 1.
+      row.standIn = await page.evaluate(() => {
+        if (document.querySelector('[data-testid="consent-banner"]')) return false;
+        const d = document.createElement("div"); d.dataset.testid = "consent-banner";
+        d.style.cssText = "position:fixed;left:0;right:0;bottom:57px;height:83px;background:#eee;z-index:60";
+        document.body.appendChild(d); document.documentElement.style.setProperty("--consent-banner-height", "83px"); return true;
+      });
       await page.waitForTimeout(600);
       const sweep = async () => { const seen = new Set(); let last; const max = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight); for (let y = 0; y <= max + 11; y += 12) { await page.evaluate((v) => scrollTo(0, v), y); last = await page.evaluate(read); last.covered.forEach((c) => seen.add(c)); } return { covered: [...seen].join("+") || "clear", ...last, coveredList: undefined }; };
       const up = await sweep(); Object.assign(row, { send: up.send, notice: up.notice, parts: up.n, reach: up.ends && up.sendEnds, sideways: up.side });
