@@ -43,7 +43,7 @@ export function CrowdResult({ daily, crowd, right }: { daily: Daily; crowd: Crow
             {crowdVerdict(right, crowd)}
           </p>
           <p className="text-base font-semibold leading-snug text-text-primary" data-testid="crowd-average">
-            {crowdAverageLine(crowd)}
+            {crowdAverageLine(right, crowd)}
           </p>
         </section>
         {/* A double tap on the button that opened this must not press the next one. */}

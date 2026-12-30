@@ -12,13 +12,16 @@
 import { API_URL } from "../api";
 import { fullPoints, isTap, pointsFor } from "./engine";
 import type { GamePack } from "./types";
+import { isPreviewTab } from "./versions";
 
 export const CROWD_CARDS = 10;
 export const CROWD_SENT_KEY = "bl_guess_crowd_sent";
 
 export interface Crowd {
   source: "today" | "week";
-  average: number;
+  players: number;
+  /** All their right answers together. */
+  right: number;
 }
 
 /** How many of the first ten were right. Null until all ten are answered, or if any isn't a tap card. */
@@ -28,8 +31,12 @@ export function rightOfFirstTen(pack: GamePack, guesses: readonly (number | null
   return cards.filter((card, i) => pointsFor(card, guesses[i] ?? null) === fullPoints(card)).length;
 }
 
-/** Adds this game to the day's totals, once a day in this browser. A count that fails is let go. */
+/**
+ * Adds this game to the day's totals, once a day in this browser. A count that fails is let go. A tab
+ * that was opened to look at a version adds nothing and leaves no mark, so a real game after it counts.
+ */
 export function addToCrowd(day: string, right: number): void {
+  if (isPreviewTab()) return;
   try {
     if (window.localStorage.getItem(CROWD_SENT_KEY) === day) return;
     window.localStorage.setItem(CROWD_SENT_KEY, day);
@@ -52,21 +59,32 @@ export async function loadCrowd(day: string): Promise<Crowd | null> {
   try {
     const res = await fetch(`${API_URL}/api/guess/crowd?day=${encodeURIComponent(day)}`, { credentials: "omit" });
     if (!res.ok) return null;
-    const { source, average } = (await res.json()) as { source?: unknown; average?: unknown };
-    if ((source !== "today" && source !== "week") || typeof average !== "number") return null;
-    return { source, average };
+    const { source, players, right } = (await res.json()) as { source?: unknown; players?: unknown; right?: unknown };
+    if (source !== "today" && source !== "week") return null;
+    if (typeof players !== "number" || typeof right !== "number" || players <= 0) return null;
+    return { source, players, right };
   } catch {
     return null;
   }
 }
 
-export function crowdVerdict(right: number, { average }: Crowd): string {
-  if (right > average) return "You beat the crowd!";
-  return right < average ? "The crowd is ahead of you." : "You tied the crowd.";
+/** Above 0 when this player is ahead of the average, before any rounding. */
+function aheadOf(mine: number, { players, right }: Crowd): number {
+  return mine * players - right;
 }
 
-export function crowdAverageLine({ source, average }: Crowd): string {
-  return source === "today"
+export function crowdVerdict(mine: number, crowd: Crowd): string {
+  const ahead = aheadOf(mine, crowd);
+  if (ahead > 0) return "You beat the crowd!";
+  return ahead < 0 ? "The crowd is ahead of you." : "You tied the crowd.";
+}
+
+/** One decimal, unless that would read as this player's own score when it isn't. */
+export function crowdAverageLine(mine: number, crowd: Crowd): string {
+  const ahead = aheadOf(mine, crowd);
+  const rounded = Math.round((crowd.right / crowd.players) * 10) / 10;
+  const average = rounded === mine && ahead !== 0 ? `just ${ahead > 0 ? "under" : "over"} ${mine}` : `${rounded}`;
+  return crowd.source === "today"
     ? `Today, people get ${average} of ${CROWD_CARDS} on average.`
     : `Over the past week, people got ${average} of ${CROWD_CARDS} on average.`;
 }

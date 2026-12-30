@@ -136,6 +136,12 @@ function isLooking(): boolean {
   return anyAsked() || rows.some((one) => one.out);
 }
 
+/** Whether this tab was opened to look at a version. Reads no storage for anyone who isn't in a test. */
+export function isPreviewTab(): boolean {
+  if (typeof window === "undefined") return false;
+  return drawn === null ? anyAsked() : isLooking();
+}
+
 /** Picks up what this tab drew before a reload. Only an ad visitor's game reads the tab's storage. */
 export function resumeVersions(): void {
   if (typeof window !== "undefined") all();
