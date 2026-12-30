@@ -466,7 +466,8 @@ export function dailyCard(daily: Daily) {
                 You already answered this one, from your friend&apos;s link.
               </p>
             )}
-            <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={selfVerdictMissLabel} />
+            {/* Nothing was tapped here, so on a short phone the words must be up top too. */}
+            <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={adAnswered ? note : selfVerdictMissLabel} />
             {adAnswered && selfGuess !== null && <PickedInAd side={guessLabel(card, selfGuess)} />}
             {askedPick !== null && selfGuess !== null && (
               <div className="space-y-2" data-testid="friend-pass-on">
@@ -479,7 +480,7 @@ export function dailyCard(daily: Daily) {
             )}
             {cardHead(true)}
             <CardReveal card={card} slots={slots} />
-            {note && askedPick === null && (
+            {note && askedPick === null && !adAnswered && (
               <p className="text-center text-base font-black text-text-primary" data-testid="tap-note">
                 {note}
               </p>

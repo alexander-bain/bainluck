@@ -143,6 +143,9 @@ describe("#15273: tapping a side of an ad answers card 1", () => {
     expect(find("card")).toBeNull();
     expect(find("reveal")?.textContent).toContain("In the ad you picked “Mars before the train”.");
     expect(find("kept-answer-note")).toBeNull();
+    // Whether they were right stands at the top, once, where a short phone shows it.
+    expect(find("reveal-verdict-miss")?.textContent).toBe("Not this time.");
+    expect(find("tap-note")).toBeNull();
     expect(find("ad-visitor-identity")?.textContent).toContain(`${pack.perRound - 1} more quick guesses, then your score`);
     expect(find("ad-visitor-identity")?.textContent).toContain("Not gambling");
     expect(loadGame(pack)?.here[0]?.guesses[0]).toBe(1);
@@ -212,6 +215,7 @@ describe("#15273: tapping a side of an ad answers card 1", () => {
     pack = packWith({ ...LEAD, options: [LEAD.options[1], LEAD.options[0]] } as VersusCard);
     await open(`/guess?${AD}&${BEARS}`);
     expect(find("picked-in-ad")?.textContent).toContain("Bears reach the Super Bowl");
+    expect(find("reveal-verdict-miss")?.textContent).toBe("You got it.");
     expect(loadGame(pack)?.here[0]?.guesses[0]).toBe(1);
   });
 
