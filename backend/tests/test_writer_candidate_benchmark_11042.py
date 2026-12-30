@@ -918,8 +918,20 @@ def test_a_judge_calibrated_on_another_writers_cards_may_not_score_these(budget)
         bench.score_writers(results, judge=never_asked, spec=lines_judge, calibration=passing_calibration(lines_judge))
 
 
+def distinct_results_for_scoring(budget) -> dict:
+    """Each candidate writes its own wording, except the replacement model, which writes nothing usable."""
+    verbs = iter(("win", "lift", "take", "claim", "capture", "secure", "clinch"))
+
+    def answer(payload):
+        if payload["model"] == llm_models.REPLACEMENT_MODEL:
+            return "nothing"
+        return rodeo_answer(f"The Harbor Gulls {next(verbs)} the 2021 Coastal Series")
+
+    return run(bench.RODEO_TASK, [rodeo_input()], StandInClients(answer), budget)
+
+
 def test_a_calibrated_judge_grades_only_the_cards_that_passed_the_checks(budget):
-    results = results_for_scoring(budget)
+    results = distinct_results_for_scoring(budget)
     judge = spec()
     seen = []
 
@@ -938,8 +950,22 @@ def test_a_calibrated_judge_grades_only_the_cards_that_passed_the_checks(budget)
     assert scores["sonnet"]["reject"] == 1 and scores["sonnet"]["use_rate"] == 0.0
 
 
+def test_candidates_that_wrote_the_same_card_share_one_judgment(budget):
+    results = results_for_scoring(budget)  # every usable candidate wrote the same words
+    judge = spec()
+    asked = []
+
+    def grade(item):
+        asked.append(item)
+        return "keep"
+
+    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert len(asked) == 1
+    assert all(tally["judged"] == 1 and tally["keep"] == 1 for tally in scores.values())
+
+
 def test_a_judge_that_must_stop_leaves_the_rest_unjudged(budget):
-    results = results_for_scoring(budget)
+    results = distinct_results_for_scoring(budget)
     judge = spec()
     asked = []
 
@@ -1049,6 +1075,126 @@ def test_a_manifest_needs_a_real_challenger_and_at_least_one_whole_pair(budget):
     results["rows"]["9001/default"]["faults"] = ["betting_word:bet"]
     with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
         bench.build_pair_manifest(results, challenger="sonnet")
+
+
+# --- one card is one row, however many places it sits at ----------------------
+
+
+def repeated_default(inputs: int, wrong_challengers: tuple[int, int] = (0, 0)):
+    """Two batches against the same default: each default card sits in both, each challenger card in one.
+
+    Returns (person's grades, judge's grades, shown) keyed by place. Half of each
+    writer's cards are to use, half to reject. ``wrong_challengers`` is how many
+    challenger cards the judge gets wrong on (use, reject).
+    """
+    human, judged, shown = {}, {}, {}
+    wrong_use, wrong_reject = wrong_challengers
+    for n in range(inputs):
+        grade = "keep" if n % 2 == 0 else "drop"
+        for batch, challenger in (("one", "low"), ("two", "medium")):
+            for writer in ("default", challenger):
+                place, card = f"{batch}/{writer}-{n:02d}", f"card-{writer}-{n:02d}"
+                human[place], shown[place] = grade, card
+                wrong = False
+                if writer != "default":
+                    if grade == "keep" and wrong_use:
+                        wrong, wrong_use = True, wrong_use - 1
+                    elif grade == "drop" and wrong_reject:
+                        wrong, wrong_reject = True, wrong_reject - 1
+                judged[place] = ({"keep": "drop", "drop": "keep"}[grade]) if wrong else grade
+    return human, judged, shown
+
+
+def test_a_default_card_that_sits_in_two_batches_is_counted_once():
+    """The Checker's case: 12 inputs, two challengers, 48 places, 36 distinct cards."""
+    human, judged, shown = repeated_default(12)
+    assert len(human) == 48 and len(set(shown.values())) == 36
+    result = bench.calibrate(human, judged, spec(), shown=shown)
+    assert (result.positions, result.cards, result.repeated_cards, result.inconsistent_repeats) == (48, 36, 12, 0)
+    assert result.use_agreement == 1.0
+    assert not result.calibrated and any("only 36 cards" in reason for reason in result.reasons)
+    by_place = bench.calibrate(human, judged, spec())
+    assert by_place.cards == 48, "without the cards' digests every place is its own card"
+
+
+def test_repeats_cannot_lift_agreement_over_the_bar():
+    """20 inputs: 80 places, 60 distinct cards, the judge wrong on 13 challenger cards."""
+    human, judged, shown = repeated_default(20, wrong_challengers=(7, 6))
+    result = bench.calibrate(human, judged, spec(), shown=shown)
+    assert (result.positions, result.cards) == (80, 60)
+    assert result.use_agreement == pytest.approx(47 / 60)
+    assert result.use_agreement_low == pytest.approx(0.664, abs=0.001)
+    assert result.reject_recall == pytest.approx(24 / 30) and result.reject_recall >= 0.70
+    assert not result.calibrated and any("lower bound of 0.66" in reason for reason in result.reasons)
+
+    by_place = bench.calibrate(human, judged, spec())
+    assert by_place.use_agreement == pytest.approx(67 / 80) and by_place.use_agreement_low > 0.74
+    assert by_place.calibrated, "counted by place, the same grades would have passed"
+
+
+def test_a_card_the_person_graded_both_ways_is_left_out_and_reported():
+    human, judged, shown = repeated_default(30)
+    for n in (0, 2, 4):
+        human[f"two/default-{n:02d}"] = "drop"  # graded keep in batch one
+    human["two/default-06"] = "great"  # great and keep are both use: still one consistent card
+    result = bench.calibrate(human, judged, spec(), shown=shown)
+    assert (result.positions, result.repeated_cards, result.inconsistent_repeats) == (120, 30, 3)
+    assert result.cards == 90 - 3
+    assert result.confusion["great"]["keep"] == 1
+    assert result.ungraded_by_judge == 0
+
+
+def test_two_judge_grades_for_one_card_count_as_none():
+    human, judged, shown = repeated_default(30)
+    judged["two/default-00"] = "drop"
+    result = bench.calibrate(human, judged, spec(), shown=shown)
+    assert result.ungraded_by_judge == 1 and result.cards == 89
+    assert not result.calibrated
+
+
+def test_the_calibrate_command_counts_a_shared_default_once(tmp_path, budget, capsys):
+    """Two manifests against the same default, through the real builder and the command."""
+    clubs = CLUBS_ONE + CLUBS_TWO
+    lead = {"low": "poised to reach", "medium": "on track to reach"}
+
+    def answer(payload):
+        club = next(c for c in clubs if c in payload["messages"][0]["content"])
+        effort = (payload.get("output_config") or {}).get("effort")
+        return json.dumps({"name_line": f"{club} {lead.get(effort, 'to reach')} the 2021 Summit Series",
+                           "second_line": ""})
+
+    inputs = [lines_input(7001 + i, f"Will the {club} reach the 2021 Summit Series?") for i, club in enumerate(clubs)]
+    results = run(bench.CARD_LINES_TASK, inputs, StandInClients(answer), budget)
+    out = tmp_path / "bench"
+    out.mkdir()
+    paths, rows, by_card = [], [], {}
+    for challenger in ("default-low", "default-medium"):
+        batch = bench.build_pair_manifest(results, challenger=challenger)[0]
+        path = tmp_path / f"{challenger}.json"
+        path.write_text(json.dumps(batch))
+        paths.append(str(path))
+        for item in batch["items"]:
+            grade = "keep" if int(bench.card_digest(item), 16) % 2 else "drop"  # the same card, the same grade
+            rows.append({"slate_id": batch["batch_id"], "item_key": item["item_key"], "grade": grade, "grader": "owner"})
+            by_card[bench.card_digest(item)] = grade
+    assert len(rows) == 48 and len(by_card) == 36
+    export = tmp_path / "grades.json"
+    export.write_text(json.dumps({"grades": rows}))
+    judge = spec(task=bench.CARD_LINES_TASK)
+    (out / "judged-discover_card_lines-sonnet.json").write_text(json.dumps({"spec": judge.__dict__, "by_card": by_card}))
+
+    code = bench.main(["calibrate", "--task", bench.CARD_LINES_TASK, "--items", *paths, "--grades", str(export),
+                       "--owner-grader", "owner", "--judge", "sonnet", "--out-dir", str(out)])
+    saved = json.loads((out / "calibration-discover_card_lines-sonnet.json").read_text())
+    assert code == 1 and saved["calibrated"] is False
+    assert (saved["positions"], saved["cards"], saved["repeated_cards"]) == (48, 36, 12)
+    assert saved["use_agreement"] == 1.0
+    printed = capsys.readouterr().out
+    assert "distinct cards graded by both: 36 (at 48 places)" in printed and "more than once: 12" in printed
+    reread = bench.Calibration.from_json(saved)
+    assert (reread.positions, reread.repeated_cards, reread.inconsistent_repeats) == (48, 12, 0)
+    with pytest.raises(bench.UncalibratedJudge, match="only 36 cards"):
+        bench.score_writers(results, judge=never_asked, spec=judge, calibration=reread)
 
 
 def test_the_same_card_under_two_keys_is_asked_once_whether_or_not_the_answer_can_be_read(budget):

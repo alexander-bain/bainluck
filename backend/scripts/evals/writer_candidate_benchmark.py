@@ -143,7 +143,8 @@ def _effort_kwargs(effort: Optional[str]) -> dict[str, Any]:
 class CalibrationBar:
     """What a judge must show before it may score writers.
 
-    The numbers are a proposal for the owner to rule on, not a measured optimum.
+    The owner approved these four numbers as proposed (ruled 2026-12-30). They are a
+    ruling, not a measured optimum: change them only on a new ruling.
     ``min_use_agreement_low`` is the lower end of the 95% interval on how often judge
     and person agree on use (great or keep) against reject. ``min_reject_recall`` is
     the share of the person's rejects that the judge also rejects: a judge that waves
@@ -257,9 +258,12 @@ def ask_judge(client: Any, item: Mapping[str, Any], *, spec: JudgeSpec, budget: 
 class Calibration:
     spec: JudgeSpec
     bar: CalibrationBar
-    confusion: Mapping[str, Mapping[str, int]]  # the person's grade -> the judge's grade -> cards
+    confusion: Mapping[str, Mapping[str, int]]  # the person's grade -> the judge's grade -> distinct cards
     ungraded_by_judge: int
     grades_digest: str
+    positions: int  # graded places in the batches; one card can sit at several
+    repeated_cards: int  # distinct cards the person graded at more than one place
+    inconsistent_repeats: int  # of those, cards the person graded both to use and to reject
     cards: int
     use_agreement: float
     use_agreement_low: float
@@ -285,6 +289,9 @@ class Calibration:
             payload["confusion"],
             ungraded_by_judge=int(payload["ungraded_by_judge"]),
             grades_digest=str(payload["grades_digest"]),
+            positions=int(payload.get("positions") or 0),
+            repeated_cards=int(payload.get("repeated_cards") or 0),
+            inconsistent_repeats=int(payload.get("inconsistent_repeats") or 0),
         )
 
 
@@ -295,8 +302,11 @@ def assess(
     *,
     ungraded_by_judge: int,
     grades_digest: str,
+    positions: int = 0,
+    repeated_cards: int = 0,
+    inconsistent_repeats: int = 0,
 ) -> Calibration:
-    """Apply the bar to a table of the person's grade against the judge's."""
+    """Apply the bar to a table of the person's grade against the judge's, one row per distinct card."""
     table = {h: {j: int((confusion.get(h) or {}).get(j, 0)) for j in THREE_WAY} for h in THREE_WAY}
     cards = sum(sum(row.values()) for row in table.values())
     human_reject = sum(table["reject"].values())
@@ -328,10 +338,12 @@ def assess(
         reasons.append(f"{ungraded_by_judge} graded cards have no judge grade")
 
     body = {"spec": asdict(spec), "bar": asdict(bar), "confusion": table,
-            "ungraded_by_judge": ungraded_by_judge, "grades_digest": grades_digest}
+            "ungraded_by_judge": ungraded_by_judge, "grades_digest": grades_digest,
+            "positions": positions, "repeated_cards": repeated_cards, "inconsistent_repeats": inconsistent_repeats}
     return Calibration(
         spec=spec, bar=bar, confusion=table, ungraded_by_judge=ungraded_by_judge,
-        grades_digest=grades_digest, cards=cards,
+        grades_digest=grades_digest, positions=positions, repeated_cards=repeated_cards,
+        inconsistent_repeats=inconsistent_repeats, cards=cards,
         use_agreement=(agree_reject + agree_use) / cards if cards else 0.0,
         use_agreement_low=low,
         reject_recall=reject_recall,
@@ -349,19 +361,46 @@ def calibrate(
     *,
     shown: Optional[Mapping[str, str]] = None,
 ) -> Calibration:
-    """Compare a judge's grades with a person's on the cards both graded.
+    """Compare a judge's grades with a person's, counting each distinct card once.
 
     Both are keyed ``"<batch id>/<item key>"``: an item key alone is a position in
-    one batch and repeats in every other. ``shown`` gives each key's card digest, so
-    the record says which cards the grades were for.
+    one batch and repeats in every other. ``shown`` gives each key's card digest. The
+    same card can sit at several places (today's default appears in every batch that
+    compares a challenger against it): it is one card and one row, not one per place,
+    or the cards that repeat would be counted twice toward the bar. Repeats measure
+    something else, the person's own consistency, and are reported apart: a card the
+    person graded both to use and to reject has no single answer to agree with and is
+    left out of the table. Without ``shown`` every key is its own card.
     """
+    by_card: dict[str, dict[str, set[str]]] = {}
+    places: Counter[str] = Counter()
+    for key, grade in human.items():
+        card = (shown or {}).get(key) or key
+        entry = by_card.setdefault(card, {"person": set(), "judge": set()})
+        entry["person"].add(three_way(grade))
+        places[card] += 1
+        if key in judged:
+            entry["judge"].add(three_way(judged[key]))
     confusion: dict[str, dict[str, int]] = {h: {j: 0 for j in THREE_WAY} for h in THREE_WAY}
-    for key in set(human) & set(judged):
-        confusion[three_way(human[key])][three_way(judged[key])] += 1
+    ungraded = inconsistent = 0
+    for entry in by_card.values():
+        person = {"reject" if g == "reject" else "use" for g in entry["person"]}
+        if len(person) > 1:
+            inconsistent += 1
+        elif len(entry["judge"]) != 1:
+            ungraded += 1  # no judge grade, or two different ones for one card
+        else:
+            # great against keep is the person's own shading of one use: take the higher.
+            confusion["great" if "great" in entry["person"] else next(iter(entry["person"]))][
+                next(iter(entry["judge"]))
+            ] += 1
     return assess(
         spec, bar, confusion,
-        ungraded_by_judge=len(set(human) - set(judged)),
+        ungraded_by_judge=ungraded,
         grades_digest=_digest([(key, three_way(human[key]), (shown or {}).get(key)) for key in sorted(human)]),
+        positions=len(human),
+        repeated_cards=sum(1 for n in places.values() if n > 1),
+        inconsistent_repeats=inconsistent,
     )
 
 
@@ -1151,13 +1190,18 @@ def score_writers(
     writer = writer_for(results["task"])
     frozen_by_id = {writer.input_id(f): f for f in results["frozen"]}
     scores: dict[str, dict[str, Any]] = {}
+    seen: dict[str, str] = {}  # two candidates that wrote the same card get one judgment, not two
     for row_key in sorted(results["rows"]):
         row = results["rows"][row_key]
         if not _usable(row):
             continue
         tally = scores.setdefault(row["label"], {"judged": 0, "great": 0, "keep": 0, "reject": 0, "not_judged": 0})
+        item = writer.card_item(frozen_by_id[row["input_id"]], row["fields"])
+        shown = card_digest(item)
         try:
-            grade = three_way(judge(writer.card_item(frozen_by_id[row["input_id"]], row["fields"])))
+            if shown not in seen:
+                seen[shown] = three_way(judge(item))
+            grade = seen[shown]
         except (JudgeStopped, ValueError):
             tally["not_judged"] += 1
             continue
@@ -1294,7 +1338,12 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     judge_grades = {key: by_card[digest] for key, digest in shown.items() if digest in by_card}
     calibration = calibrate(human, judge_grades, spec, shown=shown)
     _write(out_dir / f"calibration-{args.task}-{args.judge}.json", calibration.to_json())
-    print(f"cards graded by both: {calibration.cards}")
+    print(f"distinct cards graded by both: {calibration.cards} (at {calibration.positions} places)")
+    if calibration.repeated_cards:
+        print(
+            f"cards the person graded more than once: {calibration.repeated_cards}; "
+            f"graded both to use and to reject, and left out: {calibration.inconsistent_repeats}"
+        )
     print(
         f"agreement on use against reject: {calibration.use_agreement:.2f} "
         f"(lower bound {calibration.use_agreement_low:.2f})"
