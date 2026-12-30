@@ -343,7 +343,7 @@ function ChoiceRows({ rows, right, slots }: { rows: ChoiceRow[]; right: number; 
                 </span>
               </div>
               {row.percent !== null && (
-                <span className="max-w-full text-base font-black tabular-nums text-text-primary">
+                <span className="max-w-full text-base font-black tabular-nums text-text-primary" data-testid="row-percent">
                   {row.percent}% chance
                 </span>
               )}

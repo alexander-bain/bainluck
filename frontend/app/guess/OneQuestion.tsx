@@ -12,7 +12,8 @@ import { buildOutgoingShareUrl, shareContent } from "@/lib/share";
 
 import { ManualChallengeLink } from "./BackTomorrowChecklist";
 import { FirstMomentShield } from "./FirstMomentShield";
-import { GAME_STICKY_CTA_CLASS, QUIET } from "./playStyles";
+import { PinnedNext } from "./PinnedNext";
+import { QUIET } from "./playStyles";
 
 /**
  * The link holds the day, the answer tapped and, past card 1, which card it was. Nothing else about
@@ -89,7 +90,7 @@ export function SurpriseSendRow({ next, ...sending }: Sending & { next: ReactNod
   const { state, send } = useSendToFriend(sending);
   return (
     <>
-      <div className={`${GAME_STICKY_CTA_CLASS} flex gap-2`} data-testid="next-button-sticky">
+      <PinnedNext className="flex gap-2" testId="next-button-sticky">
         {/* It comes up where an answer was just tapped, so a double tap must not press it. */}
         <FirstMomentShield className="flex w-[38%] shrink-0">
           <button
@@ -102,7 +103,7 @@ export function SurpriseSendRow({ next, ...sending }: Sending & { next: ReactNod
           </button>
         </FirstMomentShield>
         <div className="min-w-0 flex-1">{next}</div>
-      </div>
+      </PinnedNext>
       <div role="status" data-testid="surprise-send-status">
         {state === "failed" && <SharingBlocked url={sending.url} />}
       </div>

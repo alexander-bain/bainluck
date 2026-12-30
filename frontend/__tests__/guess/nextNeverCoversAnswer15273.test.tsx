@@ -1,0 +1,126 @@
+/** @jest-environment jsdom */
+/**
+ * On a 375x667 phone with the privacy notice up, "Next card" sat on the big percentage (#15273).
+ * jsdom lays nothing out, so each case gives the sizes a phone would.
+ */
+import { readFileSync } from "fs";
+import { join } from "path";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+import { PinnedNext } from "@/app/guess/PinnedNext";
+import { GAME_STICKY_CTA_CLASS } from "@/app/guess/playStyles";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const BUTTON = 52;
+const TAB_BAR = 57;
+const NOTICE = 50;
+
+/** Where the lowest percentage or explanation ends, from the top of the page. */
+let answerEnds = 0;
+let scrolled = 0;
+let host: HTMLDivElement;
+let root: Root;
+
+const setNotice = (height: number) => document.documentElement.style.setProperty("--consent-banner-height", `${height}px`);
+const noticeHeight = () => Number.parseFloat(document.documentElement.style.getPropertyValue("--consent-banner-height")) || 0;
+const box = (top: number, bottom: number) =>
+  ({ top, bottom, left: 0, right: 300, width: 300, height: bottom - top, x: 0, y: top, toJSON: () => "" }) as DOMRect;
+
+function screen(height: number, what: "world-number" | "row-percent" | "context" = "world-number") {
+  Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
+  act(() => {
+    root.render(
+      <section>
+        <p data-testid={what}>60% chance</p>
+        <PinnedNext testId="next">
+          <button type="button">Next card</button>
+        </PinnedNext>
+      </section>,
+    );
+  });
+}
+const pinned = () => !host.querySelector('[data-testid="next"]')!.className.split(" ").includes("max-md:static");
+
+beforeEach(() => {
+  scrolled = 0;
+  Object.defineProperty(window, "scrollY", { get: () => scrolled, configurable: true });
+  jest.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.getAttribute("data-testid") === "next") return box(0, BUTTON);
+    return box(answerEnds - 60 - scrolled, answerEnds - scrolled);
+  });
+  const real = window.getComputedStyle.bind(window);
+  jest.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) =>
+    el.getAttribute("data-testid") === "next"
+      ? ({ bottom: `${TAB_BAR + noticeHeight() + 8}px` } as CSSStyleDeclaration)
+      : real(el, pseudo),
+  );
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  document.documentElement.removeAttribute("style");
+  jest.restoreAllMocks();
+});
+
+describe("the button under an answer", () => {
+  it.each([
+    [540, "360x540"],
+    [553, "375x553"],
+    [667, "375x667"],
+  ])("is pinned at %i px tall only when the percentage clears it (%s)", (height) => {
+    setNotice(NOTICE);
+    const buttonTop = height - TAB_BAR - NOTICE - 8 - BUTTON;
+    answerEnds = buttonTop - 8;
+    screen(height);
+    expect(pinned()).toBe(true);
+    answerEnds = buttonTop - 7;
+    screen(height);
+    expect(pinned()).toBe(false);
+  });
+
+  it.each(["world-number", "row-percent", "context"] as const)("keeps off %s", (what) => {
+    setNotice(NOTICE);
+    answerEnds = 530;
+    screen(667, what);
+    expect(pinned()).toBe(false);
+  });
+
+  it("goes back to being pinned when the notice is dismissed, and steps aside when it appears", async () => {
+    answerEnds = 530;
+    screen(667);
+    expect(pinned()).toBe(true);
+    await act(async () => setNotice(NOTICE));
+    expect(pinned()).toBe(false);
+    await act(async () => setNotice(0));
+    expect(pinned()).toBe(true);
+  });
+
+  it("gives the same answer wherever the page is scrolled to, so it never flips under a finger", () => {
+    setNotice(NOTICE);
+    answerEnds = 530;
+    scrolled = 200;
+    screen(667);
+    expect(pinned()).toBe(false);
+  });
+
+  it("is the same pinned button as everywhere else in the game when nothing is in its way", () => {
+    answerEnds = 100;
+    screen(667);
+    expect(host.querySelector('[data-testid="next"]')!.className).toBe(GAME_STICKY_CTA_CLASS);
+  });
+
+  it("is what every answer screen uses: none pins a button by itself", () => {
+    const source = (file: string) => readFileSync(join(__dirname, "../../app/guess", file), "utf8");
+    const reveal = source("DailyCard.tsx").split('if (game.phase === "reveal")')[1];
+    for (const code of [reveal, source("OneQuestion.tsx"), source("AdOpenerCard.tsx"), source("FriendCard.tsx")]) {
+      expect(code).toContain("<PinnedNext");
+      expect(code).not.toContain("GAME_STICKY_CTA_CLASS");
+    }
+    expect(source("CardReveal.tsx")).toContain('data-testid="row-percent"');
+  });
+});

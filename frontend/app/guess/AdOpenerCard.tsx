@@ -16,7 +16,8 @@ import CardReveal, { VerdictCircleMark } from "./CardReveal";
 import { DOTS } from "./DailyBoard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AdVisitorIdentity } from "./FirstScreenHero";
-import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
+import { PinnedNext } from "./PinnedNext";
+import { PANEL, PRIMARY } from "./playStyles";
 
 export function AdOpenerCard({
   card,
@@ -84,11 +85,13 @@ export function AdOpenerCard({
         <p className="text-base font-bold text-text-primary" data-testid="ad-opener-warm-up">
           That was a warm-up. Your score starts on the next card.
         </p>
-        <FirstMomentShield className={GAME_STICKY_CTA_CLASS}>
-          <button type="button" className={`${PRIMARY} shadow-lg`} onClick={onPlay} data-testid="ad-opener-play">
-            Play today&apos;s cards
-          </button>
-        </FirstMomentShield>
+        <PinnedNext>
+          <FirstMomentShield>
+            <button type="button" className={`${PRIMARY} shadow-lg`} onClick={onPlay} data-testid="ad-opener-play">
+              Play today&apos;s cards
+            </button>
+          </FirstMomentShield>
+        </PinnedNext>
       </section>
     </div>
   );

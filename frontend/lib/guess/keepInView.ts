@@ -117,3 +117,24 @@ export function scrollToShowOnPage(doc: Document, viewportHeight: number, target
   });
   return scrollToShow(spans, anchorTop, clearArea(doc, viewportHeight, anchorTop));
 }
+
+/** An answer's percentages and the words that explain them: what the button under it must not cover. */
+const ANSWER_TO_READ = '[data-testid="context"], [data-testid^="world-number"], [data-testid="row-percent"]';
+
+/**
+ * Whether the button under an answer, pinned above the bars, would sit on the answer's percentages
+ * or explanation with the page at its top. `cta` keeps its `bottom` when it isn't pinned, so the
+ * answer is the same in both states and the button can't flip back and forth.
+ */
+export function pinnedButtonCovers(cta: HTMLElement | null): boolean {
+  const win = cta?.ownerDocument.defaultView;
+  const answer = cta?.closest?.("section");
+  if (!cta || !win || !answer) return false;
+  const height = cta.getBoundingClientRect().height;
+  const gap = Number.parseFloat(win.getComputedStyle(cta).bottom);
+  if (height <= 0 || !Number.isFinite(gap)) return false;
+  const read = Array.from(answer.querySelectorAll(ANSWER_TO_READ), spanOf).filter((s): s is Span => s !== null);
+  if (read.length === 0) return false;
+  const lowest = Math.max(...read.map((s) => s.bottom)) + win.scrollY;
+  return lowest + VIEW_MARGIN_PX > win.innerHeight - gap - height;
+}
