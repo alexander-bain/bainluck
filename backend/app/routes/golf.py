@@ -6677,7 +6677,7 @@ async def _load_golf_expectation_context(
                     )
                     .where(
                         FuturesOddsSnapshot.outcome_id.in_(list(oid_to_norm.keys())),
-                        FuturesOddsSnapshot.captured_at <= commence_dt,
+                        FuturesOddsSnapshot.captured_at < commence_dt,
                         FuturesOddsSnapshot.probability.isnot(None),
                     )
                     .order_by(FuturesOddsSnapshot.captured_at.desc())
