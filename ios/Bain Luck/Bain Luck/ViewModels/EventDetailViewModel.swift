@@ -439,6 +439,10 @@ final class EventDetailViewModel: ObservableObject {
 
     private let client: EventDetailProviding
     private var requestedHistoryRange: String = "since_start"
+    /// #16831: the wire `range` that produced the currently held `history`, so an
+    /// unstarted scheduled game whose initial pre-detail request went out with
+    /// `since_start` upgrades to `all` even when the server returned `pre_window_omitted: false`.
+    private var appliedHistoryRequestRange: String?
     private let optionalWaitBudget: Duration
     private var suppressLateProgressionAfterInitialTimeout = false
     private var suppressLateSeriesMatrixAfterInitialTimeout = false
@@ -542,7 +546,7 @@ final class EventDetailViewModel: ObservableObject {
     /// What one optional read returned. Game markets publish through
     /// `receiveGameMarkets` on their own schedule and return nothing here.
     private enum OptionalPayload: Sendable {
-        case history(EventHistoryResponse)
+        case history(EventHistoryResponse, requestedRange: String)
         case relatedFutures(RelatedFuturesResponse)
         case progression(TeamProgressionResponse)
         case lineMovement(LineMovementResponse)
@@ -593,19 +597,21 @@ final class EventDetailViewModel: ObservableObject {
     }
 
     @MainActor
+    private func effectiveHistoryRange() -> String {
+        if requestedHistoryRange == "all" { return "all" }
+        if let ev = event, Self.isUnstartedScheduledGame(for: ev, history: history) {
+            return "all"
+        }
+        return requestedHistoryRange
+    }
+
+    @MainActor
     private func fetchOptional(_ section: OptionalSection) async -> OptionalPayload? {
         let client = self.client
-        let requestedRange: String = {
-            guard section == .history else { return self.requestedHistoryRange }
-            if self.requestedHistoryRange == "all" { return "all" }
-            if let ev = self.event, !Self.sinceStartPickerOffered(for: ev, history: self.history) {
-                return "all"
-            }
-            return self.requestedHistoryRange
-        }()
+        let requestedRange = section == .history ? effectiveHistoryRange() : requestedHistoryRange
         do {
             switch section {
-            case .history: return .history(try await client.fetchEventHistory(id: eventId, hours: 168, range: requestedRange))
+            case .history: return .history(try await client.fetchEventHistory(id: eventId, hours: 168, range: requestedRange), requestedRange: requestedRange)
             case .relatedFutures: return .relatedFutures(try await client.fetchRelatedFutures(eventId: eventId))
             case .progression: return .progression(try await client.fetchTeamProgression(eventId: eventId))
             case .gameMarkets: await marketDelivery.load(); return nil
@@ -637,19 +643,31 @@ final class EventDetailViewModel: ObservableObject {
         return OddsChartView.offersSinceStart(isGameStarted: started, kickoff: kickoff)
     }
 
+    private static func isUnstartedScheduledGame(for event: EventDetail, history: EventHistoryResponse?) -> Bool {
+        guard event.status?.lowercased() == "scheduled" else { return false }
+        return !sinceStartPickerOffered(for: event, history: history)
+    }
+
     /// Automatically upgrade a `pre_window_omitted: true` chart to `"all"` whenever
     /// `"Since Start"` is not offered on the page (e.g. a delayed-tip scheduled
-    /// game past `commence_time` whose `OddsChartView` hides its range picker, #13683).
+    /// game past `commence_time` whose `OddsChartView` hides its range picker, #13683),
+    /// or when an unstarted scheduled game received a non-`"all"` pre-detail read
+    /// (#16831: `events.py` returns `pre_window_omitted: false` while still applying
+    /// the 168h window cutoff).
     @MainActor
     private func upgradeDelayedUnstartedHistoryIfNeeded() async {
-        guard let ev = event,
-              OddsChartView.needsFullHistoryUpgrade(
-                  status: ev.status,
-                  commenceTime: ev.commenceTime?.asDate,
-                  history: history,
-                  selectedRange: .sinceStart
-              ) else { return }
-        await loadFullHistoryIfNeeded()
+        guard let ev = event else { return }
+        let needsOmittedUpgrade = OddsChartView.needsFullHistoryUpgrade(
+            status: ev.status,
+            commenceTime: ev.commenceTime?.asDate,
+            history: history,
+            selectedRange: .sinceStart
+        )
+        let needsUnstartedAll = Self.isUnstartedScheduledGame(for: ev, history: history)
+            && history != nil
+            && appliedHistoryRequestRange != "all"
+        guard needsOmittedUpgrade || needsUnstartedAll else { return }
+        await fetchFullHistory(markSelected: false, requireOmitted: !needsUnstartedAll)
     }
 
     /// Upgrade lazily from `range=since_start` to `range=all` only when the
@@ -658,15 +676,25 @@ final class EventDetailViewModel: ObservableObject {
     /// is hidden, #13606 / #13683).
     @MainActor
     func loadFullHistoryIfNeeded() async {
-        guard requestedHistoryRange != "all" || history?.preWindowOmitted == true else { return }
-        requestedHistoryRange = "all"
-        guard history?.preWindowOmitted == true else { return }
+        await fetchFullHistory(markSelected: true, requireOmitted: true)
+    }
+
+    @MainActor
+    private func fetchFullHistory(markSelected: Bool, requireOmitted: Bool) async {
+        if markSelected {
+            guard requestedHistoryRange != "all" || history?.preWindowOmitted == true else { return }
+            requestedHistoryRange = "all"
+        }
+        if requireOmitted {
+            guard history?.preWindowOmitted == true else { return }
+        }
         optionalReadGeneration += 1
         let generation = optionalReadGeneration
         do {
             let full = try await client.fetchEventHistory(id: eventId, hours: 168, range: "all")
             guard generation > appliedOptionalGeneration[.history, default: 0] else { return }
             history = full
+            appliedHistoryRequestRange = "all"
             appliedOptionalGeneration[.history] = generation
         } catch {
             logger.error("Full history upgrade failed for \(self.eventId): \(error)")
@@ -681,8 +709,9 @@ final class EventDetailViewModel: ObservableObject {
     private func applyOptional(_ section: OptionalSection, _ payload: OptionalPayload?, generation: Int, visit: Int) {
         if let payload, generation > appliedOptionalGeneration[section, default: 0] {
             switch payload {
-            case .history(let h):
+            case .history(let h, let requestedRange):
                 history = h
+                appliedHistoryRequestRange = requestedRange
                 appliedOptionalGeneration[section] = generation
             case .relatedFutures(let related):
                 var resolved = related
@@ -1308,7 +1337,7 @@ final class EventDetailViewModel: ObservableObject {
         let requestedGeneration = resyncGeneration ?? streamRefetchGeneration
         let pushesAtRequest = acceptedPushCount
         let answersAsks = priceReadAsks
-        let requestedRange = self.requestedHistoryRange
+        let requestedRange = effectiveHistoryRange()
         async let detailRead = client.fetchFreshEvent(id: id)
         async let historyRead = client.fetchFreshEventHistory(id: id, hours: 168, range: requestedRange)
         do {
@@ -1326,6 +1355,7 @@ final class EventDetailViewModel: ObservableObject {
             let served = LiveEventPriceReconciliation.pairedFoldRevision(in: fetched)
             adopt(fetched, recordsPriceActivity: recordsActivity)
             history = h
+            appliedHistoryRequestRange = requestedRange
             await upgradeDelayedUnstartedHistoryIfNeeded()
             priceReadAnswered = max(priceReadAnswered, answersAsks)
             // #10090 — an ordinary history read issued before this pair landed
