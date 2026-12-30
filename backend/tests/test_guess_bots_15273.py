@@ -131,6 +131,10 @@ def test_a_game_on_other_cards_is_not_shown():
 # The night's run
 
 
+class _Refused(Exception):
+    """The provider said no before generating anything, so nothing is charged."""
+
+
 class _Night:
     """Today's cards, the stored row and the three providers, all in memory."""
 
@@ -138,6 +142,9 @@ class _Night:
         self.row = None
         self.read_status = None
         self.write_status = "ok"
+        #: Which writes of the night fail, counted from 1.
+        self.failed_writes = set()
+        self.writes = 0
         self.replies = {bot.key: reply() for bot in guess_bots.BOTS}
         self.no_key = set()
         self.asked = []
@@ -149,6 +156,9 @@ class _Night:
 
     async def publish(self, _db, envelope, *, expected_generation):
         assert (self.row.generation if self.row else None) == expected_generation
+        self.writes += 1
+        if self.writes in self.failed_writes:
+            return {"status": "error"}
         if self.write_status == "ok":
             self.row = envelope
         return {"status": self.write_status}
@@ -160,9 +170,12 @@ class _Night:
         assert name == "guess_bot_play"
         assert "tools" not in kwargs and kwargs["max_retries"] == 0
         self.asked.append((client.key, kwargs["model_override"]))
+        assert client.key in self.row.payload["asked"], "asked before it was written down"
+        answer = self.replies[client.key]
+        if isinstance(answer, _Refused):
+            raise answer
         if not job_budget._reserve(llm_request._to_micros(self.cost)):
             raise llm_request.LLMBudgetExceeded("job budget exhausted")
-        answer = self.replies[client.key]
         if isinstance(answer, Exception):
             raise answer
         message = SimpleNamespace(message=SimpleNamespace(content=answer))
@@ -182,6 +195,7 @@ def night():
          patch.object(task, "get_or_freeze_daily_edition", new=AsyncMock(return_value=edition)), \
          patch.object(task, "read_snapshot", side_effect=held.read), \
          patch.object(task, "publish_cas_snapshot", side_effect=held.publish), \
+         patch.object(task, "STORE_WAIT_S", 0), \
          patch.object(task, "build_client", side_effect=held.client), \
          patch.object(task, "complete_chat_detailed", side_effect=held.complete):
         yield held
@@ -193,23 +207,69 @@ async def test_three_bots_play_once_and_later_runs_ask_nobody(night):
     assert first["played"] == ["fable", "astra", "gemini"]
     assert first["spent_usd"] == pytest.approx(0.15)
     assert night.asked == [("fable", STRONGEST_MODEL), ("astra", ASTRA_MODEL), ("gemini", GEMINI_MODEL)]
-    assert set(night.row.payload) == {"cards", "games", "spent_usd"}
+    assert set(night.row.payload) == {"cards", "games", "asked", "earlier_usd"}
+    assert night.row.payload["asked"] == pytest.approx({"fable": 0.05, "astra": 0.05, "gemini": 0.05})
     again = await task.run_play_guess_bots(now_utc=NOW)
     assert again["terminal"] == "complete" and len(night.asked) == 3
 
 
-async def test_a_bot_that_fails_is_left_out_and_asked_again_later(night, caplog):
-    night.replies["astra"] = RuntimeError("the provider is down")
+async def test_a_bot_that_may_have_played_is_left_out_for_the_day(night):
+    night.replies["astra"] = RuntimeError("the connection dropped")
     night.replies["gemini"] = "no idea"
     first = await task.run_play_guess_bots(now_utc=NOW)
     assert first["terminal"] == "partial" and first["played"] == ["fable"]
     assert first["left_out"]["gemini"] == "not_a_whole_game"
     assert set(night.row.payload["games"]) == {"fable"}
     # Both replies were paid for, or may have been.
-    assert night.row.payload["spent_usd"] == pytest.approx(0.15)
+    assert guess_bots.spent_in(night.row.payload) == pytest.approx(0.15)
     night.replies["astra"] = night.replies["gemini"] = reply()
-    assert (await task.run_play_guess_bots(now_utc=NOW))["played"] == ["fable", "astra", "gemini"]
-    assert [key for key, _ in night.asked] == ["fable", "astra", "gemini", "astra", "gemini"]
+    again = await task.run_play_guess_bots(now_utc=NOW)
+    assert again["played"] == ["fable"]
+    assert again["left_out"] == {"astra": "asked_already", "gemini": "asked_already"}
+    assert [key for key, _ in night.asked] == ["fable", "astra", "gemini"]
+
+
+async def test_a_bot_whose_provider_refused_is_asked_again_later(night):
+    night.replies["astra"] = _Refused("busy")
+    assert (await task.run_play_guess_bots(now_utc=NOW))["played"] == ["fable", "gemini"]
+    assert guess_bots.spent_in(night.row.payload) == pytest.approx(0.10)
+    night.replies["astra"] = reply()
+    assert (await task.run_play_guess_bots(now_utc=NOW))["terminal"] == "complete"
+    assert [key for key, _ in night.asked] == ["fable", "astra", "gemini", "astra"]
+
+
+@pytest.mark.parametrize("place", [0, 1, 2])
+async def test_a_game_that_could_not_be_stored_is_never_played_twice(night, place):
+    # Each bot takes two writes: before it is asked, and its game. All three tries of that game fail.
+    night.failed_writes = {2 * place + 2 + n for n in range(task.STORE_TRIES)}
+    for _ in range(3):
+        done = await task.run_play_guess_bots(now_utc=NOW)
+    keys = [bot.key for bot in guess_bots.BOTS]
+    assert sorted(key for key, _ in night.asked) == sorted(keys)
+    assert done["played"] == [key for key in keys if key != keys[place]]
+    # What it may have cost stays taken, at the most it can be.
+    most = cost_upper_bound_usd(
+        guess_bots.BOTS[place].model, guess_bots.build_messages(CARDS, "2025-06-15"), task.MAX_OUTPUT_TOKENS
+    )
+    assert night.row.payload["asked"][keys[place]] == pytest.approx(most, abs=1e-6)
+    assert done["spent_usd"] == pytest.approx(0.10 + most, abs=1e-3)
+
+
+async def test_a_game_is_stored_on_a_later_try(night):
+    night.failed_writes = {2, 3}
+    done = await task.run_play_guess_bots(now_utc=NOW)
+    assert done["terminal"] == "complete" and len(night.asked) == 3
+
+
+async def test_changed_cards_are_played_again_within_the_same_limit(night):
+    await task.run_play_guess_bots(now_utc=NOW)
+    changed = [*CARDS[:14], card(15, "chance", answer=43, prompt="Another question")]
+    edition = SimpleNamespace(pack_json={"cards": changed})
+    with patch.object(task, "get_or_freeze_daily_edition", new=AsyncMock(return_value=edition)):
+        done = await task.run_play_guess_bots(now_utc=NOW)
+    assert done["terminal"] == "complete" and len(night.asked) == 6
+    assert done["spent_usd"] == pytest.approx(0.30)
+    assert guess_bots.spent_in(night.row.payload) == pytest.approx(0.30)
 
 
 async def test_a_missing_key_is_named_and_the_others_play(night, caplog):
@@ -224,15 +284,16 @@ async def test_the_nights_limit_holds_over_every_run(night):
     night.cost = 0.45
     first = await task.run_play_guess_bots(now_utc=NOW)
     assert first["played"] == ["fable", "astra"]
+    assert first["left_out"] == {"gemini": "over_the_nights_limit"}
     second = await task.run_play_guess_bots(now_utc=NOW)
     assert second["played"] == ["fable", "astra"]
     assert second["spent_usd"] <= task.MAX_USD_PER_NIGHT
 
 
-async def test_when_the_spending_cannot_be_written_down_no_other_bot_is_asked(night):
+async def test_when_nothing_can_be_written_down_nobody_is_asked(night):
     night.write_status = "error"
     done = await task.run_play_guess_bots(now_utc=NOW)
-    assert done["terminal"] == "failed" and len(night.asked) == 1
+    assert done["terminal"] == "failed" and night.asked == []
 
 
 async def test_when_the_spending_cannot_be_read_nobody_is_asked(night):
@@ -286,7 +347,8 @@ def test_the_reply_has_each_bot_that_played_and_no_spending():
         payload={
             "cards": guess_bots.cards_fingerprint(CARDS),
             "games": {"gemini": game, "fable": game},
-            "spent_usd": 0.2,
+            "asked": {"gemini": 0.1, "fable": 0.1},
+            "earlier_usd": 0.0,
         }
     )
     got = _get("2025-06-15", pack={"cards": CARDS}, envelope=envelope)
