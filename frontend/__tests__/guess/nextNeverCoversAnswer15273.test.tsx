@@ -20,6 +20,9 @@ const NOTICE = 50;
 /** Where the lowest percentage or explanation ends, from the top of the page. */
 let answerEnds = 0;
 let scrolled = 0;
+/** Where the button is on the page when it isn't pinned. */
+let ownPlace = 0;
+let scrollBy: jest.Mock;
 let host: HTMLDivElement;
 let root: Root;
 
@@ -45,9 +48,12 @@ const pinned = () => !host.querySelector('[data-testid="next"]')!.className.spli
 
 beforeEach(() => {
   scrolled = 0;
+  ownPlace = 0;
+  scrollBy = jest.fn();
+  Object.defineProperty(window, "scrollBy", { value: scrollBy, configurable: true });
   Object.defineProperty(window, "scrollY", { get: () => scrolled, configurable: true });
   jest.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-    if (this.getAttribute("data-testid") === "next") return box(0, BUTTON);
+    if (this.getAttribute("data-testid") === "next") return box(ownPlace - scrolled, ownPlace + BUTTON - scrolled);
     return box(answerEnds - 60 - scrolled, answerEnds - scrolled);
   });
   const real = window.getComputedStyle.bind(window);
@@ -106,6 +112,33 @@ describe("the button under an answer", () => {
     scrolled = 200;
     screen(667);
     expect(pinned()).toBe(false);
+  });
+
+  it("comes on screen as the answer comes up, when the whole answer stays on screen too", () => {
+    answerEnds = 480;
+    ownPlace = 540;
+    screen(553);
+    expect(pinned()).toBe(false);
+    expect(scrollBy).toHaveBeenCalledTimes(1);
+    expect(scrollBy.mock.calls[0][0].top).toBe(540 + BUTTON + 8 - 553);
+  });
+
+  it("leaves the page alone when the button and the whole answer don't fit together", () => {
+    answerEnds = 700;
+    ownPlace = 1300;
+    screen(553);
+    expect(pinned()).toBe(false);
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
+
+  it("never moves the page later, under someone who is reading", async () => {
+    answerEnds = 530;
+    ownPlace = 640;
+    screen(667);
+    expect(pinned()).toBe(true);
+    await act(async () => setNotice(NOTICE));
+    expect(pinned()).toBe(false);
+    expect(scrollBy).not.toHaveBeenCalled();
   });
 
   it("is the same pinned button as everywhere else in the game when nothing is in its way", () => {

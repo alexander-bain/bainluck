@@ -121,6 +121,15 @@ export function scrollToShowOnPage(doc: Document, viewportHeight: number, target
 /** An answer's percentages and the words that explain them: what the button under it must not cover. */
 const ANSWER_TO_READ = '[data-testid="context"], [data-testid^="world-number"], [data-testid="row-percent"]';
 
+/** Where the answer's percentages and explanation are now, or null when `cta` isn't under one. */
+function answerToRead(cta: HTMLElement | null): Span | null {
+  const answer = cta?.closest?.("section");
+  if (!answer) return null;
+  const read = Array.from(answer.querySelectorAll(ANSWER_TO_READ), spanOf).filter((s): s is Span => s !== null);
+  if (read.length === 0) return null;
+  return { top: Math.min(...read.map((s) => s.top)), bottom: Math.max(...read.map((s) => s.bottom)) };
+}
+
 /**
  * Whether the button under an answer, pinned above the bars, would sit on the answer's percentages
  * or explanation with the page at its top. `cta` keeps its `bottom` when it isn't pinned, so the
@@ -128,13 +137,25 @@ const ANSWER_TO_READ = '[data-testid="context"], [data-testid^="world-number"], 
  */
 export function pinnedButtonCovers(cta: HTMLElement | null): boolean {
   const win = cta?.ownerDocument.defaultView;
-  const answer = cta?.closest?.("section");
-  if (!cta || !win || !answer) return false;
+  const read = answerToRead(cta);
+  if (!cta || !win || !read) return false;
   const height = cta.getBoundingClientRect().height;
   const gap = Number.parseFloat(win.getComputedStyle(cta).bottom);
   if (height <= 0 || !Number.isFinite(gap)) return false;
-  const read = Array.from(answer.querySelectorAll(ANSWER_TO_READ), spanOf).filter((s): s is Span => s !== null);
-  if (read.length === 0) return false;
-  const lowest = Math.max(...read.map((s) => s.bottom)) + win.scrollY;
-  return lowest + VIEW_MARGIN_PX > win.innerHeight - gap - height;
+  return read.bottom + win.scrollY + VIEW_MARGIN_PX > win.innerHeight - gap - height;
+}
+
+/**
+ * How far down to move the page so a button in its own place under the answer can be tapped with
+ * every percentage and the explanation still on screen. 0 when it already can be, and when they
+ * don't fit together: then the page stays put.
+ */
+export function scrollToButtonUnderAnswer(cta: HTMLElement | null): number {
+  const win = cta?.ownerDocument.defaultView;
+  const read = answerToRead(cta);
+  const button = spanOf(cta);
+  if (!cta || !win || !read || !button) return 0;
+  const clear = clearArea(cta.ownerDocument, win.innerHeight, read.top);
+  const by = scrollToShow([button], read.top, clear);
+  return showsEnough({ top: button.top - by, bottom: button.bottom - by }, clear) ? by : 0;
 }

@@ -4,11 +4,12 @@
 // top of whatever the page has there. On a short phone with the notice up that was the big
 // percentage itself (#15273). Here it stays pinned only while the percentage and the words that
 // explain it clear it at the top of the page. Scrolling only moves them further up, so then it
-// never covers them. When they don't clear it, the button takes its own place under the answer.
+// never covers them. When they don't clear it, the button takes its own place under the answer, and
+// the page moves once, as the answer comes up, if that shows the button and the whole answer.
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-import { pinnedButtonCovers } from "@/lib/guess/keepInView";
+import { pinnedButtonCovers, scrollToButtonUnderAnswer } from "@/lib/guess/keepInView";
 
 import { GAME_STICKY_CTA_CLASS } from "./playStyles";
 
@@ -17,10 +18,18 @@ const useBeforePaint = typeof window === "undefined" ? useEffect : useLayoutEffe
 export function PinnedNext({ children, className = "", testId }: { children: ReactNode; className?: string; testId?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [covers, setCovers] = useState(false);
+  const arrived = useRef(false);
 
   // After every render: the next card's answer is drawn in the same place.
   useBeforePaint(() => {
-    setCovers(pinnedButtonCovers(ref.current));
+    const now = pinnedButtonCovers(ref.current);
+    setCovers(now);
+    // Wait for the button to be in its place before measuring how far away it is. Never again
+    // after that: the page doesn't move under someone who is reading.
+    if (arrived.current || now !== covers) return;
+    arrived.current = true;
+    const by = now ? scrollToButtonUnderAnswer(ref.current) : 0;
+    if (by > 0) window.scrollBy({ top: by, left: 0, behavior: "instant" as ScrollBehavior });
   });
 
   // The notice comes and goes, opens its details, and phones turn or hide their own bars.
