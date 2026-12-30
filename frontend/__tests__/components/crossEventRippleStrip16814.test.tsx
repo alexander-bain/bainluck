@@ -307,4 +307,95 @@ describe("CrossEventRippleStrip (#16814)", () => {
       host.remove();
     }
   });
+
+  it("suppresses settled, voided, cancelled, pinned, withheld, and non-finite ripples", () => {
+    const valid = SAMPLE_LIVE_COMPOSITION.ripples[0];
+    const filteredHtml = renderHtml(
+      <CrossEventRippleStrip
+        composition={{
+          ...SAMPLE_LIVE_COMPOSITION,
+          ripples: [
+            valid,
+            { ...valid, market_id: 201, label: "Settled Market", status: "resolved" },
+            { ...valid, market_id: 202, label: "Voided Market", status: "voided" },
+            { ...valid, market_id: 203, label: "Cancelled Market", status: "cancelled" },
+            { ...valid, market_id: 204, label: "Settled Flag", settled: true },
+            { ...valid, market_id: 205, label: "Winner Flag", is_winner: true },
+            { ...valid, market_id: 206, label: "Pinned Mark", source_mark: { state: "pinned", label: "Pinned" } },
+            { ...valid, market_id: 207, label: "Withheld Mark", source_mark: { state: "withheld", label: "Withheld" } },
+            { ...valid, market_id: 208, label: "Withheld Bool", source_mark: { state: "quoted", withheld: true } },
+            { ...valid, market_id: 209, label: "NaN Delta", delta_1h_points: Number.NaN },
+          ],
+        }}
+      />
+    );
+    expect(filteredHtml).toContain("Win AFC East");
+    for (const hidden of [
+      "Settled Market",
+      "Voided Market",
+      "Cancelled Market",
+      "Settled Flag",
+      "Winner Flag",
+      "Pinned Mark",
+      "Withheld Mark",
+      "Withheld Bool",
+      "NaN Delta",
+    ]) {
+      expect(filteredHtml).not.toContain(hidden);
+    }
+
+    // Returns empty string when every ripple is suppressed.
+    expect(
+      renderHtml(
+        <CrossEventRippleStrip
+          composition={{
+            ...SAMPLE_LIVE_COMPOSITION,
+            ripples: [{ ...valid, status: "settled" }],
+          }}
+        />
+      )
+    ).toBe("");
+  });
+
+  it("hides withheld baseline zero-bid output while rendering valid +8.0 pts control", () => {
+    // When baseline zero-bid withholding omits the move server-side, strip renders nothing.
+    expect(
+      renderHtml(
+        <CrossEventRippleStrip
+          composition={{
+            ...SAMPLE_LIVE_COMPOSITION,
+            ripples: [],
+            ripple_context: {
+              ...SAMPLE_LIVE_COMPOSITION.ripple_context,
+              withheld_unmoved_count: 1,
+            },
+          }}
+        />
+      )
+    ).toBe("");
+
+    // Valid opening quote control (5%/7% -> 13%/15%) renders 14% and +8.0 pts.
+    const validControlHtml = renderHtml(
+      <CrossEventRippleStrip
+        composition={{
+          ...SAMPLE_LIVE_COMPOSITION,
+          ripples: [
+            {
+              ...SAMPLE_LIVE_COMPOSITION.ripples[0],
+              probability: 0.14,
+              delta_1h: 0.08,
+              delta_1h_points: 8.0,
+              source_mark: {
+                state: "single",
+                label: "Kalshi",
+                sources: ["kalshi"],
+              },
+            },
+          ],
+        }}
+      />
+    );
+    expect(validControlHtml).toContain("14%");
+    expect(validControlHtml).toContain("+8.0 pts");
+  });
 });

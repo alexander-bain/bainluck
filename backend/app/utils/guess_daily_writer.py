@@ -38,6 +38,8 @@ from app.services.llm_models import (
     _UNSET,
     MODELS,
     STRONGEST_MODEL,
+    default_effort_for_task,
+    effort_for_task,
     estimate_cost_usd,
     extract_advisor_iteration_tokens,
     resolve_model,
@@ -108,7 +110,10 @@ WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS = 32_000
 WRITER_TEMPERATURE = 0.4
 MAX_CANDIDATES_PER_TOPIC = 60
 SECOND_LOOK_MAX_OUTPUT_TOKENS = 16_000
-SECOND_LOOK_EFFORT = "high"
+# Call 187's "high second look". The value is the model registry's (#11042), where
+# LLM_EFFORT_GUESS_DAILY_SECOND_LOOK can change it for a deploy without a code change;
+# the two calls below send whatever the registry answers at that moment.
+SECOND_LOOK_EFFORT = default_effort_for_task("guess_daily_second_look")
 # Call 205 (amending Call 187): default writer calls start at high, with medium on cutoff retry;
 # max leaves the default writer path until a levels run shows it finishing within room.
 WRITER_PRIMARY_EFFORT = "high"
@@ -5944,8 +5949,6 @@ def _run_second_look_check(
     """Run the second-look model on mechanically valid cards and return per-idx verdicts."""
     messages = _build_second_look_messages(cards, market_details)
     call_started = time.monotonic()
-    sl_model = resolve_model("guess_daily_second_look", today=call_day)
-    sl_effort = SECOND_LOOK_EFFORT if MODELS[sl_model].provider == "anthropic" else _UNSET
     try:
         chat_res = complete_chat_detailed(
             "guess_daily_second_look",
@@ -5957,7 +5960,6 @@ def _run_second_look_check(
             job_budget=budget,
             today=call_day,
             stream=True,
-            effort_override=sl_effort,
             response_format={"type": "json_object"},
         )
     except LLMCallRefused as exc:
@@ -5993,7 +5995,7 @@ def _run_second_look_check(
         stage="second_look",
         step=step_label,
         model=chat_res.model,
-        effort=SECOND_LOOK_EFFORT,
+        effort=effort_for_task("guess_daily_second_look", chat_res.model),
         input_tokens=p_tok,
         output_tokens=c_tok,
         thinking_chars=_extract_thinking_chars(resp),
@@ -6095,8 +6097,6 @@ def _run_day_subject_overlap_check(
         {"role": "user", "content": json.dumps({"cards": items}, ensure_ascii=True, separators=(",", ":"))},
     ]
     call_started = time.monotonic()
-    ov_model = resolve_model("guess_daily_second_look", today=call_day)
-    ov_effort = SECOND_LOOK_EFFORT if MODELS[ov_model].provider == "anthropic" else _UNSET
     try:
         chat_res = complete_chat_detailed(
             "guess_daily_second_look",
@@ -6108,7 +6108,6 @@ def _run_day_subject_overlap_check(
             job_budget=budget,
             today=call_day,
             stream=True,
-            effort_override=ov_effort,
             response_format={"type": "json_object"},
         )
     except Exception as exc:
@@ -6129,7 +6128,7 @@ def _run_day_subject_overlap_check(
         stage="day_overlap",
         step="all",
         model=chat_res.model,
-        effort=SECOND_LOOK_EFFORT,
+        effort=effort_for_task("guess_daily_second_look", chat_res.model),
         input_tokens=p_tok,
         output_tokens=c_tok,
         thinking_chars=_extract_thinking_chars(resp),

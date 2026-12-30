@@ -229,6 +229,27 @@ describe("#15273: three invitations on an ad visitor's five-card score, shown at
     });
   });
 
+  // The tab's storage is gone, and with it the version. The screen is version a's, but nobody drew it.
+  it.each([["directly", "/guess"], ["by the same ad", AD]])("a score opened again in a new tab, %s, is in no version", async (_how, address) => {
+    jest.spyOn(Math, "random").mockReturnValue(0.4);
+    await open(AD);
+    await playToScore();
+    await act(async () => root?.unmount());
+    window.sessionStorage.clear();
+    resetVersionsForTests();
+    jest.mocked(globalThis.fetch).mockClear();
+
+    await open(address);
+    await settle(() => find("carry-on") !== null || find("ask-a-friend-send") !== null);
+    if (find("carry-on")) await click("carry-on");
+    await settle(() => find("ask-a-friend-send") !== null);
+    await click("ask-a-friend-send");
+    const link = new URL(share.mock.calls[0][0].url).searchParams;
+    expect(link.get("utm_content")).toBe("five_card_surprise_other");
+    expect(friendQuestionFrom(link, PACK)).toEqual({ index: 1, pick: PICKS[1] });
+    expect(counted()).toEqual([]);
+  });
+
   it("draws nothing for an ordinary visitor", async () => {
     await open("/guess?from=start");
     await playToScore();

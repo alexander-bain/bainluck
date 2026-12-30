@@ -301,7 +301,7 @@ describe('the Preferences status sentence cannot overclaim', () => {
     expect(text).toContain('would not save');
   });
 
-  it('the undecided state says nothing loads', () => {
+  it('the undecided state says analytics is off', () => {
     expect(telemetryStatusText(null, durable)).toContain("haven't chosen yet");
   });
 

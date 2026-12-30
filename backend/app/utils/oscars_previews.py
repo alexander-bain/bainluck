@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 PREVIEWS_REDIS_KEY = "bainluck:precompute:oscars_previews"
 
 # Hourly. The blurbs are derived from 24h movement, so this is far more often than
-# the content can meaningfully change — the cost is six gpt-4o-mini calls an hour,
+# the content can meaningfully change — the cost is six small-model calls an hour,
 # and the benefit is that "generated_at" is never a surprise.
 #
 # The beat itself is a `crontab(minute="7")`, not this number: an hourly interval

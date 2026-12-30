@@ -38,7 +38,8 @@ import {
   NFL_PLAYOFFS_TO_SUPER_BOWL_CLUBS,
   NFL_SWING_GAMES_THIS_WEEK,
   STEELERS_BENGALS_PROP_BOARD,
-  formatPct,
+  shownPair,
+  shownPercent,
   resolveNflKidSafeArt,
   type NflArtAsset,
   type NflLookSheetContract,
@@ -50,7 +51,6 @@ import {
   GROUPING_GRADE_LABELS,
   type GroupingGrade,
 } from "@/lib/ranking/groupingGradeSession";
-import { renderedPercent } from "@/lib/renderedPercent";
 
 interface NflArtBadgeProps {
   subject: string;
@@ -161,8 +161,8 @@ export function NflPlayoffsToSuperBowlSectionCard({
 
       <div className="mt-3 divide-y divide-surface-border">
         {visibleClubs.map((club, idx) => {
-          const playoffPct = renderedPercent(club.make_playoffs_probability) ?? 0;
-          const sbPct = renderedPercent(club.win_super_bowl_probability) ?? 0;
+          const playoffPct = shownPercent(club, "make_playoffs_probability");
+          const sbPct = shownPercent(club, "win_super_bowl_probability");
           const clinched = club.make_playoffs_probability >= 0.70;
           return (
             <div
@@ -199,11 +199,11 @@ export function NflPlayoffsToSuperBowlSectionCard({
                         <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface-elevated">
                           <div
                             className="h-full rounded-full bg-text-muted"
-                            style={{ width: `${Math.max(4, playoffPct)}%` }}
+                            style={{ width: `${Math.max(4, playoffPct.pct)}%` }}
                           />
                         </div>
                         <span className="w-11 text-right text-xs font-semibold tabular-nums text-text-secondary">
-                          {playoffPct}%
+                          {playoffPct.text}
                         </span>
                       </>
                     ) : clinched ? (
@@ -233,13 +233,13 @@ export function NflPlayoffsToSuperBowlSectionCard({
                         className="h-full rounded-full bg-accent-brand"
                         style={{
                           width: `${
-                            simulateSettled && !clinched ? 0 : Math.max(4, sbPct * 3)
+                            simulateSettled && !clinched ? 0 : Math.max(4, sbPct.pct * 3)
                           }%`,
                         }}
                       />
                     </div>
                     <span className="w-11 text-right text-sm font-bold tabular-nums text-text-primary">
-                      {simulateSettled && !clinched ? "0%" : `${sbPct}%`}
+                      {simulateSettled && !clinched ? "Out" : sbPct.text}
                     </span>
                   </div>
                 </div>
@@ -327,8 +327,8 @@ export function NflConferencePathsSectionCard({
 
       <div className="mt-2.5 space-y-2.5">
         {entries.map((entry) => {
-          const reachPct = renderedPercent(entry.reach_conf_final_probability) ?? 0;
-          const winPct = renderedPercent(entry.win_conference_probability) ?? 0;
+          const reachPct = shownPercent(entry, "reach_conf_final_probability");
+          const winPct = shownPercent(entry, "win_conference_probability");
           return (
             <div
               key={entry.club_key}
@@ -355,12 +355,12 @@ export function NflConferencePathsSectionCard({
                 </div>
                 <div className="shrink-0 text-right tabular-nums">
                   <div className="text-sm font-bold text-text-primary">
-                    {winPct}% win {confLabel}
+                    {winPct.text} win {confLabel}
                   </div>
                   <div className="text-xs text-text-secondary">
-                    {simulateSettled && reachPct >= 34
+                    {simulateSettled && reachPct.pct >= 34
                       ? `✓ In ${confLabel} Final`
-                      : `${reachPct}% reach`}
+                      : `${reachPct.text} reach`}
                   </div>
                 </div>
               </div>
@@ -370,18 +370,18 @@ export function NflConferencePathsSectionCard({
                 <div className="relative h-3 w-full overflow-hidden rounded-full bg-surface-elevated">
                   <div
                     className="h-full rounded-full bg-surface-border"
-                    style={{ width: `${Math.max(8, reachPct)}%` }}
-                    title={`Reach ${confLabel} Championship: ${reachPct}%`}
+                    style={{ width: `${Math.max(8, reachPct.pct)}%` }}
+                    title={`Reach ${confLabel} Championship: ${reachPct.text}`}
                   />
                   <div
                     className="absolute inset-y-0 left-0 rounded-full bg-accent-brand"
-                    style={{ width: `${Math.max(4, winPct)}%` }}
-                    title={`Win ${confLabel} Championship: ${winPct}%`}
+                    style={{ width: `${Math.max(4, winPct.pct)}%` }}
+                    title={`Win ${confLabel} Championship: ${winPct.text}`}
                   />
                 </div>
                 <div className="mt-1 flex items-center justify-between text-xs text-text-muted">
-                  <span>Reach {confLabel} Final: {reachPct}%</span>
-                  <span>Win {confLabel}: {winPct}%</span>
+                  <span>Reach {confLabel} Final: {reachPct.text}</span>
+                  <span>Win {confLabel}: {winPct.text}</span>
                 </div>
               </div>
             </div>
@@ -482,7 +482,7 @@ export function NflDivisionRacesByShapeSectionCard({
 
               <div className="mt-2.5 grid grid-cols-2 gap-2">
                 {div.candidates.map((c) => {
-                  const pct = renderedPercent(c.probability) ?? 0;
+                  const { text } = shownPercent(c, "probability");
                   return (
                     <div
                       key={c.abbreviation}
@@ -501,7 +501,7 @@ export function NflDivisionRacesByShapeSectionCard({
                           {c.team.split(" ").slice(-1)[0]}
                         </div>
                         <div className="text-sm font-bold tabular-nums text-text-primary">
-                          {pct}%
+                          {text}
                         </div>
                       </div>
                     </div>
@@ -523,10 +523,10 @@ export function NflDivisionRacesByShapeSectionCard({
             const c1 = div.candidates[0];
             const c2 = div.candidates[1];
             const c3 = div.candidates[2];
-            const p1 = renderedPercent(c1.probability) ?? 0;
-            const p2 = renderedPercent(c2.probability) ?? 0;
-            const p3 = c3 ? renderedPercent(c3.probability) : null;
-            const leftShare = Math.round((p1 / Math.max(1, p1 + p2)) * 100);
+            const p1 = shownPercent(c1, "probability");
+            const p2 = shownPercent(c2, "probability");
+            const p3 = c3 ? shownPercent(c3, "probability") : null;
+            const leftShare = Math.round((p1.pct / Math.max(1, p1.pct + p2.pct)) * 100);
             return (
               <div
                 key={div.division}
@@ -555,7 +555,7 @@ export function NflDivisionRacesByShapeSectionCard({
                         {c1.team}
                       </span>
                       <span className="text-sm font-bold tabular-nums text-accent-brand">
-                        {p1}%
+                        {p1.text}
                       </span>
                     </div>
                   </div>
@@ -566,7 +566,7 @@ export function NflDivisionRacesByShapeSectionCard({
                         {c2.team}
                       </span>
                       <span className="text-sm font-bold tabular-nums text-text-secondary">
-                        {p2}%
+                        {p2.text}
                       </span>
                     </div>
                     <NflArtBadge
@@ -592,7 +592,7 @@ export function NflDivisionRacesByShapeSectionCard({
                 </div>
                 {c3 && p3 !== null && (
                   <div className="mt-1 text-xs text-text-muted">
-                    Also in {div.division}: {c3.team} ({p3}%)
+                    Also in {div.division}: {c3.team} ({p3.text})
                   </div>
                 )}
               </div>
@@ -633,11 +633,11 @@ export function NflDivisionRacesByShapeSectionCard({
                   </div>
                   <div className="mt-0.5 flex items-baseline gap-2 text-xs tabular-nums">
                     <span className="text-sm font-bold text-accent-positive">
-                      {formatPct(leader.probability)} division
+                      {shownPercent(leader, "probability").text} division
                     </span>
                     {chaser && (
                       <span className="truncate text-text-muted">
-                        · Next: {chaser.abbreviation} {formatPct(chaser.probability)}
+                        · Next: {chaser.abbreviation} {shownPercent(chaser, "probability").text}
                       </span>
                     )}
                   </div>
@@ -684,8 +684,8 @@ export function NflAwardsSpotlightSectionCard({
       {/* MVP Top-3 Podium */}
       <div className="mt-3 grid grid-cols-3 gap-2">
         {mvpPodium.map((cand, idx) => {
-          const winPct = renderedPercent(cand.winner_probability) ?? 0;
-          const finPct = renderedPercent(cand.finalist_probability) ?? 0;
+          const winPct = shownPercent(cand, "winner_probability");
+          const finPct = shownPercent(cand, "finalist_probability");
           const rankLabel = idx === 0 ? "#1 Favorite" : idx === 1 ? "#2 Contender" : "#3 Contender";
           return (
             <div
@@ -717,13 +717,13 @@ export function NflAwardsSpotlightSectionCard({
                 {cand.team_abbr} · {cand.position}
               </div>
               <div className="mt-1.5 text-lg font-bold tabular-nums text-text-primary">
-                {winPct}%
+                {winPct.text}
               </div>
               <div className="text-xs font-medium text-text-secondary">
                 to win MVP
               </div>
               <div className="mt-1 rounded border border-surface-border bg-surface-card px-2 py-0.5 text-xs font-semibold tabular-nums text-text-secondary">
-                {simulateSettled ? "✓ Finalist" : `${finPct}% finalist`}
+                {simulateSettled ? "✓ Finalist" : `${finPct.text} finalist`}
               </div>
             </div>
           );
@@ -738,8 +738,8 @@ export function NflAwardsSpotlightSectionCard({
         </div>
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
           {mvpChasers.map((cand) => {
-            const winPct = renderedPercent(cand.winner_probability) ?? 0;
-            const finPct = renderedPercent(cand.finalist_probability) ?? 0;
+            const winPct = shownPercent(cand, "winner_probability");
+            const finPct = shownPercent(cand, "finalist_probability");
             return (
               <div
                 key={cand.player_key}
@@ -765,10 +765,10 @@ export function NflAwardsSpotlightSectionCard({
                 </div>
                 <div className="shrink-0 text-right text-xs tabular-nums">
                   <div className="font-semibold text-text-secondary">
-                    {simulateSettled ? "✓ Finalist" : `${finPct}% finalist`}
+                    {simulateSettled ? "✓ Finalist" : `${finPct.text} finalist`}
                   </div>
                   <div className="font-bold text-text-primary">
-                    {winPct}% win
+                    {winPct.text} win
                   </div>
                 </div>
               </div>
@@ -785,8 +785,11 @@ export function NflAwardsSpotlightSectionCard({
         </div>
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
           {NFL_OPOY_CANDIDATES.map((cand) => {
-            const winPct = renderedPercent(cand.winner_probability) ?? 0;
-            const finPct = renderedPercent(cand.finalist_probability);
+            const winPct = shownPercent(cand, "winner_probability");
+            const finPct =
+              cand.finalist_probability === null
+                ? null
+                : shownPercent(cand, "finalist_probability");
             return (
               <div
                 key={cand.player_key}
@@ -812,11 +815,11 @@ export function NflAwardsSpotlightSectionCard({
                 </div>
                 <div className="shrink-0 text-right text-xs tabular-nums">
                   <div className="font-bold text-accent-brand">
-                    {winPct}% win OPOY
+                    {winPct.text} win OPOY
                   </div>
                   {finPct !== null && (
                     <div className="font-semibold text-text-secondary">
-                      {finPct}% finalist
+                      {finPct.text} finalist
                     </div>
                   )}
                 </div>
@@ -856,10 +859,9 @@ export function NflSwingGamesSectionCard({
 
       <div className="mt-3 space-y-2.5">
         {NFL_SWING_GAMES_THIS_WEEK.map((game) => {
-          const awayWin = renderedPercent(game.away_win_prob) ?? 50;
-          const homeWin = renderedPercent(game.home_win_prob) ?? 50;
-          const awayPlayoff = renderedPercent(game.away_playoff_prob) ?? 0;
-          const homePlayoff = renderedPercent(game.home_playoff_prob) ?? 0;
+          const [awayWin, homeWin] = shownPair(game, "away_win_prob", "home_win_prob");
+          const awayPlayoff = shownPercent(game, "away_playoff_prob");
+          const homePlayoff = shownPercent(game, "home_playoff_prob");
           return (
             <div
               key={game.event_id}
@@ -892,12 +894,12 @@ export function NflSwingGamesSectionCard({
                         {game.away_team}
                       </span>
                       <span className="ml-1.5 inline-block whitespace-nowrap text-xs text-text-muted">
-                        ({game.away_record} · {awayPlayoff}% playoffs)
+                        ({game.away_record} · {awayPlayoff.text} playoffs)
                       </span>
                     </div>
                   </div>
                   <span className="shrink-0 whitespace-nowrap text-sm font-bold tabular-nums text-text-secondary">
-                    {awayWin}% win
+                    {awayWin.text} win
                   </span>
                 </div>
 
@@ -917,12 +919,12 @@ export function NflSwingGamesSectionCard({
                         {game.home_team}
                       </span>
                       <span className="ml-1.5 inline-block whitespace-nowrap text-xs text-text-muted">
-                        ({game.home_record} · {homePlayoff}% playoffs)
+                        ({game.home_record} · {homePlayoff.text} playoffs)
                       </span>
                     </div>
                   </div>
                   <span className="shrink-0 whitespace-nowrap text-sm font-bold tabular-nums text-accent-brand">
-                    {homeWin}% win
+                    {homeWin.text} win
                   </span>
                 </div>
               </div>
@@ -931,11 +933,11 @@ export function NflSwingGamesSectionCard({
               <div className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-surface-card">
                 <div
                   className="h-full bg-text-muted"
-                  style={{ width: `${awayWin}%` }}
+                  style={{ width: `${awayWin.pct}%` }}
                 />
                 <div
                   className="h-full bg-accent-brand"
-                  style={{ width: `${homeWin}%` }}
+                  style={{ width: `${homeWin.pct}%` }}
                 />
               </div>
               <p className="mt-1.5 text-xs text-text-secondary">
@@ -964,6 +966,7 @@ export function NflTooManyPropsSectionCard({
   const [activeCategory, setActiveCategory] =
     useState<NflPropDrawerCategoryKey>("receiving");
   const board = STEELERS_BENGALS_PROP_BOARD;
+  const [awayWin, homeWin] = shownPair(board, "away_win_prob", "home_win_prob");
   const categoryKeys: NflPropDrawerCategoryKey[] = [
     "receiving",
     "passing",
@@ -1006,7 +1009,7 @@ export function NflTooManyPropsSectionCard({
           </h3>
         </div>
         <span className="shrink-0 whitespace-nowrap rounded-full border border-surface-border bg-surface-elevated px-2.5 py-0.5 text-xs font-bold tabular-nums text-text-primary">
-          PIT {renderedPercent(board.away_win_prob)}% · CIN {renderedPercent(board.home_win_prob)}%
+          PIT {awayWin.text} · CIN {homeWin.text}
         </span>
       </div>
       <p className="mt-1 text-xs text-text-secondary">
@@ -1046,13 +1049,13 @@ export function NflTooManyPropsSectionCard({
                 <div className="mt-1 flex items-center justify-between text-xs tabular-nums">
                   <span className="text-text-secondary">{star.primary_label}</span>
                   <span className="font-bold text-accent-brand">
-                    {formatPct(star.primary_probability)}
+                    {shownPercent(star, "primary_probability").text}
                   </span>
                 </div>
                 <div className="mt-0.5 flex items-center justify-between text-xs tabular-nums">
                   <span className="text-text-secondary">{star.secondary_label}</span>
                   <span className="font-bold text-text-primary">
-                    {formatPct(star.secondary_probability)}
+                    {shownPercent(star, "secondary_probability").text}
                   </span>
                 </div>
               </div>
@@ -1069,8 +1072,7 @@ export function NflTooManyPropsSectionCard({
         </div>
         <div className="mt-2 space-y-2">
           {board.coin_flips.map((flip) => {
-            const leftPct = renderedPercent(flip.left_probability) ?? 50;
-            const rightPct = renderedPercent(flip.right_probability) ?? 50;
+            const [left, right] = shownPair(flip, "left_probability", "right_probability");
             return (
               <div
                 key={flip.label}
@@ -1084,20 +1086,20 @@ export function NflTooManyPropsSectionCard({
                 </div>
                 <div className="mt-1.5 flex items-center justify-between text-xs font-semibold tabular-nums">
                   <span className="text-text-primary">
-                    {flip.left_side} ({leftPct}%)
+                    {flip.left_side} ({left.text})
                   </span>
                   <span className="text-text-secondary">
-                    {flip.right_side} ({rightPct}%)
+                    {flip.right_side} ({right.text})
                   </span>
                 </div>
                 <div className="mt-1 flex h-2 w-full overflow-hidden rounded-full bg-surface-elevated">
                   <div
                     className="h-full bg-accent-brand"
-                    style={{ width: `${leftPct}%` }}
+                    style={{ width: `${left.pct}%` }}
                   />
                   <div
                     className="h-full bg-text-muted"
-                    style={{ width: `${rightPct}%` }}
+                    style={{ width: `${right.pct}%` }}
                   />
                 </div>
               </div>
@@ -1131,7 +1133,7 @@ export function NflTooManyPropsSectionCard({
                   {cand.player.split(" ").slice(-1)[0]}
                 </div>
                 <div className="text-xs font-bold tabular-nums text-text-primary">
-                  {formatPct(cand.probability)} 1st TD
+                  {shownPercent(cand, "probability").text} 1st TD
                 </div>
               </div>
             </div>
@@ -1142,7 +1144,7 @@ export function NflTooManyPropsSectionCard({
             Game Special · Weather Delay (Steelers at Bengals)
           </span>
           <span className="shrink-0 whitespace-nowrap font-bold tabular-nums text-text-primary">
-            {formatPct(board.weather_delay_probability)} chance
+            {shownPercent(board, "weather_delay_probability").text} chance
           </span>
         </div>
       </div>
@@ -1234,7 +1236,7 @@ export function NflTooManyPropsSectionCard({
 
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {ladder.milestones.map((m) => {
-                      const pct = renderedPercent(m.probability) ?? 0;
+                      const { pct, text } = shownPercent(m, "probability");
                       return (
                         <span
                           key={m.threshold_label}
@@ -1245,7 +1247,7 @@ export function NflTooManyPropsSectionCard({
                           }`}
                         >
                           <span>{m.threshold_label}:</span>
-                          <span>{pct}%</span>
+                          <span>{text}</span>
                         </span>
                       );
                     })}

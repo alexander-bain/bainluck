@@ -62,6 +62,14 @@ export default function PrivacyPage() {
           hosting, sign-in, analytics, notifications, email and AI services.
           They handle information for that work.
         </p>
+        <p className="text-base text-text-primary leading-relaxed">
+          If you come from one of our ads on Facebook or Instagram, we tell Meta
+          when you play your fifth card, so it can show our ads to people who
+          like to play. We do not send your answers, name or email. Meta&apos;s
+          code also collects your IP address, browser and device details and the
+          page address, and uses cookies. Meta may use this to measure ads and
+          choose who sees them, on its own apps and elsewhere.
+        </p>
       </section>
 
       <section className="space-y-3">
@@ -70,6 +78,25 @@ export default function PrivacyPage() {
           You can turn notifications and email off. To delete your account or
           ask about your information, write to us. Where you live may give you
           more rights; write to us for those too.
+        </p>
+        <p className="text-base text-text-primary leading-relaxed">
+          If you do not want us to tell Meta, press Decline on the privacy notice
+          before your fifth card, or press either button in{" "}
+          <a
+            href="/preferences#telemetry"
+            className="text-accent-brand underline hover:no-underline"
+          >
+            Privacy choices
+          </a>
+          . If your browser asks sites not to track or share, we do not tell Meta.
+          For ads across other sites, see{" "}
+          <a
+            href="https://www.aboutads.info/choices"
+            className="text-accent-brand underline hover:no-underline"
+          >
+            aboutads.info/choices
+          </a>
+          .
         </p>
       </section>
 
