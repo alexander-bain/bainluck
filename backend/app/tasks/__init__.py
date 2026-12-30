@@ -975,6 +975,8 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     "app.tasks.materialize_finished_event_charts",
     # #12619 / 443: A: daily /guess 30-day retention sweep + PT pack freeze.
     "app.tasks.guess_daily_maintenance",
+    # #15273: the AI bots play the day's cards once they are set.
+    "app.tasks.play_guess_bots",
     # #14564 / 606: A, 609: A: nightly /guess return forecast + morning grading.
     "app.tasks.compute_guess_return_forecast",
     "app.tasks.grade_guess_return_forecast",
@@ -8886,6 +8888,13 @@ def guess_daily_maintenance(self):
     return _tracked_run("guess_daily_maintenance", run_guess_daily_maintenance())
 
 
+@celery_app.task(bind=True, soft_time_limit=840, time_limit=900, name="app.tasks.play_guess_bots")
+def play_guess_bots(self):
+    """Have each AI bot that has no game yet play today's PT /guess cards, under $1 a night (#15273)."""
+    from app.tasks.guess_bots import run_play_guess_bots
+    return _tracked_run("play_guess_bots", run_play_guess_bots())
+
+
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precheck_tomorrow_guess_daily")
 def precheck_tomorrow_guess_daily(self):
     """Verify tomorrow's PT /guess set against live markets the night before and alert on any short step."""
@@ -11800,6 +11809,14 @@ celery_app.conf.beat_schedule = {
     "guess-daily-maintenance": {
         "task": "app.tasks.guess_daily_maintenance",
         "schedule": crontab(minute=5, hour=8),
+        "options": {"queue": "background"},
+    },
+    # #15273 — the AI bots play today's PT /guess cards after the 08:05 freeze. The two later runs
+    # ask only a bot that is still missing, and cost nothing when all three have played. On `background`
+    # because the providers' keys are set on that app.
+    "play-guess-bots": {
+        "task": "app.tasks.play_guess_bots",
+        "schedule": crontab(minute=12, hour="8,10,13"),
         "options": {"queue": "background"},
     },
     # #12031 — daily 90-day search_query_logs retention (dry-run log until SEARCH_LOG_RETENTION_ENABLED=1).

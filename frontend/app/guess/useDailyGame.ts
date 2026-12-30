@@ -11,6 +11,7 @@ import { usePlayChances } from "@/hooks/usePlayChances";
 import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
+import { loadBots, type BotGame } from "@/lib/guess/bots";
 import { addToCrowd, loadCrowd, rightOfFirstTen, type Crowd } from "@/lib/guess/crowd";
 import {
   AFTER_FIVE_TEST,
@@ -305,6 +306,8 @@ export interface DailyGameProps {
   examples?: readonly GuessFirstScreenExample[] | null;
   showDailyEmailReminder?: boolean;
 }
+
+const NO_BOTS: BotGame[] = [];
 
 export function useDailyGame({
   pack,
@@ -1689,24 +1692,29 @@ export function useDailyGame({
     total > pack.perRound &&
     stepIsTaps(pack, 0);
   const adFiveCards = adScoreAfterFive && game.index + 1 === pack.perRound;
-  // The version that names the crowd as the next rival. Asked for with card 5, so it is there with the score.
-  const wantsCrowd =
+  // The version with rivals. Both are asked for with card 5, so the crowd is there with the score.
+  const wantsRivals =
     adScoreAfterFive &&
     isToday &&
     game.index + 1 >= pack.perRound &&
     versionOf(RIVALS_TEST, RIVALS_VERSIONS, pack.id) === "b";
   const [loadedCrowd, setLoadedCrowd] = useState<{ day: string; crowd: Crowd | null } | null>(null);
-  const crowd = wantsCrowd && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
+  const crowd = wantsRivals && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
+  const [loadedBots, setLoadedBots] = useState<{ pack: GamePack; bots: BotGame[] } | null>(null);
+  const bots = wantsRivals && loadedBots?.pack === pack ? loadedBots.bots : NO_BOTS;
   useEffect(() => {
-    if (!wantsCrowd) return;
+    if (!wantsRivals) return;
     let current = true;
     void loadCrowd(pack.id).then((found) => {
       if (current) setLoadedCrowd({ day: pack.id, crowd: found });
     });
+    void loadBots(pack).then((found) => {
+      if (current) setLoadedBots({ pack, bots: found });
+    });
     return () => {
       current = false;
     };
-  }, [wantsCrowd, pack.id]);
+  }, [wantsRivals, pack]);
   // From then on, today counts for the streak of whoever is signed in, now or later on (570: A).
   // All fifteen are saved as a finished game instead.
   const adFiveCardsDone =
@@ -5341,7 +5349,7 @@ export function useDailyGame({
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
     setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
-    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, fiveCardStreak, crowd, betCheckAnswer, boardGraphsOpen,
+    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, fiveCardStreak, crowd, bots, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,

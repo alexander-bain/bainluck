@@ -21,7 +21,7 @@ export function crowdToShow(daily: Daily): { crowd: Crowd; right: number } | nul
 }
 
 export function CrowdResult({ daily, crowd, right }: { daily: Daily; crowd: Crowd; right: number }) {
-  const { pack, game, total, step, leaveRound, dayPossessive } = daily;
+  const { pack, game, total, step, leaveRound, dayPossessive, bots } = daily;
   const played = game.index + 1;
   return (
     <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="step-end-screen">
@@ -51,6 +51,11 @@ export function CrowdResult({ daily, crowd, right }: { daily: Daily; crowd: Crow
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
             Play {total - played} more
           </button>
+          {bots.length > 0 && (
+            <p className="mt-1 text-center text-sm font-semibold text-text-primary" data-testid="crowd-next-rival">
+              Can you beat {bots.length === 1 ? bots[0].name : "the AI bots"}? See after card {total}.
+            </p>
+          )}
           <p className="mt-1 text-center text-sm text-text-primary" data-testid="crowd-rank-note">
             All {total} put you on {dayPossessive} leaderboard.
           </p>

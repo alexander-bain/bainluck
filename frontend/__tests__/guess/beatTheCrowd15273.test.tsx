@@ -31,6 +31,7 @@ describe("#15273: the crowd is the rival after card 10", () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot> | null = null;
   let crowd: unknown;
+  let bots: unknown[];
   const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
   const text = (testId: string) => find(testId)?.textContent ?? null;
 
@@ -88,13 +89,16 @@ describe("#15273: the crowd is the rival after card 10", () => {
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
     crowd = { day: DAY, cards: 10, source: "week", players: 90, average: 0.5 };
+    bots = [];
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       const body = url.includes("/api/guess/today")
         ? { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack: PACK }
         : url.includes("/api/guess/crowd")
           ? crowd
-          : { entries: [] };
+          : url.includes("/api/guess/bots")
+            ? { bots }
+            : { entries: [] };
       return { ok: true, status: 200, json: async () => body } as unknown as Response;
     }) as typeof fetch;
     host = document.body.appendChild(document.createElement("div"));
@@ -136,6 +140,23 @@ describe("#15273: the crowd is the rival after card 10", () => {
 
     await click("round-button");
     expect(text("prompt")).toBe(PACK.cards[10].prompt);
+  });
+
+  test("with bots, the stop after ten names them and the results compare with them", async () => {
+    bots = [{ key: "fable", name: "Fable", answers: PACK.cards.map((card) => fullGuess(card)), reasons: PACK.cards.map(() => "") }];
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
+    await open(AD);
+    await playFive();
+    await settle(() => find("five-card-next-rival") !== null);
+    await click("round-button");
+    await playFive();
+    expect(text("crowd-next-rival")).toBe("Can you beat Fable? See after card 15.");
+    await click("round-button");
+    for (let i = 0; i < 5; i++) {
+      await click("lock-button");
+      await click("next-button");
+    }
+    expect(text("bots-headline")).toBe("Fable beat you today.");
   });
 
   test("version a sees no crowd and still adds to it", async () => {

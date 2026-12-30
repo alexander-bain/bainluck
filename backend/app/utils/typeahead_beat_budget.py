@@ -2313,7 +2313,11 @@ def free_background_slots(
 #: to the `freshness_warmers` lane served ahead of `background` on
 #: `worker-background`: explicit 131 -> 125, fall-through UNMOVED at 37,
 #: total 168 -> 162.
-BACKGROUND_BEAT_COUNT = 162
+#: RE-DERIVED for the Daily's AI bots (#15273): 162 -> 163
+#: (`play-guess-bots`, 08:12, 10:12 & 13:12 UTC on `background`: at most three
+#: LLM requests a day, mostly waiting on the network; the two later runs do
+#: nothing once all three bots have played).
+BACKGROUND_BEAT_COUNT = 163
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

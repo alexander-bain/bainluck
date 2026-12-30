@@ -587,6 +587,8 @@ class TestBeatScheduleCompleteness:
         "materialize-finished-event-charts",
         # #12619 (443: A) — daily PT freeze & 30-day /guess group-board retention sweep.
         "guess-daily-maintenance",
+        # #15273 — the AI bots play the day's /guess cards after the freeze.
+        "play-guess-bots",
         # #14482 (574: A) — nightly model writer for upcoming daily /guess cards (draft row only).
         "write-guess-daily-cards",
         # #16641 / #16642 — evening recovery checks at 7:42 & 9:42 PM PT (skip at $0 when staged).

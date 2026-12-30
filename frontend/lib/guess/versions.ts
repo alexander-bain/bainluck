@@ -37,11 +37,12 @@ export const AFTER_FIVE_VERSIONS = ["a", "b", "c"] as const;
 export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 
 /**
- * The next rival. a: as it was. b: the five-card score says the crowd is next, and the stop after card
- * 10 compares the player with everyone's average. Drawn apart from the ways on above, so a visit counts
- * in both tests. The two are the same on a day with too few games for an average.
+ * The next rival. a: as it was. b: the five-card score says the crowd is next, the stop after card 10
+ * compares the player with everyone's average and names the AI bots, and the results compare the player
+ * with them. Drawn apart from the ways on above, so a visit counts in both tests. The two are the same
+ * on a day with no average and no bots. `after_five_3` was b without the bots.
  */
-export const RIVALS_TEST = "after_five_3";
+export const RIVALS_TEST = "after_five_4";
 export const RIVALS_VERSIONS = ["a", "b"] as const;
 
 export const VERSIONS_STORE = "bl_guess_versions";
