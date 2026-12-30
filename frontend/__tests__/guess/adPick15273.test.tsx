@@ -11,6 +11,7 @@ jest.mock("@/hooks", () => ({
 }));
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
+import { _resetFunnelQueueForTest, flushFunnelCounts } from "@/lib/funnelCount";
 import { adPickFor, inAdSearch, resetAdPickForTests, sideName } from "@/lib/guess/adPick";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { FIRST_DAY_GROUP_STORE, resetFirstDayGroupForTests } from "@/lib/guess/firstDayGroup";
@@ -71,6 +72,14 @@ const steps = () =>
     const { step, utm_content } = JSON.parse(String(init?.body));
     return `${step}:${utm_content}`;
   });
+/** Everything the general step counter has sent, with what still waited to go. */
+const gameSteps = async (): Promise<string[]> => {
+  await act(async () => flushFunnelCounts());
+  return calls("/api/funnel/count").flatMap(([, init]) => {
+    const body = JSON.parse(String(init?.body));
+    return (body.items ?? [body]).map((item: { step: string }) => item.step);
+  });
+};
 const firstDay = () => JSON.parse(window.localStorage.getItem(FIRST_DAY_GROUP_STORE) ?? "{}");
 
 /** A new page load. The tab keeps what it stored, unless the test clears it. */
@@ -99,6 +108,7 @@ beforeEach(() => {
   });
   window.localStorage.clear();
   window.sessionStorage.clear();
+  _resetFunnelQueueForTest();
   window.scrollTo = jest.fn();
   pack = packWith(LEAD);
   opener = async () => reply(200, { name: "celtics", card: OPENER });
@@ -163,6 +173,39 @@ describe("#15273: tapping a side of an ad answers card 1", () => {
     expect(loadGame(pack)?.here[0]?.guesses[0]).toBe(0);
     await tap("tap-0");
     expect(steps().slice(1)).toEqual(["landing:two_sides_in_ad", "card_2:two_sides_in_ad"]);
+  });
+
+  it("still knows it in a new tab, where the first answer given on the page is card 2's", async () => {
+    await open(`/guess?${AD}&${BEARS}`);
+    window.sessionStorage.clear();
+    await open(`/guess?${AD}&${BEARS}`);
+    expect(find("picked-in-ad")).not.toBeNull();
+    expect(firstDay().reached).toBe("visit");
+    expect(await gameSteps()).not.toContain("first_card_answered");
+
+    await tap("next-button");
+    await tap("tap-0");
+    expect(steps().slice(1)).toEqual(["landing:two_sides_in_ad", "card_2:two_sides_in_ad"]);
+    expect(firstDay().reached).toBe("card_1");
+    expect(await gameSteps()).toContain("first_card_answered");
+  });
+
+  it.each([
+    ["without a pick", ""],
+    ["with a pick for another question", `&${TESLA}`],
+    ["with a pick for this question", `&${MARS}`],
+  ])("keeps the game but not the credit for another ad's link %s", async (_, query) => {
+    await open(`/guess?${AD}&${BEARS}`);
+    await tap("next-button");
+    await open(`/guess?${AD.replace("two_sides", "other_ad")}${query}`);
+    expect(find("card")?.textContent).toContain(pack.cards[1].prompt);
+    expect(loadGame(pack)?.here[0]?.guesses[0]).toBe(0);
+    await tap("tap-0");
+    expect(steps().slice(1)).toEqual(["landing:other_ad", "card_2:other_ad"]);
+
+    // Back on the first ad, the visit is that ad's again.
+    await open(`/guess?${AD}&${BEARS}`);
+    expect(steps().slice(3)).toEqual(["landing:two_sides_in_ad"]);
   });
 
   it("knows the side by its name when the card lists the two the other way round", async () => {

@@ -11,7 +11,7 @@ import { usePlayChances } from "@/hooks/usePlayChances";
 import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
-import { adPickMarked, forgetAdPick } from "@/lib/guess/adPick";
+import { forgetAdPick } from "@/lib/guess/adPick";
 import { AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, drawVersion, resumeVersions } from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
@@ -1657,6 +1657,7 @@ export function useDailyGame({
           ...(packChanged ? { packChanged: true } : {}),
           ...(adGame ? { betCheckBeforeCardTwo: true } : {}),
           ...(friendGame ? { fromFriendQuestion: true } : {}),
+          ...(pickedInAd ? { cardOnePickedInAd: true } : {}),
           groupCode: pendingJoinBoard || unconfirmedResultsGroup ? (joinedGroups[0] ?? null) : groupCode,
           joinedGroups,
           groupEntries,
@@ -1674,7 +1675,7 @@ export function useDailyGame({
     } else {
       setBrowserSaved(false);
     }
-  }, [game, pack.id, packChanged, groupCode, joinedGroups, groupEntries, resultOwnerUid, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId, adGame, friendGame]);
+  }, [game, pack.id, packChanged, groupCode, joinedGroups, groupEntries, resultOwnerUid, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId, adGame, friendGame, pickedInAd]);
 
   const card: PackCard = pack.cards[Math.min(game.index, total - 1)];
   const step = stepOf(pack, Math.min(game.index, total - 1));
@@ -2213,7 +2214,7 @@ export function useDailyGame({
     // The saved game decides whether it is an ad visitor's, not the link it was reopened from.
     const savedAdGame = saved.betCheckBeforeCardTwo === true;
     setAdGame(savedAdGame);
-    setPickedInAd(savedAdGame && adPickMarked(pack.id) === "card_1");
+    setPickedInAd(savedAdGame && saved.cardOnePickedInAd === true);
     const savedFriendGame = saved.fromFriendQuestion === true || (fromFriend && !savedAdGame);
     setFriendGame(savedFriendGame);
     if (!savedAdGame && !savedFriendGame && saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
@@ -2224,7 +2225,7 @@ export function useDailyGame({
     }
     setGame({ phase: saved.phase, index: saved.index, turn: saved.turn, here: saved.here, link: saved.link });
     setSaved(null);
-  }, [saved, packVersion, isLegacyPack, groupCode, loadBoard, effectiveReturnStage, markPackChanged, fromFriend, pack.id]);
+  }, [saved, packVersion, isLegacyPack, groupCode, loadBoard, effectiveReturnStage, markPackChanged, fromFriend]);
 
   const startOver = useCallback(() => {
     submitGenRef.current += 1;

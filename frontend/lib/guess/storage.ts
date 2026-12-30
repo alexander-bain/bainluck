@@ -49,6 +49,8 @@ export interface SavedGame {
   betCheckBeforeCardTwo?: boolean;
   /** Started from one question a friend sent (#15273), so card 2 still owes the no-betting note. */
   fromFriendQuestion?: boolean;
+  /** Card 1 was answered by tapping a side of an ad (#15273), so card 2 is the first answer given here. */
+  cardOnePickedInAd?: boolean;
   groupCode?: string | null;
   joinedGroups?: string[];
   groupEntries?: Record<string, SavedGroupBoardEntry>;
@@ -630,6 +632,7 @@ export function loadGame(pack: GamePack): SavedGame | null {
       ...(packChanged ? { packChanged: true } : {}),
       ...(raw.betCheckBeforeCardTwo === true ? { betCheckBeforeCardTwo: true } : {}),
       ...(raw.fromFriendQuestion === true ? { fromFriendQuestion: true } : {}),
+      ...(raw.cardOnePickedInAd === true ? { cardOnePickedInAd: true } : {}),
       groupCode,
       joinedGroups,
       ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),

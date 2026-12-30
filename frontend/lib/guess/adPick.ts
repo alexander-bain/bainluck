@@ -14,15 +14,13 @@
 //
 // Easy to undo: take `pick=` and `over=` off the ad's links.
 
+import { parseDailyFunnelUtmFromSearch } from "./dailyFunnelAttribution";
 import type { PackCard } from "./types";
 
 export const IN_AD_ENDING = "_in_ad";
 /** The longest tag the counters take. */
 const LONGEST_TAG = 40;
 const STORE = "bl_guess_ad_pick";
-
-/** What the ad's answer was given to: the day's card 1, or the ad's own question before it. */
-export type AdPickPlace = "card_1" | "opener";
 
 /** "Toy Story 5 song wins" as a link carries it: `toy-story-5-song-wins`. */
 export function sideName(short: string): string {
@@ -55,34 +53,43 @@ export function inAdSearch(search: string): string {
   return `?${params}`;
 }
 
-let marked: { round: string; place: AdPickPlace } | null = null;
+interface AdPickMark {
+  round: string;
+  /** The tags of the ad that was tapped. */
+  ad: string;
+}
 
-/** Remembers it for this tab, so that a reload stays on the same row. */
-export function markAdPick(round: string, place: AdPickPlace): void {
-  marked = { round, place };
+let marked: AdPickMark | null = null;
+
+const adOf = (search: string): string => Object.values(parseDailyFunnelUtmFromSearch(search)).join("|");
+
+/**
+ * Remembers which ad took that day's answer, beside the saved game, so that a reload or a new tab
+ * stays on the same row.
+ */
+export function markAdPick(round: string, search: string): void {
+  marked = { round, ad: adOf(search) };
   try {
-    window.sessionStorage.setItem(STORE, JSON.stringify(marked));
+    window.localStorage.setItem(STORE, JSON.stringify(marked));
   } catch {
     // A browser that keeps nothing still has it until the page is reloaded.
   }
 }
 
-/** Where this tab's visit was answered in an ad on that day, or null. */
-export function adPickMarked(round: string): AdPickPlace | null {
+/** Whether the ad behind this link took an answer on that day. Another ad's visit is that ad's own. */
+export function adPickMarked(round: string, search: string): boolean {
   if (marked === null) {
     try {
-      const kept = JSON.parse(window.sessionStorage.getItem(STORE) ?? "null") as Partial<typeof marked> | null;
-      if (typeof kept?.round === "string" && (kept.place === "card_1" || kept.place === "opener")) {
-        marked = { round: kept.round, place: kept.place };
-      }
+      const kept = JSON.parse(window.localStorage.getItem(STORE) ?? "null") as Partial<AdPickMark> | null;
+      if (typeof kept?.round === "string" && typeof kept.ad === "string") marked = { round: kept.round, ad: kept.ad };
     } catch {
-      // Nothing readable: this tab has no such answer.
+      // Nothing readable: no ad took an answer here.
     }
   }
-  return marked?.round === round ? marked.place : null;
+  return marked?.round === round && marked.ad === adOf(search);
 }
 
-/** Forget what this page load knew, as a reload does. What the tab keeps stays. */
+/** Forget what this page load knew, as a reload does. What the browser keeps stays. */
 export function resetAdPickForTests(): void {
   marked = null;
 }
@@ -91,7 +98,7 @@ export function resetAdPickForTests(): void {
 export function forgetAdPick(): void {
   marked = null;
   try {
-    window.sessionStorage.removeItem(STORE);
+    window.localStorage.removeItem(STORE);
   } catch {
     // Nothing was kept.
   }

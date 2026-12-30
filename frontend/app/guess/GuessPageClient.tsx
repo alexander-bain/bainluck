@@ -179,10 +179,11 @@ export default function GuessPage({
       if (activeRequest.current !== request) return;
       const picked = sideTapped ? adPickFor(params, openerCard ?? resp.pack.cards[0]) : null;
       if (picked !== null) {
-        markAdPick(resp.pack.id, openerCard ? "opener" : "card_1");
+        markAdPick(resp.pack.id, window.location.search);
         if (openerCard && openerName) keepAdOpenerAnswered(openerName);
       }
-      const answeredInAd = fromPaidAd && adPickMarked(resp.pack.id) !== null;
+      // A saved game may hold the pick of another ad. This visit is then not that ad's.
+      const answeredInAd = fromPaidAd && adPickMarked(resp.pack.id, window.location.search);
       if (newAdGame && !params.has("opener") && !sideTapped && resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])) {
         drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, resp.pack.id);
         if (hasShortQuestion(resp.pack.cards[0])) {
