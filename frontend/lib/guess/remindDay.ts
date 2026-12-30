@@ -27,9 +27,11 @@ export function remindDay(
   return null;
 }
 
-/** The link's words. Past midnight on the East Coast the game is still yesterday's, and 9 AM is this morning. */
-export function remindLabel(day: string, now: Date = new Date()): string {
+/** Past midnight on the East Coast the game is still yesterday's, and the next one is this morning's. */
+export function nextGameWhen(day: string, now: Date = new Date()): "this morning" | "tomorrow" {
   const [year, month, date] = day.split("-").map(Number);
   const today = now.getFullYear() === year && now.getMonth() + 1 === month && now.getDate() === date;
-  return today ? "Remind me this morning" : "Remind me tomorrow";
+  return today ? "this morning" : "tomorrow";
 }
+
+export const remindLabel = (day: string, now: Date = new Date()): string => `Remind me ${nextGameWhen(day, now)}`;

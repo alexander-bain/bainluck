@@ -11,6 +11,7 @@ import { cardMarkOutcome } from "./CardProgressMarks";
 import { Header } from "./DailyHeader";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { FiveCardAppLink } from "./FiveCardAppLink";
+import { FiveCardNextBots } from "./FiveCardNextBots";
 import { FiveCardRemindMe } from "./FiveCardRemindMe";
 import { FiveCardShare } from "./FiveCardShare";
 import { PANEL, PRIMARY } from "./playStyles";
@@ -29,7 +30,7 @@ export function pureLuckLine(mine: number, pureLuck: number): string {
  */
 export function fiveCardResult(daily: Daily) {
   const {
-    pack, isLegacyPack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak, crowd,
+    pack, isLegacyPack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak, crowd, nextBots,
   } = daily;
 
   const me = game.here[0];
@@ -123,6 +124,7 @@ export function fiveCardResult(daily: Daily) {
         </div>
 
         <FiveCardShare pack={pack} guesses={me.guesses} right={right} isToday={isToday} isLegacyPack={isLegacyPack} />
+        <FiveCardNextBots roundKey={pack.id} isToday={isToday} names={nextBots} cards={total} />
         <FiveCardAppLink roundKey={pack.id} isToday={isToday} />
         <FiveCardRemindMe roundKey={pack.id} isToday={isToday} />
         </FirstMomentShield>

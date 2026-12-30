@@ -21,6 +21,9 @@ odds of coming back.
   players, and ``back_card_5`` of them returned.
 - ``back_by_ad`` is how many of a row's returns opened on a paid ad's link: a new tap on
   an ad, or the ad's page reopened. The rest came back without a new tap.
+- ``back_tomorrow_a`` and ``back_tomorrow_b`` are the returns of browsers whose five-card score
+  left out or had the line about the AI bots playing the next cards. ``guess_versions.py``
+  counts how many had each (test ``tomorrow_1``).
 - Both halves are stored under the first day, so one row holds a rate's two halves. A first day
   is closed once the Pacific day after it is over.
 - Each stored count writes one ``guess_first_day_group`` line with the row's running
@@ -54,7 +57,14 @@ router = APIRouter(prefix="/api/guess/funnel", tags=["Guess Funnel"])
 
 STAGES: Tuple[str, ...] = ("visit", "card_1", "card_5", "finish")
 Stage = Literal["visit", "card_1", "card_5", "finish"]
-COUNTS: Tuple[str, ...] = (*STAGES, *(f"back_{stage}" for stage in STAGES), "back_by_ad", "unsure")
+COUNTS: Tuple[str, ...] = (
+    *STAGES,
+    *(f"back_{stage}" for stage in STAGES),
+    "back_by_ad",
+    "unsure",
+    "back_tomorrow_a",
+    "back_tomorrow_b",
+)
 
 SNAPSHOT_PREFIX = "guess-first-day-group:"
 SCHEMA_VERSION = "1"
@@ -83,6 +93,8 @@ class FirstDayEventIn(BaseModel):
     returned: bool = False
     # The return opened on a paid ad's link: a new tap on an ad, or the ad's page reopened.
     returned_by_ad: bool = False
+    # Which five-card score it had: with the line about the next cards (b) or without (a).
+    tomorrow: Optional[Literal["a", "b"]] = None
     unsure: bool = False
 
     @field_validator("first_day")
@@ -107,6 +119,8 @@ class FirstDayEventIn(BaseModel):
             added.append(f"back_{self.reached}")
             if self.returned_by_ad:
                 added.append("back_by_ad")
+            if self.tomorrow:
+                added.append(f"back_tomorrow_{self.tomorrow}")
         if added and self.unsure:
             added.append("unsure")
         return added

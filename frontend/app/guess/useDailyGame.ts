@@ -10,16 +10,20 @@ import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
 import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
-import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
+import { noteFirstDayStage, noteFirstDayTomorrow } from "@/lib/guess/firstDayGroup";
 import { loadBots, type BotGame } from "@/lib/guess/bots";
+import { nextBotsLine, wasToldOfBots } from "@/lib/guess/nextBots";
 import { addToCrowd, loadCrowd, rightOfFirstTen, type Crowd } from "@/lib/guess/crowd";
 import {
   AFTER_FIVE_TEST,
   AFTER_FIVE_VERSIONS,
+  countedVersion,
   drawVersion,
   resumeVersions,
   RIVALS_TEST,
   RIVALS_VERSIONS,
+  TOMORROW_TEST,
+  TOMORROW_VERSIONS,
   versionOf,
 } from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
@@ -1692,7 +1696,7 @@ export function useDailyGame({
     total > pack.perRound &&
     stepIsTaps(pack, 0);
   const adFiveCards = adScoreAfterFive && game.index + 1 === pack.perRound;
-  // The version with rivals. Both are asked for with card 5, so the crowd is there with the score.
+  // The version with rivals. The crowd is asked for with card 5, so it is there with the score.
   const wantsRivals =
     adScoreAfterFive &&
     isToday &&
@@ -1701,20 +1705,33 @@ export function useDailyGame({
   const [loadedCrowd, setLoadedCrowd] = useState<{ day: string; crowd: Crowd | null } | null>(null);
   const crowd = wantsRivals && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
   const [loadedBots, setLoadedBots] = useState<{ pack: GamePack; bots: BotGame[] } | null>(null);
-  const bots = wantsRivals && loadedBots?.pack === pack ? loadedBots.bots : NO_BOTS;
+  const knownBots = loadedBots?.pack === pack ? loadedBots.bots : NO_BOTS;
+  // Someone told yesterday that the bots would play these cards gets their scores, whatever the version.
+  const toldOfBots = useMemo(() => isToday && !isLegacyPack && wasToldOfBots(pack.id), [isToday, isLegacyPack, pack.id]);
+  const bots = wantsRivals || toldOfBots ? knownBots : NO_BOTS;
+  // From card 4 on for every ad visitor: their five-card score can say that the bots play the next cards.
+  const wantsBots = toldOfBots || (adScoreAfterFive && isToday && game.index + 2 >= pack.perRound);
+  const nextBots = useMemo(() => (adScoreAfterFive ? knownBots.map((bot) => bot.name) : []), [adScoreAfterFive, knownBots]);
   useEffect(() => {
     if (!wantsRivals) return;
     let current = true;
     void loadCrowd(pack.id).then((found) => {
       if (current) setLoadedCrowd({ day: pack.id, crowd: found });
     });
+    return () => {
+      current = false;
+    };
+  }, [wantsRivals, pack.id]);
+  useEffect(() => {
+    if (!wantsBots) return;
+    let current = true;
     void loadBots(pack).then((found) => {
       if (current) setLoadedBots({ pack, bots: found });
     });
     return () => {
       current = false;
     };
-  }, [wantsRivals, pack]);
+  }, [wantsBots, pack]);
   // From then on, today counts for the streak of whoever is signed in, now or later on (570: A).
   // All fifteen are saved as a finished game instead.
   const adFiveCardsDone =
@@ -2420,7 +2437,7 @@ export function useDailyGame({
         recordDailyFunnelStep("card_4", { roundKey: pack.id });
       } else if (game.index === 4 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_5", { roundKey: pack.id });
-        if (adFiveCards) drawVersion(RIVALS_TEST, RIVALS_VERSIONS, pack.id);
+        if (adFiveCards && !toldOfBots) drawVersion(RIVALS_TEST, RIVALS_VERSIONS, pack.id);
       } else if (game.index === 5 && !isLegacyPack && isToday) {
         recordCardSixForVersions(pack.id);
       } else if (game.index === 9 && !isLegacyPack && isToday) {
@@ -2458,7 +2475,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards]);
+  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards, toldOfBots]);
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
@@ -2575,6 +2592,11 @@ export function useDailyGame({
       if (adFiveCards && isToday) {
         drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
         drawVersion(INVITE_TEST, INVITE_VERSIONS, pack.id);
+        // Only when there is something to say, so that both halves could have seen it.
+        if (nextBotsLine(pack.id, nextBots, total) !== null) {
+          drawVersion(TOMORROW_TEST, TOMORROW_VERSIONS, pack.id);
+          noteFirstDayTomorrow(countedVersion(TOMORROW_TEST, pack.id));
+        }
         recordDailyFunnelStep("five_card_result", { roundKey: pack.id });
       }
       if (game.index + 1 >= total) {
@@ -2591,7 +2613,7 @@ export function useDailyGame({
       });
       window.scrollTo(0, 0);
     },
-    [game.index, pack.perRound, total, recordAllFifteenFinished, adFiveCards, isToday],
+    [game.index, pack.perRound, total, recordAllFifteenFinished, adFiveCards, isToday, nextBots],
   );
 
   const leaveRound = useCallback(() => {
@@ -5349,7 +5371,7 @@ export function useDailyGame({
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
     setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
-    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, fiveCardStreak, crowd, bots, betCheckAnswer, boardGraphsOpen,
+    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, fiveCardStreak, crowd, bots, nextBots, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,
