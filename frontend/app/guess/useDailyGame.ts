@@ -460,6 +460,8 @@ export function useDailyGame({
   const returnActivityRef = useRef<Set<string>>(new Set());
   // When the card in front of the current player was shown, to time the decision.
   const shownAt = useRef<{ at: string; time: number }>({ at: "", time: 0 });
+  // Seconds a card was in front of the player before they looked at their score and came back.
+  const beforeLook = useRef<{ at: string; seconds: number }>({ at: "", seconds: 0 });
   const oneTapAnsweredAt = useRef(0);
   const savedKeysRef = useRef<Set<string>>(new Set());
   const boardRecoveryGenRef = useRef(0);
@@ -2369,7 +2371,9 @@ export function useDailyGame({
     if (known !== kept) setKept(known);
     const guess = (game.turn === 0 ? known.find((k) => k.index === game.index)?.pick : undefined) ?? tapped;
     localInteractionGenRef.current += 1;
-    const waited = shownAt.current.at === draftAt ? (Date.now() - shownAt.current.time) / 1000 : 0;
+    const waited =
+      (shownAt.current.at === draftAt ? (Date.now() - shownAt.current.time) / 1000 : 0) +
+      (beforeLook.current.at === draftAt ? beforeLook.current.seconds : 0);
     const seconds = Math.max(0, Math.min(MAX_CARD_SECONDS, Math.round(waited * 10) / 10));
     if (game.turn === game.here.length - 1) {
       if (game.index === 0) noteFirstDayStage("card_1");
@@ -2563,11 +2567,17 @@ export function useDailyGame({
   const openFiveCardScore = useCallback(() => {
     if (!adScoreBarUp) return;
     localInteractionGenRef.current += 1;
-    // The time spent on the score is not time spent on card 6.
+    // Only the time spent on the score is not time spent on card 6.
+    beforeLook.current = {
+      at: draftAt,
+      seconds:
+        (beforeLook.current.at === draftAt ? beforeLook.current.seconds : 0) +
+        (shownAt.current.at === draftAt ? Math.max(0, (Date.now() - shownAt.current.time) / 1000) : 0),
+    };
     shownAt.current = { at: "", time: 0 };
     setGame((g) => ({ ...g, index: pack.perRound - 1, phase: "round", turn: 0 }));
     window.scrollTo(0, 0);
-  }, [adScoreBarUp, pack.perRound]);
+  }, [adScoreBarUp, draftAt, pack.perRound]);
 
   const leaveRound = useCallback(() => {
     localInteractionGenRef.current += 1;

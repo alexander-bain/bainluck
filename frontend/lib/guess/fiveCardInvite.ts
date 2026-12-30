@@ -15,6 +15,8 @@ import type { PackCard } from "./types";
 /** The name these versions are counted under (`versions.ts`). A new set takes the next number. */
 export const INVITE_TEST = "share_1";
 export const INVITE_VERSIONS = ["a", "b", "c"] as const;
+/** On a link sent from the score behind the bar, so its friends aren't counted for version a. */
+export const FIVE_CARD_BAR_TAG = `${FIVE_CARD_SURPRISE_TAG}_bar`;
 export type InviteVersion = (typeof INVITE_VERSIONS)[number];
 
 export interface Invite {

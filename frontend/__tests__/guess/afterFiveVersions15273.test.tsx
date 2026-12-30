@@ -186,7 +186,12 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("five-card-score")?.textContent).toBe(`You got ${RIGHT} of 5`);
     const pureLuck = stepScore(PACK, coinEntry(PACK), 0).right;
     expect(find("five-card-pure-luck")?.textContent).toContain(pureLuck === RIGHT ? "You tied" : `got ${pureLuck}.`);
-    expect(find("ask-a-friend-send")).not.toBeNull();
+    // Not in the test of the three ways to ask, so the friend must not arrive as one of theirs.
+    const share = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "share", { configurable: true, value: share });
+    await click("ask-a-friend-send");
+    Reflect.deleteProperty(navigator, "share");
+    expect(new URL(share.mock.calls[0][0].url).searchParams.get("utm_content")).toBe("five_card_surprise_bar");
     expect(find("five-card-stop-note")?.textContent).toBe("You can stop here.");
 
     await click("round-button");
@@ -196,6 +201,22 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(find("five-card-bar-score")?.textContent).toBe(`You got ${RIGHT} of 5`);
     expect(counted()).toEqual([["b", "five_card_result"]]);
     expect(funnel().filter((step) => step === "five_card_result")).toHaveLength(1);
+  });
+
+  it("b: time on card 6 counts before and after a look at the score, and the look doesn't", async () => {
+    const wait = (seconds: number) => jest.setSystemTime(Date.now() + seconds * 1000);
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
+    await open(AD);
+    await playToScore();
+    wait(7);
+    await click("five-card-bar-open");
+    wait(13);
+    await click("round-button");
+    wait(2);
+    await answer();
+    // Each click here takes a second on both sides: 1 + 7 + 1 before the look, 1 + 2 + 1 after it.
+    const kept = Object.values({ ...window.localStorage }).find((value) => value.includes('"times"'));
+    expect(JSON.parse(kept ?? "{}").here[0].times[1]).toBe(13);
   });
 
   it("b: a double tap on Next card doesn't open the score", async () => {

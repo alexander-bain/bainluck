@@ -27,7 +27,7 @@ export function pureLuckLine(mine: number, pureLuck: number): string {
  */
 export function fiveCardResult(daily: Daily) {
   const {
-    pack, isLegacyPack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak,
+    pack, isLegacyPack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak, adScoreInBar,
   } = daily;
 
   const me = game.here[0];
@@ -78,7 +78,7 @@ export function fiveCardResult(daily: Daily) {
           </p>
         </div>
 
-        <FiveCardShare pack={pack} guesses={me.guesses} right={right} isToday={isToday} isLegacyPack={isLegacyPack} />
+        <FiveCardShare pack={pack} guesses={me.guesses} right={right} isToday={isToday} isLegacyPack={isLegacyPack} fromBar={adScoreInBar} />
         <FiveCardAppLink roundKey={pack.id} isToday={isToday} />
         <FiveCardRemindMe roundKey={pack.id} isToday={isToday} />
         </FirstMomentShield>
