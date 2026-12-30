@@ -1,10 +1,13 @@
 "use client";
 
+import { useEffect, useState } from "react";
+
 import {
   allFirstScreenExamplesHaveEmoji,
   normalizeFirstScreenExamples,
   type GuessFirstScreenExample,
 } from "@/lib/guess/examples";
+import { yesterdayLine } from "@/lib/guess/yesterday";
 
 /**
  * Call 229: keep the first screen's primary CTA button pinned directly above the
@@ -93,8 +96,33 @@ function TickMark({ className }: { className: string }) {
  * cards, it says how short that is, in place of the two lines on what the game is. Otherwise a
  * short phone drops the last line, so both answers still show. With `clover`, the ad's clover is on
  * the card below, and the line is the ad's own dare.
+ *
+ * An ad visitor who played yesterday gets yesterday's score in the same line instead, so nothing
+ * moves. A friend sent one question shares this line, and gets it with no `gameDay` and no look back.
  */
-export function AdVisitorIdentity({ scoreAfter, clover = false }: { scoreAfter: number | null; clover?: boolean }) {
+export function AdVisitorIdentity({
+  gameDay,
+  scoreAfter,
+  clover = false,
+}: {
+  gameDay: string | null;
+  scoreAfter: number | null;
+  clover?: boolean;
+}) {
+  const [yesterday, setYesterday] = useState<string | null>(null);
+  useEffect(() => {
+    if (gameDay === null) {
+      setYesterday(null);
+      return;
+    }
+    let left = false;
+    void yesterdayLine(gameDay).then((line) => {
+      if (!left) setYesterday(line);
+    });
+    return () => {
+      left = true;
+    };
+  }, [gameDay]);
   return (
     <div className="text-center" data-testid="ad-visitor-identity">
       <ul className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
@@ -111,11 +139,12 @@ export function AdVisitorIdentity({ scoreAfter, clover = false }: { scoreAfter: 
         <li className="flex basis-full items-center justify-center gap-2" data-testid="identity-row-guessing-game">
           <TickMark className="text-base" />
           <span data-testid="identity-word" className="text-lg font-black leading-tight text-text-primary">
-            {scoreAfter === null
-              ? "A free daily guessing game"
-              : clover
-                ? `Beat this clover in ${scoreAfter} guesses`
-                : `${scoreAfter} quick guesses, then your score`}
+            {yesterday ??
+              (scoreAfter === null
+                ? "A free daily guessing game"
+                : clover
+                  ? `Beat this clover in ${scoreAfter} guesses`
+                  : `${scoreAfter} quick guesses, then your score`)}
           </span>
         </li>
       </ul>

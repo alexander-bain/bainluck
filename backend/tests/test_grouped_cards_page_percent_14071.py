@@ -1063,6 +1063,58 @@ def test_a_long_shot_gains_what_its_page_gained(then, first_now, move):
             assert _page(page_then)[PEOPLE[0]] == move[0]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize(
+    ("last", "rows"),
+    [
+        # From exactly 12%, which is still a long shot. In floats 0.27 - 0.15 is more.
+        (0.27, 3),
+        # From 12.01%, and from the next price that can be stored: over the limit.
+        (0.2701, 0),
+        (0.270001, 0),
+    ],
+)
+async def test_a_long_shot_may_start_at_exactly_twelve_percent(source, last, rows):
+    start = (0.12, 0.18, 0.2, 0.5)
+    markets = []
+    for i, category in enumerate(("culture", "tech", "news")):
+        first = (last, 0.23) if i == 2 else (0.26, 0.24)
+        market = _market(450 + i, f"Who wins the {category} cup?", {})
+        market.update(source=source, category=category)
+        market["outcomes"] = [
+            {
+                "id": 4500 + 10 * i + n,
+                "name": PEOPLE[n],
+                "probability": price,
+                "current_yes_bid": round(price - 0.01, 6),
+                "current_yes_ask": round(price + 0.01, 6),
+                "probability_change_24h": round(
+                    price - then if n or i < 2 else 0.15, 6
+                ),
+            }
+            for n, (price, then) in enumerate(
+                zip((*first, 0.29, 0.21), start, strict=True)
+            )
+        ]
+        markets.append(market)
+    for order in permutations(range(4)):
+        for fields in permutations(markets):
+            mixed = [
+                {**m, "outcomes": [m["outcomes"][i] for i in order]} for m in fields
+            ]
+            built = await produce_long_shot_movers(_session(mixed), now=NOW)
+            shown = getattr(built, "rows", None) or ()
+            assert len(shown) == rows, built
+            if rows:
+                assert [
+                    (row["prior_percent"], row["rendered_percent"], row["delta_points"])
+                    for row in shown
+                ] == [(12, 27, 15), (12, 26, 14), (12, 26, 14)]
+            else:
+                assert built.reasons == (("insufficient_long_shot_movers", 2, 3),)
+
+
 def _live_series(**market_changes) -> list[dict]:
     markets = [
         _market(

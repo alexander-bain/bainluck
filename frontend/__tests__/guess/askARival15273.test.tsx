@@ -14,8 +14,10 @@ import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttr
 import { fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { buildGuessShareImageUrl, buildGuessShareMetadata, openerNameFromLink } from "@/lib/guess/sharePreview";
+import { saveGame } from "@/lib/guess/storage";
 import type { GamePack, VersusCard } from "@/lib/guess/types";
 import { OPENER_SEND_TEST, resetVersionsForTests, SURPRISE_SEND_TEST } from "@/lib/guess/versions";
+import { resetGreetingForTests } from "@/lib/guess/yesterday";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -102,6 +104,7 @@ describe("#15273: sending an ad's question to the other side, and the friend who
     if (root) await act(async () => root?.unmount());
     resetVersionsForTests();
     resetDailyFunnelAttributionForTests();
+    resetGreetingForTests();
     window.history.replaceState(null, "", address);
     root = createRoot(host);
     await act(async () => root?.render(<GuessPageClient />));
@@ -230,6 +233,41 @@ describe("#15273: sending an ad's question to the other side, and the friend who
     expect(find("prompt")?.textContent).toContain(PACK.cards[0].prompt);
     expect(find("bet-check-gate")).toBeNull();
     expect(bodies("/api/guess/versions/step")).toEqual([]);
+  });
+
+  // The greeting for someone back from yesterday (#17005) is an ad visitor's alone.
+  it.each([
+    ["an ad visitor", AD, 1],
+    ["a friend", linkFrom(1), 0],
+  ])("looks back at yesterday's game for %s who played it", async (_, address, looks) => {
+    const yesterday = "2025-11-17";
+    saveGame({
+      packId: yesterday,
+      phase: "round",
+      index: 4,
+      turn: 0,
+      here: [
+        {
+          name: "You",
+          guesses: PACK.cards.map((_card, i) => (i < 5 ? 0 : null)),
+          ratings: PACK.cards.map(() => 0),
+          good: PACK.cards.map(() => false),
+          times: PACK.steps.map(() => 10),
+          fun: 0,
+          from: "here",
+        },
+      ],
+      link: [],
+    });
+    const looked = () => jest.mocked(globalThis.fetch).mock.calls.filter(([input]) => String(input).endsWith(`?day=${yesterday}`));
+    await open(address);
+    await settle(() => looked().length > 0);
+    expect(find("ad-opener")).not.toBeNull();
+    expect(find("friend-ask") === null).toBe(looks === 1);
+    await click("tap-0");
+    await click("ad-opener-play");
+    await settle(() => find("card") !== null);
+    expect(looked()).toHaveLength(looks);
   });
 
   it("shows how they compared, and asks nothing twice, when the link is opened again", async () => {

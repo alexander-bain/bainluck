@@ -6,6 +6,7 @@ import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 import { BoardErrorBanner } from "./BoardErrors";
 import { CardProgressMarks } from "./CardProgressMarks";
 import { buildChartData, GameChartsPair } from "./DailyBoard";
+import { CrowdResult, crowdToShow } from "./CrowdResult";
 import { Header } from "./DailyHeader";
 import { fiveCardResult } from "./FiveCardResult";
 import { GAME_STICKY_CTA_CLASS, PRIMARY } from "./playStyles";
@@ -16,6 +17,8 @@ import type { Daily } from "./useDailyGame";
 /** After every five cards: how that step went, and what comes next. */
 export function dailyStepEnd(daily: Daily) {
   if (daily.adFiveCards) return fiveCardResult(daily);
+  const beside = crowdToShow(daily);
+  if (beside) return <CrowdResult daily={daily} {...beside} />;
 
   const {
     pack, isLegacyPack, game, groupCode, boardError, returnSelfForecast, total, coin,
