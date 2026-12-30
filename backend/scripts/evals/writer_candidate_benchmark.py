@@ -168,6 +168,19 @@ JUDGE_INSTRUCTIONS = (
 _JUDGE_CARD_FIELDS = (
     "title", "headline", "category", "date_line", "layout", "preview_rows", "footer_note", "what_to_check",
 )
+#: What kind of card the judge is looking at, by writer. The judge is told this in the
+#: same words when it is measured and when it scores, and is never shown a batch's own
+#: grading prompt, whose wording has changed between batches of the very same cards.
+JUDGE_CARD_KINDS = {
+    RODEO_TASK: (
+        "A guessing-game card. The reader sees the statement and the line under it, then guesses the "
+        "hidden chance shown here as the answer."
+    ),
+    CARD_LINES_TASK: (
+        "A Discover feed card. The reader sees the name line, the second line if there is one, and "
+        "the outcomes with their chances."
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -205,17 +218,19 @@ def judge_spec(task: str, label: str, effort: Optional[str] = None) -> JudgeSpec
         effort = llm_models.validate_effort_override(model, effort)
     except UnsupportedModelError as exc:
         raise BenchmarkRefused(str(exc)) from exc
-    asked = {"instructions": JUDGE_INSTRUCTIONS, "fields": _JUDGE_CARD_FIELDS, "max_output_tokens": JUDGE_MAX_OUTPUT_TOKENS}
+    asked = {"instructions": JUDGE_INSTRUCTIONS, "fields": _JUDGE_CARD_FIELDS, "kind": JUDGE_CARD_KINDS[task],
+             "max_output_tokens": JUDGE_MAX_OUTPUT_TOKENS}
     return JudgeSpec(task=task, label=label, model=model, effort=effort, prompt_digest=_digest(asked)[:16])
 
 
-def judge_messages(item: Mapping[str, Any]) -> list[dict[str, str]]:
-    """The judge sees one blind label item: the prompt a person saw and the card."""
+def _shown_card(item: Mapping[str, Any]) -> dict[str, Any]:
     card = item.get("card") or {}
-    payload = {
-        "prompt": str(item.get("prompt") or ""),
-        "card": {name: card.get(name) for name in _JUDGE_CARD_FIELDS},
-    }
+    return {name: card.get(name) for name in _JUDGE_CARD_FIELDS}
+
+
+def judge_messages(item: Mapping[str, Any], task: str) -> list[dict[str, str]]:
+    """The judge sees the card a person saw and what kind of card it is; never its key or its batch."""
+    payload = {"kind": JUDGE_CARD_KINDS[task], "card": _shown_card(item)}
     return [
         {"role": "system", "content": JUDGE_INSTRUCTIONS},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=True, sort_keys=True)},
@@ -223,8 +238,8 @@ def judge_messages(item: Mapping[str, Any]) -> list[dict[str, str]]:
 
 
 def card_digest(item: Mapping[str, Any]) -> str:
-    """What the judge is shown for one item: the card and its prompt, never its key or its batch."""
-    return _digest(judge_messages(item))[:24]
+    """One card as shown: its words, rows and check line. Not its key, its batch or its place."""
+    return _digest(_shown_card(item))[:24]
 
 
 def parse_judge_grade(raw_text: str) -> str:
@@ -243,7 +258,7 @@ def ask_judge(client: Any, item: Mapping[str, Any], *, spec: JudgeSpec, budget: 
     return complete_chat_detailed(
         "guess_daily_second_look",
         client,
-        messages=judge_messages(item),
+        messages=judge_messages(item, spec.task),
         max_output_tokens=JUDGE_MAX_OUTPUT_TOKENS,
         temperature=0.0,
         max_retries=0,
@@ -428,8 +443,14 @@ def batch_key(batch_id: Any, item_key: Any) -> str:
     return f"{batch}/{key}" if batch and key else ""
 
 
-def load_label_items(paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
-    """Blind label items by ``"<batch id>/<item key>"``, from ``/grade/label`` batch files."""
+def load_label_items(paths: Iterable[Path], *, task: str) -> dict[str, dict[str, Any]]:
+    """One writer's blind label items by ``"<batch id>/<item key>"``, from ``/grade/label`` batch files.
+
+    A judge is measured on one writer's cards and may then score only that writer's.
+    So every batch must be that writer's, by its id and by the face of every card in
+    it: a batch of another writer's cards is refused, never counted toward the bar.
+    """
+    writer = writer_for(task)
     items: dict[str, dict[str, Any]] = {}
     batches: set[str] = set()
     for path in paths:
@@ -438,7 +459,13 @@ def load_label_items(paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
         if not batch_id or batch_id in batches:
             raise ValueError(f"missing or repeated batch id {batch_id!r} in {Path(path).name}")
         batches.add(batch_id)
-        for item in batch.get("items") or ():
+        batch_items = list(batch.get("items") or ())
+        if not batch_id.startswith(writer.batch_prefixes) or not all(writer.shows(item) for item in batch_items):
+            raise BenchmarkRefused(
+                f"{Path(path).name} (batch {batch_id}) is not a batch of {task} cards; a judge is "
+                "measured on one writer's cards at a time"
+            )
+        for item in batch_items:
             key = batch_key(batch_id, item.get("item_key"))
             if not key or key in items:
                 raise ValueError(f"missing or repeated item key {item.get('item_key')!r} in {Path(path).name}")
@@ -743,6 +770,16 @@ class RodeoWriter:
 
     task = RODEO_TASK
     key_prefix = "wb-rodeo"
+    #: Batch ids of this writer's blind sets: this harness's and the committed head-to-head's.
+    batch_prefixes = ("label-wb-rodeo-pair-", "label-rodeo-pair-")
+
+    @staticmethod
+    def shows(item: Mapping[str, Any]) -> bool:
+        """Whether a blind label item has the face of a Rodeo game card."""
+        card = item.get("card") or {}
+        return str(item.get("prompt") or "").endswith("this game card?") and str(
+            card.get("category") or ""
+        ).startswith("Rodeo")
 
     def __init__(self) -> None:
         # Imported here: the comparison script loads both provider SDKs at import.
@@ -915,6 +952,13 @@ class CardLinesWriter:
 
     task = CARD_LINES_TASK
     key_prefix = "wb-lines"
+    #: Batch ids of this writer's blind sets: this harness's and the committed card-lines set's.
+    batch_prefixes = ("label-wb-lines-pair-", "label-card-lines-pair-")
+
+    @staticmethod
+    def shows(item: Mapping[str, Any]) -> bool:
+        """Whether a blind label item has the face of a Discover card."""
+        return str(item.get("prompt") or "") == card_lines_writer.CARD_LINES_PROMPT
 
     def __init__(self) -> None:
         from app.utils import guess_rodeo_bank
@@ -1060,7 +1104,9 @@ def run_writers(
     ``clients`` maps a provider to its SDK client; a candidate whose provider has no
     client is recorded as not run. ``reuse`` holds rows from an earlier run of the same
     inputs, keyed ``"<input id>/<label>"``: an answered row is kept instead of being
-    paid for again. A refusal by the budget stops the run, and what was not asked is
+    paid for again, but only if it came from the same model at the same effort for the
+    same prompt. A label is a name, and what it names can change (a new default, a
+    changed prompt): an old answer is never passed off as the new candidate's. A refusal by the budget stops the run, and what was not asked is
     recorded as ``not_run``. The prompt is built as of ``frozen_at``, so a rerun asks
     the same thing.
     """
@@ -1072,14 +1118,18 @@ def run_writers(
         prompt = writer.prompt(frozen, frozen_at)
         for candidate in candidates:
             row_key = f"{writer.input_id(frozen)}/{candidate.label}"
-            earlier = (reuse or {}).get(row_key)
-            if earlier and earlier.get("status") in ("written", "rejected", "skipped"):
-                rows[row_key] = dict(earlier)
-                continue
             model = candidate_model(task, candidate)
             provider = MODELS[model].provider
             base = {"input_id": writer.input_id(frozen), "label": candidate.label, "model": model,
-                    "effort": candidate.effort}
+                    "effort": candidate.effort, "prompt_digest": _digest(prompt)[:16]}
+            earlier = (reuse or {}).get(row_key)
+            if (
+                earlier
+                and earlier.get("status") in ("written", "rejected", "skipped")
+                and all(earlier.get(name) == base[name] for name in ("model", "effort", "prompt_digest"))
+            ):
+                rows[row_key] = dict(earlier)
+                continue
             if stopped:
                 rows[row_key] = {**base, "status": "not_run", "detail": stopped}
                 continue
@@ -1190,7 +1240,11 @@ def score_writers(
     writer = writer_for(results["task"])
     frozen_by_id = {writer.input_id(f): f for f in results["frozen"]}
     scores: dict[str, dict[str, Any]] = {}
-    seen: dict[str, str] = {}  # two candidates that wrote the same card get one judgment, not two
+    # Candidates that wrote the same card share one outcome, whatever it is: one
+    # judgment, one unreadable answer, or none once the judge has had to stop. A card
+    # is never asked about twice, so no candidate is covered where its twin is not.
+    seen: dict[str, Optional[str]] = {}
+    stopped = False
     for row_key in sorted(results["rows"]):
         row = results["rows"][row_key]
         if not _usable(row):
@@ -1198,11 +1252,15 @@ def score_writers(
         tally = scores.setdefault(row["label"], {"judged": 0, "great": 0, "keep": 0, "reject": 0, "not_judged": 0})
         item = writer.card_item(frozen_by_id[row["input_id"]], row["fields"])
         shown = card_digest(item)
-        try:
-            if shown not in seen:
+        if shown not in seen and not stopped:
+            try:
                 seen[shown] = three_way(judge(item))
-            grade = seen[shown]
-        except (JudgeStopped, ValueError):
+            except JudgeStopped:
+                stopped = True
+            except ValueError:
+                seen[shown] = None
+        grade = seen.get(shown)
+        if grade is None:
             tally["not_judged"] += 1
             continue
         tally["judged"] += 1
@@ -1321,7 +1379,7 @@ def cmd_candidates(args: argparse.Namespace) -> int:
 def cmd_calibrate(args: argparse.Namespace) -> int:
     out_dir = private_dir(Path(args.out_dir))
     spec = judge_spec(args.task, args.judge, args.judge_effort or None)
-    items = load_label_items([Path(p) for p in args.items])
+    items = load_label_items([Path(p) for p in args.items], task=args.task)
     human = {k: g for k, g in load_person_grades(Path(args.grades), grader=args.owner_grader).items() if k in items}
     judged_path = out_dir / f"judged-{args.task}-{args.judge}.json"
     judged = _read(judged_path) if judged_path.exists() else {}

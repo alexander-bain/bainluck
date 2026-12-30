@@ -294,12 +294,25 @@ def test_only_the_named_graders_rows_count(tmp_path):
 def test_the_judge_sees_the_card_a_person_saw_and_never_its_key():
     item = bench.RodeoWriter().card_item(rodeo_input(), {"prompt": "A statement", "sub": "A second line."})
     item["item_key"] = "wb-rodeo-007"
-    system, user = bench.judge_messages(item)
+    system, user = bench.judge_messages(item, bench.RODEO_TASK)
     assert system["content"] == bench.JUDGE_INSTRUCTIONS
     shown = json.loads(user["content"])
-    assert shown["prompt"] == item["prompt"]
+    assert set(shown) == {"kind", "card"} and shown["kind"] == bench.JUDGE_CARD_KINDS[bench.RODEO_TASK]
     assert shown["card"]["headline"] == "A statement" and shown["card"]["title"] == "A second line."
     assert "wb-rodeo-007" not in user["content"]
+
+
+def test_the_judge_is_asked_the_same_way_when_measured_and_when_it_scores():
+    """The committed Rodeo batches carry an older grading prompt than today's builder writes."""
+    committed = json.loads((BACKEND / "data" / "guess" / "rodeo_h2h_eval_batch.json").read_text())["items"][0]
+    rebuilt = {**committed, "prompt": "Great, keep, fix, dull, or drop this game card?", "item_key": "wb-rodeo-001"}
+    assert committed["prompt"] != rebuilt["prompt"]
+    assert bench.judge_messages(committed, bench.RODEO_TASK) == bench.judge_messages(rebuilt, bench.RODEO_TASK)
+    assert bench.card_digest(committed) == bench.card_digest(rebuilt)
+    assert bench.judge_messages(committed, bench.RODEO_TASK) != bench.judge_messages(committed, bench.CARD_LINES_TASK)
+    changed = {**committed, "card": {**committed["card"], "what_to_check": ["Something else"]}}
+    assert bench.card_digest(changed) != bench.card_digest(committed)
+    assert spec().prompt_digest != spec(task=bench.CARD_LINES_TASK).prompt_digest
 
 
 @pytest.mark.parametrize("raw", ["keep", '{"grade": "superb"}', '{"verdict": "keep"}', ""])
@@ -645,7 +658,9 @@ def test_one_failed_request_does_not_end_the_run(budget):
         return GOOD_RODEO
 
     results = run(bench.RODEO_TASK, [rodeo_input()], StandInClients(answer), budget)
-    assert results["rows"]["9001/sonnet"] == {
+    failed = dict(results["rows"]["9001/sonnet"])
+    assert len(failed.pop("prompt_digest")) == 16
+    assert failed == {
         "input_id": 9001, "label": "sonnet", "model": llm_models.CLAUDE_SONNET_MODEL, "effort": None,
         "status": "error", "detail": "RuntimeError",
     }
@@ -674,6 +689,20 @@ def test_answers_from_an_earlier_run_are_kept_and_not_paid_for_again(budget):
     assert again["rows"]["9001/default"] == earlier["rows"]["9001/default"]
     assert again["rows"]["9001/sonnet"]["fields"]["prompt"].startswith("The Harbor Gulls lift")
     assert again["inputs_digest"] == earlier["inputs_digest"]
+
+
+@pytest.mark.parametrize("changed", ["model", "effort", "prompt_digest"])
+def test_an_earlier_answer_is_reused_only_for_the_same_model_effort_and_prompt(budget, changed):
+    """A label is a name: "default" after a default switch, or after a prompt change, is another writer."""
+    earlier = run(bench.RODEO_TASK, [rodeo_input()], StandInClients(lambda payload: GOOD_RODEO), budget)
+    stale = {key: dict(row) for key, row in earlier["rows"].items()}
+    stale["9001/default"][changed] = "something else"
+    second = StandInClients(lambda payload: rodeo_answer("The Harbor Gulls lift the 2021 Coastal Series"))
+    again = run(bench.RODEO_TASK, [rodeo_input()], second, budget, reuse=stale)
+    assert len(second.sent) == 1 and second.sent[0]["model"] == llm_models.default_model_for_task(bench.RODEO_TASK)
+    assert again["rows"]["9001/default"]["fields"]["prompt"].startswith("The Harbor Gulls lift")
+    assert again["rows"]["9001/default"][changed] == earlier["rows"]["9001/default"][changed]
+    assert again["rows"]["9001/sonnet"] == earlier["rows"]["9001/sonnet"]
 
 
 def test_the_summary_counts_what_each_candidate_was_asked_and_what_passed(budget):
@@ -962,6 +991,43 @@ def test_candidates_that_wrote_the_same_card_share_one_judgment(budget):
     scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
     assert len(asked) == 1
     assert all(tally["judged"] == 1 and tally["keep"] == 1 for tally in scores.values())
+
+
+@pytest.mark.parametrize("first", ["unreadable", "stopped"])
+def test_candidates_that_wrote_the_same_card_share_a_failure_too(budget, first):
+    results = results_for_scoring(budget)  # every usable candidate wrote the same words
+    judge = spec()
+    asked = []
+
+    def grade(item):
+        asked.append(item)
+        if len(asked) == 1:
+            if first == "stopped":
+                raise bench.JudgeStopped
+            raise ValueError("judge_answer_not_json")
+        return "keep"  # a second ask would cover the twins and leave the first candidate out
+
+    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert len(asked) == 1
+    assert len(scores) == len(bench.candidates_for(bench.RODEO_TASK)) - 1
+    assert all(tally["judged"] == 0 and tally["not_judged"] == 1 for tally in scores.values())
+
+
+def test_once_the_judge_has_stopped_no_other_card_is_asked_about(budget):
+    results = distinct_results_for_scoring(budget)
+    judge = spec()
+    asked = []
+
+    def grade(item):
+        asked.append(item)
+        if len(asked) == 2:
+            raise bench.JudgeStopped
+        return "keep"
+
+    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert len(asked) == 2
+    assert sum(t["judged"] for t in scores.values()) == 1
+    assert sum(t["not_judged"] for t in scores.values()) == len(scores) - 1
 
 
 def test_a_judge_that_must_stop_leaves_the_rest_unjudged(budget):
@@ -1268,11 +1334,11 @@ def test_a_judge_grade_saved_for_one_batch_is_never_reused_for_another_batchs_ca
     judge = spec(task=bench.CARD_LINES_TASK)
 
     agrees = StandInClients(lambda payload: '{"grade": "keep"}')
-    first = bench.judge_items(bench.load_label_items([path_one]), spec=judge, client=agrees.anthropic, budget=budget)
+    first = bench.judge_items(bench.load_label_items([path_one], task=bench.CARD_LINES_TASK), spec=judge, client=agrees.anthropic, budget=budget)
     assert len(agrees.sent) == len(one["items"]) == 12
 
     grades_two = {f"{two['batch_id']}/{key}": grade for key, grade in human_two.items()}
-    items_two = bench.load_label_items([path_two])
+    items_two = bench.load_label_items([path_two], task=bench.CARD_LINES_TASK)
 
     def inverse(payload):
         shown = json.loads(payload["messages"][0]["content"])["card"]["title"]
@@ -1318,8 +1384,8 @@ def test_a_persons_grades_for_one_batch_never_count_for_another(tmp_path, budget
     path_two, _, _ = save_batch(tmp_path, "two", two)
     grades = bench.load_person_grades(export_one, grader="owner")
     assert set(grades) == {f"{one['batch_id']}/{key}" for key in human_one}
-    assert not set(grades) & set(bench.load_label_items([path_two]))
-    assert set(grades) <= set(bench.load_label_items([path_one, path_two]))
+    assert not set(grades) & set(bench.load_label_items([path_two], task=bench.CARD_LINES_TASK))
+    assert set(grades) <= set(bench.load_label_items([path_one, path_two], task=bench.CARD_LINES_TASK))
 
     out = tmp_path / "bench"
     assert bench.main(["calibrate", "--task", bench.CARD_LINES_TASK, "--items", str(path_two), "--grades",
@@ -1343,9 +1409,9 @@ def test_the_same_cards_in_another_order_keep_the_judges_grades_and_drop_the_per
         return json.dumps({"grade": "great" if "set to reach" in title else "dull"})
 
     asked = StandInClients(by_title)
-    saved = bench.judge_items(bench.load_label_items([path_first]), spec=judge, client=asked.anthropic, budget=budget)
+    saved = bench.judge_items(bench.load_label_items([path_first], task=bench.CARD_LINES_TASK), spec=judge, client=asked.anthropic, budget=budget)
     silent = StandInClients(lambda payload: pytest.fail("a card the judge already graded was paid for again"))
-    items_again = bench.load_label_items([path_again])
+    items_again = bench.load_label_items([path_again], task=bench.CARD_LINES_TASK)
     resumed = bench.judge_items(items_again, spec=judge, client=silent.anthropic, budget=budget, known=saved["by_card"])
     assert silent.sent == [] and len(resumed["grades"]) == 12
     for key, item in items_again.items():
@@ -1365,14 +1431,111 @@ def test_one_changed_word_on_one_card_makes_a_new_batch_and_a_new_card(budget):
     assert len(differing) == 1 and differing[0]["card"]["headline"] == "A new line."
 
 
+# --- a judge is measured on one writer's cards at a time ----------------------
+
+
+def rodeo_batch(budget, clubs) -> dict:
+    def answer(payload):
+        club = next(c for c in clubs if c in payload["messages"][0]["content"])
+        verb = "lift" if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else "win"
+        return rodeo_answer(f"The {club} {verb} the 2021 Coastal Series")
+
+    inputs = [rodeo_input(9001 + i, f"Will the {club} win the 2021 Coastal Series?") for i, club in enumerate(clubs)]
+    results = run(bench.RODEO_TASK, inputs, StandInClients(answer), budget)
+    return bench.build_pair_manifest(results, challenger="sonnet")[0]
+
+
+TEN = (CLUBS_ONE + CLUBS_TWO)[:10]
+
+
+def test_a_batch_of_another_writers_cards_is_refused_not_counted(tmp_path, budget):
+    """The Checker's case: ten pairs per writer; neither 20-card batch may lend its cards to the other."""
+    lines, rodeo = lines_batch(budget, TEN), rodeo_batch(budget, TEN)
+    assert len(lines["items"]) == len(rodeo["items"]) == 20
+    path_lines, export_lines, _ = save_batch(tmp_path, "lines", lines)
+    path_rodeo, export_rodeo, _ = save_batch(tmp_path, "rodeo", rodeo)
+
+    assert len(bench.load_label_items([path_lines], task=bench.CARD_LINES_TASK)) == 20
+    assert len(bench.load_label_items([path_rodeo], task=bench.RODEO_TASK)) == 20
+    for paths, task in (
+        ([path_lines, path_rodeo], bench.CARD_LINES_TASK),
+        ([path_lines, path_rodeo], bench.RODEO_TASK),
+        ([path_rodeo], bench.CARD_LINES_TASK),
+        ([path_lines], bench.RODEO_TASK),
+    ):
+        with pytest.raises(bench.BenchmarkRefused, match=f"not a batch of {task} cards"):
+            bench.load_label_items(paths, task=task)
+
+
+def test_the_calibrate_command_cannot_qualify_a_judge_on_another_writers_cards(tmp_path, budget, capsys):
+    lines, rodeo = lines_batch(budget, TEN), rodeo_batch(budget, TEN)
+    path_lines, _, human_lines = save_batch(tmp_path, "lines", lines)
+    path_rodeo, _, human_rodeo = save_batch(tmp_path, "rodeo", rodeo)
+    export = tmp_path / "both-grades.json"
+    export.write_text(json.dumps({"grades": [
+        {"slate_id": batch["batch_id"], "item_key": key, "grade": grade, "grader": "owner"}
+        for batch, human in ((lines, human_lines), (rodeo, human_rodeo)) for key, grade in human.items()
+    ]}))
+    out = tmp_path / "bench"
+    out.mkdir()
+    agreeing = {
+        bench.card_digest(item): human[item["item_key"]]
+        for batch, human in ((lines, human_lines), (rodeo, human_rodeo)) for item in batch["items"]
+    }
+    for task in (bench.CARD_LINES_TASK, bench.RODEO_TASK):
+        judge = spec(task=task)
+        (out / f"judged-{task}-sonnet.json").write_text(json.dumps({"spec": judge.__dict__, "by_card": agreeing}))
+
+    def calibrate(task, *paths):
+        code = bench.main(["calibrate", "--task", task, "--items", *map(str, paths), "--grades", str(export),
+                           "--owner-grader", "owner", "--judge", "sonnet", "--out-dir", str(out)])
+        return code, capsys.readouterr()
+
+    for task, own, other in ((bench.CARD_LINES_TASK, path_lines, path_rodeo), (bench.RODEO_TASK, path_rodeo, path_lines)):
+        code, printed = calibrate(task, own, other)
+        assert code == 2 and "not a batch of" in printed.err, "40 cards across two writers must not pass"
+        code, printed = calibrate(task, other)
+        assert code == 2 and "not a batch of" in printed.err, "zero cards of the requested writer must not pass"
+        assert not (out / f"calibration-{task}-sonnet.json").exists()
+        code, printed = calibrate(task, own)
+        saved = json.loads((out / f"calibration-{task}-sonnet.json").read_text())
+        assert code == 1 and saved["cards"] == 20 and saved["calibrated"] is False
+
+
+def test_the_committed_blind_batches_belong_to_the_writer_they_were_made_for():
+    guess = BACKEND / "data" / "guess"
+    rodeo = [guess / "rodeo_h2h_eval_batch.json", guess / "rodeo_h2h_eval_part2_batch.json"]
+    lines = [guess / "discover_card_lines_eval_batch.json"]
+    assert len(bench.load_label_items(rodeo, task=bench.RODEO_TASK)) == 94
+    assert len(bench.load_label_items(lines, task=bench.CARD_LINES_TASK)) == 80
+    with pytest.raises(bench.BenchmarkRefused):
+        bench.load_label_items(rodeo, task=bench.CARD_LINES_TASK)
+    with pytest.raises(bench.BenchmarkRefused):
+        bench.load_label_items(lines, task=bench.RODEO_TASK)
+
+
+def test_a_batch_whose_id_and_cards_disagree_is_refused(tmp_path, budget):
+    lines, rodeo = lines_batch(budget, CLUBS_ONE), rodeo_batch(budget, CLUBS_ONE)
+    renamed = tmp_path / "renamed.json"
+    renamed.write_text(json.dumps({**rodeo, "batch_id": lines["batch_id"]}))
+    with pytest.raises(bench.BenchmarkRefused, match="not a batch of"):
+        bench.load_label_items([renamed], task=bench.CARD_LINES_TASK)
+    with pytest.raises(bench.BenchmarkRefused, match="not a batch of"):
+        bench.load_label_items([renamed], task=bench.RODEO_TASK)
+    one_stray = tmp_path / "stray.json"
+    one_stray.write_text(json.dumps({**lines, "items": [*lines["items"][:-1], rodeo["items"][0]]}))
+    with pytest.raises(bench.BenchmarkRefused, match="not a batch of"):
+        bench.load_label_items([one_stray], task=bench.CARD_LINES_TASK)
+
+
 def test_a_batch_file_needs_an_id_and_two_files_may_not_share_one(tmp_path, budget):
     batch = lines_batch(budget, CLUBS_ONE)
     for name, payload in (("none", {**batch, "batch_id": ""}), ("a", batch), ("b", batch)):
         (tmp_path / f"{name}.json").write_text(json.dumps(payload))
     with pytest.raises(ValueError, match="batch id"):
-        bench.load_label_items([tmp_path / "none.json"])
+        bench.load_label_items([tmp_path / "none.json"], task=bench.CARD_LINES_TASK)
     with pytest.raises(ValueError, match="repeated batch id"):
-        bench.load_label_items([tmp_path / "a.json", tmp_path / "b.json"])
+        bench.load_label_items([tmp_path / "a.json", tmp_path / "b.json"], task=bench.CARD_LINES_TASK)
 
 
 # --- the commands -------------------------------------------------------------
@@ -1384,11 +1547,11 @@ def write_calibration_inputs(tmp_path, *, judge_agrees: bool):
         item = bench.RodeoWriter().card_item(rodeo_input(), {"prompt": f"Statement {i}", "sub": "S."})
         items[f"rh-{i:03d}"] = {**item, "item_key": f"rh-{i:03d}"}
     batch = tmp_path / "batch.json"
-    batch.write_text(json.dumps({"batch_id": "label-test", "items": list(items.values())}))
+    batch.write_text(json.dumps({"batch_id": "label-rodeo-pair-test", "items": list(items.values())}))
     human = {key: ("keep" if n < 40 else "drop") for n, key in enumerate(sorted(items))}
     grades = tmp_path / "grades.json"
     grades.write_text(json.dumps({"grades": [
-        {"slate_id": "label-test", "item_key": key, "grade": grade, "grader": "owner"} for key, grade in human.items()
+        {"slate_id": "label-rodeo-pair-test", "item_key": key, "grade": grade, "grader": "owner"} for key, grade in human.items()
     ]}))
     out = tmp_path / "bench"
     out.mkdir(exist_ok=True)
