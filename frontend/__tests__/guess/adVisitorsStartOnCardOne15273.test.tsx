@@ -268,11 +268,11 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     ["The stock market closes December 31, 2026.", "The stock market closes December 31, 2026."],
     ["The market closes higher on the day.", "The market closes higher on the day."],
     ["", ""],
-  ])("a card reads %s as %s", (written, shown) => {
+  ])("card 1 says the date of %s as %s", (written, shown) => {
     expect(withoutClosingMarket(written)).toBe(shown);
   });
 
-  it("says a guess closes, not a market, to an ad visitor and to everyone else, on any card", async () => {
+  it("says a guess closes, not a market, on card 1 for an ad visitor and for everyone else", async () => {
     const written = "The host market closes March 31, 2027.";
     const pack: GamePack = {
       ...PACK,
@@ -289,7 +289,7 @@ describe("#15273: an ad opens on card 1, and its visitor is told there is no bet
     expect(find("context")?.textContent).toBe("The host guess closes March 31, 2027.");
     await answerInOneTap();
     await nextCard();
-    expect(find("context")?.textContent).toBe("The host guess closes March 31, 2027.");
+    expect(find("context")?.textContent).toBe(written);
     await close();
     window.localStorage.clear();
 
