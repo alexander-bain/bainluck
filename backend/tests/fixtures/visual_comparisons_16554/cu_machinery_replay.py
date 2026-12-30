@@ -203,7 +203,47 @@ def _window_counts(market, fresh, entities, book_ok, counts):
             counts["points_original_exact"] += int(exact)
 
 
-def replay(catalog, profiles, bindings, *, refresh_windows=False, diagnostics=False):
+def staged_report(report, reserved, now):
+    """What review staging adds (#16673), in counts and ids only. Never a title or a name."""
+    served = [mid for card in report.cards for mid in card["market_ids"]]
+    staged = [mid for card in report.staged for mid in card["market_ids"]]
+    if len(set(map(str, staged + served + reserved))) != len(staged + served + reserved):
+        raise ValueError("A staged card repeats a market")
+    return dict(
+        staged_cards=len(report.staged),
+        staged_markets=len(staged),
+        staged_rejections=report.staged_rejections,
+        staged=[
+            dict(
+                shape=card["cu"],
+                columns=len(card["columns"]),
+                blocked_by=card["review"]["blocked_by"],
+                compared=card["review"]["compared"],
+                rows_shown=len(card["rows"]),
+                leaders_named=sum(high is not None for high in card["field_highs"]),
+                withheld=Counter(w["reason"] for w in card["review"]["withheld"]),
+                withheld_markets=sorted(
+                    int(mid) for w in card["review"]["withheld"] for mid in w["market_ids"]
+                ),
+                withheld_options=sum(len(w["outcome_ids"]) for w in card["review"]["withheld"]),
+                oldest_quote_hours=round(
+                    (now - instant(card["oldest_quote"])).total_seconds() / 3600, 2
+                ),
+            )
+            for card in report.staged
+        ],
+    )
+
+
+def replay(
+    catalog,
+    profiles,
+    bindings,
+    *,
+    refresh_windows=False,
+    diagnostics=False,
+    stage_partial=False,
+):
     with ZipFile(io.BytesIO(checked(catalog, CATALOG))) as z:
         now = datetime.fromisoformat(
             json.loads(z.read("manifest.json"))["exported_at_utc"]
@@ -253,7 +293,12 @@ def replay(catalog, profiles, bindings, *, refresh_windows=False, diagnostics=Fa
                 markets[mid] = refresh_cu_window(m)
                 _window_counts(m, markets[mid], entities, book == "ok", windows)
     report = build_cu_comparisons(
-        markets.values(), entities, teams, as_of=now, reserved_market_ids=reserved
+        markets.values(),
+        entities,
+        teams,
+        as_of=now,
+        reserved_market_ids=reserved,
+        stage_partial=stage_partial,
     )
     added = [mid for card in report.cards for mid in card["market_ids"]]
     if len(set(map(str, added + reserved))) != len(added) + len(reserved):
@@ -265,6 +310,8 @@ def replay(catalog, profiles, bindings, *, refresh_windows=False, diagnostics=Fa
         detail["diagnostics"] = audit_groups(
             markets.values(), entities, now, reserved, report
         )
+    if stage_partial:
+        detail["review_staging"] = staged_report(report, reserved, now)
     return dict(
         **detail,
         **({"window_replay": windows} if refresh_windows else {}),
@@ -313,6 +360,12 @@ if __name__ == "__main__":
         action="store_true",
         help="Check all sibling books and matrix gaps, including groups vetoed before pricing",
     )
+    parser.add_argument(
+        "--stage-partial",
+        action="store_true",
+        help="Also stage refused groups for review without their stale, unpriced or "
+        "inexactly named contenders. Never changes the cards or the baseline",
+    )
     args = parser.parse_args()
     if args.wave1:
         bindings = wave1(*args.wave1)
@@ -329,5 +382,6 @@ if __name__ == "__main__":
         bindings,
         refresh_windows=args.refresh_windows,
         diagnostics=args.diagnostics,
+        stage_partial=args.stage_partial,
     )
     print(json.dumps(result, sort_keys=True, indent=2))
