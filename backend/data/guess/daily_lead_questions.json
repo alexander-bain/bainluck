@@ -1,6 +1,102 @@
 {
   "version": 1,
   "days": {
+    "2026-12-31": {
+      "kind": "versus",
+      "topic": "Odd stuff",
+      "emoji": "🚀",
+      "prompt": "Which is more likely?",
+      "short": "The Bears reach the Super Bowl, or people land on Mars before California's fast train runs",
+      "context": "The Super Bowl is in February 2027. The race between Mars and the train ends in 2050.",
+      "options": [
+        {
+          "market_id": 31615,
+          "outcome_name": "Chicago",
+          "label": "The Bears win the NFC and reach the February 2027 Super Bowl",
+          "short": "Bears reach the Super Bowl",
+          "emoji": "🐻"
+        },
+        {
+          "market_id": 108221,
+          "outcome_name": "Yes",
+          "label": "A person lands on Mars before California’s high-speed train starts, by 2050",
+          "short": "Mars before the train",
+          "emoji": "🚀"
+        }
+      ]
+    },
+    "2027-01-01": {
+      "kind": "versus",
+      "topic": "Sports",
+      "emoji": "☘️",
+      "prompt": "Which is more likely?",
+      "short": "The Celtics win the East, or Tesla starts delivering its new Roadster",
+      "context": "The NBA's East finals are in spring 2027. Tesla has until the end of 2028 to start delivering the new Roadster.",
+      "options": [
+        {
+          "market_id": 52755687,
+          "outcome_name": "Boston",
+          "label": "The Celtics win the NBA East by June 2027",
+          "short": "Celtics win the East",
+          "emoji": "☘️"
+        },
+        {
+          "market_id": 109267,
+          "outcome_name": "Before 2029",
+          "label": "Tesla starts delivering its new Roadster before 2029",
+          "short": "Tesla delivers a Roadster",
+          "emoji": "🚗"
+        }
+      ]
+    },
+    "2027-01-02": {
+      "kind": "versus",
+      "topic": "Stars",
+      "emoji": "🎵",
+      "prompt": "Which is more likely?",
+      "short": "Toy Story 5’s song wins an Oscar, or a Canadian team wins the Stanley Cup",
+      "context": "The Oscars are in March 2027. Any Canadian team counts, in any season up to June 2030.",
+      "options": [
+        {
+          "market_id": 65957929,
+          "outcome_name": "I Knew It, I Knew You - Toy Story 5",
+          "label": "Toy Story 5’s song wins an Oscar in March 2027",
+          "short": "Toy Story 5 song wins",
+          "emoji": "🎵"
+        },
+        {
+          "market_id": 171,
+          "outcome_name": "Yes",
+          "label": "A Canadian team wins the Stanley Cup by June 2030",
+          "short": "Canada wins the Cup",
+          "emoji": "🏒"
+        }
+      ]
+    },
+    "2027-01-03": {
+      "kind": "versus",
+      "topic": "Sports",
+      "emoji": "🏀",
+      "prompt": "Which is more likely?",
+      "short": "The NBA is back in Seattle, or SpaceX lands on Mars",
+      "context": "Both have until the end of 2029. Seattle needs a regular-season home game. For SpaceX, any safe landing counts, with or without people.",
+      "options": [
+        {
+          "market_id": 175,
+          "outcome_name": "Yes",
+          "label": "An NBA team plays a home game in Seattle before 2030",
+          "short": "NBA back in Seattle",
+          "emoji": "🏀"
+        },
+        {
+          "market_id": 108273,
+          "outcome_name": "Yes",
+          "label": "SpaceX lands something safely on Mars before 2030",
+          "short": "SpaceX lands on Mars",
+          "emoji": "🚀"
+        }
+      ]
+    },
     "2027-01-04": {
       "kind": "versus",
       "topic": "Sports",
