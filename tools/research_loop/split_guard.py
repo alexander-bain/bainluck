@@ -40,6 +40,33 @@ def subject_keys(value: str | None) -> set[str]:
     return keys - {""}
 
 
+def _identity_keys(alias: str | None, primary: str | None) -> set[str]:
+    """Separate a generated title phrase from the named primary subject.
+
+    The atomizer's ent_ fallback can name a competition instead of its
+    contender. Only join it to a known primary when the spellings agree
+    or one is a whole-word, multiword short form of the other. Keep all
+    title clues in subject_keys for conservative exposure checks.
+    """
+    names = subject_keys(primary) - {"unknown"}
+    phrase = unicodedata.normalize("NFKC", alias or "").casefold().strip()
+    if not names or not phrase.startswith("ent_"):
+        return (names | subject_keys(alias)) - {"unknown"}
+
+    phrase = phrase[4:].replace("_", " ")
+    if subject_key(phrase) in names:
+        return names
+    phrase = QUESTION_START_RE.sub("", phrase, count=1)
+    name = unicodedata.normalize("NFKC", primary or "").casefold().strip()
+    name_words = re.findall(r"[^\W_]+", name.removeprefix("ent_"))
+    alias_words = re.findall(r"[^\W_]+", phrase)
+    short, long = sorted((name_words, alias_words), key=len)
+    width = len(short)
+    if width >= 2 and short in (long[:width], long[-width:]):
+        names.add(subject_key(phrase))
+    return names
+
+
 def subject_components(
     rows: Iterable[tuple[str, str | None, str | None, str | None]],
 ) -> dict[str, str]:
@@ -60,7 +87,7 @@ def subject_components(
         return key
 
     for atom_id, alias, primary, component in rows:
-        keys = (subject_keys(alias) | subject_keys(primary)) - {"unknown"}
+        keys = _identity_keys(alias, primary)
         if not keys:
             continue
         if component:

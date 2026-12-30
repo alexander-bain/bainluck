@@ -773,17 +773,12 @@ def test_shared_opponent_blocks_exposure_without_merging_the_primary_clubs(
     db, book_valid
 ):
     """The opponent occurs on the eligible fixtures or only on unpriced siblings."""
-    from itertools import product
-
     from tools.research_loop.atomize import _make_alias_subject_id
     from tools.research_loop.combo_engine import subject_tokens
-    from tools.research_loop.eval_harness import _compute_slice_metrics
     from tools.research_loop.single_engine import (
-        B1_Discover_Incumbent,
         fetch_atoms_by_ids,
         fetch_catalog_atoms,
         ranking_subjects,
-        select_diverse_topk,
     )
     from tools.research_loop.split_guard import story_components
 
@@ -824,6 +819,64 @@ def test_shared_opponent_blocks_exposure_without_merging_the_primary_clubs(
         assert {"0", "1"} <= story_components(conn)[0]
         assert not fetch_atoms_by_ids(conn, ["0", "1"])
 
+    _assert_distinct_club_orders(items)
+    assert len(set(ranking_subjects(list(by_id.values())).values())) == 2
+    first, second = [a for a in frames if a["atom_id"] in ("0", "1")]
+    assert subject_tokens(first).isdisjoint(subject_tokens(second))
+
+
+@pytest.mark.parametrize("competition_first", [True, False], ids=["passive", "active"])
+def test_competition_title_cannot_merge_distinct_clubs(db, competition_first):
+    """Only the wording of rows 24 and 25 changes in Checker's control."""
+    from tools.research_loop.atomize import _make_alias_subject_id
+    from tools.research_loop.single_engine import fetch_catalog_atoms, ranking_subjects
+    from tools.research_loop.split_guard import story_components
+
+    clubs = ("Maple Harbor Falcons", "Valley Owls")
+    for club in clubs:
+        atom(db, f"Will {club} win the Lake League?", club, pred="sports_title")
+    for i in range(21):
+        atom(db, f"Exhibit {i} opens", f"Exhibit {i}", pred="general")
+    for club in clubs:
+        title = (
+            f"Will the River Cup go to {club}?"
+            if competition_first
+            else f"Will {club} win the River Cup?"
+        )
+        atom(db, title, club, pred="sports_title")
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute("UPDATE market_atoms SET market_id=CAST(atom_id AS INTEGER)+1")
+        for aid, title in conn.execute(
+            "SELECT atom_id, raw_title FROM market_atoms WHERE atom_id IN ('0','1','23','24')"
+        ).fetchall():
+            conn.execute(
+                "UPDATE market_atoms SET alias_subject_id=? WHERE atom_id=?",
+                (_make_alias_subject_id(title), aid),
+            )
+        items = fetch_catalog_atoms(conn)
+        catalog = {it.atom_id: it for it in items}
+        cup_alias = catalog["23"].alias_subject_id
+        assert (cup_alias == catalog["24"].alias_subject_id) == competition_first
+        if competition_first:
+            assert cup_alias == "ent_river_cup"
+            conn.execute("UPDATE market_atoms SET is_sealed_eval=1 WHERE atom_id='0'")
+            assert {"0", "1", "23", "24"} <= story_components(conn)[0]
+
+    _assert_distinct_club_orders(items)
+    for pool in (items, [replace(it, primary_component_id="") for it in items]):
+        subjects = ranking_subjects(pool)
+        assert subjects["0"] == subjects["23"]
+        assert subjects["1"] == subjects["24"]
+        assert subjects["0"] != subjects["1"]
+
+
+def _assert_distinct_club_orders(items):
+    from itertools import product
+
+    from tools.research_loop.eval_harness import _compute_slice_metrics
+    from tools.research_loop.single_engine import B1_Discover_Incumbent, select_diverse_topk
+
+    assert len(items) == 25
     catalog = {it.atom_id: it for it in items}
     for item in items:
         item.canonical_grade, item.ordinal_target = "keep", 1
@@ -836,10 +889,25 @@ def test_shared_opponent_blocks_exposure_without_merging_the_primary_clubs(
         scores = B1_Discover_Incumbent().predict(pool)
         selected = select_diverse_topk(scores, domain_penalty=0)
         metrics = _compute_slice_metrics(pool, scores)
+        assert len(selected) == 20
         assert metrics["raw_known_subject_slots"] == metrics["diverse_known_subject_slots"] == 20
         assert metrics["unique_subjects_at_20"] == 20
         assert metrics["diverse_unique_subjects_at_20"] == 20
         assert {"0", "1"} <= {s.atom_id for s in selected}
-    assert len(set(ranking_subjects(list(by_id.values())).values())) == 2
-    first, second = [a for a in frames if a["atom_id"] in ("0", "1")]
-    assert subject_tokens(first).isdisjoint(subject_tokens(second))
+
+
+def test_competition_exposure_cannot_swallow_a_nickname_bridge():
+    from tools.research_loop.split_guard import subject_components
+
+    rows = [
+        ("full", "ent_will_river_cup", "Maple Harbor Falcons", None),
+        ("bridge", "ent_will_harbor_falcons", "Maple Harbor Falcons", None),
+        ("short", None, "Harbor Falcons", None),
+        ("other", "ent_river_cup", "Valley Owls", None),
+        ("cup", None, "River Cup", None),
+        ("partial", "ent_harbor_falcons", "Farharbor Falcons", None),
+    ]
+    for ordered in (rows, rows[::-1]):
+        subjects = subject_components(ordered)
+        assert subjects["full"] == subjects["bridge"] == subjects["short"]
+        assert len({subjects[key] for key in ("full", "other", "cup", "partial")}) == 4
