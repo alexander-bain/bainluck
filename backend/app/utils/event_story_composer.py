@@ -145,6 +145,13 @@ def _is_market_settled_or_voided(item: Mapping[str, Any]) -> bool:
         return True
     if item.get("settled") is True or item.get("is_resolved") is True:
         return True
+    sm = item.get("source_mark")
+    if (
+        isinstance(sm, Mapping)
+        and str(sm.get("state") or "").strip().lower() == "none"
+        and str(sm.get("reason") or "").strip().lower() == "result_unknown"
+    ):
+        return True
     return _is_graded_outcome(item)
 
 

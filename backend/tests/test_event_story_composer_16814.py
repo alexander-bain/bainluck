@@ -1293,3 +1293,70 @@ def test_ripples_withhold_settled_voided_graded_and_418a_pinned_markets():
     assert [r["market_id"] for r in ripples] == [500]
     assert ctx["withheld_settled_count"] == 7
     assert ctx["withheld_stale_count"] == 4
+
+
+def test_ripples_count_route_projected_graded_outcomes_as_settled_not_stale():
+    """#16814 / Checker #8210077587: outcomes passing through related_futures_quote_mark
+    arrive as source_mark={state:'none', reason:'result_unknown'} without raw grade fields.
+    The composer must count them as withheld_settled_count=1, withheld_stale_count=0,
+    while retracted grades remain eligible.
+    """
+    from types import SimpleNamespace
+    from app.utils.related_futures import related_futures_quote_mark
+    from app.utils.settlement_display import RETRACTED_SOURCE
+
+    mkt = SimpleNamespace(source="kalshi", status="open")
+    cases = [
+        ("is_winner", SimpleNamespace(is_winner=True, resolution_source=None)),
+        ("resolution_source", SimpleNamespace(is_winner=False, resolution_source="api_settlement")),
+        ("closed_status", SimpleNamespace(is_winner=False, resolution_source=None)),
+    ]
+    for label, outcome in cases:
+        m = SimpleNamespace(source="kalshi", status="closed" if label == "closed_status" else "open")
+        projected = _future(
+            market_id=600,
+            outcome_id=6001,
+            label="Win AFC East",
+            prob=0.62,
+            move_1h=0.08,
+            merge_group="nfl_afc_east_division",
+            source_mark=related_futures_quote_mark(m, outcome, 0.62),
+        )
+        ripples, ctx = build_cross_event_ripples(
+            home_team="Buffalo Bills",
+            away_team="Miami Dolphins",
+            home_futures=[projected],
+            away_futures=[],
+            sport_key="americanfootball_nfl",
+            phase="in_play",
+            game_last_updated=FRESH_GAME,
+            now=FIXED_NOW,
+        )
+        assert ripples == [], f"{label} should be withheld"
+        assert ctx["withheld_settled_count"] == 1, f"{label} expected settled=1, got {ctx}"
+        assert ctx["withheld_stale_count"] == 0, f"{label} expected stale=0, got {ctx}"
+
+    # Retracted grade still projects as a quoted source mark and keeps its fresh move.
+    retracted = SimpleNamespace(is_winner=False, resolution_source=RETRACTED_SOURCE)
+    retracted_item = _future(
+        market_id=601,
+        outcome_id=6011,
+        label="Win AFC East",
+        prob=0.62,
+        move_1h=0.08,
+        merge_group="nfl_afc_east_division",
+        source_mark=related_futures_quote_mark(mkt, retracted, 0.62),
+    )
+    ripples, ctx = build_cross_event_ripples(
+        home_team="Buffalo Bills",
+        away_team="Miami Dolphins",
+        home_futures=[retracted_item],
+        away_futures=[],
+        sport_key="americanfootball_nfl",
+        phase="in_play",
+        game_last_updated=FRESH_GAME,
+        now=FIXED_NOW,
+    )
+    assert [r["market_id"] for r in ripples] == [601]
+    assert ctx["withheld_settled_count"] == 0
+    assert ctx["withheld_stale_count"] == 0
