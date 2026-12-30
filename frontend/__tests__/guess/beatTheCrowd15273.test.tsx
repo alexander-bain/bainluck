@@ -32,6 +32,8 @@ describe("#15273: the crowd is the rival after card 10", () => {
   let root: ReturnType<typeof createRoot> | null = null;
   let crowd: unknown;
   let bots: unknown[];
+  /** What the server holds of the group a finished game is saved in. */
+  let saved: Record<string, unknown>[];
   const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
   const text = (testId: string) => find(testId)?.textContent ?? null;
 
@@ -90,8 +92,28 @@ describe("#15273: the crowd is the rival after card 10", () => {
     window.scrollTo = jest.fn();
     crowd = { day: DAY, cards: 10, source: "week", players: 90, right: 45 };
     bots = [];
-    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+    saved = [];
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      const group = url.match(/\/api\/guess\/groups\/([^/?#]+)/)?.[1];
+      if (group) {
+        const sentGame = init?.method === "POST" ? JSON.parse(String(init.body)) : null;
+        if (sentGame) {
+          saved.push({
+            day: DAY,
+            entry_id: 101,
+            nickname: sentGame.nickname,
+            answers: sentGame.answers,
+            step_times: sentGame.step_times,
+            points: 100,
+            step_points: [30, 30, 40],
+            total_time_seconds: 30,
+          });
+        }
+        const board = { day: DAY, group_code: group, steps: PACK.steps.map(({ name }) => ({ name })), entries: [...saved] };
+        const answer = sentGame ? { ...board, entry_id: 101, entry_key: "key-101" } : board;
+        return { ok: true, status: sentGame ? 201 : 200, json: async () => answer } as unknown as Response;
+      }
       const body = url.includes("/api/guess/today")
         ? { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack: PACK }
         : url.includes("/api/guess/crowd")
@@ -157,6 +179,18 @@ describe("#15273: the crowd is the rival after card 10", () => {
       await click("next-button");
     }
     expect(text("bots-headline")).toBe("Fable beat you today.");
+
+    await settle(() => saved.length > 0);
+    // Twice, because the first reload saves the game again.
+    for (let reload = 0; reload < 2; reload++) {
+      const address = `${window.location.pathname}${window.location.search}`;
+      await act(async () => root?.unmount());
+      resetVersionsForTests();
+      await open(address);
+      await settle(() => find("bots-headline") !== null);
+      expect(text("bots-headline")).toBe("Fable beat you today.");
+    }
+    expect(saved).toHaveLength(1);
   });
 
   test("version a sees no crowd and still adds to it", async () => {
