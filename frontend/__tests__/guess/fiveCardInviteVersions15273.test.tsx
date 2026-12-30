@@ -115,8 +115,8 @@ describe("#15273: three invitations on an ad visitor's five-card score, shown at
 
   test.each([
     [0, "a", "Ask a friend that one", "five_card_surprise"],
-    [0.4, "b", "Send it to them", "five_card_surprise_b"],
-    [0.9, "c", "Send my score and one card", "five_card_surprise_c"],
+    [0.4, "b", "Send it to a friend", "five_card_surprise_b"],
+    [0.9, "c", "Challenge a friend", "five_card_surprise_c"],
   ])("a roll of %s shows version %s, counts it apart and tags its link", async (roll, version, button, tag) => {
     jest.spyOn(Math, "random").mockReturnValue(roll);
     await open(AD);
@@ -124,6 +124,7 @@ describe("#15273: three invitations on an ad visitor's five-card score, shown at
     expect(find("five-card-score")?.textContent).toBe("You got 3 of 5");
     expect(find("ask-a-friend-send")?.textContent).toBe(button);
     expect(counted()).toEqual([[version, "five_card_result"]]);
+    expect(find("five-card-challenge")?.textContent ?? null).toBe(version === "c" ? "You 3vsFriend ?" : null);
 
     await click("ask-a-friend-send");
     await settle(() => counted().length > 1);
@@ -139,6 +140,57 @@ describe("#15273: three invitations on an ad visitor's five-card score, shown at
     } else {
       expect(text).toBe(questionShareText(PACK.cards[1], PICKS[1]));
     }
+  });
+
+  describe("on an iPhone, version b opens Messages", () => {
+    let away: jest.SpyInstance;
+    beforeEach(async () => {
+      jest.spyOn(Math, "random").mockReturnValue(0.4);
+      jest
+        .spyOn(window.navigator, "userAgent", "get")
+        .mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 [FBAN/FBIOS]");
+      away = jest.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+      await open(AD);
+      await playToScore();
+      // Messages does not open in a test.
+      find("ask-a-friend-send")!.addEventListener("click", (event) => event.preventDefault());
+    });
+
+    it("with the message and the link written, and counts it when the page is left for it", async () => {
+      const link = find("ask-a-friend-send") as HTMLAnchorElement;
+      expect(link.textContent).toBe("Text it to a friend");
+      const [start, body] = link.getAttribute("href")!.split("body=");
+      expect(start).toBe("sms:?&");
+      const [text, url] = decodeURIComponent(body).split("\n");
+      expect(text).toBe(questionShareText(PACK.cards[1], PICKS[1]));
+      expect(find("five-card-ask-line")?.textContent).toBe(text);
+      expect(friendQuestionFrom(new URL(url).searchParams, PACK)).toEqual({ index: 1, pick: PICKS[1] });
+
+      await click("ask-a-friend-send");
+      expect(counted()).toEqual([["b", "five_card_result"]]);
+      away.mockReturnValue("hidden");
+      await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+      await settle(() => counted().length > 1);
+      expect(counted()).toEqual([["b", "five_card_result"], ["b", "five_card_share"]]);
+      // Coming back and leaving again is not another share.
+      await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+      expect(counted()).toHaveLength(2);
+      expect(share).not.toHaveBeenCalled();
+    });
+
+    it("and offers the ordinary share, with nothing counted, when Messages doesn't open", async () => {
+      const wait = jest.spyOn(window, "setTimeout");
+      await click("ask-a-friend-send");
+      const stuck = wait.mock.calls.find(([, ms]) => ms === 3000);
+      await act(async () => (stuck![0] as () => void)());
+      expect(counted()).toEqual([["b", "five_card_result"]]);
+      const other = host.querySelector<HTMLElement>('[data-testid="text-a-friend-stuck"] [data-testid="ask-a-friend-send"]');
+      expect(other?.textContent).toBe("Send it another way");
+      await act(async () => other!.click());
+      await settle(() => counted().length > 1);
+      expect(share).toHaveBeenCalledTimes(1);
+      expect(counted()).toEqual([["b", "five_card_result"], ["b", "five_card_share"]]);
+    });
   });
 
   it("draws nothing for an ordinary visitor", async () => {

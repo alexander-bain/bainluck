@@ -365,6 +365,66 @@ describe("#15273: what only a visitor from a paid ad gets on a short phone, and 
     expect(find("five-card-result")?.className).toContain("[@media(max-height:599px)]:space-y-2");
   });
 
+  it("counts the app line as seen when it clears the bars, not when the page has moved for the buttons", async () => {
+    const agent = jest
+      .spyOn(window.navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 [FBAN/FBIOS]");
+    const seen = () => steps().filter((step) => step === "five_card_app_seen").length;
+    // Everything on the score screen, from the top of the page; the bars stay where they are.
+    const at = (y: number): Record<string, [number, number]> => ({
+      "five-card-score": [141 - y, 186 - y],
+      "round-button": [334 - y, 386 - y],
+      "ask-a-friend-send": [460 - y, 504 - y],
+      "five-card-app-link": [512 - y, 556 - y],
+    });
+    const scrollTo = async (y: number) => {
+      layout = { ...layout, ...at(y) };
+      await act(async () => void window.dispatchEvent(new Event("scroll")));
+    };
+    try {
+      shortPhone();
+      await open(AD);
+      await play(5);
+      layout = { ...layout, ...at(0) };
+      scrollBy.mockImplementation((options: ScrollToOptions) => {
+        layout = { ...layout, ...at(options.top ?? 0) };
+      });
+      await click(find("next-button"));
+      // Moved for the two buttons, exactly as without this line. It sits at 446 to 490, behind the banner.
+      expect(moved()).toEqual([66]);
+      expect(layout["five-card-app-link"]).toEqual([446, 490]);
+      expect(seen()).toBe(0);
+      await scrollTo(100);
+      expect(seen()).toBe(0);
+      await scrollTo(146);
+      expect(seen()).toBe(1);
+      await scrollTo(66);
+      await scrollTo(146);
+      expect(seen()).toBe(1);
+      expect(moved()).toEqual([66]);
+      await close();
+
+      // Another visit: tapped at 100, with 34 of its 44 pixels showing, and gone to the App Store from there.
+      resetDailyFunnelAttributionForTests();
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      saveBetCheckAnswer("no");
+      jest.mocked(globalThis.fetch).mockClear();
+      await open(AD);
+      await play(5);
+      layout = { ...layout, ...at(0) };
+      await click(find("next-button"));
+      await scrollTo(100);
+      expect(seen()).toBe(0);
+      jest.setSystemTime(Date.now() + 1000);
+      find("five-card-app-link")!.addEventListener("click", (event) => event.preventDefault());
+      await click(find("five-card-app-link"));
+      expect(steps().slice(-2)).toEqual(["five_card_app_seen", "five_card_app_tap"]);
+    } finally {
+      agent.mockRestore();
+    }
+  });
+
   it("a double tap on See your score presses nothing on the score screen", async () => {
     const share = jest.fn(async () => undefined);
     Object.defineProperty(navigator, "share", { configurable: true, value: share });

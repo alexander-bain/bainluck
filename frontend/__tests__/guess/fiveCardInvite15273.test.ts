@@ -10,26 +10,24 @@ const invite = (version: InviteVersion, right: number, index = 1) =>
   fiveCardInvite({ version, card: CARDS[index], pick: fullGuess(CARDS[index]), index, offered, right, cards: 5 });
 
 describe("#15273: three ways to offer one card to a friend", () => {
-  it("gives each version words of its own and a tag of its own", () => {
+  it("gives each version an offer and a tag of its own", () => {
     const all = INVITE_VERSIONS.map((version) => invite(version, 3));
+    expect(all.map(({ look }) => look)).toEqual(["card", "text", "challenge"]);
     expect(all.map(({ tag }) => tag)).toEqual(["five_card_surprise", "five_card_surprise_b", "five_card_surprise_c"]);
-    expect(new Set(all.map(({ button }) => button)).size).toBe(3);
+    expect(all.map(({ button }) => button)).toEqual(["Ask a friend that one", "Send it to a friend", "Challenge a friend"]);
     expect(all[0].line).toMatch(/^Your biggest miss: /);
     expect(invite("a", 3, 4).line).toMatch(/^Card 5: /);
-    expect(all[1].extra).toBe("Who do you know who'd get it wrong?");
-    expect(all[2].line).toBe("You got 3 of 5. Can a friend beat that?");
-    // `extra` is hidden on a short phone, so a card the player chose has to be named in `line`.
-    for (const version of INVITE_VERSIONS) {
-      expect(invite(version, 3, 4).line).toContain(CARDS[4].short.trim().replace(/[.?!]+$/, ""));
-    }
+    // The bubble holds exactly what the friend will read.
+    expect(all[1].line).toBe(all[1].message);
   });
 
   it("asks about the chosen card in every version, with no number that gives it away", () => {
     for (const version of INVITE_VERSIONS) {
       for (let index = 0; index < 5; index += 1) {
-        const { message, line, extra } = invite(version, 3, index);
+        const { look, message, line } = invite(version, 3, index);
         expect(message).toContain(questionInWords(CARDS[index]));
-        expect(`${line} ${extra}`).toContain(CARDS[index].short.trim().replace(/[.?!]+$/, ""));
+        // The line names the card that will be sent, on every phone.
+        expect(line).toContain(look === "text" ? questionInWords(CARDS[index]) : CARDS[index].short.trim().replace(/[.?!]+$/, ""));
         expect(message).not.toMatch(/(?<!50)% chance/);
         expect(message).not.toMatch(/miss|wrong|right|\bbet\b|odds/i);
       }
@@ -45,7 +43,8 @@ describe("#15273: three ways to offer one card to a friend", () => {
   });
 
   it.each([0, 5])("leaves a score of %i out, since it would say whether the pick is right", (right) => {
-    const { message, line, tag } = invite("c", right);
+    const { look, message, line, tag } = invite("c", right);
+    expect(look).toBe("card");
     expect(message).toBe(invite("a", right).message);
     expect(line).toBe(invite("a", right).line);
     expect(tag).toBe("five_card_surprise_c");

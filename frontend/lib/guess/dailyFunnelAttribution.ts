@@ -29,6 +29,10 @@ export const DAILY_FUNNEL_STEPS = [
   "board_posted",
   "share",
   "question_share",
+  "five_card_app_seen",
+  "five_card_app_tap",
+  "five_card_remind_seen",
+  "five_card_remind_tap",
 ] as const;
 
 export type DailyFunnelStep = (typeof DAILY_FUNNEL_STEPS)[number];
@@ -157,6 +161,11 @@ export function captureDailyFunnelAttribution(
     inMemoryDeviceClass = detectDeviceClass(viewportWidth);
   }
   return inMemoryUtm;
+}
+
+/** Whether this page load has counted `step` for that day's cards. A reload starts over. */
+export function dailyFunnelStepCounted(step: DailyFunnelStep, roundKey: string): boolean {
+  return firedSteps.has(`${roundKey}:${step}`);
 }
 
 /**
