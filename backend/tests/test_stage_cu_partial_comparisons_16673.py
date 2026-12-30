@@ -6,6 +6,7 @@ left out and why. It opens no database, calls no route and imports nothing into 
 inbox. Every card here is staged by the real builder from invented markets.
 """
 
+import asyncio
 import inspect
 import json
 from copy import deepcopy
@@ -16,12 +17,21 @@ import pytest
 from app.services import private_card_drafts as drafts
 from app.utils.discover_cu_machinery import build_cu_comparisons
 from scripts import stage_cu_partial_comparisons as exporter
+from tests.test_private_card_drafts_857 import (
+    ROOT,
+    VALUE,
+    WRITE,
+    client,
+    setup,  # noqa: F401 -- pytest fixture
+    upload,
+)
 from tests.test_discover_cu_staging_16673 import (
     NOW,
     TEAMS,
     _seven,
     _sixth_and_seventh,
     age,
+    eight_with_the_eighth_stale,
     ladder,
     ladder_of_fields,
     named,
@@ -50,6 +60,16 @@ def staged_seven():
         rows, _seven(), TEAMS, as_of=NOW, reserved_market_ids=(), stage_partial=True
     )
     (card,) = result.staged
+    return card
+
+
+def elsewhere(card):
+    """The same card on markets of its own, so that two cards share none."""
+    card = deepcopy(card)
+    card["market_ids"] = [str(900 + int(m)) for m in card["market_ids"]]
+    card["review"]["compared_market_ids"] = [
+        str(900 + int(m)) for m in card["review"]["compared_market_ids"]
+    ]
     return card
 
 
@@ -112,11 +132,14 @@ def test_the_contender_left_out_is_recorded_beside_the_batch_and_not_on_the_card
             "entity_id": 5,
             "name": "Aster Vale",
             "reason": "stale_quote",
+            "unsent_quotes": [],
             "market_ids": ["50", "51", "52"],
             "outcome_ids": ["5005", "5105", "5205"],
         }
     ]
     assert entry["market_ids"] == sorted(str(i * 10 + j) for i in range(1, 5) for j in range(3))
+    assert entry["shown_market_ids"] == entry["market_ids"]
+    assert entry["compared_entity_ids"] == ["1", "2", "3", "4"]
     assert entry["oldest_quote"] == NOW.isoformat()
     assert entry["expires_at"] == (NOW + timedelta(hours=12)).isoformat()
     # Nothing of the contender that was left out is on the card a grader reads.
@@ -173,8 +196,21 @@ def test_a_card_that_draws_fewer_rows_than_it_compares_says_so():
     (draft,) = out["batch"]["drafts"]
     (entry,) = out["review"]["drafts"].values()
     assert (entry["compared"], entry["rows_shown"], entry["left_out"]) == (6, 6, 1)
+    # The builder's own: eight contenders, one stale, seven compared and six drawn.
+    out = one([eight_with_the_eighth_stale()])
+    assert out["batch"]["drafts"][0]["card"]["footer_note"] == (
+        "7 of 8 contenders are compared. The card shows 6 of them. "
+        "Left out: 1 with a quote older than twelve hours. "
+        "No leader is named: one that was left out may lead."
+    )
+    (entry,) = out["review"]["drafts"].values()
+    assert (entry["compared"], entry["rows_shown"], entry["left_out"]) == (7, 6, 1)
+    assert len(entry["market_ids"]) == 21 and len(entry["shown_market_ids"]) == 18
+    assert set(entry["shown_market_ids"]) < set(entry["market_ids"])
+    # And the size of the one the frozen replay stages, written out by hand.
     card = staged_seven()
     card["review"]["compared"] = 41
+    card["review"]["compared_entity_ids"] += [200 + i for i in range(35)]
     card["review"]["withheld"] = [
         {**card["review"]["withheld"][0], "entity_id": 100 + i, "name": f"Quarry {i}"}
         for i in range(10)
@@ -241,14 +277,33 @@ _NOT_STAGED_CARDS = {
         lambda c: c["review"].update(compared=3),
         lambda c: c["review"].update(compared="4"),
         lambda c: c["review"].pop("compared"),
+        lambda c: c["review"]["compared_entity_ids"].append(9),
+        lambda c: c["review"].update(compared=5, compared_entity_ids=[1, 2, 3, 4, 4]),
+        lambda c: c["review"].update(compared=3, compared_entity_ids=[1, 2, 3]),
     ],
-    "too_few_compared": [lambda c: (c.update(rows=c["rows"][:2]), c["review"].update(compared=2))],
+    "too_few_compared": [
+        lambda c: (
+            c.update(rows=c["rows"][:2]),
+            c["review"].update(
+                compared=2, compared_entity_ids=[r["entity_id"] for r in c["rows"]]
+            ),
+        )
+    ],
+    # A row, or a market under a row, that the comparison's own record does not hold.
+    "shown_and_not_compared": [
+        lambda c: c["review"]["compared_entity_ids"].__setitem__(0, 99),
+        lambda c: c["market_ids"].__setitem__(-1, "99"),
+        lambda c: c["review"].update(compared_market_ids=c["market_ids"][:-1]),
+    ],
     "mostly_withheld": [
         lambda c: c["review"].update(
             withheld=[{**c["review"]["withheld"][0], "entity_id": 90 + i} for i in range(4)]
         )
     ],
-    "left_out_and_shown": [lambda c: c["review"]["withheld"][0].update(entity_id=2)],
+    "left_out_and_shown": [
+        lambda c: c["review"]["withheld"][0].update(entity_id=2),
+        lambda c: c["review"]["withheld"][0].update(entity_id="2"),
+    ],
     "expired": [
         lambda c: c.update(expires_at=NOW),
         lambda c: c.update(expires_at=(NOW - timedelta(seconds=1)).isoformat()),
@@ -260,6 +315,10 @@ _NOT_STAGED_CARDS = {
         lambda c: c.update(columns=["a", ""]),
         lambda c: c.update(title="  "),
         lambda c: c.update(market_ids=[]),
+        lambda c: c["review"].pop("compared_entity_ids"),
+        lambda c: c["review"].update(compared_market_ids="10"),
+        lambda c: c["review"]["withheld"][0].pop("unsent_quotes"),
+        lambda c: c["review"]["withheld"][0].update(unsent_quotes=None),
         lambda c: c["rows"][0].update(probabilities=[0.5]),
         lambda c: c["rows"][0].update(probabilities=[0.5, None, 0.1]),
         lambda c: c["rows"][0].update(probabilities=[0.5, 1.2, 0.1]),
@@ -297,8 +356,7 @@ def test_a_card_that_breaks_a_promise_of_staging_is_counted_and_not_exported(rea
     alone = exporter.export([spoiled], as_of=NOW)
     assert alone == {"batch": None, "review": None, "skipped": {reason: 1}}
 
-    good = staged_seven()
-    good["market_ids"] = [str(900 + i) for i in range(18)]  # no market of the other card
+    good = elsewhere(staged_seven())  # no market of the other card
     for order in ([spoiled, good], [good, spoiled]):
         out = one(order)
         assert out["skipped"] == out["review"]["skipped"] == {reason: 1}
@@ -327,9 +385,14 @@ def test_no_market_goes_out_under_two_cards_and_no_card_twice():
     other["title"] = "Wins · 2033"
     out = one([card, other, deepcopy(card)])
     assert len(out["batch"]["drafts"]) == 1 and out["skipped"] == {"repeated_market": 2}
-    apart = deepcopy(staged_seven())
-    apart["market_ids"] = [str(900 + i) for i in range(18)]
-    assert len(one([card, apart])["batch"]["drafts"]) == 2
+    assert len(one([card, elsewhere(staged_seven())])["batch"]["drafts"]) == 2
+    # A market the second card compares and does not draw is still the first card's.
+    hidden = elsewhere(eight_with_the_eighth_stale())
+    undrawn = set(hidden["review"]["compared_market_ids"]) - set(hidden["market_ids"])
+    assert len(undrawn) == 3
+    claimed = elsewhere(staged_ladder())
+    claimed["market_ids"][0] = claimed["review"]["compared_market_ids"][0] = min(undrawn)
+    assert one([claimed, hidden])["skipped"] == {"repeated_market": 1}
 
 
 def test_the_twelve_hours_are_asked_at_the_time_the_cards_are_read():
@@ -353,14 +416,109 @@ def test_a_card_is_known_by_what_it_compares_and_not_by_a_quote_that_moves():
     other_reason = deepcopy(card)
     other_reason["review"]["withheld"][0]["reason"] = "missing_probability"
     other_markets = deepcopy(card)
-    other_markets["market_ids"] = other_markets["market_ids"][:-1] + ["99"]
-    for different in (other_reason, other_markets):
+    other_markets["review"]["compared_market_ids"].append("99")
+    other_contenders = deepcopy(card)
+    other_contenders["review"]["compared"] = 5
+    other_contenders["review"]["compared_entity_ids"].append(9)
+    for different in (other_reason, other_markets, other_contenders):
         assert one([different])["batch"]["drafts"][0]["draft_id"] != draft_id
 
 
+def test_a_contender_that_moves_into_the_rows_drawn_does_not_make_a_second_card():
+    """The Checker's case on #16973. Seven contenders are compared and six are drawn.
+    The seventh passes the sixth: other rows, other markets under them, the same
+    comparison. A review of it is asked for once, so the draft keeps its name."""
+    before = eight_with_the_eighth_stale()
+    (first,) = one([before])["batch"]["drafts"]
+    for moved_to, crossed in ((0.54, False), (0.58, True), (0.66, True)):
+        after = eight_with_the_eighth_stale(moved_to)
+        assert (after["market_ids"] != before["market_ids"]) is crossed
+        out = one([after])
+        (again,) = out["batch"]["drafts"]
+        assert again["draft_id"] == first["draft_id"], moved_to
+        assert (again["card"]["preview_rows"] != first["card"]["preview_rows"]) is crossed
+        (entry,) = out["review"]["drafts"].values()
+        assert len(entry["market_ids"]) == 21
+    # Another contender left out is another comparison.
+    other = eight_with_the_eighth_stale()
+    other["review"]["withheld"][0]["entity_id"] = 9
+    assert one([other])["batch"]["drafts"][0]["draft_id"] != first["draft_id"]
+
+
+def test_the_inbox_refuses_the_same_comparison_after_the_rows_changed(setup):  # noqa: F811
+    """Across that boundary, through the inbox's own import with invented storage: the
+    first batch goes in and is graded; the same comparison with other rows drawn is
+    refused as already imported, and nothing of it is saved or opened unfinished."""
+    _, state, _ = setup
+    # Written before the loop starts: the exporter asks the inbox's parser on its own.
+    first = one([eight_with_the_eighth_stale()])["batch"]
+    same_rows, other_rows = (
+        one([eight_with_the_eighth_stale(moved_to)])["batch"] for moved_to in (0.54, 0.58)
+    )
+    (draft,) = first["drafts"]
+    # The undrawn row moved and passed nobody: the card reads the same and is the same batch.
+    assert same_rows == first and other_rows["batch_id"] != first["batch_id"]
+
+    async def through_the_inbox():
+        assert (await upload(first)).status_code == 200
+        async with client("o") as c:
+            graded = await c.post(
+                WRITE,
+                json={
+                    "batch_id": first["batch_id"],
+                    "item_key": draft["draft_id"],
+                    "position": 1,
+                    "answer": VALUE[0],
+                    "note": None,
+                },
+            )
+            assert graded.status_code == 200, graded.text
+        saved = set(state)
+        again = await upload(same_rows)
+        assert again.status_code == 200 and again.json()["count"] == 1
+        refused = await upload(other_rows)
+        assert refused.status_code == 409 and "already imported" in refused.text
+        async with client("o") as c:
+            missing = await c.get(ROOT + "/batch/" + other_rows["batch_id"])
+            assert missing.status_code == 404
+            detail = (await c.get(ROOT + "/batch/" + first["batch_id"])).json()
+            assert detail["total_items"] == 1
+        assert set(state) == saved
+
+    asyncio.run(through_the_inbox())
+
+
+def test_a_blank_bid_is_an_incomplete_quote_and_not_a_contender_with_no_price():
+    """Staging gives one reason for any quote the venue did not send. The card says
+    "no price" only when the probability itself is blank."""
+    def card(*blank_by_contender):
+        rows = [*ladder(), *_sixth_and_seventh()]
+        for contender, quote in blank_by_contender:
+            of(rows, contender)[1]["outcomes"][0][quote] = None
+        (staged,) = build_cu_comparisons(
+            rows, _seven(), TEAMS, as_of=NOW, reserved_market_ids=(), stage_partial=True
+        ).staged
+        return staged
+
+    def note(*blank):
+        out = one([card(*blank)])
+        (entry,) = out["review"]["drafts"].values()
+        return out["batch"]["drafts"][0]["card"]["footer_note"], entry
+
+    said, entry = note((5, "current_yes_bid"))
+    assert "Left out: 1 with an incomplete quote." in said and "no price" not in said
+    assert entry["left_out_by_reason"] == {"incomplete_quote": 1}
+    assert entry["withheld"][0]["reason"] == "missing_probability"
+    assert entry["withheld"][0]["unsent_quotes"] == ["current_yes_bid"]
+    said, entry = note((5, "current_probability"))
+    assert "Left out: 1 with no price." in said and "incomplete" not in said
+    said, entry = note((5, "current_yes_ask"), (7, "current_probability"))
+    assert "Left out: 1 with no price, 1 with an incomplete quote." in said
+    assert entry["left_out_by_reason"] == {"missing_probability": 1, "incomplete_quote": 1}
+
+
 def test_the_limit_is_counted_and_an_impossible_one_is_refused():
-    first, second = staged_ladder(), deepcopy(staged_seven())
-    second["market_ids"] = [str(900 + i) for i in range(18)]
+    first, second = staged_ladder(), elsewhere(staged_seven())
     out = one([first, second], limit=1)
     assert len(out["batch"]["drafts"]) == 1 and out["skipped"] == {"over_the_limit": 1}
     for limit in (0, 501, True, "5"):

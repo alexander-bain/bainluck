@@ -40,10 +40,15 @@ REVIEW_VERSION = "cu-staged-review/v1"
 BATCH_PREFIX = "label-drafts-cu-staged-"
 #: `private_card_drafts.Card.preview_rows` takes twelve lines.
 MAX_ROWS = 12
-#: The three faults a contender can be left out for, and how a card says each one.
+#: The three faults staging leaves a contender out for.
+REASONS = ("stale_quote", "missing_probability", "inexact_name")
+#: How a card says each one. Staging's "missing_probability" is any quote the venue did
+#: not send: with a probability and no bid, the contender has a price and its quote is
+#: incomplete, and the card says that and not "no price".
 LEFT_OUT = {
     "stale_quote": "with a quote older than twelve hours",
     "missing_probability": "with no price",
+    "incomplete_quote": "with an incomplete quote",
     "inexact_name": "whose title does not print its exact name",
 }
 CATEGORY = "Comparison · staged for review"
@@ -57,6 +62,15 @@ class Skipped(ValueError):
 def _digest(value: Any) -> str:
     data = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(data.encode()).hexdigest()
+
+
+def _said(left_out: dict) -> str:
+    """Which of ``LEFT_OUT``'s wordings fits one contender that was left out."""
+    if left_out["reason"] == "missing_probability":
+        # Unless staging says the probability itself was not sent, the weaker claim.
+        if "current_probability" not in left_out["unsent_quotes"]:
+            return "incomplete_quote"
+    return left_out["reason"]
 
 
 def _instant(value: Any) -> datetime | None:
@@ -114,23 +128,37 @@ def _checked(card: Any, as_of: datetime) -> tuple[dict, list[dict], list[dict]]:
         and card["title"].strip()
         and isinstance(review.get("blocked_by"), str)
         and isinstance(card.get("market_ids"), list)
-        and card["market_ids"],
+        and card["market_ids"]
+        and isinstance(review.get("compared_entity_ids"), list)
+        and isinstance(review.get("compared_market_ids"), list)
+        and all(isinstance(w.get("unsent_quotes"), list) for w in left_out),
         "malformed",
     )
     _require(columns and all(isinstance(r.get("probabilities"), list) for r in rows), "malformed")
     _require(all(len(r["probabilities"]) == len(columns) for r in rows), "malformed")
     _require(all(isinstance(r.get("name"), str) and r["name"].strip() for r in rows), "malformed")
     _require(left_out, "nobody_left_out")
-    _require(all(w.get("reason") in LEFT_OUT for w in left_out), "unknown_reason")
-    # A card draws its highest rows and counts every contender it compared.
+    _require(all(w.get("reason") in REASONS for w in left_out), "unknown_reason")
+    # A card draws its highest rows and counts every contender it compared, and says
+    # which they are: the whole comparison, of which the rows are the part with room.
     compared = review.get("compared")
-    _require(type(compared) is int and compared >= len(rows), "count_mismatch")
+    contenders = {str(eid) for eid in review["compared_entity_ids"]}
+    _require(
+        type(compared) is int
+        and compared == len(review["compared_entity_ids"]) == len(contenders)
+        and compared >= len(rows),
+        "count_mismatch",
+    )
+    _require(
+        {str(r.get("entity_id")) for r in rows} <= contenders
+        and {str(m) for m in card["market_ids"]} <= {str(m) for m in review["compared_market_ids"]},
+        "shown_and_not_compared",
+    )
     _require(compared >= 3 and len(rows) >= 3, "too_few_compared")
     _require(compared > len(left_out), "mostly_withheld")
     highs = card.get("field_highs")
     _require(isinstance(highs, list) and all(h is None for h in highs), "names_a_leader")
-    shown = {r.get("entity_id") for r in rows}
-    _require(not shown & {w.get("entity_id") for w in left_out}, "left_out_and_shown")
+    _require(not contenders & {str(w.get("entity_id")) for w in left_out}, "left_out_and_shown")
     expires = _instant(card.get("expires_at"))
     _require(expires is not None and _instant(card.get("oldest_quote")) is not None, "malformed")
     # The twelve hours are the card's own: past them, what it compares is stale too.
@@ -152,7 +180,7 @@ def _draft(card: dict, rows: list[dict], left_out: list[dict]) -> tuple[dict, di
     compared = card["review"]["compared"]
     sub = " · ".join(columns)
     _require(len(card["title"].strip()) <= 500 and len(sub) <= 700, "text_too_long")
-    counts = Counter(w["reason"] for w in left_out)
+    counts = Counter(_said(w) for w in left_out)
     said = ", ".join(
         f"{counts[reason]} {words}" for reason, words in LEFT_OUT.items() if counts[reason]
     )
@@ -161,14 +189,18 @@ def _draft(card: dict, rows: list[dict], left_out: list[dict]) -> tuple[dict, di
         note += f"The card shows {len(lines)} of them. "
     note += f"Left out: {said}. No leader is named: one that was left out may lead."
     _require(len(note) <= 600, "text_too_long")
-    markets = sorted(str(m) for m in card["market_ids"])
-    # The comparison and who it leaves out. A quote that moves is not its identity.
+    # The whole comparison and who it leaves out, and not the rows the card has room
+    # for. A quote that moves is not its identity, and neither is a contender that moves
+    # into or out of the six rows drawn: a review of the comparison is asked for once.
+    markets = sorted({str(m) for m in card["review"]["compared_market_ids"]})
+    contenders = sorted({str(eid) for eid in card["review"]["compared_entity_ids"]})
     draft_id = "cu-staged:" + _digest(
         [
             card.get("kind"),
             card["title"].strip(),
             columns,
             markets,
+            contenders,
             sorted((str(w.get("entity_id")), w["reason"]) for w in left_out),
         ]
     )
@@ -191,6 +223,8 @@ def _draft(card: dict, rows: list[dict], left_out: list[dict]) -> tuple[dict, di
         "source": card.get("source"),
         "columns": columns,
         "market_ids": markets,
+        "compared_entity_ids": contenders,
+        "shown_market_ids": sorted(str(m) for m in card["market_ids"]),
         "blocked_by": card["review"]["blocked_by"],
         "compared": compared,
         "rows_shown": len(lines),
@@ -201,6 +235,7 @@ def _draft(card: dict, rows: list[dict], left_out: list[dict]) -> tuple[dict, di
                 "entity_id": w.get("entity_id"),
                 "name": w.get("name"),
                 "reason": w["reason"],
+                "unsent_quotes": [str(q) for q in w["unsent_quotes"]],
                 "market_ids": [str(m) for m in w.get("market_ids") or ()],
                 "outcome_ids": [str(o) for o in w.get("outcome_ids") or ()],
             }

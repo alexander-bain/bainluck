@@ -127,11 +127,14 @@ def test_one_stale_quote_withholds_its_contender_whole_and_stages_the_rest():
         "state": "staged",
         "blocked_by": "quote_age",
         "compared": 4,
+        "compared_entity_ids": [2, 3, 4, 5],
+        "compared_market_ids": [str(i * 10 + j) for i in range(2, 6) for j in range(3)],
         "withheld": [
             {
                 "entity_id": 1,
                 "name": "Lakehaven",
                 "reason": "stale_quote",
+                "unsent_quotes": [],
                 "market_ids": ["10", "11", "12"],
                 "outcome_ids": ["1001", "1101", "1201"],
             }
@@ -270,6 +273,114 @@ def _sixth_and_seventh():
             m["outcomes"][0]["name"] = name
             rows.append(m)
     return rows
+
+
+def _eight():
+    return {
+        **_seven(),
+        8: dict(
+            id=8,
+            canonical_name="Harrow Point",
+            kind="team",
+            source_team_id=108,
+            sport_key="fiction",
+            slug=None,
+            external_ref=None,
+        ),
+    }
+
+
+def _eighth(curve=(0.50, 0.30, 0.10)):
+    rows = []
+    for j, p in enumerate(curve):
+        m = market(80 + j, 10 + j * 2)
+        leg(m, 1, p)
+        m["outcomes"][0]["name"] = "Harrow Point"
+        rows.append(m)
+    return rows
+
+
+def eight_with_the_eighth_stale(seventh_first=0.52):
+    """Eight contenders, the eighth stale: seven are compared and the table draws six.
+
+    The seventh's first rung is ``seventh_first``. At 0.52 it is the row left undrawn;
+    at 0.58 it has passed the third contender (0.56), which is left undrawn instead.
+    """
+    rows = [*ladder(), *_sixth_and_seventh(), *_eighth()]
+    first = of(rows, 7)[0]["outcomes"][0]
+    first.update(
+        current_probability=seventh_first,
+        current_yes_bid=seventh_first - 0.02,
+        current_yes_ask=seventh_first + 0.02,
+    )
+    age(of(rows, 8)[1], 13)
+    result = build_cu_comparisons(
+        rows, _eight(), TEAMS, as_of=NOW, reserved_market_ids=(), stage_partial=True
+    )
+    (card,) = result.staged
+    return card
+
+
+def test_a_staged_card_records_the_whole_comparison_and_not_only_the_rows_it_draws():
+    """The Checker's case on #16973. The table has room for six rows, and which six
+    moves with the prices. What is compared does not: the record of it is the same
+    before and after a contender passes another into the rows."""
+    before, crossed = eight_with_the_eighth_stale(), eight_with_the_eighth_stale(0.58)
+    assert shown(before) == {1, 2, 3, 4, 5, 6} and shown(crossed) == {1, 2, 4, 5, 6, 7}
+    assert before["market_ids"] != crossed["market_ids"]
+    for card in (before, crossed):
+        review = card["review"]
+        assert review["compared"] == 7 and len(card["rows"]) == 6
+        assert review["compared_entity_ids"] == [1, 2, 3, 4, 5, 6, 7]
+        assert review["compared_market_ids"] == [
+            str(i * 10 + j) for i in range(1, 8) for j in range(3)
+        ]
+        assert set(card["market_ids"]) < set(review["compared_market_ids"])
+        assert [w["entity_id"] for w in review["withheld"]] == [8]
+        assert not {"80", "81", "82"} & set(review["compared_market_ids"])
+    assert before["review"] == crossed["review"]
+
+
+def test_a_podiums_whole_comparison_is_its_fields_and_the_contenders_kept():
+    rows = podium()
+    age(rows[1], 13, option=2)
+    (card,) = stage(rows).staged
+    review = card["review"]
+    assert review["compared_market_ids"] == sorted(card["market_ids"], key=int)
+    assert review["compared_entity_ids"] == sorted(shown(card)) and review["compared"] == 4
+
+
+@pytest.mark.parametrize(
+    "blank, unsent",
+    [
+        (("current_yes_bid",), ["current_yes_bid"]),
+        (("current_yes_ask",), ["current_yes_ask"]),
+        (("current_probability",), ["current_probability"]),
+        (("current_yes_bid", "current_probability"), ["current_yes_bid", "current_probability"]),
+    ],
+)
+def test_a_card_says_which_quotes_the_venue_did_not_send(blank, unsent):
+    """A blank bid beside a probability is an incomplete quote. The reason staging gives
+    is the same one ("missing_probability"), so the record says which quotes are blank."""
+    rows = ladder()
+    for quote in blank:
+        of(rows, 5)[1]["outcomes"][0][quote] = None
+    (card,) = stage(rows).staged
+    (left_out,) = card["review"]["withheld"]
+    assert left_out["reason"] == "missing_probability"
+    assert left_out["unsent_quotes"] == unsent
+
+
+def test_the_unsent_quotes_are_each_contenders_own():
+    rows = [*ladder(), *_sixth_and_seventh()]
+    age(of(rows, 4)[0], 13)
+    of(rows, 5)[2]["outcomes"][0]["current_yes_ask"] = None
+    (card,) = build_cu_comparisons(
+        rows, _seven(), TEAMS, as_of=NOW, reserved_market_ids=(), stage_partial=True
+    ).staged
+    assert [
+        (w["entity_id"], w["reason"], w["unsent_quotes"]) for w in card["review"]["withheld"]
+    ] == [(4, "stale_quote", []), (5, "missing_probability", ["current_yes_ask"])]
 
 
 # ------------------------------------------------------------------ the exact name

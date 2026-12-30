@@ -1158,15 +1158,29 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
         (gate for gate, reason in _WITHHELD_ALONE.items() if reason in left_out.values()),
         blocked_by,
     )
+    # Which quotes the venue did not send, per contender: a blank bid beside a
+    # probability is an incomplete quote and not a contender with no price.
+    unsent = defaultdict(set)
+    for market, _level, _subjects in entries:
+        for option in market["outcomes"]:
+            for eid in left_out:
+                if option["id"] in legs[eid]:
+                    unsent[eid].update(q for q in _QUOTES if not _sent(option.get(q)))
     card["review"] = dict(
         state="staged",
         blocked_by=refused_by,
         compared=len(faults) - len(left_out),
+        # The whole comparison, before the table keeps the six rows it has room for.
+        # Which six those are moves with the prices; the comparison is the same one,
+        # and a review of it is asked for once (the Checker's case on #16973).
+        compared_entity_ids=sorted(eid for eid, reason in faults.items() if reason is None),
+        compared_market_ids=sorted({str(market["id"]) for market, _l, _s in kept}, key=int),
         withheld=[
             dict(
                 entity_id=eid,
                 name=entities[eid]["canonical_name"],
                 reason=reason,
+                unsent_quotes=[q for q in _QUOTES if q in unsent[eid]],
                 market_ids=[str(x) for x in sorted(markets[eid])],
                 outcome_ids=[str(x) for x in sorted(legs[eid])],
             )
