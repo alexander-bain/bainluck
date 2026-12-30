@@ -945,7 +945,11 @@ struct DailyGameView12619: View {
                         ?? groupStore.boardName
                         ?? "You",
                     coinSliders: pack.coinSliders,
-                    completedCount: scoreboard.completedCount
+                    completedCount: scoreboard.completedCount,
+                    groupEntries: activeResultGraphEntries15797(forPackId: pack.id),
+                    selfGroupEntryId: resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
+                    blockedNicknames: Set(boardReportController.blockedEntries.map(\.key)),
+                    groupBoardStatus: loadedOnlyResultGraphBoardStatus16927(forPackId: pack.id)
                 )
             }
         }
@@ -1810,7 +1814,11 @@ struct DailyGameView12619: View {
                     ?? groupStore.boardName
                     ?? "You",
                 coinSliders: pack.coinSliders,
-                completedCount: completedCards
+                completedCount: completedCards,
+                groupEntries: activeResultGraphEntries15797(forPackId: pack.id),
+                selfGroupEntryId: resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
+                blockedNicknames: Set(boardReportController.blockedEntries.map(\.key)),
+                groupBoardStatus: loadedOnlyResultGraphBoardStatus16927(forPackId: pack.id)
             )
 
             if let nextStep {
@@ -2601,6 +2609,16 @@ struct DailyGameView12619: View {
             return false
         }
         return dayHumanEntries.allSatisfy { groupHumanEntryIds.contains($0.entryId) }
+    }
+
+    func loadedOnlyResultGraphBoardStatus16927(forPackId packId: String) -> DailyGameResultGraphsGroupState15797 {
+        guard let activeGroupCode = activeGroupBoardCode,
+              case .loaded(let board) = groupBoardVM.state,
+              board.groupCode == activeGroupCode,
+              board.day == packId else {
+            return .noGroup
+        }
+        return .loaded
     }
 
     func resultGraphBoardStatus15797(forPackId packId: String) -> DailyGameResultGraphsGroupState15797 {

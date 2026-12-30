@@ -26,6 +26,7 @@ nonisolated struct DailyGameResultGraphPointCall213: Identifiable, Equatable, Se
     let id: String
     let cardIndex: Int
     let value: Double
+    let seriesId: String
     let seriesName: String
     let isPureLuck: Bool
 }
@@ -46,6 +47,7 @@ nonisolated struct DailyGameResultGraphSeriesCall213: Identifiable, Equatable, S
                 id: "points-\(id)-\(idx)",
                 cardIndex: idx,
                 value: Double(pts),
+                seriesId: id,
                 seriesName: name,
                 isPureLuck: isPureLuck
             )
@@ -58,6 +60,7 @@ nonisolated struct DailyGameResultGraphSeriesCall213: Identifiable, Equatable, S
                 id: "chance-\(id)-\(idx)",
                 cardIndex: idx,
                 value: pct,
+                seriesId: id,
                 seriesName: name,
                 isPureLuck: isPureLuck
             )
@@ -274,7 +277,9 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
                 continue
             }
             let lowerKey = cleanNick.lowercased()
-            if seenLowerNames.contains(lowerKey) {
+            // #16927: when the server gave this row a unique entryId, keep distinct players
+            // who share a display name instead of dropping them via name-only deduplication.
+            if entry.entryId <= 0 && seenLowerNames.contains(lowerKey) {
                 continue
             }
             if entry.entryId > 0 {
@@ -578,7 +583,7 @@ struct DailyGameResultGraphsViewCall213: View {
                         LineMark(
                             x: .value("Card", point.cardIndex),
                             y: .value("Value", point.value),
-                            series: .value("Series", point.seriesName)
+                            series: .value("Series", point.seriesId)
                         )
                         .foregroundStyle(lineColor)
                         .lineStyle(

@@ -480,4 +480,58 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
         }
         #endif
     }
+
+    /// #16927 — distinct server entries sharing a display name must all stay on both graphs,
+    /// keyed by unique `seriesId` so Swift Charts never merges their lines.
+    func testDistinctEntryIDsWithSharedDisplayNameStaySeparateOnBothGraphs16927() {
+        let pack = makeFifteenCardPack()
+        let firstAnswers: [Int?] = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 72, 72, 72, 72, 72]
+        let peerAnswers: [Int?] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 60, 65, 70, 75, 80]
+        let thirdAnswers: [Int?] = [1, 1, 1, 0, 0, 0, 0, 1, 1, 0, 40, 45, 50, 55, 60]
+
+        let entries: [DailyGameGroupBoardEntry12619] = [
+            DailyGameGroupBoardEntry12619(entryId: 301, nickname: "Taylor", answers: firstAnswers, points: 240, totalTimeSeconds: 40),
+            DailyGameGroupBoardEntry12619(entryId: 302, nickname: "taylor", answers: peerAnswers, points: 185, totalTimeSeconds: 48),
+            DailyGameGroupBoardEntry12619(entryId: 303, nickname: "Jordan", answers: thirdAnswers, points: 110, totalTimeSeconds: 55),
+            // Legacy id-less duplicate still collapses by name.
+            DailyGameGroupBoardEntry12619(entryId: 0, nickname: "Jordan", answers: thirdAnswers, points: 110, totalTimeSeconds: 55),
+        ]
+
+        let model = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: firstAnswers,
+            playerName: "Taylor",
+            groupEntries: entries,
+            selfGroupEntryId: 301,
+            groupBoardStatus: .loaded
+        )
+
+        XCTAssertTrue(model.hasOtherGroupPlayers)
+        XCTAssertFalse(model.showsAloneInGroupNote)
+        XCTAssertFalse(model.coinOn)
+        XCTAssertEqual(model.series.count, 3, "Both distinct Taylor entries plus Jordan must stay on the graph")
+        XCTAssertEqual(Set(model.series.map(\.id)), Set(["self", "board-302", "board-303"]))
+        XCTAssertEqual(Set(model.series.flatMap { $0.pointMarks.map(\.seriesId) }).count, 3)
+        XCTAssertEqual(Set(model.series.flatMap { $0.winChanceMarks.map(\.seriesId) }).count, 3)
+    }
+
+    /// #16927 — rows without any served per-card answers are never fabricated on the graph.
+    func testEntriesWithoutServedAnswersAreNotFabricated16927() {
+        let pack = makeFifteenCardPack()
+        let selfAnswers: [Int?] = Array(repeating: 0, count: 15)
+        let entries: [DailyGameGroupBoardEntry12619] = [
+            DailyGameGroupBoardEntry12619(entryId: 401, nickname: "Taylor", answers: selfAnswers, points: 100, totalTimeSeconds: 30),
+            DailyGameGroupBoardEntry12619(entryId: 402, nickname: "NoAnswers", answers: [], points: 90, totalTimeSeconds: 35),
+        ]
+        let model = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: selfAnswers,
+            playerName: "Taylor",
+            groupEntries: entries,
+            selfGroupEntryId: 401,
+            groupBoardStatus: .loaded
+        )
+        XCTAssertFalse(model.hasOtherGroupPlayers)
+        XCTAssertFalse(model.series.contains(where: { $0.name == "NoAnswers" }))
+    }
 }
