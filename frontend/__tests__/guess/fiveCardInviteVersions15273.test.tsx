@@ -178,18 +178,50 @@ describe("#15273: three invitations on an ad visitor's five-card score, shown at
       expect(share).not.toHaveBeenCalled();
     });
 
-    it("and offers the ordinary share, with nothing counted, when Messages doesn't open", async () => {
+    /** Three seconds after the tap, still on the page. */
+    async function stuck(): Promise<HTMLElement> {
       const wait = jest.spyOn(window, "setTimeout");
       await click("ask-a-friend-send");
-      const stuck = wait.mock.calls.find(([, ms]) => ms === 3000);
-      await act(async () => (stuck![0] as () => void)());
-      expect(counted()).toEqual([["b", "five_card_result"]]);
+      const timer = wait.mock.calls.find(([, ms]) => ms === 3000);
+      await act(async () => (timer![0] as () => void)());
       const other = host.querySelector<HTMLElement>('[data-testid="text-a-friend-stuck"] [data-testid="ask-a-friend-send"]');
       expect(other?.textContent).toBe("Send it another way");
-      await act(async () => other!.click());
+      return other!;
+    }
+    async function leave(): Promise<void> {
+      away.mockReturnValue("hidden");
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        for (let turn = 0; turn < 8; turn++) await Promise.resolve();
+      });
+    }
+
+    it("offers the ordinary share when Messages doesn't open, and counts that once", async () => {
+      const other = await stuck();
+      expect(counted()).toEqual([["b", "five_card_result"]]);
+      await act(async () => other.click());
       await settle(() => counted().length > 1);
+      await leave();
       expect(share).toHaveBeenCalledTimes(1);
       expect(counted()).toEqual([["b", "five_card_result"], ["b", "five_card_share"]]);
+    });
+
+    it("counts nothing when that share is canceled and the page is left soon after", async () => {
+      share.mockRejectedValue(Object.assign(new Error("closed"), { name: "AbortError" }));
+      const other = await stuck();
+      await act(async () => other.click());
+      await leave();
+      expect(share).toHaveBeenCalledTimes(1);
+      expect(counted()).toEqual([["b", "five_card_result"]]);
+    });
+
+    it("counts nothing when the page is left long after the tap", async () => {
+      const wait = jest.spyOn(window, "setTimeout");
+      await click("ask-a-friend-send");
+      const last = wait.mock.calls.find(([, ms]) => ms === 10_000);
+      await act(async () => (last![0] as () => void)());
+      await leave();
+      expect(counted()).toEqual([["b", "five_card_result"]]);
     });
   });
 

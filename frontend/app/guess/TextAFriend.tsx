@@ -67,7 +67,8 @@ export function TextAFriend({
       </a>
       <div role="status">
         {stuck && (
-          <div className="mt-2 space-y-1.5" data-testid="text-a-friend-stuck">
+          // From the first tap in here on, leaving the page is no longer Messages opening.
+          <div className="mt-2 space-y-1.5" onClickCapture={() => stopWatching.current?.()} data-testid="text-a-friend-stuck">
             <p className="text-center text-sm text-text-primary">Messages didn&apos;t open here.</p>
             <AskAFriend label="Send it another way" text={text} url={url} onSent={onSent} />
           </div>
