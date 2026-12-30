@@ -10,8 +10,17 @@ import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
 import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
-import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
-import { AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, drawVersion, resumeVersions } from "@/lib/guess/versions";
+import { noteFirstDayStage, noteFirstDayTomorrow } from "@/lib/guess/firstDayGroup";
+import { askTomorrowFirst, tomorrowFirst } from "@/lib/guess/tomorrowFirst";
+import {
+  AFTER_FIVE_TEST,
+  AFTER_FIVE_VERSIONS,
+  countedVersion,
+  drawVersion,
+  resumeVersions,
+  TOMORROW_TEST,
+  TOMORROW_VERSIONS,
+} from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
@@ -1680,6 +1689,12 @@ export function useDailyGame({
     total > pack.perRound &&
     stepIsTaps(pack, 0);
   const adFiveCards = adScoreAfterFive && game.index + 1 === pack.perRound;
+  // Asked for from card 4 on, so that the score doesn't wait for it and nothing on it moves.
+  const nearFiveCardScore =
+    adScoreAfterFive && isToday && game.index < pack.perRound && game.index + 2 >= pack.perRound;
+  useEffect(() => {
+    if (nearFiveCardScore) void askTomorrowFirst(pack.id);
+  }, [nearFiveCardScore, pack.id]);
   // From then on, today counts for the streak of whoever is signed in, now or later on (570: A).
   // All fifteen are saved as a finished game instead.
   const adFiveCardsDone =
@@ -2534,6 +2549,11 @@ export function useDailyGame({
       if (adFiveCards && isToday) {
         drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
         drawVersion(INVITE_TEST, INVITE_VERSIONS, pack.id);
+        // Only when there is a card to name, so that both halves could have seen it.
+        if (tomorrowFirst(pack.id)) {
+          drawVersion(TOMORROW_TEST, TOMORROW_VERSIONS, pack.id);
+          noteFirstDayTomorrow(countedVersion(TOMORROW_TEST, pack.id));
+        }
         recordDailyFunnelStep("five_card_result", { roundKey: pack.id });
       }
       if (game.index + 1 >= total) {

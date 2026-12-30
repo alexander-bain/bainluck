@@ -40,6 +40,8 @@ interface FirstDayGroup {
   returned?: boolean;
   /** That return opened on a paid ad's link: a new tap on an ad, or the ad's page reopened. */
   returnedByAd?: boolean;
+  /** Which five-card score it had: tomorrow's first card named (b) or not (a). Sent only with a return. */
+  tomorrow?: "a" | "b";
   /** A message went out and no answer has come. */
   asking?: boolean;
   /** An earlier message may have been stored, so what is sent next may already be counted. */
@@ -113,6 +115,7 @@ function tell(now: Date): void {
         returned: Boolean(message.returned),
         returned_by_ad: Boolean(message.returnedByAd),
         unsure: message.unsure,
+        ...(message.returned && message.tomorrow ? { tomorrow: message.tomorrow } : {}),
       }),
       keepalive: true,
       credentials: "omit",
@@ -195,6 +198,17 @@ export function noteFirstDayStage(stage: FirstDayStage, now: Date = new Date()):
     if (!group || group.day !== pacificTodayString(now)) return;
     if (STAGES.indexOf(stage) > STAGES.indexOf(group.reached)) keep({ ...group, reached: stage });
     tell(now);
+  } catch {
+    // Storage is blocked: this browser is in no group.
+  }
+}
+
+/** Keeps which five-card score this browser had on its first day, so that a return can say so. */
+export function noteFirstDayTomorrow(version: string | null, now: Date = new Date()): void {
+  if (typeof window === "undefined" || (version !== "a" && version !== "b")) return;
+  try {
+    const group = readGroup();
+    if (group && group.day === pacificTodayString(now)) keep({ ...group, tomorrow: version });
   } catch {
     // Storage is blocked: this browser is in no group.
   }

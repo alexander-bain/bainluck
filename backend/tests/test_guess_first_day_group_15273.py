@@ -108,7 +108,8 @@ def test_a_return_is_stored_with_the_first_day_and_first_link(store, send, caplo
     assert lines[-1] == (
         "guess_first_day_group first_day=2025-06-15 utm_source=meta utm_medium=paid_social "
         "utm_campaign=made_up utm_content=ad_a visit=2 card_1=1 card_5=1 finish=0 "
-        "back_visit=0 back_card_1=0 back_card_5=1 back_finish=0 back_by_ad=0 unsure=0"
+        "back_visit=0 back_card_1=0 back_card_5=1 back_finish=0 back_by_ad=0 unsure=0 "
+        "back_tomorrow_a=0 back_tomorrow_b=0"
     )
 
 
@@ -137,6 +138,15 @@ def test_a_return_by_a_second_ad_tap_is_told_apart(store, send):
     send("visit", "visit", returned=True, now=NEXT_DAY)
     send("visit", "visit", returned=True, returned_by_ad=True, now=NEXT_DAY)
     assert _row(store) == {"visit": 2, "back_visit": 2, "back_by_ad": 1}
+
+
+def test_a_return_says_which_score_screen_it_had(store, send):
+    send("card_5", tomorrow="b")  # not a return yet
+    send("card_5", "card_5", returned=True, tomorrow="b", now=NEXT_DAY)
+    send("card_5", "card_5", returned=True, now=NEXT_DAY)
+    assert _row(store) == {
+        "visit": 1, "card_1": 1, "card_5": 1, "back_card_5": 2, "back_tomorrow_b": 1
+    }
 
 
 def test_a_save_that_may_have_landed_is_not_called_refused(store, send):
@@ -168,6 +178,7 @@ def test_links_keep_their_own_rows_and_unsafe_tags_are_dropped(store, send):
         {"device_id": "abc"},
         {"device_class": "mobile"},
         {"answer": 1},
+        {"tomorrow": "c"},
         {"reached": "card_2"},
         {"after": "visit"},
         {"after": "card_5", "unsure": True},

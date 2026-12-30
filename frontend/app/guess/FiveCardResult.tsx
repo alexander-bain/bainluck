@@ -12,6 +12,7 @@ import { FirstMomentShield } from "./FirstMomentShield";
 import { FiveCardAppLink } from "./FiveCardAppLink";
 import { FiveCardRemindMe } from "./FiveCardRemindMe";
 import { FiveCardShare } from "./FiveCardShare";
+import { FiveCardTomorrow } from "./FiveCardTomorrow";
 import { PANEL, PRIMARY } from "./playStyles";
 import type { Daily } from "./useDailyGame";
 
@@ -114,6 +115,7 @@ export function fiveCardResult(daily: Daily) {
         </div>
 
         <FiveCardShare pack={pack} guesses={me.guesses} right={right} isToday={isToday} isLegacyPack={isLegacyPack} />
+        <FiveCardTomorrow roundKey={pack.id} isToday={isToday} />
         <FiveCardAppLink roundKey={pack.id} isToday={isToday} />
         <FiveCardRemindMe roundKey={pack.id} isToday={isToday} />
         </FirstMomentShield>

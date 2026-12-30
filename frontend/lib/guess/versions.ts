@@ -6,7 +6,7 @@
  * and which steps were counted. The server only adds to totals for a version and the ad's own tags.
  * Nothing sent says who or which device this is, or what was answered.
  *
- * A test is `card_one_N`, `after_five_N` or `share_N`; the server refuses any other name. To start a new
+ * A test is `card_one_N`, `after_five_N`, `share_N` or `tomorrow_N`; the server refuses any other name. To start a new
  * one, take the next number, so its counts never mix with an earlier one's.
  * To end one, take out its `drawVersion` call and keep the winner's look.
  */
@@ -35,6 +35,10 @@ export type CardOneWordsVersion = (typeof CARD_ONE_WORDS_VERSIONS)[number];
 export const AFTER_FIVE_TEST = "after_five_1";
 export const AFTER_FIVE_VERSIONS = ["a", "b", "c"] as const;
 export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
+
+/** The five-card score. a: as it was. b: it names the card that tomorrow's game opens on. */
+export const TOMORROW_TEST = "tomorrow_1";
+export const TOMORROW_VERSIONS = ["a", "b"] as const;
 
 export const VERSIONS_STORE = "bl_guess_versions";
 
@@ -149,6 +153,12 @@ export function versionOf<V extends string>(test: string, versions: readonly V[]
   const mine = all()[test];
   const version = asked(test === CARD_ONE_WORDS_TEST ? "words" : "look") ?? (mine?.round === round ? mine.version : "a");
   return versions.find((one) => one === version) ?? "a";
+}
+
+/** The version this visit drew, if it counts. Null for one that was shown a version by its link. */
+export function countedVersion(test: string, round: string): string | null {
+  const mine = all()[test];
+  return mine?.round === round && !mine.out ? mine.version : null;
 }
 
 export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
