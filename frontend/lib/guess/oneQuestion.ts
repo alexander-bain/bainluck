@@ -1,9 +1,10 @@
 // One question sent to a friend with the sender's own pick (#15273).
 //
-// The question is always card 1, the day's lead question, so the friend answers it as the first
-// card of the real game and carries on from there. The link says which day it was and which answer
-// the sender tapped (`ask`), and nothing else about them: no name, no score, none of their other
-// answers.
+// Most often it is card 1, the day's lead question, so the friend answers it as the first card of
+// the real game and carries on from there. From an ad visitor's five-card score it can be any of the
+// five (`card`), and the friend answers that one before the game (`FriendCard.tsx`). The link says
+// which day it was, which card, and which answer the sender tapped (`ask`), and nothing else about
+// them: no name, no score, none of their other answers.
 
 import { buildOutgoingShareUrl } from "../share";
 import { guessLabel, isTap, isValidGuess } from "./engine";
@@ -11,8 +12,11 @@ import type { GamePack, PackCard } from "./types";
 
 /** Goes on the link, so friends who arrive from it are counted on a row of their own. */
 export const ONE_QUESTION_TAG = "one_question";
-/** The same question, sent from an ad visitor's five-card score instead of from card 1's answer. */
-export const FIVE_CARD_QUESTION_TAG = "five_card_question";
+/**
+ * One of the five from an ad visitor's score screen, the most surprising unless they pick another.
+ * While that screen offered only card 1 its links said `five_card_question`.
+ */
+export const FIVE_CARD_SURPRISE_TAG = "five_card_surprise";
 /** The same, for a friend who opened an earlier day's question and went on to today's game. */
 export const ONE_QUESTION_NEXT_TAG = "one_question_next";
 
@@ -86,15 +90,29 @@ export function readAsk(raw: string | null | undefined): number | null {
   return typeof raw === "string" && /^\d$/.test(raw) ? Number(raw) : null;
 }
 
+/** `card` as a link carries it: 1 to 5. A link without one sends card 1. Null for anything else. */
+export function readCardNumber(raw: string | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw === "") return 1;
+  return /^[1-5]$/.test(raw) ? Number(raw) : null;
+}
+
+/** One card of a day's fifteen, by its place from 0, and the answer tapped on it. */
+export interface FriendQuestion {
+  index: number;
+  pick: number;
+}
+
 /**
- * The answer a friend sent, or null when this link did not send one question. A link is data from
- * a stranger, so the pick has to be a real answer to that day's card 1.
+ * The card and answer a friend sent, or null when this link did not send one. A link is data from
+ * a stranger, so the pick has to be a real answer to that card of that day.
  */
-export function friendPickFrom(params: URLSearchParams, pack: GamePack): number | null {
+export function friendQuestionFrom(params: URLSearchParams, pack: GamePack): FriendQuestion | null {
   if (!ISO_DAY.test(params.get("day") ?? "") || params.get("day") !== pack.id) return null;
-  const card = pack.cards?.[0];
+  const number = readCardNumber(params.get("card"));
+  if (number === null) return null;
+  const card = pack.cards?.[number - 1];
   const pick = readAsk(params.get("ask"));
-  return card && isTap(card) && isValidGuess(card, pick) ? pick : null;
+  return card && isTap(card) && isValidGuess(card, pick) ? { index: number - 1, pick } : null;
 }
 
 /** The link's own tags, moved to the row for friends who had already answered. */

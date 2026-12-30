@@ -3,16 +3,14 @@
 // For someone who came from a paid ad, five cards are the day's game (#15273): how many they got,
 // whether that beat random picks, and the other ten as the way onto the leaderboard.
 
-import { trackGuessLinkShare } from "@/lib/guess/analytics";
-import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { stepScore } from "@/lib/guess/engine";
-import { FIVE_CARD_QUESTION_TAG, pickInWords, questionShareText } from "@/lib/guess/oneQuestion";
-import { recordFunnelStep } from "@/lib/funnelCount";
 
 import { cardMarkOutcome } from "./CardProgressMarks";
 import { Header } from "./DailyHeader";
 import { FirstMomentShield } from "./FirstMomentShield";
-import { AskAFriend, questionShareUrl } from "./OneQuestion";
+import { FiveCardAppLink } from "./FiveCardAppLink";
+import { FiveCardRemindMe } from "./FiveCardRemindMe";
+import { FiveCardShare } from "./FiveCardShare";
 import { PANEL, PRIMARY } from "./playStyles";
 import type { Daily } from "./useDailyGame";
 
@@ -35,10 +33,6 @@ export function fiveCardResult(daily: Daily) {
   const me = game.here[0];
   const { right, cards } = stepScore(pack, me, 0);
   const pureLuck = stepScore(pack, coin, 0).right;
-  // One question is easier to send than five. It is card 1, the day's lead question, which is always
-  // a tap where this screen shows (`stepIsTaps`).
-  const lead = pack.cards[0];
-  const leadPick = me.guesses[0] ?? null;
 
   return (
     <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="step-end-screen">
@@ -89,7 +83,7 @@ export function fiveCardResult(daily: Daily) {
           </p>
         </div>
 
-        {/* A double tap on "See your score" must not press either of these. */}
+        {/* A double tap on "See your score" must not press any of these. */}
         <FirstMomentShield className="space-y-3 [@media(max-height:599px)]:space-y-2">
         <div>
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
@@ -100,29 +94,9 @@ export function fiveCardResult(daily: Daily) {
           </p>
         </div>
 
-        {leadPick !== null && (
-          <div className="space-y-1.5" data-testid="five-card-ask">
-            <p className="text-center text-sm font-semibold leading-snug text-text-primary" data-testid="five-card-ask-line">
-              On card 1 you said {pickInWords(lead, leadPick)} Would a friend agree?
-            </p>
-            <AskAFriend
-              label="Ask a friend that one"
-              text={questionShareText(lead, leadPick)}
-              url={questionShareUrl(pack, leadPick, FIVE_CARD_QUESTION_TAG)}
-              onSent={(method) => {
-                recordFunnelStep("G", "invite_sent", { flushImmediately: true });
-                if (isToday) recordDailyFunnelStep("five_card_share", { roundKey: pack.id });
-                trackGuessLinkShare({
-                  guess_day: pack.id,
-                  share_method: method,
-                  share_surface: "step_end",
-                  has_group: false,
-                  is_legacy_pack: isLegacyPack,
-                });
-              }}
-            />
-          </div>
-        )}
+        <FiveCardShare pack={pack} guesses={me.guesses} isToday={isToday} isLegacyPack={isLegacyPack} />
+        <FiveCardAppLink roundKey={pack.id} isToday={isToday} />
+        <FiveCardRemindMe roundKey={pack.id} isToday={isToday} />
         </FirstMomentShield>
       </div>
     </div>

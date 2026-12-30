@@ -33,11 +33,25 @@ Privacy & safety invariants:
   holds the same aggregate values as the snapshot and nothing else, so a
   scheduled report can read them without an admin sign-in.
 - ``five_card_result`` is a paid-ad visitor reaching the result shown after five
-  cards; ``five_card_share`` is card 1 sent to a friend from that screen. Neither
-  is a finish: ``card_15_finish`` still means all fifteen cards. A friend who opens
-  that link lands on their own row, ``utm_source=share``
-  ``utm_content=five_card_question`` (``five_card`` while it sent the whole game).
+  cards; ``five_card_share`` is one of the five sent to a friend from that screen.
+  Neither is a finish: ``card_15_finish`` still means all fifteen cards. A friend who
+  opens that link lands on their own row, ``utm_source=share``
+  ``utm_content=five_card_surprise`` (``five_card_question`` while it sent card 1
+  only, ``five_card`` while it sent the whole game). When it was one of cards 2 to 5
+  they answer it before the game, and that answer is their ``card_1``.
   A row stored before these two steps existed never tracks them as a zero.
+- ``five_card_app_seen`` is the small "Get the app" line under that same result, the first
+  time it shows clear of the tab bar and the privacy banner, or is tapped before that;
+  ``five_card_app_tap`` is a tap on it, so no page load has a tap without a sighting.
+  The line is drawn only where the App Store link is reported to open (an Apple device,
+  not inside Instagram's browser), so set taps against ``five_card_app_seen`` and not
+  against ``five_card_result``. A result brought back by a reload is not counted as seen
+  again unless it is tapped there. Neither says the app was installed: App Store Connect
+  counts that, under the campaign ``web-five-card-get-the-app``.
+- ``five_card_remind_seen`` and ``five_card_remind_tap`` are "Remind me tomorrow", which
+  takes that line's place on Android and in Instagram's browser on an iPhone, counted the
+  same way. A tap opens a calendar with the note filled in and does not say it was saved.
+  Someone who opens the game from the note lands on ``utm_source=calendar``.
 """
 
 from __future__ import annotations
@@ -85,6 +99,10 @@ DAILY_FUNNEL_STEPS: Tuple[str, ...] = (
     "board_posted",
     "share",
     "question_share",
+    "five_card_app_seen",
+    "five_card_app_tap",
+    "five_card_remind_seen",
+    "five_card_remind_tap",
 )
 DAILY_FUNNEL_DEVICES: Tuple[str, ...] = ("mobile", "tablet", "desktop", "unknown")
 PER_CARD_DROPOFF_SEQUENCE: Tuple[str, ...] = (
@@ -111,6 +129,10 @@ DailyFunnelStep = Literal[
     "board_posted",
     "share",
     "question_share",
+    "five_card_app_seen",
+    "five_card_app_tap",
+    "five_card_remind_seen",
+    "five_card_remind_tap",
 ]
 DailyFunnelDevice = Literal["mobile", "tablet", "desktop", "unknown"]
 
