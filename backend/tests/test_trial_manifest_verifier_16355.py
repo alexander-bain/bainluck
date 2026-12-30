@@ -301,3 +301,100 @@ def test_cli_end_to_end_exit_codes_and_no_secret_echo(tmp_path: Path):
         timeout=20,
     )
     assert late_proc.returncode == 5
+
+
+def test_checker_cross_record_timing_map_conflicts_and_strict_inputs():
+    """Regressions for Checker #8210001810 on PR #16956."""
+    # Seal at 2024-06-01T10:00:00Z (analogous to noon PT).
+    t_plus_1s = "2024-06-01T10:00:01+00:00"
+    t_plus_2s = "2024-06-01T10:00:02+00:00"
+
+    # 1a. Split across two entries in `observations`: offered=+2s, graded=+1s -> exit 5.
+    split_obs = _portable_bundle(
+        observations=[
+            {"item_key": "k-0", "first_offered_at": t_plus_2s},
+            {"item_key": "k-0", "first_graded_at": t_plus_1s},
+        ]
+    )
+    assert verifier.verify_manifest_bundle(split_obs).exit_code == verifier.EXIT_TEMPORAL_ERROR
+    cli_split_obs = subprocess.run(
+        [sys.executable, str(CLI_PATH), "--input", "-"],
+        input=json.dumps(split_obs),
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert cli_split_obs.returncode == verifier.EXIT_TEMPORAL_ERROR
+
+    # 1b. Split across `offers` and `observations`: offered=+2s, graded=+1s -> exit 5.
+    split_sections = _portable_bundle(
+        offers=[{"item_key": "k-0", "first_offered_at": t_plus_2s}],
+        observations=[{"item_key": "k-0", "first_graded_at": t_plus_1s}],
+    )
+    assert verifier.verify_manifest_bundle(split_sections).exit_code == verifier.EXIT_TEMPORAL_ERROR
+
+    # 1c. Split across `offers` and `grades`: offered=+2s, graded=+1s -> exit 5.
+    split_og = _portable_bundle(
+        offers=[{"item_key": "k-0", "first_offered_at": t_plus_2s}],
+        grades=[{"item_key": "k-0", "first_graded_at": t_plus_1s}],
+        observations=[],
+    )
+    assert verifier.verify_manifest_bundle(split_og).exit_code == verifier.EXIT_TEMPORAL_ERROR
+
+    # 1d. Valid split (offered=+1s, graded=+2s across separate records) -> exit 0.
+    valid_split = _portable_bundle(
+        offers=[{"item_key": "k-0", "first_offered_at": t_plus_1s}],
+        observations=[{"item_key": "k-0", "first_graded_at": t_plus_2s}],
+    )
+    assert verifier.verify_manifest_bundle(valid_split).exit_code == verifier.EXIT_OK
+
+    # 2a. Observation map with unknown outer key and valid inner item_key -> exit 4.
+    unknown_outer = _portable_bundle(
+        observations={
+            "k-unknown": {
+                "item_key": "k-0",
+                "first_offered_at": t_plus_1s,
+            }
+        }
+    )
+    assert verifier.verify_manifest_bundle(unknown_outer).exit_code == verifier.EXIT_COVERAGE_ERROR
+
+    # 2b. Known outer key disagreeing with inner item_key -> exit 4.
+    disagree_keys = _portable_bundle(
+        offers={
+            "k-0": {
+                "item_key": "k-1",
+                "first_offered_at": t_plus_1s,
+            }
+        },
+        observations=[],
+    )
+    assert verifier.verify_manifest_bundle(disagree_keys).exit_code == verifier.EXIT_COVERAGE_ERROR
+
+    # 3a. Empty-string timestamps at top level and inside records -> exit 2.
+    for empty_case in (
+        _portable_bundle(first_offered_at=""),
+        _portable_bundle(first_graded_at=""),
+        _portable_bundle(sealed_at=""),
+        _portable_bundle(observations=[{"item_key": "k-0", "first_offered_at": ""}]),
+        _portable_bundle(observations=[{"item_key": "k-0", "first_graded_at": ""}]),
+        _portable_bundle(offers=[{"item_key": "k-0", "first_shown_at": "   "}]),
+    ):
+        assert verifier.verify_manifest_bundle(empty_case).exit_code == verifier.EXIT_MALFORMED
+
+    # 3b. Numeric expected_item_keys -> JSON exit 2 (never uncaught TypeError).
+    num_keys = _portable_bundle(expected_item_keys=123)
+    assert verifier.verify_manifest_bundle(num_keys).exit_code == verifier.EXIT_MALFORMED
+    cli_num_keys = subprocess.run(
+        [sys.executable, str(CLI_PATH), "--input", "-"],
+        input=json.dumps(num_keys),
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert cli_num_keys.returncode == verifier.EXIT_MALFORMED
+    assert json.loads(cli_num_keys.stdout)["exit_code"] == verifier.EXIT_MALFORMED
+
+    # 3c. List with non-string element -> exit 2.
+    mixed_keys = _portable_bundle(expected_item_keys=["k-0", 123])
+    assert verifier.verify_manifest_bundle(mixed_keys).exit_code == verifier.EXIT_MALFORMED
