@@ -95,11 +95,9 @@ def counts_of(payload: Any) -> list[int]:
     return [n if type(n) is int and n > 0 else 0 for n in stored]
 
 
-def average_of(counts: Sequence[int]) -> Optional[float]:
-    players = sum(counts)
-    if players == 0:
-        return None
-    return round(sum(right * n for right, n in enumerate(counts)) / players, 1)
+def right_in(counts: Sequence[int]) -> int:
+    """Every right answer these players gave, together."""
+    return sum(right * n for right, n in enumerate(counts))
 
 
 def right_of_first_ten(pack: Any, answers: Any) -> Optional[int]:
@@ -183,7 +181,11 @@ async def get_crowd(
     day: date = Query(),
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict[str, Any]:
-    """The average to beat on the first ten cards, and which games it is from."""
+    """The average to beat on the first ten cards, and which games it is from.
+
+    It is sent as its two whole numbers, all right answers and all players, so that a player who is
+    just above or below it is never told they tied.
+    """
     if not _open_day(day):
         raise HTTPException(status_code=404, detail="No crowd for that day.")
     held = _replies.get(day)
@@ -200,7 +202,7 @@ async def get_crowd(
             "cards": CARDS,
             "source": source,
             "players": sum(counts),
-            "average": average_of(counts),
+            "right": right_in(counts),
         }
         for old in [d for d in _replies if d < day - timedelta(days=1)]:
             _replies.pop(old, None)
@@ -261,10 +263,10 @@ async def add_to_crowd(
         status = str(result.get("status") or "error")
         if status == "ok":
             logger.info(
-                "guess_crowd_count day_pt=%s players=%d average=%s",
+                "guess_crowd_count day_pt=%s players=%d right=%d",
                 body.day.isoformat(),
                 sum(counts),
-                average_of(counts),
+                right_in(counts),
             )
             return {"accepted": True}
         if status != STATUS_CAS_MISS:

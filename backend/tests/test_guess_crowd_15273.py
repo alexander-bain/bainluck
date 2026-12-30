@@ -121,7 +121,7 @@ def test_a_player_adds_one_to_the_day_and_nothing_about_themselves(world, caplog
     assert world.store.counts() == [0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0]
     envelope = world.store.held[guess_crowd.snapshot_identity(TODAY)]
     assert set(envelope.payload) == {"right_of_10"}
-    assert caplog.records[-1].getMessage() == "guess_crowd_count day_pt=2025-06-15 players=3 average=6.0"
+    assert caplog.records[-1].getMessage() == "guess_crowd_count day_pt=2025-06-15 players=3 right=18"
 
 
 @pytest.mark.parametrize(
@@ -166,12 +166,12 @@ def test_todays_average_from_the_twenty_fifth_player_on(world):
     for _ in range(24):
         send(world, 4)
     assert crowd(world).json() == {
-        "day": "2025-06-15", "cards": 10, "source": "week", "players": 40, "average": 8.0,
+        "day": "2025-06-15", "cards": 10, "source": "week", "players": 40, "right": 320,
     }
     guess_crowd._reset_caches_for_tests()
     send(world, 9)
     assert crowd(world).json() == {
-        "day": "2025-06-15", "cards": 10, "source": "today", "players": 25, "average": 4.2,
+        "day": "2025-06-15", "cards": 10, "source": "today", "players": 25, "right": 105,
     }
 
 
@@ -186,14 +186,14 @@ def test_the_week_counts_each_finished_game_once_and_takes_the_fuller_list(world
     for _ in range(30):
         assert send(world, 5, day=yesterday).status_code == 202
     assert crowd(world).json() == {
-        "day": "2025-06-15", "cards": 10, "source": "week", "players": 33, "average": 4.7,
+        "day": "2025-06-15", "cards": 10, "source": "week", "players": 33, "right": 156,
     }
 
 
 def test_too_few_games_is_no_crowd_and_never_a_made_up_one(world):
     send(world, 5)
     assert crowd(world).json() == {
-        "day": "2025-06-15", "cards": 10, "source": "none", "players": 0, "average": None,
+        "day": "2025-06-15", "cards": 10, "source": "none", "players": 0, "right": 0,
     }
 
 

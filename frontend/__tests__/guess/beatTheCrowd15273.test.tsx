@@ -87,7 +87,7 @@ describe("#15273: the crowd is the rival after card 10", () => {
     resetDailyFunnelAttributionForTests();
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
-    crowd = { day: DAY, cards: 10, source: "week", players: 90, average: 0.5 };
+    crowd = { day: DAY, cards: 10, source: "week", players: 90, right: 45 };
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       const body = url.includes("/api/guess/today")
@@ -125,7 +125,7 @@ describe("#15273: the crowd is the rival after card 10", () => {
     await click("round-button");
     await playFive();
     expect(text("crowd-score")).toBe(`You got ${RIGHT} of 10`);
-    expect(text("crowd-verdict")).toBe(crowdVerdict(RIGHT, { source: "week", average: 0.5 }));
+    expect(text("crowd-verdict")).toBe(crowdVerdict(RIGHT, { source: "week", players: 90, right: 45 }));
     expect(text("crowd-average")).toBe("Over the past week, people got 0.5 of 10 on average.");
     expect(text("round-button")).toBe("Play 5 more");
     expect(text("crowd-rank-note")).toBe("All 15 put you on today's leaderboard.");
@@ -152,7 +152,7 @@ describe("#15273: the crowd is the rival after card 10", () => {
   });
 
   test("with too few games there is no crowd, and both stops stay as they were", async () => {
-    crowd = { day: DAY, cards: 10, source: "none", players: 0, average: null };
+    crowd = { day: DAY, cards: 10, source: "none", players: 0, right: 0 };
     jest.spyOn(Math, "random").mockReturnValue(0.9);
     await open(AD);
     await playFive();
@@ -174,10 +174,35 @@ describe("#15273: the crowd is the rival after card 10", () => {
   });
 
   test("the words follow the numbers, and today's average is never called the week's", () => {
-    const today = { source: "today", average: 5.4 } as const;
-    expect([5, 6].map((right) => crowdVerdict(right, today))).toEqual(["The crowd is ahead of you.", "You beat the crowd!"]);
-    expect(crowdVerdict(5, { source: "week", average: 5 })).toBe("You tied the crowd.");
-    expect(crowdAverageLine(today)).toBe("Today, people get 5.4 of 10 on average.");
+    const today = { source: "today", players: 50, right: 270 } as const;
+    expect([5, 6].map((mine) => crowdVerdict(mine, today))).toEqual(["The crowd is ahead of you.", "You beat the crowd!"]);
+    expect(crowdAverageLine(5, today)).toBe("Today, people get 5.4 of 10 on average.");
+  });
+
+  test.each([
+    [124, "You beat the crowd!", "just under 5"],
+    [125, "You tied the crowd.", "5"],
+    [126, "The crowd is ahead of you.", "just over 5"],
+  ])("a close call is never rounded into a tie: %s right answers from 25 players", (right, verdict, average) => {
+    const crowd = { source: "today", players: 25, right } as const;
+    expect(crowdVerdict(5, crowd)).toBe(verdict);
+    expect(crowdAverageLine(5, crowd)).toBe(`Today, people get ${average} of 10 on average.`);
+  });
+
+  test.each(["look", "words"])("a tab opened with ?%s adds nothing, and a real game after it counts", async (name) => {
+    await open(`${AD}&${name}=b`);
+    await playFive();
+    await click("round-button");
+    await playFive();
+    expect(sent()).toEqual([]);
+    expect(window.localStorage.getItem(CROWD_SENT_KEY)).toBeNull();
+
+    // A new tab: this browser's own storage stays and the tab's doesn't.
+    window.sessionStorage.clear();
+    resetVersionsForTests();
+    window.history.replaceState(null, "", "/guess");
+    addToCrowd(DAY, 4);
+    expect(sent()).toHaveLength(1);
   });
 
   test("a score out of ten needs ten answered tap cards, and a failed load is no crowd", async () => {
