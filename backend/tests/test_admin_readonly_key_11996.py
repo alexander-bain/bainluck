@@ -58,6 +58,8 @@ PINNED_READONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/admin/ranking-judgments/machinery-proposals"),
         ("GET", "/api/admin/ranking-judgments/summary"),
         ("GET", "/api/admin/ranking/all-grades"),
+        ("GET", "/api/admin/ranking/evals/manifests"),
+        ("GET", "/api/admin/ranking/evals/manifests/{trial_key}"),
         ("GET", "/api/admin/ranking/grades"),
         ("GET", "/api/admin/ranking/grading-sheet"),
         ("GET", "/api/admin/funnel-summary"),
@@ -108,6 +110,18 @@ MUTATING_ROUTES: tuple[tuple[str, str, dict | None], ...] = (
     ),
     ("PATCH", "/api/admin/bug-reports/1?status=resolved", None),
     ("POST", "/api/admin/teams/merge?source_id=1&target_id=2", None),
+    (
+        "POST",
+        "/api/admin/ranking/evals/manifests",
+        {
+            "trial_key": "harbor-readonly-reject",
+            "batch_id": "harbor-wave-1",
+            "snapshot_id": "snap-1",
+            "item_count": 1,
+            "public_metadata": {"wave": 1},
+            "sealed_payload": {"items": {"k1": {"item_key": "k1", "arm": "a"}}},
+        },
+    ),
 )
 
 
