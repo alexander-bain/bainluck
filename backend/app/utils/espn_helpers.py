@@ -2409,7 +2409,11 @@ async def write_espn_win_probability(session, event, ee, match_method, claimed_e
         snapshot = ESPNSnapshot(
             event_id=event.id,
             home_win_probability=ee.home_win_probability,
-            away_win_probability=1.0 - ee.home_win_probability if ee.home_win_probability else None,
+            away_win_probability=(
+                1.0 - ee.home_win_probability
+                if ee.home_win_probability is not None
+                else None
+            ),
             home_score=ee.home_score,
             away_score=ee.away_score,
             game_clock=_snap_clock,
@@ -2431,7 +2435,11 @@ async def write_espn_win_probability(session, event, ee, match_method, claimed_e
                 event_id=event.id,
                 source="espn",
                 home_win_probability=ee.home_win_probability,
-                away_win_probability=1.0 - ee.home_win_probability if ee.home_win_probability else None,
+                away_win_probability=(
+                    1.0 - ee.home_win_probability
+                    if ee.home_win_probability is not None
+                    else None
+                ),
                 game_state={
                     "clock": _snap_clock,
                     "period": (
@@ -2798,6 +2806,13 @@ async def create_events_from_unmatched_espn(session, our_events, espn_events, sp
                 )
                 stats["espn_fold_guard_skipped"] = stats.get("espn_fold_guard_skipped", 0) + 1
                 continue
+
+            # #7338 / #16899: align ESPN's home/away orientation with the stored row
+            # before writing the first live win probability or snapshot (same rule as
+            # write_espn_win_probability). On a newly attached neutral-site or
+            # reconciled TBD row whose sides are reversed relative to ESPN, leaving
+            # `ee` unoriented stamps the away team's chance and score onto home.
+            ee = orient_espn_event_to_row(event, ee)
 
             # Write win probability snapshot (#1207: skip the pregame win-prob when
             # ESPN reports "in" but the game hasn't started — same premature leak).

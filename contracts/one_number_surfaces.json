@@ -117,6 +117,142 @@
       "shares": ["How many lanterns will be lit at the Ashfern festival? Above 500, 62% chance."]
     },
     {
+      "name": "a ladder whose amounts share 100, likeliest first: each wears its own share",
+      "item": {
+        "type": "futures",
+        "data": {
+          "id": 2121, "name": "How much will the Ashfern bridge cost?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+          "top_outcomes": [
+            {"id": 21211, "name": "Below $10 million", "probability": 0.435, "rendered_percent": 43},
+            {"id": 21212, "name": "$20 million", "probability": 0.345, "rendered_percent": 35},
+            {"id": 21213, "name": "$30 million", "probability": 0.175, "rendered_percent": 18}
+          ],
+          "outcome_count": 4,
+          "discover_card": {
+            "suggested_format": "threshold_heatmap", "field_is_a_race": true, "distribution_order": "probability", "remaining_outcome_count": 0,
+            "threshold_points": [
+              {"label": "Below $10 million", "value": 10.0, "direction": "exact", "source": "outcome", "probability": 0.435},
+              {"label": "$20 million", "value": 20.0, "direction": "exact", "source": "outcome", "probability": 0.345},
+              {"label": "$30 million", "value": 30.0, "direction": "exact", "source": "outcome", "probability": 0.175},
+              {"label": "Above $40 million", "value": 40.0, "direction": "exact", "source": "outcome", "probability": 0.045}
+            ],
+            "distribution_outcomes": [
+              {"label": "Below $10 million", "probability": 0.435, "rendered_percent": 43},
+              {"label": "$20 million", "probability": 0.345, "rendered_percent": 35},
+              {"label": "$30 million", "probability": 0.175, "rendered_percent": 18},
+              {"label": "Above $40 million", "probability": 0.045, "rendered_percent": 4}
+            ]
+          }
+        }
+      },
+      "prints": {"Below $10 million": "43%", "$20 million": "35%", "$30 million": "18%", "Above $40 million": "4%"},
+      "draws": ["Below $10 million", "$20 million", "$30 million", "Above $40 million"],
+      "shares": ["How much will the Ashfern bridge cost? Below $10 million, 43% chance."]
+    },
+    {
+      "name": "a ladder whose amounts share 100, likeliest last: each wears its own share",
+      "item": {
+        "type": "futures",
+        "data": {
+          "id": 2122, "name": "How much will the Ashfern tunnel cost?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+          "top_outcomes": [
+            {"id": 21221, "name": "Above $40 million", "probability": 0.385, "rendered_percent": 38},
+            {"id": 21222, "name": "$30 million", "probability": 0.335, "rendered_percent": 34},
+            {"id": 21223, "name": "$20 million", "probability": 0.195, "rendered_percent": 20}
+          ],
+          "outcome_count": 4,
+          "discover_card": {
+            "suggested_format": "threshold_heatmap", "field_is_a_race": true, "distribution_order": "probability", "remaining_outcome_count": 0,
+            "threshold_points": [
+              {"label": "Below $10 million", "value": 10.0, "direction": "exact", "source": "outcome", "probability": 0.085},
+              {"label": "$20 million", "value": 20.0, "direction": "exact", "source": "outcome", "probability": 0.195},
+              {"label": "$30 million", "value": 30.0, "direction": "exact", "source": "outcome", "probability": 0.335},
+              {"label": "Above $40 million", "value": 40.0, "direction": "exact", "source": "outcome", "probability": 0.385}
+            ],
+            "distribution_outcomes": [
+              {"label": "Above $40 million", "probability": 0.385, "rendered_percent": 38},
+              {"label": "$30 million", "probability": 0.335, "rendered_percent": 34},
+              {"label": "$20 million", "probability": 0.195, "rendered_percent": 20},
+              {"label": "Below $10 million", "probability": 0.085, "rendered_percent": 8}
+            ]
+          }
+        }
+      },
+      "prints": {"Above $40 million": "38%", "$30 million": "34%", "$20 million": "20%", "Below $10 million": "8%"},
+      "draws": ["Below $10 million", "$20 million", "$30 million", "Above $40 million"],
+      "shares": ["How much will the Ashfern tunnel cost? Above $40 million, 38% chance."]
+    },
+    {
+      "name": "a ladder whose amounts share 100, two amounts at one price: each wears its own share",
+      "item": {
+        "type": "futures",
+        "data": {
+          "id": 2123, "name": "How much will the Ashfern station cost?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+          "top_outcomes": [
+            {"id": 21231, "name": "Below $10 million", "probability": 0.41545894, "rendered_percent": 41},
+            {"id": 21232, "name": "$20 million", "probability": 0.25603865, "rendered_percent": 26},
+            {"id": 21233, "name": "$30 million", "probability": 0.11594203, "rendered_percent": 12}
+          ],
+          "outcome_count": 5,
+          "discover_card": {
+            "suggested_format": "threshold_heatmap", "field_is_a_race": true, "distribution_order": "probability", "remaining_outcome_count": 0,
+            "threshold_points": [
+              {"label": "Below $10 million", "value": 10.0, "direction": "exact", "source": "outcome", "probability": 0.41545894},
+              {"label": "$20 million", "value": 20.0, "direction": "exact", "source": "outcome", "probability": 0.25603865},
+              {"label": "$30 million", "value": 30.0, "direction": "exact", "source": "outcome", "probability": 0.11594203},
+              {"label": "$40 million", "value": 40.0, "direction": "exact", "source": "outcome", "probability": 0.11594203},
+              {"label": "Above $50 million", "value": 50.0, "direction": "exact", "source": "outcome", "probability": 0.09661836}
+            ],
+            "distribution_outcomes": [
+              {"label": "Below $10 million", "probability": 0.41545894, "rendered_percent": 41},
+              {"label": "$20 million", "probability": 0.25603865, "rendered_percent": 26},
+              {"label": "$30 million", "probability": 0.11594203, "rendered_percent": 12},
+              {"label": "$40 million", "probability": 0.11594203, "rendered_percent": 11},
+              {"label": "Above $50 million", "probability": 0.09661836, "rendered_percent": 10}
+            ]
+          }
+        }
+      },
+      "prints": {"Below $10 million": "41%", "$20 million": "26%", "$30 million": "12%", "$40 million": "11%", "Above $50 million": "10%"},
+      "draws": ["Below $10 million", "$20 million", "$30 million", "$40 million", "Above $50 million"],
+      "shares": ["How much will the Ashfern station cost? Below $10 million, 41% chance."]
+    },
+    {
+      "name": "a ladder whose amounts share 100, five amounts: each wears its own share",
+      "item": {
+        "type": "futures",
+        "data": {
+          "id": 2124, "name": "How much will the Ashfern harbor cost?", "price_observed_at": "2097-03-01T10:00:00+00:00",
+          "top_outcomes": [
+            {"id": 21241, "name": "Above $50 million", "probability": 0.33, "rendered_percent": 33},
+            {"id": 21242, "name": "$40 million", "probability": 0.325, "rendered_percent": 32},
+            {"id": 21243, "name": "$30 million", "probability": 0.235, "rendered_percent": 24}
+          ],
+          "outcome_count": 5,
+          "discover_card": {
+            "suggested_format": "threshold_heatmap", "field_is_a_race": true, "distribution_order": "probability", "remaining_outcome_count": 0,
+            "threshold_points": [
+              {"label": "Below $10 million", "value": 10.0, "direction": "exact", "source": "outcome", "probability": 0.045},
+              {"label": "$20 million", "value": 20.0, "direction": "exact", "source": "outcome", "probability": 0.065},
+              {"label": "$30 million", "value": 30.0, "direction": "exact", "source": "outcome", "probability": 0.235},
+              {"label": "$40 million", "value": 40.0, "direction": "exact", "source": "outcome", "probability": 0.325},
+              {"label": "Above $50 million", "value": 50.0, "direction": "exact", "source": "outcome", "probability": 0.33}
+            ],
+            "distribution_outcomes": [
+              {"label": "Above $50 million", "probability": 0.33, "rendered_percent": 33},
+              {"label": "$40 million", "probability": 0.325, "rendered_percent": 32},
+              {"label": "$30 million", "probability": 0.235, "rendered_percent": 24},
+              {"label": "$20 million", "probability": 0.065, "rendered_percent": 7},
+              {"label": "Below $10 million", "probability": 0.045, "rendered_percent": 4}
+            ]
+          }
+        }
+      },
+      "prints": {"Above $50 million": "33%", "$40 million": "32%", "$30 million": "24%", "$20 million": "7%", "Below $10 million": "4%"},
+      "draws": ["Below $10 million", "$20 million", "$30 million", "$40 million", "Above $50 million"],
+      "shares": ["How much will the Ashfern harbor cost? Above $50 million, 33% chance."]
+    },
+    {
       "name": "a board of dates: the same rule on its rows",
       "item": {
         "type": "futures",
@@ -444,6 +580,68 @@
       },
       "title": "Avery Stone won - Who won the Ashfern Bowl?",
       "title_prints": {}
+    },
+    {
+      "name": "a ladder whose amounts share 100, likeliest first",
+      "page": {
+        "id": 2121, "name": "How much will the Ashfern bridge cost?", "status": "open", "market_type": "field", "mutually_exclusive": true,
+        "outcomes": [
+          {"id": 21211, "name": "Below $10 million", "probability": 0.435, "rendered_percent": 43},
+          {"id": 21212, "name": "$20 million", "probability": 0.345, "rendered_percent": 35},
+          {"id": 21213, "name": "$30 million", "probability": 0.175, "rendered_percent": 18},
+          {"id": 21214, "name": "Above $40 million", "probability": 0.045, "rendered_percent": 4}
+        ]
+      },
+      "prints": {"Below $10 million": "43%", "$20 million": "35%", "$30 million": "18%", "Above $40 million": "4%"},
+      "title": "Below $10 million 43% - How much will the Ashfern bridge cost?",
+      "title_prints": {"Below $10 million": "43%"}
+    },
+    {
+      "name": "a ladder whose amounts share 100, likeliest last",
+      "page": {
+        "id": 2122, "name": "How much will the Ashfern tunnel cost?", "status": "open", "market_type": "field", "mutually_exclusive": true,
+        "outcomes": [
+          {"id": 21221, "name": "Above $40 million", "probability": 0.385, "rendered_percent": 38},
+          {"id": 21222, "name": "$30 million", "probability": 0.335, "rendered_percent": 34},
+          {"id": 21223, "name": "$20 million", "probability": 0.195, "rendered_percent": 20},
+          {"id": 21224, "name": "Below $10 million", "probability": 0.085, "rendered_percent": 8}
+        ]
+      },
+      "prints": {"Above $40 million": "38%", "$30 million": "34%", "$20 million": "20%", "Below $10 million": "8%"},
+      "title": "Above $40 million 38% - How much will the Ashfern tunnel cost?",
+      "title_prints": {"Above $40 million": "38%"}
+    },
+    {
+      "name": "a ladder whose amounts share 100, two amounts at one price",
+      "page": {
+        "id": 2123, "name": "How much will the Ashfern station cost?", "status": "open", "market_type": "field", "mutually_exclusive": true,
+        "outcomes": [
+          {"id": 21231, "name": "Below $10 million", "probability": 0.41545894, "rendered_percent": 41},
+          {"id": 21232, "name": "$20 million", "probability": 0.25603865, "rendered_percent": 26},
+          {"id": 21233, "name": "$30 million", "probability": 0.11594203, "rendered_percent": 12},
+          {"id": 21234, "name": "$40 million", "probability": 0.11594203, "rendered_percent": 11},
+          {"id": 21235, "name": "Above $50 million", "probability": 0.09661836, "rendered_percent": 10}
+        ]
+      },
+      "prints": {"Below $10 million": "41%", "$20 million": "26%", "$30 million": "12%", "$40 million": "11%", "Above $50 million": "10%"},
+      "title": "Below $10 million 41% - How much will the Ashfern station cost?",
+      "title_prints": {"Below $10 million": "41%"}
+    },
+    {
+      "name": "a ladder whose amounts share 100, five amounts",
+      "page": {
+        "id": 2124, "name": "How much will the Ashfern harbor cost?", "status": "open", "market_type": "field", "mutually_exclusive": true,
+        "outcomes": [
+          {"id": 21241, "name": "Above $50 million", "probability": 0.33, "rendered_percent": 33},
+          {"id": 21242, "name": "$40 million", "probability": 0.325, "rendered_percent": 32},
+          {"id": 21243, "name": "$30 million", "probability": 0.235, "rendered_percent": 24},
+          {"id": 21244, "name": "$20 million", "probability": 0.065, "rendered_percent": 7},
+          {"id": 21245, "name": "Below $10 million", "probability": 0.045, "rendered_percent": 4}
+        ]
+      },
+      "prints": {"Above $50 million": "33%", "$40 million": "32%", "$30 million": "24%", "$20 million": "7%", "Below $10 million": "4%"},
+      "title": "Above $50 million 33% - How much will the Ashfern harbor cost?",
+      "title_prints": {"Above $50 million": "33%"}
     }
   ],
   "games": [

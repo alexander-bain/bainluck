@@ -117,7 +117,7 @@ async def test_showdown_create_redacted_read_entries_and_rematch_15350(monkeypat
     async def _override_db():
         yield async_db
 
-    async def _fake_load_rodeo(db, *, now_utc=None, limit=120, include_all=False):
+    async def _fake_load_rodeo(db, *, now_utc=None, limit=120, showdown_recent_ids):
         return _sample_rodeo_cards(24)
 
     monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: fake_redis)
@@ -299,7 +299,7 @@ async def test_showdown_seat_cap_expiry_retention_and_daily_cap_15350(monkeypatc
     async def _override_db():
         yield async_db
 
-    async def _fake_load_rodeo(db, *, now_utc=None, limit=120, include_all=False):
+    async def _fake_load_rodeo(db, *, now_utc=None, limit=120, showdown_recent_ids):
         return _sample_rodeo_cards(15)
 
     monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: fake_redis)
@@ -426,7 +426,7 @@ async def test_showdown_rate_limits_15350(monkeypatch):
         lambda now: asyncio.sleep(0),
     )
 
-    async def fake_load_served(db, *, now_utc=None, limit=120, include_all=False):
+    async def fake_load_served(db, *, now_utc=None, limit=120, showdown_recent_ids):
         return _sample_rodeo_cards(15)
 
     monkeypatch.setattr(showdown_routes, "load_served_rodeo_cards", fake_load_served)
@@ -501,7 +501,7 @@ async def test_showdown_entry_rate_limit_minute_bucket_rollover_16240(monkeypatc
         lambda now: asyncio.sleep(0),
     )
 
-    async def fake_load_served(db, *, now_utc=None, limit=120, include_all=False):
+    async def fake_load_served(db, *, now_utc=None, limit=120, showdown_recent_ids):
         return _sample_rodeo_cards(15)
 
     monkeypatch.setattr(showdown_routes, "load_served_rodeo_cards", fake_load_served)
@@ -728,7 +728,7 @@ async def test_showdown_entry_refusal_reasons_15642(monkeypatch):
     async def _override_db():
         yield async_db
 
-    async def _fake_load_rodeo(db, *, now_utc=None, limit=120, include_all=False):
+    async def _fake_load_rodeo(db, *, now_utc=None, limit=120, showdown_recent_ids):
         return _sample_rodeo_cards(15)
 
     monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: fake_redis)

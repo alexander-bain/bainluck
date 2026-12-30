@@ -91,9 +91,10 @@ function TickMark({ className }: { className: string }) {
  * The first screen's message, short enough to stand above an ad visitor's first card (#15273).
  * They land on the card and never see the hero below. Where a score comes after the first few
  * cards, it says how short that is, in place of the two lines on what the game is. Otherwise a
- * short phone drops the last line, so both answers still show.
+ * short phone drops the last line, so both answers still show. With `clover`, the ad's clover is on
+ * the card below, and the line is the ad's own dare.
  */
-export function AdVisitorIdentity({ scoreAfter }: { scoreAfter: number | null }) {
+export function AdVisitorIdentity({ scoreAfter, clover = false }: { scoreAfter: number | null; clover?: boolean }) {
   return (
     <div className="text-center" data-testid="ad-visitor-identity">
       <ul className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
@@ -110,7 +111,11 @@ export function AdVisitorIdentity({ scoreAfter }: { scoreAfter: number | null })
         <li className="flex basis-full items-center justify-center gap-2" data-testid="identity-row-guessing-game">
           <TickMark className="text-base" />
           <span data-testid="identity-word" className="text-lg font-black leading-tight text-text-primary">
-            {scoreAfter === null ? "A free daily guessing game" : `${scoreAfter} quick guesses, then your score`}
+            {scoreAfter === null
+              ? "A free daily guessing game"
+              : clover
+                ? `Beat this clover in ${scoreAfter} guesses`
+                : `${scoreAfter} quick guesses, then your score`}
           </span>
         </li>
       </ul>

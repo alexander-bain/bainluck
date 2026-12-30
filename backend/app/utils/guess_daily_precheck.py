@@ -402,13 +402,16 @@ async def precheck_tomorrow_daily_pack(
 
     if fallback_ready is None:
         try:
-            extra_recent = await _recent_frozen_bank_fps(db, day)
+            extra_recent = await _recent_frozen_bank_fps(
+                db, day, schedule=sched, market_details=market_details
+            )
         except (OperationalError, ProgrammingError):
             extra_recent = set()
         bank_entry = synthesize_daily_schedule_day(
             day,
             sched,
             extra_recent_fps=extra_recent,
+            market_details=market_details,
             allow_scheduled_target=isinstance(raw_day_entry, Mapping),
         )
         if not isinstance(bank_entry, Mapping):
