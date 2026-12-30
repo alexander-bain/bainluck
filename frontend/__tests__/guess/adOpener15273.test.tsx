@@ -14,7 +14,7 @@ import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttr
 import { FIRST_DAY_GROUP_STORE, resetFirstDayGroupForTests } from "@/lib/guess/firstDayGroup";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import type { GamePack, VersusCard } from "@/lib/guess/types";
-import { resetVersionsForTests } from "@/lib/guess/versions";
+import { resetVersionsForTests, SURPRISE_SEND_TEST } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -59,6 +59,10 @@ const steps = () =>
     const { step, utm_content } = JSON.parse(String(init?.body));
     return `${step}:${utm_content}`;
   });
+
+const testsDrawn = () => [
+  ...new Set(calls("/api/guess/versions/step").map(([, init]) => JSON.parse(String(init?.body)).test as string)),
+];
 
 async function open(address: string): Promise<void> {
   if (root) await act(async () => root?.unmount());
@@ -141,7 +145,7 @@ describe("#15273: an ad's own question comes before the day's cards", () => {
     expect(steps()).toEqual(["landing:boston_ad", "card_1_tap:boston_ad", "card_1:boston_ad"]);
     expect(JSON.parse(window.localStorage.getItem(FIRST_DAY_GROUP_STORE) ?? "{}").reached).toBe("card_1");
     // They are in no test of how card 1 looks, which would count them beside other ads' visitors.
-    expect(calls("/api/guess/versions/step")).toHaveLength(0);
+    expect(testsDrawn()).toEqual([SURPRISE_SEND_TEST]);
   });
 
   it("doesn't ask again once it is answered, and still leaves them out of the card 1 test", async () => {
@@ -151,7 +155,7 @@ describe("#15273: an ad's own question comes before the day's cards", () => {
     expect(find("ad-opener")).toBeNull();
     expect(find("card")?.textContent).toContain(versus.options[0].label);
     expect(calls("/api/guess/openers/")).toHaveLength(1);
-    expect(calls("/api/guess/versions/step")).toHaveLength(0);
+    expect(testsDrawn()).toEqual([SURPRISE_SEND_TEST]);
   });
 
   it.each([

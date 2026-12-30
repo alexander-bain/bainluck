@@ -169,6 +169,12 @@ export function recordCardSixForVersions(roundKey: string): void {
   countVersionStep("card_6", roundKey, utm);
 }
 
+/** An answer that surprised an ad visitor, whether or not their version offers to send it. Not in the Daily funnel. */
+export function recordSurpriseForVersions(roundKey: string): void {
+  const utm = inMemoryUtm ?? captureDailyFunnelAttribution();
+  countVersionStep("surprise", roundKey, utm);
+}
+
 /** Whether this page load has counted `step` for that day's cards. A reload starts over. */
 export function dailyFunnelStepCounted(step: DailyFunnelStep, roundKey: string): boolean {
   return firedSteps.has(`${roundKey}:${step}`);
