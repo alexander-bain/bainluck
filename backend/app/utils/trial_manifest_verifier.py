@@ -1,0 +1,511 @@
+"""Pure, offline, secret-free verifier for sealed research trial manifests (#16355 Slice 2).
+
+Zero database, FastAPI, Redis, network, or local laptop secret dependencies.
+Verifies:
+1. Canonical SHA-256 digest integrity (key-permutation invariant, rejects NaN/Inf).
+2. Complete item coverage (``item_count == len(items)``, every map key matches
+   its inner ``item_key``, optional ``expected_item_keys`` exact match).
+3. Pre-offer temporal ordering:
+   - ``sealed_at < first_offered_at`` (when offered timestamp present)
+   - ``sealed_at < first_graded_at`` (when graded timestamp present)
+   - ``first_offered_at <= first_graded_at`` (when both present)
+   - optional ``require_live_provenance=True`` rejects ``is_historical_backfill=True``.
+4. Supports both:
+   - Slice 1 exported ``research_trial_manifests`` JSON bundles (carrying ``sealed_payload``), and
+   - Portable pre-offer JSON bundles (carrying ``trial_key``, ``sealed_at``, ``items``).
+
+Deterministic exit codes:
+- ``0``: PASS
+- ``2``: malformed bundle / missing required field / invalid timestamp
+- ``3``: SHA-256 digest mismatch (tampered content)
+- ``4``: item coverage or key alignment error
+- ``5``: pre-offer temporal ordering violation or disallowed historical backfill
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import Any, Iterable, Mapping
+
+from app.utils.trial_manifest_contract import (
+    SHA256_RE,
+    ManifestValidationError,
+    canonical_manifest_json,
+    parse_utc_datetime,
+    validate_sealed_items,
+    verify_row_digest,
+)
+
+EXIT_OK = 0
+EXIT_MALFORMED = 2
+EXIT_DIGEST_MISMATCH = 3
+EXIT_COVERAGE_ERROR = 4
+EXIT_TEMPORAL_ERROR = 5
+
+
+def compute_portable_bundle_sha256(
+    *,
+    trial_key: str,
+    sealed_at: str,
+    items: Mapping[str, Any],
+) -> str:
+    """Canonical SHA-256 over ``trial_key`` + ``sealed_at`` + ``items``."""
+    canonical_dt = parse_utc_datetime(sealed_at)
+    if canonical_dt is None:
+        raise ManifestValidationError(f"Invalid sealed_at timestamp: {sealed_at!r}")
+    envelope = {
+        "trial_key": trial_key,
+        "sealed_at": canonical_dt.isoformat(),
+        "items": dict(items),
+    }
+    return hashlib.sha256(
+        canonical_manifest_json(envelope).encode("utf-8")
+    ).hexdigest()
+
+
+@dataclass(frozen=True)
+class VerificationReport:
+    ok: bool
+    exit_code: int
+    format: str
+    trial_key: str | None
+    manifest_sha256: str | None
+    sealed_at: str | None
+    item_count: int | None
+    is_historical_backfill: bool
+    checked_observations: int
+    errors: list[str]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _fail(
+    exit_code: int,
+    errors: list[str],
+    *,
+    fmt: str = "unknown",
+    trial_key: str | None = None,
+    manifest_sha256: str | None = None,
+    sealed_at: str | None = None,
+    item_count: int | None = None,
+    is_historical_backfill: bool = False,
+    checked_observations: int = 0,
+) -> VerificationReport:
+    return VerificationReport(
+        ok=False,
+        exit_code=exit_code,
+        format=fmt,
+        trial_key=trial_key,
+        manifest_sha256=manifest_sha256,
+        sealed_at=sealed_at,
+        item_count=item_count,
+        is_historical_backfill=is_historical_backfill,
+        checked_observations=checked_observations,
+        errors=errors,
+    )
+
+
+def _check_ordering(
+    label: str,
+    sealed_dt: datetime,
+    offered_raw: Any,
+    graded_raw: Any,
+) -> list[tuple[int, str]]:
+    """Return list of ``(exit_code, message)`` violations for one record."""
+    issues: list[tuple[int, str]] = []
+    offered_dt: datetime | None = None
+    graded_dt: datetime | None = None
+
+    if offered_raw is not None:
+        offered_dt = parse_utc_datetime(offered_raw)
+        if offered_dt is None:
+            issues.append(
+                (EXIT_MALFORMED, f"{label}: invalid first_offered_at timestamp {offered_raw!r}")
+            )
+    if graded_raw is not None:
+        graded_dt = parse_utc_datetime(graded_raw)
+        if graded_dt is None:
+            issues.append(
+                (EXIT_MALFORMED, f"{label}: invalid first_graded_at timestamp {graded_raw!r}")
+            )
+
+    if offered_dt is not None and not (sealed_dt < offered_dt):
+        issues.append(
+            (
+                EXIT_TEMPORAL_ERROR,
+                f"{label}: sealed_at ({sealed_dt.isoformat()}) must be strictly before "
+                f"first_offered_at ({offered_dt.isoformat()})",
+            )
+        )
+    if graded_dt is not None and not (sealed_dt < graded_dt):
+        issues.append(
+            (
+                EXIT_TEMPORAL_ERROR,
+                f"{label}: sealed_at ({sealed_dt.isoformat()}) must be strictly before "
+                f"first_graded_at ({graded_dt.isoformat()})",
+            )
+        )
+    if offered_dt is not None and graded_dt is not None and not (offered_dt <= graded_dt):
+        issues.append(
+            (
+                EXIT_TEMPORAL_ERROR,
+                f"{label}: first_offered_at ({offered_dt.isoformat()}) must be <= "
+                f"first_graded_at ({graded_dt.isoformat()})",
+            )
+        )
+    return issues
+
+
+def _extract_observation_records(bundle: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    records: list[Mapping[str, Any]] = []
+    for field_name in ("observations", "grades", "offers"):
+        raw = bundle.get(field_name)
+        if raw is None:
+            continue
+        if isinstance(raw, list):
+            for entry in raw:
+                if not isinstance(entry, Mapping):
+                    raise ValueError(f"{field_name} entries must be JSON objects")
+                records.append(entry)
+        elif isinstance(raw, Mapping):
+            for k, entry in raw.items():
+                if not isinstance(entry, Mapping):
+                    raise ValueError(f"{field_name}[{k!r}] must be a JSON object")
+                merged = dict(entry)
+                merged.setdefault("item_key", str(k))
+                records.append(merged)
+        else:
+            raise ValueError(f"{field_name} must be a list or mapping")
+    return records
+
+
+def verify_manifest_bundle(
+    bundle: Any,
+    *,
+    expected_item_keys: Iterable[str] | None = None,
+    require_live_provenance: bool = False,
+) -> VerificationReport:
+    """Verify an exported or portable manifest bundle offline without secrets."""
+    if not isinstance(bundle, Mapping):
+        return _fail(EXIT_MALFORMED, ["Bundle root must be a JSON object."])
+
+    # Reject NaN/Infinity anywhere in the bundle before reading fields.
+    try:
+        canonical_manifest_json(bundle)
+    except ManifestValidationError as exc:
+        return _fail(EXIT_MALFORMED, [str(exc)])
+
+    trial_key = bundle.get("trial_key")
+    if not isinstance(trial_key, str) or not trial_key.strip():
+        return _fail(EXIT_MALFORMED, ["Missing or invalid trial_key."])
+
+    stored_sha = bundle.get("manifest_sha256")
+    if not isinstance(stored_sha, str) or not SHA256_RE.match(stored_sha):
+        return _fail(
+            EXIT_DIGEST_MISMATCH,
+            ["manifest_sha256 must be a 64-character lowercase hex digest."],
+            trial_key=trial_key,
+        )
+
+    is_historical = bundle.get("is_historical_backfill", False)
+    if type(is_historical) is not bool:
+        return _fail(
+            EXIT_MALFORMED,
+            ["is_historical_backfill must be a boolean."],
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+        )
+
+    if "sealed_payload" in bundle:
+        fmt = "exported_db_manifest"
+        sealed_payload = bundle.get("sealed_payload")
+        if not isinstance(sealed_payload, Mapping):
+            return _fail(
+                EXIT_MALFORMED,
+                ["sealed_payload must be a JSON object."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                is_historical_backfill=is_historical,
+            )
+        raw_count = bundle.get("item_count")
+        if type(raw_count) is not int or raw_count < 1:
+            return _fail(
+                EXIT_COVERAGE_ERROR,
+                ["item_count must be an integer >= 1."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                is_historical_backfill=is_historical,
+            )
+        sealed_raw = (
+            bundle.get("historical_frozen_at")
+            if is_historical
+            else bundle.get("frozen_at")
+        )
+        sealed_dt = parse_utc_datetime(sealed_raw)
+        if sealed_dt is None:
+            return _fail(
+                EXIT_MALFORMED,
+                ["Missing or invalid frozen_at / historical_frozen_at timestamp."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+            )
+        sealed_iso = sealed_dt.isoformat()
+
+        # Check coverage & key alignment before digest (clearer diagnostics on omissions).
+        try:
+            validate_sealed_items(raw_count, sealed_payload)
+        except ManifestValidationError as exc:
+            return _fail(
+                EXIT_COVERAGE_ERROR,
+                [str(exc)],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+            )
+        items = sealed_payload["items"]
+
+        if not verify_row_digest(bundle):
+            return _fail(
+                EXIT_DIGEST_MISMATCH,
+                ["SHA-256 digest mismatch against canonical exported manifest envelope."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+            )
+        item_count = raw_count
+    else:
+        fmt = "portable_pre_offer"
+        sealed_raw = bundle.get("sealed_at") or bundle.get("frozen_at")
+        sealed_dt = parse_utc_datetime(sealed_raw)
+        if sealed_dt is None:
+            return _fail(
+                EXIT_MALFORMED,
+                ["Missing or invalid sealed_at timestamp."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                is_historical_backfill=is_historical,
+            )
+        sealed_iso = sealed_dt.isoformat()
+
+        items = bundle.get("items")
+        if not isinstance(items, Mapping) or not items:
+            return _fail(
+                EXIT_COVERAGE_ERROR,
+                ["Portable bundle must contain a non-empty 'items' mapping."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                is_historical_backfill=is_historical,
+            )
+        raw_count = bundle.get("item_count", len(items))
+        if type(raw_count) is not int or raw_count < 1:
+            return _fail(
+                EXIT_COVERAGE_ERROR,
+                ["item_count must be an integer >= 1."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                is_historical_backfill=is_historical,
+            )
+        try:
+            validate_sealed_items(raw_count, {"items": items})
+        except ManifestValidationError as exc:
+            return _fail(
+                EXIT_COVERAGE_ERROR,
+                [str(exc)],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+            )
+        recomputed = compute_portable_bundle_sha256(
+            trial_key=trial_key,
+            sealed_at=sealed_iso,
+            items=items,
+        )
+        if recomputed != stored_sha:
+            return _fail(
+                EXIT_DIGEST_MISMATCH,
+                ["SHA-256 digest mismatch against canonical trial_key + sealed_at + items."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+            )
+        item_count = raw_count
+
+    # Check expected item key coverage if provided externally or embedded.
+    req_keys_raw = (
+        expected_item_keys
+        if expected_item_keys is not None
+        else bundle.get("expected_item_keys")
+    )
+    if req_keys_raw is not None:
+        if isinstance(req_keys_raw, (str, bytes)):
+            return _fail(
+                EXIT_MALFORMED,
+                ["expected_item_keys must be a list/set of strings."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=item_count,
+                is_historical_backfill=is_historical,
+            )
+        expected_set = {str(k).strip() for k in req_keys_raw if str(k).strip()}
+        actual_set = set(items.keys())
+        missing = sorted(expected_set - actual_set)
+        extra = sorted(actual_set - expected_set)
+        if missing or extra:
+            parts = []
+            if missing:
+                parts.append(f"missing={missing}")
+            if extra:
+                parts.append(f"extra={extra}")
+            return _fail(
+                EXIT_COVERAGE_ERROR,
+                [f"Item coverage mismatch: {', '.join(parts)}"],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=item_count,
+                is_historical_backfill=is_historical,
+            )
+
+    if require_live_provenance and is_historical:
+        return _fail(
+            EXIT_TEMPORAL_ERROR,
+            ["Historical backfill bundle cannot satisfy --require-live provenance."],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            sealed_at=sealed_iso,
+            item_count=item_count,
+            is_historical_backfill=is_historical,
+        )
+
+    # Top-level temporal ordering (if provided on bundle).
+    top_issues = _check_ordering(
+        "bundle",
+        sealed_dt,
+        bundle.get("first_offered_at") or bundle.get("first_shown_at"),
+        bundle.get("first_graded_at") or bundle.get("first_answered_at"),
+    )
+    if top_issues:
+        first_code = top_issues[0][0]
+        return _fail(
+            first_code,
+            [m for _c, m in top_issues],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            sealed_at=sealed_iso,
+            item_count=item_count,
+            is_historical_backfill=is_historical,
+        )
+
+    # Per-observation coverage & temporal ordering.
+    try:
+        obs_records = _extract_observation_records(bundle)
+    except ValueError as exc:
+        return _fail(
+            EXIT_MALFORMED,
+            [str(exc)],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            sealed_at=sealed_iso,
+            item_count=item_count,
+            is_historical_backfill=is_historical,
+        )
+
+    obs_issues: list[tuple[int, str]] = []
+    for idx, rec in enumerate(obs_records):
+        ikey = rec.get("item_key")
+        if not isinstance(ikey, str) or ikey not in items:
+            obs_issues.append(
+                (
+                    EXIT_COVERAGE_ERROR,
+                    f"observation[{idx}]: item_key {ikey!r} not present in sealed items",
+                )
+            )
+            continue
+        obs_issues.extend(
+            _check_ordering(
+                f"observation[{idx}]({ikey})",
+                sealed_dt,
+                rec.get("first_offered_at") or rec.get("first_shown_at"),
+                rec.get("first_graded_at") or rec.get("first_answered_at"),
+            )
+        )
+    if obs_issues:
+        first_code = obs_issues[0][0]
+        return _fail(
+            first_code,
+            [m for _c, m in obs_issues],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            sealed_at=sealed_iso,
+            item_count=item_count,
+            is_historical_backfill=is_historical,
+            checked_observations=len(obs_records),
+        )
+
+    return VerificationReport(
+        ok=True,
+        exit_code=EXIT_OK,
+        format=fmt,
+        trial_key=trial_key,
+        manifest_sha256=stored_sha,
+        sealed_at=sealed_iso,
+        item_count=item_count,
+        is_historical_backfill=is_historical,
+        checked_observations=len(obs_records),
+        errors=[],
+    )
+
+
+def verify_manifest_json_text(
+    raw_text: str,
+    *,
+    expected_item_keys: Iterable[str] | None = None,
+    require_live_provenance: bool = False,
+) -> VerificationReport:
+    """Parse JSON strictly (rejecting NaN/Infinity) and verify offline."""
+    def _reject_constant(token: str) -> None:
+        raise ValueError(f"Non-standard JSON constant {token!r} is forbidden")
+
+    try:
+        parsed = json.loads(raw_text, parse_constant=_reject_constant)
+    except ValueError as exc:
+        return _fail(EXIT_MALFORMED, [f"Invalid JSON input: {exc}"])
+
+    return verify_manifest_bundle(
+        parsed,
+        expected_item_keys=expected_item_keys,
+        require_live_provenance=require_live_provenance,
+    )
