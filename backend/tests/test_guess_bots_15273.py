@@ -120,6 +120,34 @@ def test_a_line_that_cannot_be_shown_is_left_out_and_the_answer_stands():
     assert game["answers"][:4] == [1, 1, 1, 1]
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Place a bet now.",
+        "Make a wager today.",
+        "A safe bet, really.",
+        "Betting on them would pay.",
+        "Gamble on the underdog.",
+        "The odds are long.",
+        "Put your money on Boston.",
+        "Risk $20 on it.",
+        "Bookmakers like them.",
+    ],
+)
+def test_a_line_in_betting_words_is_left_out_and_the_answer_stands(line):
+    game = guess_bots.read_game(CARDS, reply(c1={"why": line}))
+    assert game["reasons"][0] == "" and game["reasons"][1] == "It is early yet."
+    assert game["answers"][0] == 1
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["They have a better team.", "Their best player is back.", "Alphabet is growing fast.", "It rarely happens this early."],
+)
+def test_an_ordinary_line_is_kept(line):
+    assert guess_bots.read_game(CARDS, reply(c1={"why": line}))["reasons"][0] == line
+
+
 def test_a_game_on_other_cards_is_not_shown():
     game = guess_bots.read_game(CARDS, reply())
     payload = {"cards": guess_bots.cards_fingerprint(CARDS), "games": {"fable": game, "other": game}}
