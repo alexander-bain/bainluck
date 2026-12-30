@@ -1,9 +1,10 @@
 """The AI bots play today's Daily, once, just after its cards are set (#15273).
 
 Each bot answers all fifteen cards in one request, with nothing to look things up in. One that has no
-key, is refused, fails or gives an answer no player could give is left out for the day. The later runs
-of the night ask only the bots that are still missing. ``MAX_USD_PER_NIGHT`` holds for all of them
-together: what earlier runs spent is stored with the games. Nothing here runs while a reader waits.
+key, is refused, fails or gives an answer no player could give is left out for the day. No bot plays the
+same cards twice: that it is about to be asked is stored first, with the most it can cost, and the
+later runs of the night ask only bots that were never asked or were refused before anything was
+generated. ``MAX_USD_PER_NIGHT`` holds for all of them together. Nothing here runs while a reader waits.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Any, Optional
 from celery.exceptions import SoftTimeLimitExceeded
 
 from app.services.durable_snapshots import publish_cas_snapshot, read_snapshot
+from app.services.llm_models import cost_upper_bound_usd
 from app.services.llm_request import JobBudget, complete_chat_detailed
 from app.tasks.base import get_task_session
 from app.utils.durable_state import DurableEnvelope, generation_for
@@ -24,6 +26,7 @@ from app.utils.guess_bots import (
     BOTS,
     SCHEMA_VERSION,
     Bot,
+    asked_for,
     build_messages,
     cards_fingerprint,
     games_for,
@@ -45,6 +48,8 @@ MAX_USD_PER_NIGHT = 1.00
 #: Thinking and the fifteen answers together. An answer cut off here is no game.
 MAX_OUTPUT_TOKENS = 8_000
 REQUEST_TIMEOUT_S = 240.0
+STORE_TRIES = 3
+STORE_WAIT_S = 2.0
 #: Google's own address for requests in the shape the OpenAI library sends.
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
@@ -93,8 +98,20 @@ def play(bot: Bot, client: Any, cards: list[Any], day_iso: str, budget: JobBudge
     return game
 
 
-async def _store(day_iso: str, cards: list[Any], key: Optional[str], game: Optional[dict], spent: float) -> bool:
-    """Adds one bot's game, and what asking for it cost, to the day's row."""
+async def _store(
+    day_iso: str,
+    cards: list[Any],
+    key: str,
+    *,
+    usd: Optional[float],
+    game: Optional[dict] = None,
+    first: bool = False,
+) -> bool:
+    """Writes down that a bot was asked and what that may have cost, with its game once there is one.
+
+    ``usd=None`` takes the bot off again: nothing was sent, so a later run may ask it.
+    ``first`` is before it is asked, and fails when another run has already written it down.
+    """
     identity = snapshot_identity(day_iso)
     async with get_task_session() as db:
         read = await read_snapshot(
@@ -105,8 +122,17 @@ async def _store(day_iso: str, cards: list[Any], key: Optional[str], game: Optio
         held = read.envelope
         payload = held.payload if held is not None else None
         games = games_for(payload, cards)
-        if key is not None and game is not None:
+        asked = asked_for(payload, cards)
+        if first and key in asked:
+            return False
+        # What was spent on cards that were changed since.
+        earlier = spent_in(payload) - sum(asked.values())
+        if game is not None:
             games[key] = game
+        if usd is None:
+            asked.pop(key, None)
+        else:
+            asked[key] = round(usd, 6)
         now = datetime.now(timezone.utc)
         generation = generation_for(now)
         if held is not None:
@@ -119,7 +145,8 @@ async def _store(day_iso: str, cards: list[Any], key: Optional[str], game: Optio
                 payload={
                     "cards": cards_fingerprint(cards),
                     "games": games,
-                    "spent_usd": round(spent_in(payload) + spent, 6),
+                    "asked": asked,
+                    "earlier_usd": round(earlier, 6),
                 },
                 generated_at=now,
                 generation=generation,
@@ -131,8 +158,18 @@ async def _store(day_iso: str, cards: list[Any], key: Optional[str], game: Optio
     return result.get("status") == "ok"
 
 
+async def _store_result(day_iso: str, cards: list[Any], key: str, **result: Any) -> bool:
+    """``_store`` for a reply already paid for, so it is worth a few tries."""
+    for attempt in range(STORE_TRIES):
+        if attempt:
+            await asyncio.sleep(STORE_WAIT_S)
+        if await _store(day_iso, cards, key, **result):
+            return True
+    return False
+
+
 async def run_play_guess_bots(*, now_utc: Optional[datetime] = None) -> dict[str, Any]:
-    """Ask every bot that has no game yet on today's cards."""
+    """Ask every bot that wasn't asked yet to play today's cards."""
     now = now_utc or datetime.now(timezone.utc)
     day = today_pt(now)
     day_iso = day.isoformat()
@@ -149,20 +186,34 @@ async def run_play_guess_bots(*, now_utc: Optional[datetime] = None) -> dict[str
             db, snapshot_identity(day_iso), expected_version=SCHEMA_VERSION, max_age_s=float("inf")
         )
     if not read.ok and not read.missing:
-        # What was spent tonight can't be read, so nothing more is.
+        # Who was asked tonight can't be read, so nobody more is.
         return {"terminal": "failed", "reason": f"unreadable:{read.status}", "day_pt": day_iso}
     payload = read.envelope.payload if read.envelope is not None else None
     played = list(games_for(payload, cards))
+    asked = asked_for(payload, cards)
     before = spent_in(payload)
     budget = JobBudget(max(0.0, MAX_USD_PER_NIGHT - before))
+    messages = build_messages(cards, day_iso)
     left_out: dict[str, str] = {}
     for bot in BOTS:
         if bot.key in played:
+            continue
+        if bot.key in asked:
+            left_out[bot.key] = "asked_already"
             continue
         client = build_client(bot)
         if client is None:
             left_out[bot.key] = f"no_key:{bot.key_env}"
             continue
+        most = cost_upper_bound_usd(bot.model, messages, MAX_OUTPUT_TOKENS)
+        if before + budget.spent_usd + most > MAX_USD_PER_NIGHT:
+            left_out[bot.key] = "over_the_nights_limit"
+            continue
+        # Written down before the bot is asked, at the most it can cost. Whatever goes wrong after
+        # this, no later run asks it again or takes that money for unspent.
+        if not await _store(day_iso, cards, bot.key, usd=most, first=True):
+            left_out[bot.key] = "not_written_down"
+            break
         held = budget.spent_usd
         game: Optional[dict] = None
         try:
@@ -175,14 +226,15 @@ async def run_play_guess_bots(*, now_utc: Optional[datetime] = None) -> dict[str
             from app.utils.guess_daily_writer import _sanitize_provider_error
 
             left_out[bot.key] = _sanitize_provider_error(exc)
-        # Stored bot by bot, so a run cut short keeps what it paid for.
-        stored = await _store(day_iso, cards, bot.key, game, budget.spent_usd - held)
+        cost = budget.spent_usd - held
+        # The request layer books nothing only when nothing was generated: a refusal, or no request at all.
+        nothing_sent = game is None and cost == 0
+        stored = await _store_result(day_iso, cards, bot.key, usd=None if nothing_sent else cost, game=game)
         if game is not None and stored:
             played.append(bot.key)
         elif game is not None:
             left_out[bot.key] = "not_stored"
         if not stored:
-            # What this run spent isn't written down, so a later bot could pass the night's limit.
             break
     for key, why in left_out.items():
         logger.warning("guess_bot_left_out day_pt=%s bot=%s why=%s", day_iso, key, why)

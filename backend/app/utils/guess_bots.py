@@ -155,6 +155,21 @@ def games_for(payload: Any, cards: Sequence[Mapping[str, Any]]) -> dict[str, dic
     return games
 
 
+def _usd(value: Any) -> float:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def asked_for(payload: Any, cards: Sequence[Mapping[str, Any]]) -> dict[str, float]:
+    """Who was asked to play these very cards, and what each may have cost. None of them is asked again."""
+    if not isinstance(payload, Mapping) or payload.get("cards") != cards_fingerprint(cards):
+        return {}
+    asked = payload.get("asked")
+    return {str(k): _usd(v) for k, v in asked.items()} if isinstance(asked, Mapping) else {}
+
+
 def spent_in(payload: Any) -> float:
-    spent = payload.get("spent_usd") if isinstance(payload, Mapping) else None
-    return float(spent) if isinstance(spent, (int, float)) and not isinstance(spent, bool) else 0.0
+    """What the night may have cost so far, games on cards that were later changed included."""
+    if not isinstance(payload, Mapping):
+        return 0.0
+    asked = payload.get("asked")
+    return _usd(payload.get("earlier_usd")) + sum(_usd(v) for v in (asked.values() if isinstance(asked, Mapping) else ()))
