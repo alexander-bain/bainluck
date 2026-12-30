@@ -36,9 +36,12 @@ describe("Daily game result graphs keep distinct peers (#16927)", () => {
     expect(graphsCode).toMatch(/guard entry\.answers\.contains\(where:\s*\{\s*\$0 != nil\s*\}\)\s*else\s*\{\s*continue\s*\}/);
   });
 
-  it("passes already-loaded group entries to in-play and step-complete Daily graphs", () => {
+  it("passes already-loaded group entries and starts a non-blocking load for in-play and step-complete Daily graphs", () => {
     const matches = viewCode.match(/loadedOnlyResultGraphBoardStatus16927\(forPackId:\s*pack\.id\)/g) ?? [];
     expect(matches.length).toBeGreaterThanOrEqual(2);
+    const loadCalls = viewCode.match(/await loadGroupBoardForGraphsIfNeeded16927\(forPackId:\s*pack\.id\)/g) ?? [];
+    expect(loadCalls.length).toBeGreaterThanOrEqual(2);
     expect(viewCode).toMatch(/func loadedOnlyResultGraphBoardStatus16927\(forPackId packId: String\) -> DailyGameResultGraphsGroupState15797/);
+    expect(viewCode).toMatch(/func loadGroupBoardForGraphsIfNeeded16927\(forPackId packId: String\) async/);
   });
 });

@@ -534,4 +534,194 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
         XCTAssertFalse(model.hasOtherGroupPlayers)
         XCTAssertFalse(model.series.contains(where: { $0.name == "NoAnswers" }))
     }
+
+    /// #16927 — Fresh start with a saved group code and an idle `groupBoardVM` (no pre-injected
+    /// loaded board): opening the scoreboard graph mid-game or entering the between-round graph
+    /// triggers a non-blocking group-board load and slices peer lines strictly to `completedCount`.
+    func testFreshStartInPlayAndStepEndGraphsStartGroupBoardLoadWithoutSpoilerLeak16927() async throws {
+        let today = DailyGameBadge625A.pacificDayString(for: Date())
+        let packBase = makeFifteenCardPack()
+        let pack = DailyGamePack12619(
+            id: today,
+            code: "G16927",
+            asOf: "\(today), 12:00 AM PT",
+            perRound: packBase.perRound,
+            steps: packBase.steps,
+            coinTaps: packBase.coinTaps,
+            coinSliders: packBase.coinSliders,
+            topics: packBase.topics,
+            cards: packBase.cards
+        )
+        let edition = DailyGameEdition12619(
+            day: today,
+            todayDay: today,
+            isToday: true,
+            editionCode: "G16927",
+            frozenAt: "\(today)T08:00:00Z",
+            pack: pack
+        )
+        let groupCode = "grp16927ab"
+        let peer1Answers: [Int?] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 60, 65, 70, 75, 80]
+        let peer2Answers: [Int?] = [1, 1, 1, 0, 0, 0, 0, 1, 1, 0, 40, 45, 50, 55, 60]
+        let boardResponse = DailyGameGroupBoardResponse12619(
+            day: today,
+            editionCode: "G16927",
+            groupCode: groupCode,
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 501, nickname: "Maya", answers: peer1Answers, points: 185, totalTimeSeconds: 48),
+                DailyGameGroupBoardEntry12619(entryId: 502, nickname: "Devon", answers: peer2Answers, points: 110, totalTimeSeconds: 55),
+            ]
+        )
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func bump() { lock.withLock { value += 1 } }
+            var count: Int { lock.withLock { value } }
+        }
+
+        // 1) In-play scoreboard graph (`initialShowInPlayGraphsCall218: true`) with idle board VM.
+        let suite1 = "Graph16927.InPlay.\(UUID().uuidString)"
+        let defaults1 = UserDefaults(suiteName: suite1)!
+        defaults1.removePersistentDomain(forName: suite1)
+        defer { defaults1.removePersistentDomain(forName: suite1) }
+        let store1 = DailyGameGroupStore12619(defaults: defaults1)
+        store1.saveKeptGroupCode(groupCode)
+        let counter1 = Counter()
+        let boardVM1 = DailyGameGroupBoardViewModel12619(
+            loader: { code, day in
+                counter1.bump()
+                XCTAssertEqual(code, groupCode)
+                XCTAssertEqual(day, today)
+                return boardResponse
+            },
+            snapshotStore: store1
+        )
+        XCTAssertEqual(boardVM1.state, .idle, "Must start fresh without a pre-injected loaded board")
+        let vm1 = DailyGameViewModel12619(
+            tracker: DailyGameReturnPing12619(defaults: defaults1, deliveryAllowed: { false }),
+            runClockLoop: false
+        )
+        vm1.seedForTesting(
+            edition,
+            startAtIndex: 1,
+            answers: [0],
+            phase: .playingCard,
+            secondsRemaining: 12,
+            betCheckCompletedOnDevice: true
+        )
+        let view1 = DailyGameView12619(
+            vm: vm1,
+            groupBoardVM: boardVM1,
+            groupStore: store1,
+            initialShowInPlayGraphsCall218: true
+        )
+        #if canImport(UIKit)
+        let host1 = hostForMeasurement(view1.frame(width: 390, height: 844), at: .large)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window1: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window1.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window1.rootViewController = host1
+        window1.isHidden = false
+        window1.makeKeyAndVisible()
+        let deadline1 = Date().addingTimeInterval(3.0)
+        while Date() < deadline1 {
+            if case .loaded = boardVM1.state { break }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        window1.isHidden = true
+        window1.rootViewController = nil
+        #else
+        await view1.loadGroupBoardForGraphsIfNeeded16927(forPackId: today)
+        #endif
+
+        XCTAssertEqual(counter1.count, 1, "In-play graph must start a group-board load when idle")
+        XCTAssertEqual(view1.loadedOnlyResultGraphBoardStatus16927(forPackId: today), .loaded)
+        let loadedEntries1 = view1.activeResultGraphEntries15797(forPackId: today)
+        XCTAssertEqual(Set(loadedEntries1.map(\.nickname)), Set(["Maya", "Devon"]))
+        let model1 = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: vm1.answers,
+            playerName: "Taylor",
+            completedCount: 1,
+            groupEntries: loadedEntries1,
+            groupBoardStatus: .loaded
+        )
+        XCTAssertEqual(Set(model1.series.map(\.name)), Set(["Taylor", "Maya", "Devon"]))
+        for line in model1.series {
+            XCTAssertEqual(line.points.count, 2, "Must slice peer curves strictly to completedCount=1 (no spoiler leak)")
+        }
+
+        // 2) Between-round `stepComplete(0)` graph with idle board VM.
+        let suite2 = "Graph16927.StepEnd.\(UUID().uuidString)"
+        let defaults2 = UserDefaults(suiteName: suite2)!
+        defaults2.removePersistentDomain(forName: suite2)
+        defer { defaults2.removePersistentDomain(forName: suite2) }
+        let store2 = DailyGameGroupStore12619(defaults: defaults2)
+        store2.saveKeptGroupCode(groupCode)
+        let counter2 = Counter()
+        let boardVM2 = DailyGameGroupBoardViewModel12619(
+            loader: { code, day in
+                counter2.bump()
+                XCTAssertEqual(code, groupCode)
+                XCTAssertEqual(day, today)
+                return boardResponse
+            },
+            snapshotStore: store2
+        )
+        XCTAssertEqual(boardVM2.state, .idle)
+        let vm2 = DailyGameViewModel12619(
+            tracker: DailyGameReturnPing12619(defaults: defaults2, deliveryAllowed: { false }),
+            runClockLoop: false
+        )
+        vm2.seedForTesting(
+            edition,
+            startAtIndex: 5,
+            answers: Array(repeating: 0, count: 5),
+            phase: .stepComplete(0),
+            secondsRemaining: 12,
+            betCheckCompletedOnDevice: true
+        )
+        let view2 = DailyGameView12619(
+            vm: vm2,
+            groupBoardVM: boardVM2,
+            groupStore: store2
+        )
+        #if canImport(UIKit)
+        let host2 = hostForMeasurement(view2.frame(width: 390, height: 844), at: .large)
+        let window2: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window2.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window2.rootViewController = host2
+        window2.isHidden = false
+        window2.makeKeyAndVisible()
+        let deadline2 = Date().addingTimeInterval(3.0)
+        while Date() < deadline2 {
+            if case .loaded = boardVM2.state { break }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        window2.isHidden = true
+        window2.rootViewController = nil
+        #else
+        await view2.loadGroupBoardForGraphsIfNeeded16927(forPackId: today)
+        #endif
+
+        XCTAssertEqual(counter2.count, 1, "Between-round graph must start a group-board load when idle")
+        XCTAssertEqual(view2.loadedOnlyResultGraphBoardStatus16927(forPackId: today), .loaded)
+        let loadedEntries2 = view2.activeResultGraphEntries15797(forPackId: today)
+        XCTAssertEqual(Set(loadedEntries2.map(\.nickname)), Set(["Maya", "Devon"]))
+        let model2 = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: vm2.answers,
+            playerName: "Taylor",
+            completedCount: 5,
+            groupEntries: loadedEntries2,
+            groupBoardStatus: .loaded
+        )
+        XCTAssertEqual(Set(model2.series.map(\.name)), Set(["Taylor", "Maya", "Devon"]))
+        for line in model2.series {
+            XCTAssertEqual(line.points.count, 6, "Must slice peer curves strictly to completedCount=5 (no spoiler leak)")
+        }
+    }
 }
