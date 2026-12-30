@@ -2512,7 +2512,7 @@ def synthesize_daily_schedule_day(
     bank, ref_meta = _extract_schedule_bank(sched, before_day=day_pt)
     # Screen the bank once, before simulating the rotation. Assembly checks
     # again with market aliases and the actual spares used at freeze time.
-    rules = {fp: card_rules(card) for pool in bank.values() for fp, card in pool}
+    rules = {fp: card_rules(card, market_details) for pool in bank.values() for fp, card in pool}
     for step, pool in bank.items():
         bank[step] = [(fp, card) for fp, card in pool if not rules[fp].faults]
     if not ref_meta or any(len(bank[step]) < 5 for step in _STEP_KEYS):

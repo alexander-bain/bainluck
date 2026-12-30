@@ -37,6 +37,13 @@ from app.utils.lopsided_group_guard import (
     repair_lopsided_group,
 )
 from app.utils.odds_math import devig_consensus
+from app.utils.outcome_display import open_kalshi_yes_bid
+from app.utils.roundup_page_percent import (
+    as_on_their_pages,
+    book_columns,
+    move_on_its_page,
+    nobody_bids,
+)
 
 if TYPE_CHECKING:
     from app.utils.roundup_containers import (
@@ -67,6 +74,7 @@ MIN_ROWS: int = int(_KIND_DEFINITION["min_rows"])
 MAX_ROWS: int = int(_KIND_DEFINITION["max_rows"])
 
 TRANSIENT_REVERSION_WINDOW_SECONDS = 3600
+_SNAPSHOT_BUCKET = timedelta(minutes=15)
 # Window-specific freshness ceiling for the latest reading so stale series cannot qualify:
 # - today (24h): 3h covers one 2h Kalshi + 1h Polymarket poll cycle with lag buffer (<=12.5% of day)
 # - this_week (168h): 6h covers three poll cycles without serving day-old prices (~3.6% of week)
@@ -130,6 +138,7 @@ TRAP_KEYS = (
     "transient_venue_correction",
     "below_min_move",
     "collapsed_deadline_duplicate",
+    "nobody_bids",
 )
 
 
@@ -275,6 +284,10 @@ class _ParsedObservation:
     de_vigged: Optional[bool]
     valid_until: Optional[datetime] = None
     reverted_within_1h: bool = False
+    #: Every answer of the market at this time, when they are all known.
+    answers: tuple[Mapping[str, Any], ...] = ()
+    #: Nobody bid on the tracked answer, so its page printed no number at this time (418-A).
+    nobody_bid: bool = False
 
 
 def _parse_observation(
@@ -310,6 +323,8 @@ def _parse_observation(
         de_vigged=de_vigged,
         valid_until=valid_until,
         reverted_within_1h=reverted,
+        answers=tuple(raw.get("outcomes") or ()),
+        nobody_bid=raw.get("nobody_bid") is True,
     )
 
 
@@ -909,7 +924,7 @@ def select_biggest_movers(
     trap_counts: dict[str, int] = {k: 0 for k in TRAP_KEYS}
     qualified_raw: list[dict[str, Any]] = []
 
-    for raw_market in markets:
+    for raw_market in as_on_their_pages(markets):
         if not isinstance(raw_market, Mapping):
             continue
         try:
@@ -933,12 +948,29 @@ def select_biggest_movers(
                 continue
 
             start_obs, now_obs = resolved
-            start_pct = rendered_percent(start_obs.probability)
-            now_pct = rendered_percent(now_obs.probability)
-            if start_pct is None or now_pct is None:
-                trap_counts["missing_window_start_observation"] += 1
+            # Neither end may be a price that the page held back. The readings come from their
+            # history, so the answer's own quote is asked for here too. What is known about
+            # the answer counts also when the rest of its list is not known.
+            if start_obs.nobody_bid or now_obs.nobody_bid or any(
+                out.get("name") == raw_market.get("outcome_name") and nobody_bids(raw_market, out)
+                for out in _iter_outcome_dicts(raw_market)
+            ):
+                trap_counts["nobody_bids"] += 1
                 continue
-            if now_pct <= 0 or now_pct >= 100:
+            # The percent that the market's own page prints, while the page still shows this
+            # reading, and the earlier one on the same scale. Without that there is no move.
+            move = move_on_its_page(
+                start_obs.probability,
+                now_obs.probability,
+                raw_market,
+                str(raw_market.get("outcome_name") or "").__eq__,
+                answers_then=start_obs.answers,
+            )
+            if move is None:
+                trap_counts["basis_or_source_changed"] += 1
+                continue
+            start_pct, now_pct = move
+            if not 0 < rendered_percent(now_obs.probability) < 100 or not 0 < now_pct < 100:
                 trap_counts["settled_or_closed"] += 1
                 continue
 
@@ -1238,6 +1270,41 @@ def select_biggest_movers(
     )
 
 
+def _answers_at(
+    bucket: datetime,
+    book: str,
+    outcomes: Sequence[Any],
+    snapshots_by_outcome: Mapping[int, Sequence[Any]],
+) -> list[dict[str, Any]]:
+    """Every answer as this venue priced it at the time, or nothing if one is unknown.
+
+    A price that did not change is stored once, with the time until which it held.
+    """
+    answers = []
+    for out in outcomes:
+        held = [
+            (cap, snap)
+            for snap in snapshots_by_outcome.get(int(out.id), ())
+            if str(getattr(snap, "bookmaker", "") or "").strip().lower() == book
+            and (cap := _parse_utc(getattr(snap, "captured_at", None))) is not None
+            and cap < bucket + _SNAPSHOT_BUCKET
+            and (_parse_utc(getattr(snap, "valid_until", None)) or cap) >= bucket
+        ]
+        if not held:
+            return []
+        snap = max(held, key=lambda pair: pair[0])[1]
+        answers.append(
+            {
+                "id": int(out.id),
+                "name": getattr(out, "name", None),
+                "probability": _valid_probability(getattr(snap, "probability", None)),
+                "current_yes_bid": getattr(snap, "yes_bid", None),
+                "current_yes_ask": getattr(snap, "yes_ask", None),
+            }
+        )
+    return answers
+
+
 def _snapshot_series_for_market(
     market: Any,
     outcomes: Sequence[Any],
@@ -1259,6 +1326,8 @@ def _snapshot_series_for_market(
         ranked_outcomes = sorted(
             outcomes,
             key=lambda o: (
+                # An answer that nobody bids on has no number on the page, so it can't lead.
+                open_kalshi_yes_bid(market, o) == 0,
                 -(float(getattr(o, "current_probability", None) or 0.0)),
                 int(getattr(o, "id", 0)),
             ),
@@ -1278,6 +1347,7 @@ def _snapshot_series_for_market(
     # Only read snapshots belonging to this market's own outcomes (never cross-market pools).
     bucketed: dict[datetime, dict[str, dict[int, float]]] = defaultdict(lambda: defaultdict(dict))
     raw_valid_until: dict[datetime, Optional[datetime]] = {}
+    unbid: dict[tuple[datetime, str], bool] = {}
     for oid in outcome_by_id:
         for snap in snapshots_by_outcome.get(oid, ()):
             cap = _parse_utc(getattr(snap, "captured_at", None))
@@ -1287,6 +1357,10 @@ def _snapshot_series_for_market(
                 continue
             bucket = cap.replace(minute=(cap.minute // 15) * 15, second=0, microsecond=0)
             bucketed[bucket][book][int(oid)] = prob
+            if int(oid) == target_id:
+                unbid[bucket, book] = (
+                    book == "kalshi" and getattr(snap, "yes_bid", None) == 0
+                )
             vu = _parse_utc(getattr(snap, "valid_until", None))
             if int(oid) == target_id and vu is not None:
                 prev_vu = raw_valid_until.get(bucket)
@@ -1350,6 +1424,12 @@ def _snapshot_series_for_market(
                 "is_vigged": False,
                 "de_vigged": True,
                 "valid_until": raw_valid_until.get(bucket_ts),
+                "nobody_bid": any(unbid[bucket_ts, book] for book in sorted_books),
+                "outcomes": (
+                    _answers_at(bucket_ts, already_norm[0], outcomes, snapshots_by_outcome)
+                    if len(sorted_books) == 1 and already_norm
+                    else ()
+                ),
             }
         )
 
@@ -1655,7 +1735,9 @@ async def _load_db_inputs(
                     "event_id": ev_id,
                     "event_status": ev.get("status") if ev else None,
                     "status": mkt.status,
+                    "source": mkt.source,
                     "settled_at": mkt.settled_at,
+                    "mutually_exclusive": getattr(mkt, "mutually_exclusive", None),
                     "prices_withheld": bool(
                         getattr(mkt, "prices_withheld", False)
                         or (isinstance(mkt.market_metadata, Mapping) and mkt.market_metadata.get("prices_withheld"))
@@ -1670,9 +1752,11 @@ async def _load_db_inputs(
                         {
                             "id": oid,
                             "name": o.name,
+                            "probability": getattr(o, "current_probability", None),
                             "is_winner": o.is_winner,
                             "resolution_source": o.resolution_source,
                             "team_id": _safe_int(getattr(o, "team_id", None)),
+                            **book_columns(mkt, o),
                         }
                         for o in outcomes
                         if (oid := _safe_int(getattr(o, "id", None))) is not None
