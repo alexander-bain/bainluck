@@ -1,0 +1,337 @@
+/** @jest-environment jsdom */
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+const mockAuthState = {
+  user: null,
+  isAuthenticated: false,
+  isLoading: false,
+  isAuthAvailable: false,
+  authError: null,
+  signInWithGoogle: jest.fn(),
+  signInWithApple: jest.fn(),
+  getToken: jest.fn(async () => null),
+};
+
+jest.mock("@/components/AuthProvider", () => ({
+  useOptionalAuthContext: () => mockAuthState,
+}));
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+jest.mock("@/lib/analytics/core", () => ({
+  trackEvent: jest.fn(),
+}));
+
+import ChanceGame from "@/app/guess/ChanceGame";
+import { FriendCard } from "@/app/guess/FriendCard";
+import { emptyEntry, fullGuess, totalPoints } from "@/lib/guess/engine";
+import { GUESS_PACK } from "@/lib/guess/pack";
+import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
+import type { GamePack } from "@/lib/guess/types";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makePack(): GamePack {
+  return {
+    ...GUESS_PACK,
+    id: "2024-01-15",
+    code: "cs1",
+    cards: GUESS_PACK.cards.map((c, idx) => ({
+      ...c,
+      id: `cs-${idx + 1}`,
+      prompt: `Sample card ${idx + 1}`,
+      short: `Card ${idx + 1}`,
+      context: `Context ${idx + 1}`,
+    })),
+  };
+}
+
+function makePlayer(pack: GamePack, name: string, missIndex: number, entryId?: number) {
+  const entry = emptyEntry(pack, name, entryId ? "server" : "here");
+  if (entryId) entry.entryId = entryId;
+  pack.cards.forEach((c, idx) => {
+    const right = fullGuess(c);
+    if (idx === missIndex) {
+      if (c.kind === "side") entry.guesses[idx] = right === 1 ? 0 : 1;
+      else if (c.kind === "versus" || c.kind === "four" || c.kind === "leader") entry.guesses[idx] = right === 0 ? 1 : 0;
+      else if (c.kind === "chance") entry.guesses[idx] = right >= 50 ? 10 : 90;
+      else entry.guesses[idx] = right;
+    } else {
+      entry.guesses[idx] = right;
+    }
+  });
+  entry.times = [10, 15, 20];
+  return entry;
+}
+
+function mockJsonResponse(status: number, body: unknown) {
+  const text = JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => text,
+    headers: new Headers({ "Content-Type": "application/json" }),
+  } as Response;
+}
+
+async function flushUi(ticks = 8) {
+  for (let i = 0; i < ticks; i += 1) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+describe("Your Call Sheet 15-card results (#15273)", () => {
+  const origFetch = globalThis.fetch;
+  let host: HTMLDivElement;
+  let root: Root | null = null;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    saveBetCheckAnswer("no");
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    window.scrollTo = jest.fn();
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root!.unmount();
+      });
+      root = null;
+    }
+    host.remove();
+    globalThis.fetch = origFetch;
+  });
+
+  test("solo finisher sees 4-beat Call Sheet: marks, highlights, rank pill (never '--'), 1-card default toggle, inline public board once, StepTable & fun-vote inside More details", async () => {
+    const pack = makePack();
+    const me = makePlayer(pack, "You", 1);
+    const myPoints = totalPoints(pack, me);
+    saveGame({
+      packId: pack.id,
+      groupCode: "solo1",
+      boardEntryId: 902,
+      boardEntryKey: "k-902",
+      boardNickname: "Row Two",
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [],
+    });
+    window.history.replaceState({}, "", `/guess?day=${pack.id}&group=solo1`);
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: pack.id,
+          edition_code: pack.code,
+          steps: pack.steps.map((st) => ({ name: st.name })),
+          page: 1,
+          page_size: 20,
+          total_pages: 1,
+          total_count: 14,
+          entries: [
+            { entry_id: 901, rank: 1, nickname: "Row One", points: myPoints + 10, is_me: false, is_group: false },
+            { entry_id: 902, rank: 2, nickname: "Row Two", points: myPoints, is_me: true, is_group: false },
+          ],
+          me: { entry_id: 902, rank: 2, nickname: "Row Two", points: myPoints, is_me: true, is_group: false },
+          score_curve: [{ bucket: 0, count: 4 }, { bucket: 9, count: 10 }],
+        });
+      }
+      if (url.includes("/api/guess/groups/solo1")) {
+        return mockJsonResponse(200, {
+          group_code: "solo1",
+          day: pack.id,
+          edition_code: pack.code,
+          entries: [
+            {
+              entry_id: 902,
+              nickname: "Row Two",
+              points: myPoints,
+              answers: me.guesses,
+              step_times: me.times,
+              created_at: "2024-01-15T18:00:00Z",
+            },
+          ],
+        });
+      }
+      return mockJsonResponse(200, { ok: true });
+    }) as typeof fetch;
+
+    await act(async () => {
+      root!.render(<ChanceGame pack={pack} isLegacyPack={false} isToday={true} initialGroupCode="solo1" />);
+    });
+    await flushUi(10);
+
+    // Beat 1: hero + rank pill (never "--") + mark grid + best topic pill
+    expect(host.querySelector('[data-testid="results-hero-summary"]')?.className).toContain("min-h-[176px]");
+    const rankPill = host.querySelector('[data-testid="results-global-rank-pill"]');
+    expect(rankPill?.textContent).toBe("2nd of 14 today");
+    expect(rankPill?.textContent).not.toBe("--");
+    expect(host.querySelectorAll('[data-testid="results-mark-grid"] [data-mark]')).toHaveLength(pack.cards.length);
+    expect(host.querySelector('[data-testid="results-best-topic-pill"]')).not.toBeNull();
+
+    // Beat 2: sharpest + twist + 2-mode toggle defaulting to 1-card highlight
+    expect(host.querySelector('[data-testid="highlight-sharpest"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="highlight-twist"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="share-mode-highlight"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(host.querySelector('[data-testid="share-highlight-panel"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="share-panel"]')).toBeNull();
+
+    // Toggling switches to Challenge on all 15
+    await act(async () => {
+      (host.querySelector('[data-testid="share-mode-all15"]') as HTMLButtonElement).click();
+    });
+    expect(host.querySelector('[data-testid="share-panel"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="share-highlight-panel"]')).toBeNull();
+
+    // Beat 3: solo inline public board rendered AT MOST ONCE in DOM, StepTable inside More details
+    const moreDetails = host.querySelector('[data-testid="results-more-details"]')!;
+    const boards = host.querySelectorAll('[data-testid="public-board"]');
+    expect(boards).toHaveLength(1);
+    expect(moreDetails.contains(boards[0])).toBe(false);
+    expect(moreDetails.querySelector('[data-testid="step-table"]')).not.toBeNull();
+
+    // Beat 4: fun-vote sits inside More details, leaving at most 1 optional survey above it
+    expect(moreDetails.querySelector('[data-testid="fun-vote"]')).not.toBeNull();
+    expect(host.querySelectorAll('[data-testid="fun-vote"]')).toHaveLength(1);
+  });
+
+  test("2-player group keeps StepTable on top, folds public board by default, and toggles See/Hide board cleanly", async () => {
+    const pack = makePack();
+    const me = makePlayer(pack, "Maya", 1);
+    const friend = makePlayer(pack, "Sam", 3, 701);
+    const myPoints = totalPoints(pack, me);
+    const friendPoints = totalPoints(pack, friend);
+    saveGame({
+      packId: pack.id,
+      groupCode: "grp2",
+      boardEntryId: 702,
+      boardEntryKey: "k-702",
+      boardNickname: "Maya",
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [],
+    });
+    window.history.replaceState({}, "", `/guess?day=${pack.id}&group=grp2`);
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: pack.id,
+          edition_code: pack.code,
+          steps: pack.steps.map((st) => ({ name: st.name })),
+          page: 1,
+          page_size: 20,
+          total_pages: 1,
+          total_count: 10,
+          entries: [
+            { entry_id: 701, rank: 1, nickname: "Row A", points: friendPoints, is_me: false, is_group: true },
+            { entry_id: 702, rank: 2, nickname: "Row B", points: myPoints, is_me: true, is_group: true },
+          ],
+          me: { entry_id: 702, rank: 2, nickname: "Row B", points: myPoints, is_me: true, is_group: true },
+        });
+      }
+      if (url.includes("/api/guess/groups/grp2")) {
+        return mockJsonResponse(200, {
+          group_code: "grp2",
+          day: pack.id,
+          edition_code: pack.code,
+          entries: [
+            {
+              entry_id: 701,
+              nickname: "Sam",
+              points: friendPoints,
+              answers: friend.guesses,
+              step_times: friend.times,
+              created_at: "2024-01-15T17:00:00Z",
+            },
+            {
+              entry_id: 702,
+              nickname: "Maya",
+              points: myPoints,
+              answers: me.guesses,
+              step_times: me.times,
+              created_at: "2024-01-15T18:00:00Z",
+            },
+          ],
+        });
+      }
+      return mockJsonResponse(200, { ok: true });
+    }) as typeof fetch;
+
+    await act(async () => {
+      root!.render(<ChanceGame pack={pack} isLegacyPack={false} isToday={true} initialGroupCode="grp2" />);
+    });
+    await flushUi(10);
+
+    const moreDetails = host.querySelector('[data-testid="results-more-details"]')!;
+    const stepTable = host.querySelector('[data-testid="step-table"]')!;
+    expect(moreDetails.contains(stepTable)).toBe(false);
+
+    // Public board starts folded inside More details (exactly 1 in DOM).
+    let boards = host.querySelectorAll('[data-testid="public-board"]');
+    expect(boards).toHaveLength(1);
+    expect(moreDetails.contains(boards[0])).toBe(true);
+
+    const dayLink = host.querySelector('[data-testid="everyone-today-link"]') as HTMLButtonElement;
+    expect(dayLink.textContent).toBe("2nd of 10 today · See board");
+
+    await act(async () => {
+      dayLink.click();
+    });
+
+    // After toggling open, link remains mounted reading Hide board, and public board renders inline once.
+    expect(host.querySelector('[data-testid="everyone-today-link"]')?.textContent).toBe("2nd of 10 today · Hide board");
+    boards = host.querySelectorAll('[data-testid="public-board"]');
+    expect(boards).toHaveLength(1);
+    expect(moreDetails.contains(boards[0])).toBe(false);
+  });
+
+  test("FriendCard supports chance slider cards and compares closeness after Lock in", async () => {
+    const pack = makePack();
+    const chanceIdx = pack.cards.findIndex((c) => c.kind === "chance");
+    expect(chanceIdx).toBeGreaterThanOrEqual(0);
+    const chanceCard = pack.cards[chanceIdx];
+    const right = fullGuess(chanceCard);
+    const friendPick = Math.max(0, Math.min(100, right >= 50 ? right - 25 : right + 25));
+    const onPlay = jest.fn();
+
+    await act(async () => {
+      root!.render(
+        <FriendCard
+          pack={pack}
+          asked={{ index: chanceIdx, pick: friendPick }}
+          isToday
+          onPlay={onPlay}
+        />,
+      );
+    });
+
+    const lockBtn = host.querySelector('[data-testid="friend-card-lock"]') as HTMLButtonElement;
+    expect(lockBtn).not.toBeNull();
+    await act(async () => {
+      lockBtn.click();
+    });
+
+    expect(host.querySelector('[data-testid="friend-card-answered"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="friend-compare"]')?.textContent?.length).toBeGreaterThan(0);
+    expect(host.querySelector('[data-testid="friend-card-play"]')).not.toBeNull();
+  });
+});

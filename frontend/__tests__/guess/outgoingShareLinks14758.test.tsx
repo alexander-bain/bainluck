@@ -385,6 +385,13 @@ describe("#14758 item 2 — /guess outgoing links go through buildOutgoingShareU
     });
     await flushUi();
 
+    const all15Btn = findByTestId(host, "share-mode-all15");
+    if (all15Btn) {
+      await act(async () => {
+        invokeClick(all15Btn);
+      });
+      await flushUi();
+    }
     const resultsShareBtn = findByTestId(host, "share-panel-share")!;
     await act(async () => {
       invokeClick(resultsShareBtn);

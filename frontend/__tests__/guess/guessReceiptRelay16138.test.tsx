@@ -496,9 +496,9 @@ describe("#16138 — duplicate peer receipt rejection and stale publicBoard clea
 
     // Successful retry loads Account B's board cleanly.
     activeBoardMode = "b-200";
-    const retryBtn = Array.from(host.querySelectorAll("button"))
-      .filter((b) => /try again|retry/i.test(b.textContent ?? ""))
-      .pop();
+    const boardSection = host.querySelector('[data-testid="public-board"]') ?? host;
+    const retryBtn = Array.from(boardSection.querySelectorAll("button"))
+      .find((b) => /try again|retry/i.test(b.textContent ?? ""));
     expect(retryBtn).toBeTruthy();
     await act(async () => {
       retryBtn!.click();
