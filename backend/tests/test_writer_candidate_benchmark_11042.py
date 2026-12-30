@@ -1,0 +1,1068 @@
+"""The offline writer benchmark (#11042): a person first, then a calibrated judge.
+
+Everything here is synthetic: invented markets, invented grades, and stand-in clients
+that answer from memory. No test reaches a model, a database or the network, and the
+module's one way to a live model refuses to open under a test run.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app.services import llm_models, llm_request
+from scripts.evals import writer_candidate_benchmark as bench
+
+BACKEND = Path(__file__).resolve().parents[1]
+MODULE = BACKEND / "scripts" / "evals" / "writer_candidate_benchmark.py"
+FROZEN_AT = datetime(2021, 1, 5, 12, 0, tzinfo=timezone.utc)
+
+GULLS = "Will the Harbor City Gulls win the 2021 Coastal Cup?"
+OWLS = "Will the Marlow Ridge Owls reach the 2021 Summit Series?"
+
+
+def rodeo_input(market_id: int = 9001, name: str = GULLS) -> dict:
+    return {
+        "market_id": market_id,
+        "name": name,
+        "description": "Resolves Yes if the club named in the title wins the 2021 final.",
+        "resolution_date": "2021-06-30T00:00:00+00:00",
+        "source": "kalshi",
+        "venue_id": f"KXCUP-{market_id}",
+        "outcome_name": "Yes",
+        "outcome_id": market_id + 1,
+        "rendered_percent": 37,
+        "topic": "sports",
+        "outcome_count": 2,
+    }
+
+
+def lines_input(market_id: int = 7001, name: str = OWLS) -> dict:
+    return {
+        "data": {
+            "id": market_id,
+            "name": name,
+            "sport_name": "baseball",
+            "market_type": "binary",
+            "resolution_date": "2021-10-01",
+            "top_outcomes": [
+                {"name": "Yes", "rendered_percent": 37},
+                {"name": "No", "rendered_percent": 63},
+            ],
+        },
+        "headline": None,
+        "context_summary": None,
+        "reason": None,
+    }
+
+
+def rodeo_answer(statement: str, sub: str = "This settles by June 30, 2021.") -> str:
+    return json.dumps({"prompt": statement, "sub": sub, "sub_sources": ["resolution_date"]})
+
+
+GOOD_RODEO = rodeo_answer("The Harbor City Gulls win the 2021 Coastal Cup")
+GOOD_LINES = json.dumps({"name_line": "Marlow Ridge Owls to reach the 2021 Summit Series", "second_line": ""})
+
+
+class StandInClients:
+    """Both providers' clients, answering from a function and recording every request."""
+
+    def __init__(self, answer, *, usage: bool = True):
+        self.answer = answer
+        self.usage = usage
+        self.sent: list[dict] = []
+        self.anthropic = SimpleNamespace(messages=SimpleNamespace(create=self._anthropic))
+        self.openai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=self._openai)))
+
+    def both(self) -> dict:
+        return {"anthropic": self.anthropic, "openai": self.openai}
+
+    def _anthropic(self, **payload):
+        self.sent.append(payload)
+        text = self.answer(payload)
+        usage = SimpleNamespace(input_tokens=400, output_tokens=60) if self.usage else None
+        return SimpleNamespace(content=[SimpleNamespace(text=text)], usage=usage)
+
+    def _openai(self, **payload):
+        self.sent.append(payload)
+        text = self.answer(payload)
+        usage = SimpleNamespace(prompt_tokens=400, completion_tokens=60) if self.usage else None
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))], usage=usage)
+
+
+@pytest.fixture
+def budget(tmp_path):
+    with bench.capped_spend(tmp_path) as job:
+        yield job
+
+
+def run(task, inputs, clients, budget, **kwargs):
+    return bench.run_writers(
+        task, inputs, bench.candidates_for(task), clients=clients.both(), budget=budget,
+        frozen_at=FROZEN_AT, **kwargs,
+    )
+
+
+# --- grades -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "grade, folded",
+    [("great", "great"), ("Keep", "keep"), ("fix", "reject"), ("dull", "reject"), ("drop", "reject"),
+     ("shareable", "keep"), ("neither", "reject")],
+)
+def test_a_persons_five_grades_fold_to_great_keep_or_reject(grade, folded):
+    assert bench.three_way(grade) == folded
+
+
+def test_an_unknown_grade_is_refused_not_guessed():
+    with pytest.raises(ValueError):
+        bench.three_way("maybe")
+
+
+# --- a person first: calibration ----------------------------------------------
+
+
+def spec(task: str = bench.RODEO_TASK, label: str = "sonnet", effort=None) -> bench.JudgeSpec:
+    return bench.judge_spec(task, label, effort)
+
+
+def graded(use: int, reject: int) -> dict[str, str]:
+    grades = {f"u{i:03d}": ("great" if i % 4 == 0 else "keep") for i in range(use)}
+    grades.update({f"r{i:03d}": ("fix", "dull", "drop")[i % 3] for i in range(reject)})
+    return grades
+
+
+def judge_like(human: dict[str, str], *, wrong: tuple[str, ...] = ()) -> dict[str, str]:
+    flip = {"great": "drop", "keep": "drop", "fix": "keep", "dull": "keep", "drop": "keep"}
+    return {key: (flip[grade] if key in wrong else grade) for key, grade in human.items()}
+
+
+def test_a_judge_that_agrees_with_the_person_is_calibrated():
+    human = graded(40, 30)
+    result = bench.calibrate(human, judge_like(human, wrong=("u001", "r001")), spec())
+    assert result.calibrated and result.reasons == ()
+    assert result.cards == 70
+    assert result.use_agreement == pytest.approx(68 / 70)
+    assert result.reject_recall == pytest.approx(29 / 30)
+    assert result.confusion["reject"]["reject"] == 29
+
+
+def test_great_against_keep_is_reported_but_is_not_what_the_bar_measures():
+    human = graded(40, 30)
+    judged = {k: ("keep" if g == "great" else g) for k, g in human.items()}
+    result = bench.calibrate(human, judged, spec())
+    assert result.calibrated
+    assert result.use_agreement == 1.0
+    assert result.three_way_agreement == pytest.approx(60 / 70)
+
+
+@pytest.mark.parametrize(
+    "human, judged, reason",
+    [
+        (graded(15, 15), None, "only 30 cards"),
+        (graded(60, 4), None, "to reject"),
+        (graded(4, 60), None, "to use"),
+        (graded(40, 30), "every third wrong", "lower bound"),
+        (graded(40, 30), "waves every card through", "rejects 0.00 of the cards the person rejected"),
+        (graded(40, 30), "ten missing", "10 graded cards have no judge grade"),
+    ],
+)
+def test_a_judge_short_of_the_bar_is_not_calibrated_and_says_why(human, judged, reason):
+    if judged is None:
+        answers = judge_like(human)
+    elif judged == "every third wrong":
+        answers = judge_like(human, wrong=tuple(sorted(human)[::3]))
+    elif judged == "waves every card through":
+        answers = {key: "keep" for key in human}
+    else:
+        answers = {key: grade for key, grade in judge_like(human).items() if key not in sorted(human)[:10]}
+    result = bench.calibrate(human, answers, spec())
+    assert not result.calibrated
+    assert any(reason in line for line in result.reasons), result.reasons
+
+
+def test_a_calibration_read_back_from_a_file_has_the_bar_applied_again():
+    human = graded(40, 30)
+    failed = bench.calibrate(human, {key: "keep" for key in human}, spec())
+    payload = json.loads(json.dumps(failed.to_json()))
+    payload["reasons"], payload["calibrated"], payload["reject_recall"] = [], True, 1.0
+    reread = bench.Calibration.from_json(payload)
+    assert not reread.calibrated
+    assert reread.fingerprint == failed.fingerprint
+
+    passed = bench.calibrate(human, judge_like(human), spec())
+    assert bench.Calibration.from_json(json.loads(json.dumps(passed.to_json()))) == passed
+
+    partial = {key: grade for key, grade in judge_like(human).items() if key not in ("u000", "r000")}
+    unfinished = bench.calibrate(human, partial, spec())
+    reread = bench.Calibration.from_json(json.loads(json.dumps(unfinished.to_json())))
+    assert reread == unfinished and not reread.calibrated and reread.ungraded_by_judge == 2
+
+
+def passing_calibration(judge: bench.JudgeSpec) -> bench.Calibration:
+    human = graded(40, 30)
+    return bench.calibrate(human, judge_like(human), judge)
+
+
+def test_only_this_judges_own_passing_calibration_is_accepted():
+    judge = spec()
+    assert bench.require_calibrated(passing_calibration(judge), judge).calibrated
+    with pytest.raises(bench.UncalibratedJudge, match="no calibration"):
+        bench.require_calibrated(None, judge)
+    human = graded(40, 30)
+    with pytest.raises(bench.UncalibratedJudge, match="did not reach the bar"):
+        bench.require_calibrated(bench.calibrate(human, {k: "keep" for k in human}, judge), judge)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        lambda: spec(label="opus"),
+        lambda: spec(effort="low"),
+        lambda: spec(task=bench.CARD_LINES_TASK),
+        lambda: bench.JudgeSpec(**{**spec().__dict__, "prompt_digest": "0" * 16}),
+    ],
+    ids=["model", "effort", "writer", "instructions"],
+)
+def test_a_calibration_for_another_judge_does_not_carry_over(other):
+    with pytest.raises(bench.UncalibratedJudge, match="another judge"):
+        bench.require_calibrated(passing_calibration(spec()), other())
+
+
+def test_a_calibration_made_against_a_looser_bar_does_not_count():
+    human = graded(12, 12)
+    loose = bench.CalibrationBar(min_cards=10, min_per_side=5, min_use_agreement_low=0.5, min_reject_recall=0.5)
+    lenient = bench.calibrate(human, judge_like(human), spec(), loose)
+    assert lenient.calibrated
+    with pytest.raises(bench.UncalibratedJudge, match="another bar"):
+        bench.require_calibrated(lenient, spec())
+
+
+def test_a_judge_is_named_with_an_explicit_effort_so_no_task_default_can_change_it():
+    assert spec().effort == bench.JUDGE_DEFAULT_EFFORT == "high"
+    assert spec(effort="low").effort == "low"
+    assert spec(label="replacement").effort is None
+    with pytest.raises(bench.BenchmarkRefused, match="unsupported Anthropic effort"):
+        spec(effort="enormous")
+    with pytest.raises(bench.BenchmarkRefused, match="only supported for Anthropic"):
+        spec(label="replacement", effort="low")
+    with pytest.raises(bench.BenchmarkRefused, match="no judge"):
+        spec(label="somebody")
+    with pytest.raises(bench.BenchmarkRefused, match="not replayed here"):
+        spec(task="guess_daily_writer")
+
+
+def test_new_instructions_or_a_new_answer_limit_make_a_new_judge(monkeypatch):
+    before = spec()
+    monkeypatch.setattr(bench, "JUDGE_MAX_OUTPUT_TOKENS", bench.JUDGE_MAX_OUTPUT_TOKENS + 1)
+    assert spec().prompt_digest != before.prompt_digest
+    monkeypatch.undo()
+    monkeypatch.setattr(bench, "JUDGE_INSTRUCTIONS", bench.JUDGE_INSTRUCTIONS + " Be kind.")
+    with pytest.raises(bench.UncalibratedJudge, match="another judge"):
+        bench.require_calibrated(passing_calibration(before), spec())
+
+
+def test_only_the_named_graders_rows_count(tmp_path):
+    export = tmp_path / "grades.json"
+    export.write_text(json.dumps({"grades": [
+        {"slate_id": "b", "item_key": "k1", "grade": "keep", "grader": "owner"},
+        {"slate_id": "b", "item_key": "k1", "grade": "drop", "grader": "helper"},
+        {"slate_id": "b", "item_key": "k2", "answer": "Dull", "grader": "owner"},
+        {"slate_id": "b", "item_key": "k2", "answer": "great", "grader": "owner"},
+        {"slate_id": "b", "item_key": "k3", "grade": "skip", "grader": "owner"},
+        {"slate_id": "b", "item_key": "", "grade": "keep", "grader": "owner"},
+    ]}))
+    assert bench.load_person_grades(export, grader="owner") == {"k1": "keep", "k2": "great"}
+    with pytest.raises(ValueError):
+        bench.load_person_grades(export, grader=" ")
+
+
+def test_the_judge_sees_the_card_a_person_saw_and_never_its_key():
+    item = bench.RodeoWriter().card_item(rodeo_input(), {"prompt": "A statement", "sub": "A second line."})
+    item["item_key"] = "wb-rodeo-007"
+    system, user = bench.judge_messages(item)
+    assert system["content"] == bench.JUDGE_INSTRUCTIONS
+    shown = json.loads(user["content"])
+    assert shown["prompt"] == item["prompt"]
+    assert shown["card"]["headline"] == "A statement" and shown["card"]["title"] == "A second line."
+    assert "wb-rodeo-007" not in user["content"]
+
+
+@pytest.mark.parametrize("raw", ["keep", '{"grade": "superb"}', '{"verdict": "keep"}', ""])
+def test_a_judge_answer_that_is_not_one_of_the_five_grades_is_unreadable(raw):
+    with pytest.raises(ValueError):
+        bench.parse_judge_grade(raw)
+    assert bench.parse_judge_grade('Here: {"grade": "dull"}') == "dull"
+
+
+def test_the_judge_grades_each_card_once_and_one_bad_answer_does_not_end_the_run(budget):
+    items = {f"k{i}": bench.RodeoWriter().card_item(rodeo_input(), {"prompt": f"Statement {i}", "sub": "S."})
+             for i in range(5)}
+
+    def answer(payload):
+        text = payload["messages"][0]["content"]
+        if "Statement 1" in text:
+            return "no json here"
+        if "Statement 3" in text:
+            raise RuntimeError("the provider hung up")
+        return '{"grade": "keep"}'
+
+    clients = StandInClients(answer)
+    out = bench.judge_items(items, spec=spec(), client=clients.anthropic, budget=budget, known={"k0": "great"})
+    assert out["grades"] == {"k0": "great", "k2": "keep", "k4": "keep"}
+    assert out["unreadable"] == ["k1", "k3"]
+    assert len(clients.sent) == 4 and out["stopped"] == ""
+    sent = clients.sent[0]
+    assert sent["model"] == llm_models.CLAUDE_SONNET_MODEL
+    assert sent["system"] == bench.JUDGE_INSTRUCTIONS and sent["max_tokens"] == bench.JUDGE_MAX_OUTPUT_TOKENS
+    assert sent["output_config"] == {"effort": "high"}
+
+
+def another_model_answers(monkeypatch):
+    real = bench.complete_chat_detailed
+
+    def swapped(task, client, **kwargs):
+        result = real(task, client, **kwargs)
+        return llm_request.ChatResult(response=result.response, model=llm_models.REPLACEMENT_MODEL, cost_usd=result.cost_usd)
+
+    monkeypatch.setattr(bench, "complete_chat_detailed", swapped)
+
+
+def test_an_answer_from_a_model_the_registry_swapped_in_is_never_taken_for_the_judges(budget, monkeypatch):
+    another_model_answers(monkeypatch)
+    items = {"k0": bench.RodeoWriter().card_item(rodeo_input(), {"prompt": "A statement", "sub": "S."})}
+    clients = StandInClients(lambda payload: '{"grade": "keep"}')
+    out = bench.judge_items(items, spec=spec(), client=clients.anthropic, budget=budget)
+    assert out["grades"] == {} and "instead of the judge" in out["stopped"]
+
+
+def test_an_answer_from_a_model_the_registry_swapped_in_is_never_taken_for_the_candidates(budget, monkeypatch):
+    another_model_answers(monkeypatch)
+    results = run(bench.RODEO_TASK, [rodeo_input()], StandInClients(lambda payload: GOOD_RODEO), budget)
+    assert results["rows"]["9001/sonnet"]["status"] == "error"
+    assert "instead" in results["rows"]["9001/sonnet"]["detail"]
+    assert results["rows"]["9001/replacement"]["status"] == "written"
+
+
+# --- deterministic checks on the words a reader sees --------------------------
+
+
+@pytest.mark.parametrize(
+    "text, fault",
+    [
+        ("A smart bet on the Gulls", "betting_word:bet"),
+        ("Bettors like the Gulls", "betting_word:bettors"),
+        ("The wager everyone is talking about", "betting_word:wager"),
+        ("Gambling on a late run", "betting_word:gambling"),
+        ("The payout would be large", "betting_word:payout"),
+        ("A three-team parlay", "betting_word:parlay"),
+        ("The money line favors the Gulls", "betting_word:money line"),
+        ("Sportsbooks have the Gulls ahead", "betting_word:sportsbooks"),
+        ("The Gulls are +250 to win", "price_format:+250"),
+        ("The Gulls sit at -140.", "price_format:-140"),
+        ("The Gulls sit at \u2212140", "price_format:\u2212140"),
+        ("The question of the Gulls' season", "market_called_a_question:question"),
+        ("One query: can the Gulls win", "market_called_a_question:query"),
+    ],
+)
+def test_a_betting_word_a_price_format_or_a_market_called_a_question_is_a_fault(text, fault):
+    assert bench.reader_text_faults([text], source_text=GULLS) == [fault]
+
+
+@pytest.mark.parametrize(
+    "text, source",
+    [
+        ("The Gulls win the 2021 Coastal Cup", GULLS),
+        ("The odds favor the Gulls", GULLS),
+        ("A best-of-seven series from 2020-2021", GULLS),
+        ("Up 1,200 points since March", GULLS),
+        ("Temperatures reach -4 in the final", GULLS),
+        ("A state legalizes sports betting in 2021", "Will the state legalize sports betting in 2021?"),
+        ("The BET Awards name a host", "Who hosts the BET Awards?"),
+        ("The BET Awards name a host", GULLS),
+        ("Ballot question 3 passes", "Will ballot question 3 pass?"),
+    ],
+)
+def test_ordinary_words_and_the_markets_own_wording_are_not_faults(text, source):
+    assert bench.reader_text_faults([text], source_text=source) == []
+
+
+def test_a_word_from_the_markets_name_does_not_excuse_a_different_banned_word():
+    source = "Will the state legalize sports betting in 2021?"
+    assert bench.reader_text_faults(["A wager on sports betting"], source_text=source) == ["betting_word:wager"]
+
+
+HANDED = [("Marlow Ridge Owls", 41.0), ("Tessaly Bay Herons", 33.0), ("Quill Harbor Otters", 26.0)]
+
+
+@pytest.mark.parametrize(
+    "text, faults",
+    [
+        ("Marlow Ridge Owls lead at 41%.", []),
+        ("Marlow Ridge Owls lead at 41 percent, Tessaly Bay Herons trail at 33%.", []),
+        ("Marlow Ridge Owls lead at 42%.", ["percent_not_handed:42"]),
+        ("Marlow Ridge Owls lead at 41.5%.", ["percent_not_handed:41.5"]),
+        ("Tessaly Bay Herons sit at 41%.", ["percent_on_wrong_outcome:41"]),
+        ("Roughly a 40% chance for the field.", ["percent_not_handed:40"]),
+        ("Tessaly Bay Herons trail. Marlow Ridge Owls hold 41%.", []),
+    ],
+)
+def test_every_percent_is_a_handed_percent_beside_its_own_outcome(text, faults):
+    assert bench.reader_text_faults([text], handed=HANDED) == faults
+
+
+def test_a_percent_in_the_markets_own_wording_may_be_repeated():
+    source = "Will inflation exceed 3.5% in 2021?"
+    assert bench.reader_text_faults(["Inflation tops 3.5% in 2021"], source_text=source) == []
+    assert bench.reader_text_faults(["Inflation tops 3% in 2021"], source_text=source) == ["percent_not_handed:3"]
+
+
+# --- candidates ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("task", [bench.RODEO_TASK, bench.CARD_LINES_TASK])
+def test_candidates_are_todays_default_then_lower_efforts_and_cheaper_models(task):
+    got = bench.candidates_for(task)
+    default = llm_models.default_model_for_task(task)
+    assert got[0] == bench.Candidate("default") and got[0].is_default
+    assert bench.candidate_model(task, got[0]) == default
+    lower = [c for c in got if c.model is None and c.effort]
+    assert llm_models.MODELS[default].effort == "max"
+    assert [(c.label, c.effort) for c in lower] == [
+        ("default-high", "high"), ("default-medium", "medium"), ("default-low", "low"),
+    ]
+    assert all(c.effort in llm_models.VALID_ANTHROPIC_EFFORTS for c in lower)
+    by_label = {c.label: c.model for c in got if c.model}
+    assert by_label["sonnet"] == llm_models.CLAUDE_SONNET_MODEL
+    assert by_label["replacement"] == llm_models.REPLACEMENT_MODEL
+    assert all(model in llm_models.MODELS and model != default for model in by_label.values())
+    assert len({c.label for c in got}) == len(got)
+
+
+@pytest.mark.parametrize("own, lower", [("high", ["medium", "low"]), ("medium", ["low"]), ("low", []), (None, [])])
+def test_only_efforts_below_the_defaults_own_are_offered(monkeypatch, own, lower):
+    default = llm_models.default_model_for_task(bench.RODEO_TASK)
+    monkeypatch.setitem(llm_models.MODELS, default, dataclasses.replace(llm_models.MODELS[default], effort=own))
+    got = bench.candidates_for(bench.RODEO_TASK)
+    assert [c.effort for c in got if c.model is None and c.effort] == lower
+
+
+def test_the_haiku_model_is_a_candidate_once_the_registry_records_it(monkeypatch):
+    monkeypatch.delattr(llm_models, "CLAUDE_HAIKU_MODEL", raising=False)
+    assert "haiku" not in {c.label for c in bench.candidates_for(bench.RODEO_TASK)}
+    assert "haiku" not in bench.judge_models()
+    monkeypatch.setattr(llm_models, "CLAUDE_HAIKU_MODEL", llm_models.CLAUDE_OPUS_MODEL, raising=False)
+    assert bench.Candidate("haiku", model=llm_models.CLAUDE_OPUS_MODEL) in bench.candidates_for(bench.RODEO_TASK)
+    assert bench.judge_models()["haiku"] == llm_models.CLAUDE_OPUS_MODEL
+    monkeypatch.setattr(llm_models, "CLAUDE_HAIKU_MODEL", "a-model-the-registry-does-not-price", raising=False)
+    assert "haiku" not in {c.label for c in bench.candidates_for(bench.RODEO_TASK)}
+
+
+def test_the_daily_writer_is_not_replayed_here():
+    with pytest.raises(bench.BenchmarkRefused, match="guess_daily_eval_runner"):
+        bench.writer_for("guess_daily_writer")
+
+
+def test_the_benchmark_changes_no_writer_default(budget):
+    before = {task: llm_models.resolve_model(task) for task in llm_models.TASKS}
+    table = dict(llm_models._TASK_DEFAULT_MODEL)
+    run(bench.RODEO_TASK, [rodeo_input()], StandInClients(lambda payload: GOOD_RODEO), budget)
+    run(bench.CARD_LINES_TASK, [lines_input()], StandInClients(lambda payload: GOOD_LINES), budget)
+    assert {task: llm_models.resolve_model(task) for task in llm_models.TASKS} == before
+    assert llm_models._TASK_DEFAULT_MODEL == table
+    source = MODULE.read_text()
+    assert "_TASK_DEFAULT_MODEL" not in source and "os.environ[f\"LLM_MODEL" not in source
+
+
+# --- running candidates -------------------------------------------------------
+
+
+def test_every_candidate_writes_every_input_through_the_writers_own_request(budget):
+    clients = StandInClients(lambda payload: GOOD_RODEO)
+    inputs = [rodeo_input(9002, "Will the Quill Harbor Otters win the 2021 Coastal Cup?"), rodeo_input(9001)]
+    results = run(bench.RODEO_TASK, inputs, clients, budget)
+    candidates = bench.candidates_for(bench.RODEO_TASK)
+    assert list(results["rows"]) == [f"{mid}/{c.label}" for mid in (9001, 9002) for c in candidates]
+    assert [bench.RodeoWriter().input_id(f) for f in results["frozen"]] == [9001, 9002]
+    assert len(clients.sent) == 2 * len(candidates)
+
+    by_label = dict(zip([c.label for c in candidates], clients.sent))
+    default = llm_models.default_model_for_task(bench.RODEO_TASK)
+    assert by_label["default"]["model"] == default
+    assert by_label["default"]["output_config"] == {"effort": llm_models.MODELS[default].effort}
+    assert by_label["default-low"]["model"] == default
+    assert by_label["default-low"]["output_config"] == {"effort": "low"}
+    assert by_label["sonnet"]["model"] == llm_models.CLAUDE_SONNET_MODEL
+    assert by_label["replacement"]["model"] == llm_models.REPLACEMENT_MODEL
+    assert by_label["replacement"]["response_format"] == {"type": "json_object"}
+    prompts = {(p.get("messages") or [{}])[0]["content"] for p in clients.sent[: len(candidates)]}
+    assert len(prompts) == 1 and "Harbor City Gulls" in prompts.pop()
+    assert "January 5, 2021" in clients.sent[0]["messages"][0]["content"]
+
+    row = results["rows"]["9001/default"]
+    assert row["status"] == "written" and row["faults"] == []
+    assert row["fields"]["prompt"] == "The Harbor City Gulls win the 2021 Coastal Cup"
+    assert row["cost_usd"] > 0 and row["model"] == default
+
+
+def test_a_statement_about_another_market_or_outcome_is_not_grounded(budget):
+    """The Rodeo writer's own rules pass a well-formed statement about the wrong club."""
+    otters = rodeo_input(9002, "Will the Quill Harbor Otters win the 2021 Coastal Cup?")
+    writer = bench.RodeoWriter()
+    wrong_club = writer.check(GOOD_RODEO, otters)
+    assert wrong_club.status == "rejected"
+    assert set(wrong_club.faults) == {
+        "not_grounded:missing_name:Quill", "not_grounded:missing_name:Otters",
+    }
+    wrong_year = writer.check(rodeo_answer("The Quill Harbor Otters win the 2022 Coastal Cup"), otters)
+    assert wrong_year.status == "rejected"  # the writer's own rules already catch an invented year
+    short = rodeo_answer("The Otters win the 2021 Coastal Cup", "The Quill Harbor Otters must win the 2021 final.")
+    assert writer.check(short, otters).status == "written"
+
+    field = {**rodeo_input(9003, "Who wins the 2021 Coastal Cup?"), "outcome_name": "Tessaly Bay Herons",
+             "outcome_count": 6}
+    assert writer.check(rodeo_answer("The Tessaly Bay Herons win the 2021 Coastal Cup"), field).status == "written"
+    other_outcome = writer.check(GOOD_RODEO, field)
+    assert other_outcome.status == "rejected"
+    assert "not_grounded:missing_name:Herons" in other_outcome.faults
+
+
+def test_the_discover_card_writer_runs_through_its_own_prompt_and_truth_guard(budget):
+    def answer(payload):
+        if payload["model"] == llm_models.CLAUDE_SONNET_MODEL:
+            return json.dumps({"name_line": "Marlow Ridge Owls to reach the 2022 Summit Series", "second_line": ""})
+        if payload["model"] == llm_models.REPLACEMENT_MODEL:
+            return json.dumps({
+                "name_line": "Marlow Ridge Owls to reach the 2021 Summit Series",
+                "second_line": "A popular bet at 40% this week.",
+            })
+        return GOOD_LINES
+
+    clients = StandInClients(answer)
+    results = run(bench.CARD_LINES_TASK, [lines_input()], clients, budget)
+    assert "Original market title: " + OWLS in clients.sent[0]["messages"][0]["content"]
+    assert "response_format" not in clients.sent[0]
+    assert results["rows"]["7001/default"]["status"] == "written"
+    assert results["rows"]["7001/default"]["fields"] == json.loads(GOOD_LINES)
+    wrong_year = results["rows"]["7001/sonnet"]
+    assert wrong_year["status"] == "rejected" and wrong_year["faults"]
+    leaked = results["rows"]["7001/replacement"]
+    assert leaked["status"] == "rejected"
+    assert {"betting_word:bet", "percent_not_handed:40"} <= set(leaked["faults"])
+
+
+def test_an_answer_that_cannot_be_read_is_a_rejection(budget):
+    results = run(bench.CARD_LINES_TASK, [lines_input()], StandInClients(lambda payload: "I would rather not"), budget)
+    assert {row["status"] for row in results["rows"].values()} == {"rejected"}
+    assert all(row["faults"][0].startswith("parse_error") for row in results["rows"].values())
+
+
+def test_one_failed_request_does_not_end_the_run(budget):
+    def answer(payload):
+        if payload["model"] == llm_models.CLAUDE_SONNET_MODEL:
+            raise RuntimeError("the provider hung up")
+        return GOOD_RODEO
+
+    results = run(bench.RODEO_TASK, [rodeo_input()], StandInClients(answer), budget)
+    assert results["rows"]["9001/sonnet"] == {
+        "input_id": 9001, "label": "sonnet", "model": llm_models.CLAUDE_SONNET_MODEL, "effort": None,
+        "status": "error", "detail": "RuntimeError",
+    }
+    assert results["rows"]["9001/replacement"]["status"] == "written"
+    assert results["stopped"] == ""
+
+
+def test_a_provider_with_no_client_is_recorded_as_not_run(budget):
+    clients = StandInClients(lambda payload: GOOD_RODEO)
+    results = bench.run_writers(
+        bench.RODEO_TASK, [rodeo_input()], bench.candidates_for(bench.RODEO_TASK),
+        clients={"anthropic": clients.anthropic}, budget=budget, frozen_at=FROZEN_AT,
+    )
+    assert results["rows"]["9001/replacement"]["status"] == "not_run"
+    assert results["rows"]["9001/replacement"]["detail"] == "no openai client"
+    assert results["rows"]["9001/sonnet"]["status"] == "written"
+
+
+def test_answers_from_an_earlier_run_are_kept_and_not_paid_for_again(budget):
+    first = StandInClients(lambda payload: GOOD_RODEO)
+    earlier = run(bench.RODEO_TASK, [rodeo_input()], first, budget)
+    earlier["rows"]["9001/sonnet"] = {**earlier["rows"]["9001/sonnet"], "status": "error"}
+    second = StandInClients(lambda payload: rodeo_answer("The Harbor City Gulls lift the 2021 Coastal Cup"))
+    again = run(bench.RODEO_TASK, [rodeo_input()], second, budget, reuse=earlier["rows"])
+    assert [p["model"] for p in second.sent] == [llm_models.CLAUDE_SONNET_MODEL]
+    assert again["rows"]["9001/default"] == earlier["rows"]["9001/default"]
+    assert again["rows"]["9001/sonnet"]["fields"]["prompt"].startswith("The Harbor City Gulls lift")
+    assert again["inputs_digest"] == earlier["inputs_digest"]
+
+
+def test_the_summary_counts_what_each_candidate_was_asked_and_what_passed(budget):
+    def answer(payload):
+        return GOOD_RODEO if "Gulls" in payload["messages"][0]["content"] else "nothing"
+
+    inputs = [rodeo_input(), rodeo_input(9002, "Will the Quill Harbor Otters win the 2021 Coastal Cup?")]
+    summary = bench.summarize(run(bench.RODEO_TASK, inputs, StandInClients(answer), budget))
+    assert set(summary) == {c.label for c in bench.candidates_for(bench.RODEO_TASK)}
+    for tally in summary.values():
+        assert (tally["asked"], tally["passed_checks"]) == (2, 1)
+        assert tally["statuses"] == {"written": 1, "rejected": 1}
+        assert tally["faults"] == {"parse_error": 1}
+        assert tally["cost_usd"] > 0 and tally["cost_unknown"] == 0
+
+
+# --- spending -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("limit", [1.01, 5, 0, -1])
+def test_no_option_raises_the_cap_past_one_dollar(tmp_path, limit):
+    with pytest.raises(bench.BenchmarkRefused, match="at most 1.00"):
+        with bench.capped_spend(tmp_path, limit):
+            pytest.fail("the run started")
+    assert bench.HARD_CAP_USD == 1.00
+
+
+def test_the_cap_stops_the_run_before_a_request_it_cannot_cover(tmp_path):
+    clients = StandInClients(lambda payload: GOOD_RODEO)
+    with bench.capped_spend(tmp_path, 0.05) as small:
+        results = run(bench.RODEO_TASK, [rodeo_input()], clients, small)
+    assert clients.sent == []
+    assert {row["status"] for row in results["rows"].values()} == {"not_run"}
+    assert "LLMBudgetExceeded" in results["stopped"]
+    assert bench.spent_so_far(tmp_path) == 0.0
+
+
+def test_a_run_that_has_room_for_some_requests_sends_only_those(tmp_path):
+    clients = StandInClients(lambda payload: GOOD_RODEO)
+    candidates = [c for c in bench.candidates_for(bench.RODEO_TASK) if c.label in ("sonnet", "default")]
+    ceiling = llm_models.cost_upper_bound_usd(
+        llm_models.CLAUDE_SONNET_MODEL, [{"role": "user", "content": bench.RodeoWriter().prompt(rodeo_input(), FROZEN_AT)}],
+        bench.RodeoWriter()._bank.RODEO_WRITER_MAX_OUTPUT_TOKENS,
+    )
+    assert ceiling < 0.19, "the fixture assumes the default costs more to reserve than the Sonnet model"
+    with bench.capped_spend(tmp_path, round(ceiling + 0.01, 4)) as small:
+        results = bench.run_writers(
+            bench.RODEO_TASK, [rodeo_input()], list(reversed(candidates)), clients=clients.both(), budget=small,
+            frozen_at=FROZEN_AT,
+        )
+    assert [p["model"] for p in clients.sent] == [llm_models.CLAUDE_SONNET_MODEL]
+    assert results["rows"]["9001/sonnet"]["status"] == "written"
+    assert results["rows"]["9001/default"]["status"] == "not_run"
+
+
+def test_what_a_directory_has_spent_counts_against_every_later_run(tmp_path):
+    clients = StandInClients(lambda payload: GOOD_RODEO)
+    with bench.capped_spend(tmp_path) as first:
+        run(bench.RODEO_TASK, [rodeo_input()], clients, first)
+    spent = bench.spent_so_far(tmp_path)
+    assert 0 < spent < 1.0
+    with bench.capped_spend(tmp_path) as second:
+        assert second._limit == llm_request._to_micros(round(1.0 - spent, 6))
+    assert bench.spent_so_far(tmp_path) == spent
+
+    (tmp_path / "spend.json").write_text(json.dumps({"spent_usd": 1.0}))
+    with pytest.raises(bench.BenchmarkRefused, match="spent its cap"):
+        with bench.capped_spend(tmp_path):
+            pytest.fail("the run started")
+    with pytest.raises(bench.BenchmarkRefused, match="spent its cap"):
+        with bench.capped_spend(tmp_path, 0.5):
+            pytest.fail("the run started")
+
+
+def test_two_runs_cannot_spend_in_one_directory_at_once(tmp_path):
+    with bench.capped_spend(tmp_path):
+        with pytest.raises(bench.BenchmarkRefused, match="another run is spending"):
+            with bench.capped_spend(tmp_path):
+                pytest.fail("a second run started")
+        assert (tmp_path / "spend.lock").exists()
+    assert not (tmp_path / "spend.lock").exists()
+    with bench.capped_spend(tmp_path):
+        pass
+    (tmp_path / "spend.json").write_text(json.dumps({"spent_usd": 1.0}))
+    with pytest.raises(bench.BenchmarkRefused, match="spent its cap"):
+        with bench.capped_spend(tmp_path):
+            pytest.fail("the run started")
+    assert not (tmp_path / "spend.lock").exists()
+
+
+def test_spending_is_recorded_even_when_the_run_fails(tmp_path):
+    clients = StandInClients(lambda payload: GOOD_RODEO)
+    with pytest.raises(KeyboardInterrupt):
+        with bench.capped_spend(tmp_path) as job:
+            run(bench.RODEO_TASK, [rodeo_input()], clients, job)
+            raise KeyboardInterrupt
+    assert bench.spent_so_far(tmp_path) > 0
+
+
+def test_an_answer_with_no_usage_stops_the_run_and_is_counted_at_its_upper_bound(tmp_path):
+    clients = StandInClients(lambda payload: GOOD_RODEO, usage=False)
+    with bench.capped_spend(tmp_path) as job:
+        results = run(bench.RODEO_TASK, [rodeo_input()], clients, job)
+    assert len(clients.sent) == 1
+    assert results["rows"]["9001/default"]["cost_usd"] is None
+    assert "cost is unknown" in results["stopped"]
+    assert {row["status"] for key, row in results["rows"].items() if key != "9001/default"} == {"not_run"}
+    assert bench.spent_so_far(tmp_path) > 0.15
+    assert bench.summarize(results)["default"]["cost_unknown"] == 1
+
+
+def test_the_run_uses_a_ledger_of_its_own_and_puts_everything_back(tmp_path, monkeypatch):
+    shared = llm_request.MemoryBudgetLedger()
+    llm_request.set_ledger(shared)
+    monkeypatch.setenv(llm_request.DAILY_BUDGET_ENV, "123")
+    monkeypatch.delenv(llm_request.CARD_WRITER_BUDGET_ENV, raising=False)
+    try:
+        with bench.capped_spend(tmp_path) as job:
+            assert llm_request._ledger is not shared
+            run(bench.RODEO_TASK, [rodeo_input()], StandInClients(lambda payload: GOOD_RODEO), job)
+        assert llm_request._ledger is shared
+        assert shared.totals == {} and shared.card_writer_totals == {} and shared.tasks == {}
+        assert os.environ[llm_request.DAILY_BUDGET_ENV] == "123"
+        assert llm_request.CARD_WRITER_BUDGET_ENV not in os.environ
+    finally:
+        llm_request.set_ledger(None)
+
+
+# --- no live model from a test, from CI, or by accident -----------------------
+
+
+def test_no_model_is_asked_without_live_under_ci_or_from_a_test():
+    with pytest.raises(bench.LiveCallsDisabled, match="--live"):
+        bench.assert_live_allowed(False, {})
+    for name in ("CI", "GITHUB_ACTIONS"):
+        with pytest.raises(bench.LiveCallsDisabled, match="under CI"):
+            bench.assert_live_allowed(True, {name: "true"})
+    with pytest.raises(bench.LiveCallsDisabled, match="test run"):
+        bench.assert_live_allowed(True, {"PYTEST_CURRENT_TEST": "x"})
+    bench.assert_live_allowed(True, {})
+
+
+def test_the_one_way_to_a_live_model_is_shut_in_this_test_run(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-value")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    with pytest.raises(bench.LiveCallsDisabled, match="test run"):
+        bench._build_clients(True)
+    with pytest.raises(bench.LiveCallsDisabled, match="--live"):
+        bench._build_clients(False)
+
+
+def test_provider_clients_are_made_in_one_place_and_every_request_goes_through_the_request_layer():
+    tree = ast.parse(MODULE.read_text())
+    makers = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            for inner in ast.walk(node):
+                if isinstance(inner, (ast.Import, ast.ImportFrom)):
+                    names = {a.name.split(".")[0] for a in inner.names} | {(getattr(inner, "module", "") or "").split(".")[0]}
+                    if names & {"anthropic", "openai"}:
+                        makers[node.name] = makers.get(node.name, 0) + 1
+    assert makers == {"_build_clients": 2}
+    top_level = {
+        (getattr(n, "module", None) or a.name).split(".")[0]
+        for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names
+    }
+    assert not top_level & {"anthropic", "openai", "httpx", "requests", "urllib", "sqlalchemy", "psycopg2", "asyncpg"}
+    callers = [
+        n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+        and any(isinstance(c, ast.Call) and getattr(c.func, "id", "") == "_build_clients" for c in ast.walk(n))
+    ]
+    assert sorted(callers) == ["_judge_client", "cmd_run"]
+    raw_sends = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute) and n.attr == "create" and isinstance(n.value, ast.Attribute)
+    ]
+    assert raw_sends == []
+
+
+def test_results_never_go_inside_the_repository(tmp_path):
+    for inside in (bench.REPO_ROOT, BACKEND / "data" / "guess", BACKEND / "scripts" / "evals" / "out"):
+        with pytest.raises(bench.OutputInsideRepository):
+            bench.private_dir(inside)
+    assert not (BACKEND / "scripts" / "evals" / "out").exists()
+    assert bench.private_dir(tmp_path / "bench") == (tmp_path / "bench").resolve()
+
+
+# --- scoring writers: only a calibrated judge ---------------------------------
+
+
+def results_for_scoring(budget) -> dict:
+    def answer(payload):
+        if payload["model"] == llm_models.REPLACEMENT_MODEL:
+            return "nothing"
+        return GOOD_RODEO
+
+    return run(bench.RODEO_TASK, [rodeo_input()], StandInClients(answer), budget)
+
+
+def never_asked(item):
+    raise AssertionError("an uncalibrated judge was asked to grade a card")
+
+
+def test_an_uncalibrated_judge_is_refused_before_it_is_asked_anything(budget):
+    results = results_for_scoring(budget)
+    judge = spec()
+    human = graded(40, 30)
+    cases = {
+        "no calibration": None,
+        "did not reach the bar": bench.calibrate(human, {k: "keep" for k in human}, judge),
+        "another judge": passing_calibration(spec(label="opus")),
+    }
+    for message, calibration in cases.items():
+        with pytest.raises(bench.UncalibratedJudge, match=message):
+            bench.score_writers(results, judge=never_asked, spec=judge, calibration=calibration)
+
+
+def test_a_judge_calibrated_on_another_writers_cards_may_not_score_these(budget):
+    results = results_for_scoring(budget)
+    lines_judge = spec(task=bench.CARD_LINES_TASK)
+    with pytest.raises(bench.UncalibratedJudge, match="calibrated on discover_card_lines cards"):
+        bench.score_writers(results, judge=never_asked, spec=lines_judge, calibration=passing_calibration(lines_judge))
+
+
+def test_a_calibrated_judge_grades_only_the_cards_that_passed_the_checks(budget):
+    results = results_for_scoring(budget)
+    judge = spec()
+    seen = []
+
+    def grade(item):
+        seen.append(item)
+        return "great" if len(seen) == 1 else "dull"
+
+    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert "replacement" not in scores
+    assert len(seen) == len(scores) == len(bench.candidates_for(bench.RODEO_TASK)) - 1
+    assert seen[0]["card"]["headline"] == "The Harbor City Gulls win the 2021 Coastal Cup"
+    assert scores["default"] == {
+        "judged": 1, "great": 1, "keep": 0, "reject": 0, "not_judged": 0, "use_rate": 1.0,
+        "use_rate_interval": scores["default"]["use_rate_interval"],
+    }
+    assert scores["sonnet"]["reject"] == 1 and scores["sonnet"]["use_rate"] == 0.0
+
+
+def test_a_judge_that_must_stop_leaves_the_rest_unjudged(budget):
+    results = results_for_scoring(budget)
+    judge = spec()
+    asked = []
+
+    def grade(item):
+        asked.append(item)
+        if len(asked) > 1:
+            raise bench.JudgeStopped
+        return "keep"
+
+    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert scores["default"]["judged"] == 1
+    assert sum(t["not_judged"] for t in scores.values()) == len(scores) - 1
+    assert scores["sonnet"]["use_rate"] is None
+
+
+# --- a person again: the blind pair manifest ----------------------------------
+
+
+def paired_results(budget, task=bench.RODEO_TASK, count: int = 6) -> dict:
+    clubs = ["Harbor City Gulls", "Quill Harbor Otters", "Tessaly Bay Herons", "Marlow Ridge Owls",
+             "Pine Hollow Badgers", "Cinder Point Rams"][:count]
+
+    def answer(payload):
+        text = payload["messages"][0]["content"]
+        club = next(c for c in clubs if c in text)
+        cheaper = payload["model"] != llm_models.default_model_for_task(task) or "output_config" not in payload
+        if task == bench.RODEO_TASK:
+            if club == "Cinder Point Rams" and payload["model"] == llm_models.CLAUDE_SONNET_MODEL:
+                return "nothing"
+            verb = "lift" if cheaper else "win"
+            return rodeo_answer(f"The {club} {verb} the 2021 Coastal Cup")
+        lead = "set to reach" if cheaper else "to reach"
+        return json.dumps({"name_line": f"{club} {lead} the 2021 Summit Series", "second_line": ""})
+
+    if task == bench.RODEO_TASK:
+        inputs = [rodeo_input(9001 + i, f"Will the {club} win the 2021 Coastal Cup?") for i, club in enumerate(clubs)]
+    else:
+        inputs = [lines_input(7001 + i, f"Will the {club} reach the 2021 Summit Series?") for i, club in enumerate(clubs)]
+    return run(task, inputs, StandInClients(answer), budget)
+
+
+@pytest.mark.parametrize(
+    "task, committed, prefix",
+    [
+        (bench.RODEO_TASK, "rodeo_h2h_eval_part2_batch.json", "wb-rodeo"),
+        (bench.CARD_LINES_TASK, "discover_card_lines_eval_batch.json", "wb-lines"),
+    ],
+)
+def test_the_manifest_is_a_blind_batch_in_the_format_the_label_page_reads(budget, task, committed, prefix):
+    results = paired_results(budget, task)
+    public, private = bench.build_pair_manifest(results, challenger="sonnet")
+    reference = json.loads((BACKEND / "data" / "guess" / committed).read_text())["items"][0]
+
+    assert set(public) == {"batch_id", "items"} and public["batch_id"].startswith(f"label-{prefix}-pair-")
+    assert [item["item_key"] for item in public["items"]] == [
+        f"{prefix}-{n:03d}" for n in range(1, len(public["items"]) + 1)
+    ]
+    for item in public["items"]:
+        assert set(item) == set(reference)
+        assert set(item["card"]) == set(reference["card"])
+        assert item["kind"] == reference["kind"] == "keep_fix_drop"
+        # The Rodeo builder has since added "Great" to the prompt the committed batch carries.
+        assert item["prompt"].lower().endswith(reference["prompt"].lower())
+
+    expected_pairs = 5 if task == bench.RODEO_TASK else 6
+    assert private["pairs"] == expected_pairs and len(public["items"]) == 2 * expected_pairs
+    assert set(private["items"]) == {item["item_key"] for item in public["items"]}
+    sides = [row["writer"] for row in private["items"].values()]
+    assert sorted(set(sides)) == ["default", "sonnet"] and sides.count("default") == sides.count("sonnet")
+    per_market = {}
+    for row in private["items"].values():
+        per_market.setdefault(row["market_id"], set()).add(row["writer"])
+    assert all(both == {"default", "sonnet"} for both in per_market.values())
+    if task == bench.RODEO_TASK:
+        assert private["left_out"] == {"challenger:rejected": 1}
+
+
+def test_nothing_a_grader_sees_says_which_writer_wrote_a_card(budget):
+    results = paired_results(budget)
+    public, private = bench.build_pair_manifest(results, challenger="sonnet")
+    shown = json.dumps(public).lower()
+    for word in ("default", "challenger", "sonnet", "current", llm_models.CLAUDE_SONNET_MODEL,
+                 llm_models.default_model_for_task(bench.RODEO_TASK), "writer", "model", "effort"):
+        assert word.lower() not in shown, word
+    order = [private["items"][item["item_key"]]["writer"] for item in public["items"]]
+    assert order != sorted(order) and order != sorted(order, reverse=True)
+
+
+def test_the_same_results_give_the_same_manifest_and_another_seed_another_order(budget):
+    results = paired_results(budget)
+    first = bench.build_pair_manifest(results, challenger="sonnet")
+    again = bench.build_pair_manifest(json.loads(json.dumps(results)), challenger="sonnet")
+    assert json.dumps(first, sort_keys=True) == json.dumps(again, sort_keys=True)
+    assert first[1]["seed"] == bench.default_seed(results, "sonnet")
+    other = bench.build_pair_manifest(results, challenger="sonnet", seed=first[1]["seed"] + 1)
+    assert [i["card"] for i in other[0]["items"]] != [i["card"] for i in first[0]["items"]]
+    assert other[0]["batch_id"] != first[0]["batch_id"]
+    assert bench.build_pair_manifest(results, challenger="default-low")[0]["batch_id"] != first[0]["batch_id"]
+
+
+def test_a_manifest_needs_a_real_challenger_and_at_least_one_whole_pair(budget):
+    results = paired_results(budget, count=1)
+    with pytest.raises(bench.BenchmarkRefused, match="name another candidate"):
+        bench.build_pair_manifest(results, challenger="default")
+    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
+        bench.build_pair_manifest(results, challenger="nobody")
+    results["rows"]["9001/default"]["faults"] = ["betting_word:bet"]
+    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
+        bench.build_pair_manifest(results, challenger="sonnet")
+
+
+# --- the commands -------------------------------------------------------------
+
+
+def write_calibration_inputs(tmp_path, *, judge_agrees: bool):
+    items = {}
+    for i in range(70):
+        item = bench.RodeoWriter().card_item(rodeo_input(), {"prompt": f"Statement {i}", "sub": "S."})
+        items[f"rh-{i:03d}"] = {**item, "item_key": f"rh-{i:03d}"}
+    batch = tmp_path / "batch.json"
+    batch.write_text(json.dumps({"batch_id": "label-test", "items": list(items.values())}))
+    human = {key: ("keep" if n < 40 else "drop") for n, key in enumerate(sorted(items))}
+    grades = tmp_path / "grades.json"
+    grades.write_text(json.dumps({"grades": [
+        {"item_key": key, "grade": grade, "grader": "owner"} for key, grade in human.items()
+    ]}))
+    out = tmp_path / "bench"
+    out.mkdir(exist_ok=True)
+    judged = human if judge_agrees else {key: "keep" for key in human}
+    (out / "judged-guess_rodeo_writer-sonnet.json").write_text(json.dumps({
+        "spec": spec().__dict__, "grades": judged, "unreadable": [], "stopped": "",
+    }))
+    return ["calibrate", "--task", bench.RODEO_TASK, "--items", str(batch), "--grades", str(grades),
+            "--owner-grader", "owner", "--judge", "sonnet", "--out-dir", str(out)], out
+
+
+def test_calibrate_reads_saved_judge_grades_and_asks_nobody_without_live(tmp_path, capsys):
+    argv, out = write_calibration_inputs(tmp_path, judge_agrees=True)
+    assert bench.main(argv) == 0
+    saved = json.loads((out / "calibration-guess_rodeo_writer-sonnet.json").read_text())
+    assert saved["calibrated"] is True and saved["cards"] == 70
+    assert "calibrated" in capsys.readouterr().out
+    assert not (out / "spend.json").exists()
+
+
+def test_calibrate_exits_non_zero_for_a_judge_short_of_the_bar(tmp_path, capsys):
+    argv, out = write_calibration_inputs(tmp_path, judge_agrees=False)
+    assert bench.main(argv) == 1
+    assert "NOT calibrated" in capsys.readouterr().out
+    assert json.loads((out / "calibration-guess_rodeo_writer-sonnet.json").read_text())["calibrated"] is False
+
+
+def test_judge_grades_saved_for_another_judge_are_not_used(tmp_path):
+    argv, out = write_calibration_inputs(tmp_path, judge_agrees=True)
+    argv[argv.index("sonnet")] = "opus"
+    (out / "judged-guess_rodeo_writer-sonnet.json").rename(out / "judged-guess_rodeo_writer-opus.json")
+    assert bench.main(argv) == 1
+    assert json.loads((out / "calibration-guess_rodeo_writer-opus.json").read_text())["cards"] == 0
+
+
+def test_score_refuses_without_a_passing_calibration_before_it_looks_for_a_key(tmp_path, budget, capsys, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    argv, out = write_calibration_inputs(tmp_path, judge_agrees=False)
+    (out / "results.json").write_text(json.dumps(results_for_scoring(budget)))
+    assert bench.main(["score", "--judge", "sonnet", "--out-dir", str(out), "--live"]) == 2
+    assert "no calibration" in capsys.readouterr().err
+    assert bench.main(argv) == 1
+    assert bench.main(["score", "--judge", "sonnet", "--out-dir", str(out), "--live"]) == 2
+    assert "did not reach the bar" in capsys.readouterr().err
+    assert not (out / "scores-sonnet.json").exists()
+
+
+def test_run_and_score_ask_nobody_from_a_test_even_with_live(tmp_path, budget, capsys):
+    frozen = tmp_path / "frozen.json"
+    frozen.write_text(json.dumps({
+        "task": bench.RODEO_TASK, "frozen_at": "2021-01-05T12:00:00Z", "inputs": [rodeo_input()],
+    }))
+    out = tmp_path / "bench"
+    assert bench.main(["run", "--inputs", str(frozen), "--out-dir", str(out)]) == 2
+    assert "--live" in capsys.readouterr().err
+    assert bench.main(["run", "--inputs", str(frozen), "--out-dir", str(out), "--live"]) == 2
+    assert "test run" in capsys.readouterr().err
+    assert not (out / "results.json").exists()
+    assert bench.main(["run", "--inputs", str(frozen), "--out-dir", str(BACKEND / "data"), "--live"]) == 2
+    assert "inside the repository" in capsys.readouterr().err
+
+    argv, out = write_calibration_inputs(tmp_path, judge_agrees=True)
+    assert bench.main(argv) == 0
+    (out / "results.json").write_text(json.dumps(results_for_scoring(budget)))
+    assert bench.main(["score", "--judge", "sonnet", "--out-dir", str(out), "--live"]) == 2
+    assert "test run" in capsys.readouterr().err
+
+
+def test_manifest_writes_the_blind_batch_and_the_private_key_map_side_by_side(tmp_path, budget, capsys):
+    out = tmp_path / "bench"
+    out.mkdir()
+    (out / "results.json").write_text(json.dumps(paired_results(budget)))
+    assert bench.main(["manifest", "--challenger", "sonnet", "--out-dir", str(out)]) == 0
+    assert "5 pairs, 10 blind cards" in capsys.readouterr().out
+    public = json.loads((out / "blind_batch.json").read_text())
+    private = json.loads((out / "key_map.private.json").read_text())
+    assert private["batch_id"] == public["batch_id"] and len(private["items"]) == len(public["items"]) == 10
+    first = (out / "blind_batch.json").read_bytes()
+    assert bench.main(["manifest", "--challenger", "sonnet", "--out-dir", str(out)]) == 0
+    assert (out / "blind_batch.json").read_bytes() == first
+
+
+def test_frozen_inputs_need_a_task_a_dated_moment_and_at_least_one_input(tmp_path):
+    path = tmp_path / "frozen.json"
+    path.write_text(json.dumps({"task": bench.RODEO_TASK, "frozen_at": "2021-01-05T12:00:00", "inputs": [rodeo_input()]}))
+    with pytest.raises(ValueError, match="time zone"):
+        bench.load_frozen_inputs(path)
+    path.write_text(json.dumps({"task": bench.RODEO_TASK, "frozen_at": "2021-01-05T12:00:00Z", "inputs": []}))
+    with pytest.raises(ValueError, match="no frozen inputs"):
+        bench.load_frozen_inputs(path)
+    path.write_text(json.dumps({"task": bench.RODEO_TASK, "frozen_at": "2021-01-05T12:00:00Z", "inputs": [rodeo_input()]}))
+    task, frozen_at, inputs = bench.load_frozen_inputs(path)
+    assert (task, frozen_at, len(inputs)) == (bench.RODEO_TASK, FROZEN_AT, 1)
