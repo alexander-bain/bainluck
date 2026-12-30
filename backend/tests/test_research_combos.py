@@ -942,9 +942,18 @@ def test_recognized_club_alias_still_joins_primary_names():
     assert subjects["full"] == subjects["short"] != subjects["rival"]
 
 
+@pytest.mark.parametrize(
+    "clubs",
+    [
+        ("Maple Harbor Falcons", "Maple Harbor Owls"),
+        ("Dynamo Maple Harbor", "Sporting Maple Harbor"),
+    ],
+    ids=["prefix", "suffix"],
+)
+@pytest.mark.parametrize("priced", [True, False], ids=["priced", "unpriced"])
 @pytest.mark.parametrize("city_first", [True, False], ids=["lead-in", "trailing"])
 @pytest.mark.parametrize("reader", ["catalog", "ids", "pairs"])
-def test_shared_city_cannot_merge_distinct_clubs(db, city_first, reader):
+def test_shared_city_cannot_merge_distinct_clubs(db, clubs, priced, city_first, reader):
     """The city is a split clue even when it occurs only below the ranking cutoff."""
     from itertools import permutations, product
 
@@ -953,21 +962,28 @@ def test_shared_city_cannot_merge_distinct_clubs(db, city_first, reader):
     from tools.research_loop.single_engine import fetch_atoms_by_ids, fetch_catalog_atoms
     from tools.research_loop.split_guard import story_components
 
-    clubs = ("Maple Harbor Falcons", "Maple Harbor Owls")
     for club in clubs:
         atom(db, f"Will {club} win the Lake League?", club, pred="sports_title", domain="sports")
     if reader != "pairs":
-        for i in range(21):
+        for i in range(21 if priced else 23):
             atom(db, f"Exhibit {i} opens", f"Exhibit {i}", pred="general")
+    connectors = []
     for club in clubs:
         title = (
             f"Playing in Maple Harbor, will {club} win the River Cup?"
             if city_first
             else f"Will {club} win the River Cup playing in Maple Harbor?"
         )
-        atom(db, title, club, pred="sports_title", domain="sports", horizon="year")
+        connectors.append(
+            atom(db, title, club, pred="sports_title", domain="sports", horizon="year")
+        )
     with closing(init_warehouse(db)) as conn, conn:
         conn.execute("UPDATE market_atoms SET market_id=CAST(atom_id AS INTEGER)+1")
+        if not priced:
+            conn.executemany(
+                "UPDATE market_atoms SET book_valid=0, p_market=NULL WHERE atom_id=?",
+                [(aid,) for aid in connectors],
+            )
         aliases = {
             aid: _make_alias_subject_id(title)
             for aid, title in conn.execute(
@@ -993,7 +1009,7 @@ def test_shared_city_cannot_merge_distinct_clubs(db, city_first, reader):
         _assert_distinct_club_orders(items)
         return
 
-    assert len(frames) == 4
+    assert {row["atom_id"] for row in frames} == (set(aliases) if priced else {"0", "1"})
     for order, prices in product(
         permutations(frames), [(0.32, 0.4), (0.4, 0.32), (0.6, 0.68), (0.68, 0.6)]
     ):
@@ -1005,3 +1021,19 @@ def test_shared_city_cannot_merge_distinct_clubs(db, city_first, reader):
             card.generator == "G1_parallel_family" and set(card.atom_ids) == {"0", "1"}
             for card in _rank_atoms(pool, require_semantics=True)
         )
+
+
+def test_city_as_a_primary_cannot_certify_two_club_nicknames():
+    from tools.research_loop.split_guard import subject_components
+
+    rows = [
+        ("city", None, "Maple Harbor", None),
+        ("dynamo", "ent_maple_harbor", "Dynamo Maple Harbor", None),
+        ("sporting", "ent_maple_harbor", "Sporting Maple Harbor", None),
+    ]
+    for order in (rows, rows[::-1]):
+        subjects = subject_components(order)
+        assert len(set(subjects.values())) == 3
+        # Filtering out a club cannot turn a place into a unique nickname.
+        subset = [(aid, alias, primary, subjects[aid]) for aid, alias, primary, _ in rows[:2]]
+        assert len(set(subject_components(subset).values())) == 2

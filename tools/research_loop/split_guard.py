@@ -41,13 +41,15 @@ def subject_keys(value: str | None) -> set[str]:
     return keys - {""}
 
 
-def _identity_keys(alias: str | None, primary: str | None) -> set[str]:
+def _identity_keys(
+    alias: str | None, primary: str | None, nicknames: dict[str, set[str]]
+) -> set[str]:
     """Separate a generated title phrase from the named primary subject.
 
     Both the canonical patterns and the ent_ fallback can find a league or
-    opponent first. A recognized alias must match the primary itself. For a
-    generated phrase, require a multiword suffix. A shared prefix can be
-    just the city, omitting the part that distinguishes the clubs.
+    opponent first. A recognized alias must match the primary itself.
+    Record possible short forms separately until we know which primary
+    names actually occur. A place can come at either end of a club name.
     Exposure checks still use every clue through subject_keys.
     """
     names = subject_keys(primary) - {"unknown"}
@@ -69,8 +71,8 @@ def _identity_keys(alias: str | None, primary: str | None) -> set[str]:
     alias_words = re.findall(r"[^\W_]+", phrase)
     short, long = sorted((name_words, alias_words), key=len)
     width = len(short)
-    if width >= 2 and short == long[-width:]:
-        names.add(subject_key(phrase))
+    if 2 <= width < len(long) and short == long[-width:]:
+        nicknames.setdefault("".join(short), set()).add("".join(long))
     return names
 
 
@@ -85,6 +87,8 @@ def subject_components(
     """
     parent: dict[str, str] = {}
     named: dict[str, str] = {}
+    primaries: set[str] = set()
+    nicknames: dict[str, set[str]] = {}
 
     def root(key: str) -> str:
         parent.setdefault(key, key)
@@ -94,16 +98,29 @@ def subject_components(
         return key
 
     for atom_id, alias, primary, component in rows:
-        keys = _identity_keys(alias, primary)
-        if not keys:
-            continue
         if component:
-            keys.add(component)  # Already a normalized primary or alias key.
+            # A smaller, priced slice cannot disambiguate an alias that was
+            # ambiguous in the full pool. Keep its original assignment.
+            keys = (subject_keys(primary) - {"unknown"}) | {component}
+        else:
+            primaries.update(subject_keys(primary) - {"unknown"})
+            keys = _identity_keys(alias, primary, nicknames)
+            if not keys:
+                continue
         roots = {root(key) for key in keys}
         representative = min(roots)
         for key in roots:
             parent[key] = representative
         named[atom_id] = representative
+
+    # A generated phrase alone is only an exposure clue. Require both
+    # spellings as primary names and a single full name for the short one.
+    for short, candidates in nicknames.items():
+        if short in primaries and len(candidates) == 1:
+            (full,) = candidates
+            if full in primaries:
+                a, b = root(short), root(full)
+                parent[max(a, b)] = min(a, b)
     return {atom: root(key) for atom, key in named.items()}
 
 
