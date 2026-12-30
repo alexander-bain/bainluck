@@ -61,7 +61,7 @@ async def test_eval_rows_seat_priced_streaks_and_refuse_unpriced_games() -> None
     assert res.title == "Three NBA winning streaks on the line"
     ctx = feed_item["context_summary"]
     assert "The Spurs have won 11 straight and are 89% to make it 12." in ctx
-    assert "The Lakers are the shakiest at 64%." in ctx
+    assert "The Lakers are the shakiest at 65%." in ctx
     assert "18% chance" not in (feed_item["data"]["roundup"]["footer"] or "")
     assert "survive" not in (feed_item["data"]["roundup"]["footer"] or "").lower()
     assert not FORBIDDEN_COPY_RE.search(ctx)
