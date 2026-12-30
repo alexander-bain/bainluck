@@ -447,4 +447,36 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
   ])("%s against %s says who did better", (mine, pureLuck, line) => {
     expect(pureLuckLine(mine, pureLuck)).toBe(line);
   });
+
+  test.each([
+    ["ad_a", "ad_b"],
+    ["ad_b", "ad_a"],
+  ])("Checker #8230601431: resuming %s's five-card score via %s and sharing never credits five_card_share to %s", async (firstAd, secondAd) => {
+    const share = jest.fn().mockResolvedValue(undefined);
+    setSharing(share, undefined);
+
+    const firstUrl = `/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=camp_res&utm_content=${firstAd}`;
+    const secondUrl = `/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=camp_res&utm_content=${secondAd}`;
+
+    // Reach firstAd's five-card result without sharing.
+    await open(firstUrl);
+    await play(5);
+    await click(find("next-button"));
+    expect(find("five-card-score")).not.toBeNull();
+    expect(counted().some((e) => e.step === "five_card_result" && e.utm_content === firstAd)).toBe(true);
+
+    // Open secondAd in the same browser (full reload clears in-memory funnel state), resume to the five-card score, and share once.
+    await close();
+    resetDailyFunnelAttributionForTests();
+    await open(secondUrl);
+    if (find("carry-on")) await click(find("carry-on"));
+    expect(find("five-card-score")).not.toBeNull();
+    await click(find("ask-a-friend-send"));
+    await settle(() => share.mock.calls.length === 1);
+
+    // secondAd never recorded five_card_result, so it must NOT receive five_card_share.
+    const secondAdEvents = counted().filter((e) => e.utm_content === secondAd);
+    expect(secondAdEvents.map((e) => e.step)).not.toContain("five_card_result");
+    expect(secondAdEvents.map((e) => e.step)).not.toContain("five_card_share");
+  });
 });
