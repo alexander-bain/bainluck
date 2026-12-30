@@ -7,6 +7,7 @@ count or order changes. Invented books only. No clock or network dependency.
 """
 
 import inspect
+import random
 from copy import deepcopy
 from datetime import timedelta
 from itertools import permutations
@@ -295,8 +296,11 @@ def test_a_stale_quote_is_named_before_an_inexact_title():
     for m in of(rows, 5):
         m["name"] = m["name"].replace("Aster Vale ", "")
     age(of(rows, 5)[2], 13)
-    (card,) = stage(rows).staged
-    assert [w["reason"] for w in card["review"]["withheld"]] == ["stale_quote"]
+    for order in (rows, rows[::-1]):
+        (card,) = stage(order).staged
+        assert [w["reason"] for w in card["review"]["withheld"]] == ["stale_quote"]
+        # The whole group's veto is what blocked it, in whatever order the rows came.
+        assert card["review"]["blocked_by"] == "mixed_wording"
 
 
 @pytest.mark.parametrize(
@@ -464,9 +468,8 @@ def test_a_stale_contenders_title_is_still_read_with_the_rest():
             assert "mostly_withheld" not in result.staged_rejections
 
 
-def test_what_is_left_must_still_say_which_number_is_the_rung():
-    # Every kept title holds 14 twice. Only the stale contender's rung, a 10, showed
-    # which of the two is the number that changes.
+def test_a_stale_contender_on_another_rung_is_a_rung_missing_from_the_group():
+    # Every kept title holds 14 twice. The stale contender's only rung is a 10.
     rows = [m for m in named(ladder()) if m["id"] % 10 == 2]
     for m in rows:
         m["name"] = m["name"].replace("wins", "division 14 wins")
@@ -478,7 +481,7 @@ def test_what_is_left_must_still_say_which_number_is_the_rung():
     age(mine, 13)
     result = stage(rows)
     assert not result.cards and not result.staged
-    assert result.staged_rejections == {"ambiguous_rung": 1}
+    assert result.staged_rejections == {"missing_rung": 1}
 
 
 def test_a_group_with_no_contender_at_fault_is_refused_for_its_first_reason():
@@ -502,6 +505,21 @@ def test_a_card_that_withholds_nobody_is_never_staged():
     assert machinery._table(key, entries, ENTITIES, NOW, set())["cu"] == "threshold"
     with pytest.raises(machinery.Rejected, match="^reserved$"):
         machinery._stage(key, entries, groups, [], ENTITIES, NOW, set(), "reserved", None)
+
+
+def test_a_card_that_withholds_only_a_nameless_title_keeps_the_reason_it_was_given():
+    rows = named(ladder())
+    for m in of(rows, 1):
+        m["name"] = m["name"].removeprefix("Lakehaven ")
+    groups = {}
+    for m in rows:
+        key, level, subjects = machinery._bind(m, ENTITIES)
+        groups.setdefault(key, []).append((m, level, subjects))
+    ((key, entries),) = groups.items()
+    card = machinery._stage(key, entries, groups, [], ENTITIES, NOW, set(), "reserved", None)
+    assert shown(card) == {2, 3, 4, 5}
+    assert card["review"]["blocked_by"] == "reserved"
+    assert [w["reason"] for w in card["review"]["withheld"]] == ["inexact_name"]
 
 
 # ------------------------------------------- the order things come in decides nothing
@@ -993,6 +1011,152 @@ def test_nothing_healed_is_ever_shown():
     assert card["oldest_quote"] == (NOW - timedelta(hours=2)).isoformat()
 
 
+# ------------------------------------------------ the whole group, before anyone is left out
+
+
+def ladder_of_fields():
+    """The same five contenders and three rungs as three venue fields, one per rung."""
+    rows = []
+    for j, level in enumerate((10, 12, 14)):
+        m = market(80 + j, level, "wins", "gte", True)
+        for i, curve in enumerate(
+            (
+                (0.68, 0.44, 0.23),
+                (0.77, 0.41, 0.15),
+                (0.56, 0.48, 0.22),
+                (0.64, 0.39, 0.27),
+                (0.59, 0.43, 0.18),
+            ),
+            1,
+        ):
+            leg(m, i, curve[j])
+        rows.append(m)
+    return rows
+
+
+def without_contender(m, contender):
+    """A field that does not list this contender at all: no option and no link."""
+    m["outcomes"] = [o for o in m["outcomes"] if o["name"] != NAMES[contender - 1]]
+    links = m["market_metadata"]["cu_entity_links"]
+    links["options"] = [i for i in links["options"] if i != contender]
+
+
+_ELSEWHERE = {
+    "stale": {"last_updated": NOW - timedelta(hours=13)},
+    "unpriced": {"current_probability": None},
+    "no quote": {"current_yes_bid": None, "current_probability": None, "current_yes_ask": None},
+}
+
+
+def test_the_field_ladder_is_a_card_and_stages_without_a_stale_contender():
+    rows = ladder_of_fields()
+    (card,) = build(rows).cards
+    assert card["cu"] == "field" and len(card["columns"]) == 3
+    option_of(rows[1], 2)["last_updated"] = NOW - timedelta(hours=13)
+    (card,) = stage(rows).staged
+    assert shown(card) == {1, 3, 4, 5}
+
+
+@pytest.mark.parametrize("contender", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("fault", list(_ELSEWHERE))
+@pytest.mark.parametrize("shape", [podium, ladder_of_fields])
+def test_a_contender_missing_from_one_field_is_a_rank_missing_from_the_group(
+    shape, fault, contender
+):
+    for missing_at, other_at in permutations(range(3), 2):
+        rows = shape()
+        without_contender(rows[missing_at], contender)
+        assert build(rows).group_rejections == {"missing_rung": 1}
+        option_of(rows[other_at], contender).update(_ELSEWHERE[fault])
+        for order in _orders(rows, rows):
+            result = stage(order)
+            assert not result.cards and not result.staged
+            assert result.staged_rejections == {"missing_rung": 1}
+
+
+@pytest.mark.parametrize("contender", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("fault", list(_ELSEWHERE))
+def test_a_field_ladders_curve_must_fall_for_the_contender_about_to_be_left_out(fault, contender):
+    # Its last rung is priced above its first, and its middle quote is the faulty one.
+    rows = ladder_of_fields()
+    first, last = option_of(rows[0], contender), option_of(rows[2], contender)
+    for quote in ("current_yes_bid", "current_probability", "current_yes_ask"):
+        last[quote] = round(first[quote] + 0.02, 4)
+    assert build(rows).group_rejections == {"non_monotone": 1}
+    option_of(rows[1], contender).update(_ELSEWHERE[fault])
+    for order in _orders(rows, rows):
+        result = stage(order)
+        assert not result.cards and not result.staged
+        assert result.staged_rejections == {"non_monotone": 1}
+
+
+@pytest.mark.parametrize("fault", ["clean", *_ELSEWHERE])
+@pytest.mark.parametrize("contender", [1, 2, 3, 4, 5])
+def test_a_rung_only_one_contender_holds_is_missing_for_the_rest(fault, contender):
+    # The third rung is kept for one contender and left out for the other four.
+    rows = [m for m in ladder() if m["id"] % 10 != 2 or m["id"] // 10 == contender]
+    mine = of(rows, contender)
+    assert len(mine) == 3 and len(rows) == 11
+    if fault != "clean":
+        mine[1]["outcomes"][0].update(_ELSEWHERE[fault])
+    for order in (rows, rows[::-1], *_orders(rows, mine)):
+        result = stage(order)
+        assert not result.cards and not result.staged
+        assert result.staged_rejections == {"missing_rung": 1}
+
+
+def test_two_fields_on_one_rung_are_a_rung_held_twice():
+    rows = ladder_of_fields()
+    twin = deepcopy(rows[1])
+    twin.update(id=89, external_id="arbitrary-89")
+    for o in twin["outcomes"]:
+        o.update(id=o["id"] + 700, market_id=89, external_id=o["external_id"] + "-twin")
+    option_of(rows[0], 3)["last_updated"] = NOW - timedelta(hours=13)
+    result = stage(rows + [twin])
+    assert not result.staged and result.staged_rejections == {"duplicate_rung": 1}
+
+
+@pytest.mark.parametrize("fault", list(_ELSEWHERE))
+@pytest.mark.parametrize("shape", [ladder, podium, ladder_of_fields])
+def test_an_option_filed_under_two_markets_refuses_the_group_though_its_contender_is_left_out(
+    shape, fault
+):
+    rows = shape()
+    option = rows[1]["outcomes"][0]
+    option.update(_ELSEWHERE[fault])
+    assert len(stage(rows).staged) == 1
+    # A market of no group at all holds an option with the same number.
+    stray = market(990, 3)
+    stray.update(name="Elsewhere entirely", group_id="elsewhere", market_metadata={})
+    leg(stray, 1, 0.5)
+    stray["outcomes"][0]["id"] = option["id"]
+    for order in (rows + [stray], [stray] + rows):
+        result = stage(order)
+        assert not result.cards and not result.staged
+        assert result.staged_rejections == {"duplicate_leg": 1}
+
+
+@pytest.mark.parametrize("fault", list(_ELSEWHERE))
+def test_two_contenders_of_one_name_refuse_the_group_though_one_is_left_out(fault):
+    entities = deepcopy(ENTITIES)
+    entities[5]["canonical_name"] = entities[4]["canonical_name"]
+    rows = ladder()
+    for m in of(rows, 5):
+        m["outcomes"][0]["name"] = entities[5]["canonical_name"]
+
+    def run(order):
+        return build_cu_comparisons(
+            order, entities, TEAMS, as_of=NOW, reserved_market_ids=(), stage_partial=True
+        )
+
+    assert run(rows).group_rejections == {"ambiguous_name": 1}
+    of(rows, 5)[1]["outcomes"][0].update(_ELSEWHERE[fault])
+    for order in (rows, rows[::-1]):
+        result = run(order)
+        assert not result.cards and not result.staged
+        assert result.staged_rejections == {"ambiguous_name": 1}
+
+
 # ---------------------------------------------------------- how much may be withheld
 
 
@@ -1140,6 +1304,135 @@ def test_a_repeated_option_still_stops_the_field(twin, fault):
     option_of(rows[1], 2)["external_id"] = option_of(rows[1], twin)["external_id"]
     result = stage(rows)
     assert not result.staged and result.staged_rejections == {"wrong_outcome": 1}
+
+
+# ------------------------------------ a fault of its own never rescues a refused group
+
+_BASES = {
+    "ladder": ladder,
+    "named": lambda: named(ladder()),
+    "monthly": lambda: monthly(named(ladder())),
+    "pairs": lambda: two_sided(ladder()),
+    "kalshi pairs": lambda: two_sided_on("kalshi"),
+    "polymarket pairs": lambda: two_sided_on("polymarket"),
+    "podium": podium,
+    "field ladder": ladder_of_fields,
+}
+_QUOTED = ("current_yes_bid", "current_probability", "current_yes_ask")
+_OWN_FAULTS = {
+    "stale": {"last_updated": NOW - timedelta(hours=13)},
+    "unpriced": {"current_probability": None},
+    "no bid": {"current_yes_bid": None},
+    "no ask": {"current_yes_ask": None},
+    "no quote": dict.fromkeys(_QUOTED),
+}
+
+
+def _contender(m, option):
+    return m["id"] // 10 if m["market_type"] == "claim" else NAMES.index(option["name"]) + 1
+
+
+def _refuse(rng, rows):
+    """One thing that refuses the whole group, wherever it is put. Returns the options
+    whose quotes are now the evidence of it: clearing one of those is a different book,
+    not a hidden one. ``None`` when the thing does not fit these rows."""
+    fields = rows[0]["market_type"] != "claim"
+    m = rng.choice(rows)
+    option = rng.choice(m["outcomes"])
+    here = {o["id"] for o in m["outcomes"]}
+    everywhere = {o["id"] for row in rows for o in row["outcomes"]}
+    kinds = "rung contender crossed wide settled closed not_live rising full identity filed twice"
+    kind = rng.choice(kinds.split())
+    if kind == "rung" and not fields:
+        # One contender alone keeps this rung: it is missing for all the others.
+        rows[:] = [row for row in rows if row["id"] % 10 != m["id"] % 10 or row is m]
+        return set()
+    if kind == "contender":
+        if fields:
+            without_contender(m, _contender(m, option))
+        else:
+            rows.remove(m)
+        return set()
+    if kind in ("crossed", "wide"):
+        _spoil(option, "bad_book" if kind == "crossed" else "wide_spread", {})
+        return here
+    if kind == "settled":
+        option["is_winner"] = True
+        return here
+    if kind == "closed":
+        m["resolution_date"] = NOW - timedelta(minutes=1)
+        return here
+    if kind == "not_live":
+        m["status"] = "closed"
+        return here
+    if kind == "rising" and "ranking" not in m["name"]:
+        mine = sorted(
+            (
+                (row["id"], o)
+                for row in rows
+                for o in (row["outcomes"] if fields else row["outcomes"][:1])
+                if _contender(row, o) == _contender(m, option)
+            ),
+            key=lambda found: found[0],
+        )
+        chance = round(mine[0][1]["current_probability"] + 0.03, 4)
+        mine[-1][1].update(
+            current_probability=chance, current_yes_bid=chance - 0.02, current_yes_ask=chance + 0.02
+        )
+        return everywhere
+    if kind == "full" and "ranking" in m["name"]:
+        for quote in _QUOTED:
+            option[quote] = round(option[quote] + 0.14, 4)
+        return everywhere
+    if kind == "identity" and len(m["outcomes"]) > 1:
+        m["outcomes"][1]["external_id"] = m["outcomes"][0]["external_id"]
+        return here
+    if kind == "filed" and len(rows) > 1:
+        other = rng.choice([row for row in rows if row is not m])
+        rng.choice(other["outcomes"])["id"] = option["id"]
+        return everywhere
+    if kind == "twice" and len(m["outcomes"]) == 2 and m["outcomes"][0]["name"] == "Yes":
+        disagree(m, m["source"])
+        return everywhere
+    return None
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_a_fault_of_its_own_never_turns_a_refused_group_into_a_staged_one(seed):
+    """The rule behind every review finding on #16673, asked of invented groups at random.
+
+    A group refused for something that is the whole group's (a missing rung, a crossed
+    book, a curve that rises, a rank with no room) stays refused when a contender's
+    quote is also aged, or was also not sent. In whatever order the rows come.
+    """
+    rng = random.Random(seed)
+    checked = 0
+    for _ in range(90):
+        rows = rng.choice(list(_BASES.values()))()
+        evidence = _refuse(rng, rows)
+        if evidence is None:
+            continue
+        clean = stage(deepcopy(rows))
+        assert clean.cards == build(deepcopy(rows)).cards
+        if clean.cards or clean.staged:
+            # Not refused after all: a podium keeps its room without one contender.
+            continue
+        refused = dict(clean.staged_rejections)
+        said = []
+        for _ in range(rng.choice((1, 1, 2, 3))):
+            option = rng.choice(rng.choice(rows)["outcomes"])
+            fault = rng.choice(list(_OWN_FAULTS))
+            if option["id"] in evidence:
+                fault = "stale"
+            option.update(_OWN_FAULTS[fault])
+            said.append((option["id"], fault))
+        rng.shuffle(rows)
+        for order in (rows, [{**m, "outcomes": m["outcomes"][::-1]} for m in rows[::-1]]):
+            result = stage(deepcopy(order))
+            assert not result.cards and not result.staged, (refused, said)
+            assert result.staged_rejections == refused, said
+        checked += 1
+    assert checked > 60
 
 
 # --------------------------------------------------------------- the offline replay
