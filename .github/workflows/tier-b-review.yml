@@ -24,7 +24,9 @@ concurrency:
   # Only a push to an ordinary PR cancels the run in flight: its head is gone.
   # A label, a reopen, a ready-for-review or a CI completion queues behind a
   # running review and then finds its verdict. A study PR is never cancelled.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && !contains(github.event.pull_request.labels.*.name, 'eval-candidate') }}
+  # The group is the branch name alone, so a push from a fork that reuses a
+  # name here must cancel nothing: only this repository's own branch does.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository && !contains(github.event.pull_request.labels.*.name, 'eval-candidate') }}
 jobs:
   review:
     if: >-

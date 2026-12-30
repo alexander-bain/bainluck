@@ -279,9 +279,10 @@ test('native cap, trusted policy, exact checkout and CI skip are wired in the wo
   // supersedes the review of the head it replaced (#11042).
   const cancel = review.match(/^  cancel-in-progress: \$\{\{ (.+) \}\}$/m)?.[1];
   assert.ok(cancel, 'cancel-in-progress is one expression');
-  const cancels = (event_name, action, labels) => Boolean(new Function('github', 'contains', `return (${
+  const cancels = (event_name, action, labels, from = 'owner/repo') => Boolean(new Function('github', 'contains', `return (${
     cancel.replaceAll('github.event.pull_request.labels.*.name', 'github.event.pull_request.labels.map(l => l.name)')})`)(
-    {event_name, event: {action, ...(labels && {pull_request: {labels: labels.map(name => ({name}))}})}},
+    {event_name, repository: 'owner/repo', event: {action, ...(labels && {pull_request: {
+      labels: labels.map(name => ({name})), head: {repo: {full_name: from}}}})}},
     (list, value) => list.includes(value)));
   assert.equal(cancels('pull_request', 'synchronize', ['tier-b', 'eval-candidate']), false);
   assert.equal(cancels('pull_request', 'synchronize', ['eval-candidate']), false);
@@ -290,6 +291,8 @@ test('native cap, trusted policy, exact checkout and CI skip are wired in the wo
     assert.equal(cancels('pull_request', action, ['tier-b']), false, action);
   }
   assert.equal(cancels('pull_request', 'synchronize', ['tier-b']), true);
+  // The group is the branch name alone: a fork's push under the same name cancels nothing.
+  assert.equal(cancels('pull_request', 'synchronize', ['tier-b'], 'fork/repo'), false);
   assert.match(ci, /change-scope:\n(?:\s+#.*\n)*\s+if:.*!contains\(github.event.pull_request.labels\.\*\.name, 'eval-candidate'\)/);
   assert.match(ci, /search-recall:\n\s+needs:.*\n\s+if:.*!contains\(github.event.pull_request.labels\.\*\.name, 'eval-candidate'\)/);
 });

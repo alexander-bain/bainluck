@@ -52,6 +52,7 @@ function ci(conclusion, {event = 'pull_request', actor = 'owner', from = repo, b
 const shapes = {
   push: pr('synchronize'),
   push_to_a_study_pr: pr('synchronize', {labels: ['tier-b', 'eval-candidate']}),
+  push_from_a_fork_with_the_same_branch_name: pr('synchronize', {from: 'fork/repo'}),
   tier_b_label_added: pr('labeled', {label: 'tier-b'}),
   another_label_added: pr('labeled', {label: 'bug'}),
   study_label_added: pr('labeled', {label: 'eval-candidate', labels: ['tier-b', 'eval-candidate']}),
@@ -208,6 +209,10 @@ def test_only_a_push_to_an_ordinary_pr_cancels_a_review_in_flight():
     assert {name for name, event in events.items() if event["cancels"]} == {"push"}
     # The study's runs are never cancelled, and neither is a review by a label or by CI.
     assert not events["push_to_a_study_pr"]["cancels"]
+    # A fork's branch of the same name lands in the same group (the name is all the group
+    # holds), so its push must not be able to stop a review of this repository's branch.
+    fork = events["push_from_a_fork_with_the_same_branch_name"]
+    assert fork["group"] == events["ci_green"]["group"] and not fork["cancels"] and not fork["reviews"]
     assert not events["ci_green"]["cancels"] and not events["tier_b_label_added"]["cancels"]
 
 
