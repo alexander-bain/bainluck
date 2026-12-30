@@ -85,7 +85,6 @@ def play(bot: Bot, client: Any, cards: list[Any], day_iso: str, budget: JobBudge
         max_retries=0,
         job_budget=budget,
         model_override=bot.model,
-        **({"effort_override": "low"} if bot.key == "fable" else {}),
     )
     game = read_game(cards, _extract_response_text(result.response))
     logger.info(
