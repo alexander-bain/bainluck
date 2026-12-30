@@ -4744,3 +4744,100 @@ class FunnelStepCounter(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=func.now(), onupdate=func.now()
     )
+
+
+class ResearchTrialManifest(Base):
+    """Write-once immutable pre-offer research trial manifest (#16355).
+
+    Separates ``public_metadata`` (safe for unsealed reads) from
+    ``sealed_payload`` (pre-offer ground truth / arms / frozen model scores).
+    PostgreSQL triggers reject ``UPDATE``, ``DELETE``, and ``TRUNCATE`` with
+    SQLSTATE ``55000``; the exact same DDL lives in
+    ``app.utils.trial_manifest_contract`` and the Alembic migration.
+    """
+
+    __tablename__ = "research_trial_manifests"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    trial_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    batch_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    snapshot_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    item_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_historical_backfill: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    public_metadata: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
+    sealed_payload: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
+    frozen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    historical_frozen_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_by: Mapped[str] = mapped_column(
+        String(80), nullable=False, default="system", server_default="system"
+    )
+
+    __table_args__ = (
+        UniqueConstraint("trial_key", name="uq_research_trial_manifests_trial_key"),
+        CheckConstraint("item_count >= 1", name="ck_rtm_item_count_pos"),
+        CheckConstraint(
+            "(is_historical_backfill = false AND historical_frozen_at IS NULL) "
+            "OR (is_historical_backfill = true AND historical_frozen_at IS NOT NULL)",
+            name="ck_rtm_historical_provenance",
+        ),
+        Index(
+            "ix_research_trial_manifests_batch_frozen",
+            "batch_id",
+            frozen_at.desc(),
+        ),
+    )
+
+
+def _install_trial_manifest_triggers(target, connection, **kw) -> None:
+    if connection.dialect.name != "postgresql":
+        return
+    from app.utils.trial_manifest_contract import (
+        CREATE_ROW_IMMUTABILITY_FN_SQL,
+        CREATE_ROW_IMMUTABILITY_TRIGGER_SQL,
+        CREATE_TRUNCATE_IMMUTABILITY_FN_SQL,
+        CREATE_TRUNCATE_IMMUTABILITY_TRIGGER_SQL,
+        DROP_ROW_IMMUTABILITY_TRIGGER_SQL,
+        DROP_TRUNCATE_IMMUTABILITY_TRIGGER_SQL,
+        SHA256_PATTERN,
+        TABLE_NAME,
+        TRIAL_KEY_PATTERN,
+    )
+
+    # PostgreSQL-only regex CHECK constraints (SQLite lacks `~`, so ORM
+    # Base.metadata.create_all stays portable while PG enforces identical rules
+    # to the Alembic migration).
+    for sql in (
+        f"ALTER TABLE {TABLE_NAME} DROP CONSTRAINT IF EXISTS ck_rtm_trial_key_fmt",
+        f"ALTER TABLE {TABLE_NAME} ADD CONSTRAINT ck_rtm_trial_key_fmt "
+        f"CHECK (trial_key ~ '{TRIAL_KEY_PATTERN}')",
+        f"ALTER TABLE {TABLE_NAME} DROP CONSTRAINT IF EXISTS ck_rtm_sha256_hex",
+        f"ALTER TABLE {TABLE_NAME} ADD CONSTRAINT ck_rtm_sha256_hex "
+        f"CHECK (manifest_sha256 ~ '{SHA256_PATTERN}')",
+        CREATE_ROW_IMMUTABILITY_FN_SQL,
+        DROP_ROW_IMMUTABILITY_TRIGGER_SQL,
+        CREATE_ROW_IMMUTABILITY_TRIGGER_SQL,
+        CREATE_TRUNCATE_IMMUTABILITY_FN_SQL,
+        DROP_TRUNCATE_IMMUTABILITY_TRIGGER_SQL,
+        CREATE_TRUNCATE_IMMUTABILITY_TRIGGER_SQL,
+    ):
+        connection.execute(text(sql))
+
+
+sa_event.listen(
+    ResearchTrialManifest.__table__, "after_create", _install_trial_manifest_triggers
+)

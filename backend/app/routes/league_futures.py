@@ -39,7 +39,12 @@ from app.services.same_instant_refutation import same_instant_refuted_on_page
 from app.utils.aggregation import compute_aggregate_probability_tiered
 from app.utils.authority_tennis_names import is_doubles_name
 from app.utils.draw_priced_winner import sport_prices_a_draw
-from app.utils.outcome_display import normalize_display_probs
+from app.utils.outcome_display import (
+    display_field_is_complete,
+    encode_one_cent_kalshi_bounds,
+    mark_kalshi_ask_ceilings,
+    normalize_display_probs,
+)
 from app.utils.futures_market_snapshot import (
     normalized_field_comparisons,
     reader_change_24h,
@@ -3245,11 +3250,11 @@ def _serialize_outcomes(
     # set is computed over the whole market, so testing its truthiness would
     # gate the squeeze on ids that need not appear in `rows` at all. What the
     # gate has to describe is what THIS payload refused to print.
-    prices_withheld = 0
+    refused: set[int] = set()
     for row in rows:
         if row["id"] in (withheld_ids or ()):
             row["probability"] = None
-            prices_withheld += 1
+            refused.add(row["id"])
             # The 24h-change twin of the same refused number. This payload's
             # spelling of `probability_change_24h`, which is in the detail
             # route's `WITHHELD_PRICE_FIELDS` for the reason that applies
@@ -3278,15 +3283,40 @@ def _serialize_outcomes(
     # field into the squeeze band and Agit Kabayel's 87% printed as 77%. The two
     # surfaces have to gate together or the board they now agree on divides by
     # two different numbers again (#7016).
+    #
+    # #14071 — AND A ROW NOBODY BIDS ON IS NOT A HOLE IN THE FIELD. Ruling 418-A
+    # refuses an open Kalshi outcome with a zero bid, so it is in `withheld_ids`,
+    # and until now any refused row made this field "incomplete": a board with an
+    # unbid tail arrived with raw prices and no whole percents, and each card
+    # rounded for itself. Its own page printed 31, 26, 21, 14 and 5 where the
+    # league page printed 31, 26, 21, 15 and 6. The market's page asks two more
+    # things first, and these are its calls in its order: which rows carry a
+    # recorded bid (`mark_kalshi_ask_ceilings`), and whether every refused row is
+    # a fresh zero bid, which takes no share (`display_field_is_complete`). A row
+    # refused for any other reason still leaves the field incomplete, as #7103
+    # requires. A reading far behind the rest of its board is not fresh: the
+    # page's own staleness rule, read off the rows already in memory.
+    stale: set[int] = set()
+    if market_status == "open":
+        from app.utils.market_staleness import stale_observation_keys
+
+        stale = stale_observation_keys(
+            (o.id, getattr(o, "last_updated", None)) for o in ordered if o.id not in trades
+        )
+    sources = {o.id: o for o in ordered}
+    mark_kalshi_ask_ceilings(market, rows, sources, stale_outcome_ids=stale)
+    field_complete = not trades and display_field_is_complete(
+        market, ordered, withheld_ids=refused, stale_outcome_ids=stale
+    )
     comparisons = normalized_field_comparisons(
         market,
         rows,
-        field_complete=prices_withheld == 0 and not trades,
+        field_complete=field_complete,
     )
     scaled = normalize_display_probs(
         rows,
         mutually_exclusive=getattr(market, "mutually_exclusive", True),
-        field_complete=prices_withheld == 0 and not trades,
+        field_complete=field_complete,
         question=getattr(market, "name", None),
     )
     if comparisons is not None:
@@ -3315,6 +3345,13 @@ def _serialize_outcomes(
             displayed_probability=row["probability"],
         )
         row["source_mark"] = mark
+    # The page's last step on these numbers, after its marks as here: an open
+    # one-cent ask nobody bids under is a bound, not a 1% quote.
+    encode_one_cent_kalshi_bounds(market, preview, sources)
+    # The two markers were evidence for the allocation above. No card reads them.
+    for row in rows:
+        row.pop("kalshi_no_bid", None)
+        row.pop("ask_ceiling", None)
     return preview
 
 

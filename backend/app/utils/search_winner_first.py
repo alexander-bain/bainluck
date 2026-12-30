@@ -19,6 +19,15 @@ for fewest all lead. Every other market, the narrower winner boards included, st
 the ordinary order put it, and when even the best board has more than
 ``MOST_OTHER_WORDS`` such words nothing leads. Which titles a search reaches is not
 decided here.
+
+One board is not counted by its words (#16893). Where a review has named one market the
+event's own board ("NFL Super Bowl Winner", the board every venue's price of the title is
+blended on), that board has nothing beyond the event in its title, whatever league word
+the title carries. Counted by its words it has one ("NFL"): a venue's own copy of the
+same question ("2027 Pro Football Champion") was listed ahead of it, and where no such
+copy was in reach it tied with every board one word narrower ("... NFC Champion", "...
+MVP Winner") and the order they happened to come in decided which led. The caller says
+which board that is (``review_leads``); nothing here knows a market's number.
 """
 
 from __future__ import annotations
@@ -243,6 +252,11 @@ def is_the_events_winner_board(
     return fewest is not None and fewest <= MOST_OTHER_WORDS
 
 
+def _as_reviewed(fewest: int, board, review_leads: Callable | None) -> int:
+    """The count of a candidate board: none when a review named it the event's own."""
+    return 0 if review_leads is not None and review_leads(board) else fewest
+
+
 def as_shown(wordings: list[Wording], rewrite: Callable[[str], str]) -> list[Wording]:
     """The wordings, then each other wording of a nickname as a reader is shown it.
 
@@ -263,12 +277,13 @@ def winner_rows_first(
     is_market: Callable[[dict], bool],
     title_of: Callable[[dict], str | None],
     is_decided: Callable[[dict], bool],
+    review_leads: Callable[[dict], bool] | None = None,
 ) -> list[dict]:
     """A list of mixed rows (teams, games, markets) with the event's winner board first
     AMONG ITS MARKET ROWS. A stable partition of the market rows only: every other row
     keeps its place, the market rows keep theirs among themselves, and only the
     undecided boards with the fewest words beyond the event move to the first market
-    places. The same list when nothing moves."""
+    places. The same list when nothing moves. ``review_leads``: see the module."""
     places = [at for at, row in enumerate(rows) if is_market(row)]
     if len(places) < 2 or not wordings:
         return rows
@@ -278,7 +293,7 @@ def winner_rows_first(
             continue
         fewest = fewest_other_words([title_of(rows[at])], wordings)
         if fewest is not None:
-            counted[at] = fewest
+            counted[at] = _as_reviewed(fewest, rows[at], review_leads)
     best = min(counted.values(), default=None)
     if best is None or best > MOST_OTHER_WORDS:
         return rows
@@ -299,6 +314,7 @@ def winner_boards_first(
     wordings: list[Wording],
     names_it: Callable[[str, Wording], bool],
     is_decided: Callable[[object], bool],
+    review_leads: Callable[[object], bool] | None = None,
 ) -> list:
     """``markets`` with the searched event's own winner board first.
 
@@ -309,6 +325,9 @@ def winner_boards_first(
     fewest words beyond the event lead, in the order they came, when that count is at
     most ``MOST_OTHER_WORDS``. Every other market keeps its place after them. The same
     list comes back when nothing leads.
+
+    ``review_leads(market)`` says a review named this market the event's own board. Such
+    a board, when it is a candidate, has no word beyond the event (see the module).
     """
     if len(markets) < 2 or not wordings:
         return markets
@@ -318,7 +337,7 @@ def winner_boards_first(
             continue
         fewest = fewest_other_words(titles_of(market), wordings, names_it)
         if fewest is not None:
-            counted[index] = fewest
+            counted[index] = _as_reviewed(fewest, market, review_leads)
     best = min(counted.values(), default=None)
     if best is None or best > MOST_OTHER_WORDS:
         return markets

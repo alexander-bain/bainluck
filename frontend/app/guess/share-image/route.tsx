@@ -13,6 +13,7 @@ import {
   parseChallengeParams,
   pickPreviewSubjects,
 } from "@/lib/guess/sharePreview";
+import { readCardNumber } from "@/lib/guess/oneQuestion";
 import { unfurlImageOptions } from "@/lib/unfurlImageCache";
 
 export const runtime = "edge";
@@ -26,7 +27,7 @@ export async function GET(request: NextRequest) {
   const pack = await fetchPackForMetadata(day);
   if (pack && searchParams.get("q") === "1") {
     return new ImageResponse(
-      renderQuestionShareCard(pack.cards[0]),
+      renderQuestionShareCard(pack.cards[(readCardNumber(searchParams.get("card")) ?? 1) - 1] ?? pack.cards[0]),
       unfurlImageOptions({ width: GUESS_IMAGE_WIDTH, height: GUESS_IMAGE_HEIGHT }, "moving"),
     );
   }

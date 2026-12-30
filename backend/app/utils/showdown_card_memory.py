@@ -14,10 +14,13 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, TypeVar
 
+from app.utils.guess_story_clusters import story_cluster
+
 #: The most recent card ids read from one client. The website keeps 300.
 MAX_SEEN_CARD_IDS = 300
 #: Cards in a round, and so the width of one step of "how long ago".
 CARDS_PER_STEP = 10
+RECENT_CLUSTER_CARDS = 2 * CARDS_PER_STEP
 _LARGEST_CARD_ID = 2**31 - 1
 
 _Card = TypeVar("_Card", bound=Mapping[str, Any])
@@ -54,19 +57,38 @@ def split_by_memory(
     histories: Iterable[Sequence[int]],
     *,
     need: int,
+    recent_clusters: Iterable[str] = (),
 ) -> tuple[list[_Card], list[_Card]]:
-    """``(new to everyone, the repeats that may fill in)``, keeping input order.
+    """Two pools for the dealer, in order of preference.
 
-    The repeats come longest-unseen first, and only as far back as filling
-    ``need`` requires, rounded to a whole round's worth. So a card from the last
-    round is never on offer while an older one would do, and the caller still
-    has some choice for spreading topics.
+    Keep unseen cards on recently played boards behind fresh ones. When even
+    those cannot fill the round, all unseen cards are mandatory. Only then
+    offer exact repeats, oldest first and rounded to a whole round's worth.
     """
     since = cards_since_seen(histories)
-    new = [card for card in cards if int(card["card_id"]) not in since]
+    recent = set(recent_clusters)
     seen = [card for card in cards if int(card["card_id"]) in since]
+    for card in seen:
+        cid = int(card["card_id"])
+        if since[cid] < RECENT_CLUSTER_CARDS:
+            recent.add(story_cluster(card, card_id=cid))
+    fresh: list[_Card] = []
+    cooled: list[_Card] = []
+    for card in cards:
+        cid = int(card["card_id"])
+        if cid not in since:
+            if recent and story_cluster(card, card_id=cid) in recent:
+                cooled.append(card)
+            else:
+                fresh.append(card)
+    if len(fresh) >= need:
+        return fresh, []
+    if len(fresh) + len(cooled) >= need:
+        return fresh, cooled
+
+    new = fresh + cooled
     short_by = need - len(new)
-    if short_by <= 0 or not seen:
+    if not seen:
         return new, []
 
     def steps_ago(card: _Card) -> int:

@@ -241,7 +241,9 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
 # names one option of a long board, whether the card states that option's own number.
 #   (query, markers): every marker must hold.
 #     "market:<words>"  a market card whose title holds every word
-#     "first:<words>"   the title of the FIRST market card the page draws holds every word
+#     "first:<words>"   the title of the FIRST market card the page draws holds every word,
+#                       as whole words; "a b|c d" is met by either wording, and "=a b" only
+#                       by a title with no other word but a number (its year)
 #     "names:<text>"    ...and that card names this option: `matched_outcome`, or the
 #                       option the card leads with. Follows a "market:" marker.
 #     "team:<text>"     the first team card's name holds the text
@@ -257,41 +259,76 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
 # closed market, and a team with no page to link to is not drawn at all. A miss on
 # "first:" says which market the page opened with, so the ticket names what led.
 #
+# THE CHAMPION'S BOARD HAS TWO TITLES (#16893). Three Super Bowl searches missed
+# "first:nfl champion" the night that was filed, and the page had opened with the right
+# board: the title every venue's price is blended on is served as "NFL Super Bowl Winner"
+# (`futures_verified_title`), which holds no "champion". A venue's own copy reads "2027
+# NFL Champion", and it is what the page opens with while the reviewed board is not
+# current. Either title is the champion's board, so "first:" takes either. A title is
+# read by its whole words: "WNBA Champion" held "nba champion" letter for letter.
+# And these three are asked exactly ("="): "NFL: 2030 NFC Champion" holds "nfl" and
+# "champion" too, and a conference's board at the head of the page is not the title's.
+# So are the NBA's, baseball's and college basketball's title searches. Read loosely,
+# "nba champion" was met by eleven titles of the catalog copy, as the page prints them:
+# both conferences' boards, "Seed of NBA Champion", "First-Time NBA Champion this
+# Season?", the in-season cup's. And it was not met by "NBA Championship Winner", which
+# is the title's own board. Each wording below is a title one of those boards is printed
+# under; a board printed under another one is a miss that names the title it opened with.
+# Both college tournaments are "march madness", so either one's national title board is.
+# Where such a search also asks "market:", it asks it by the same wordings: "market:" says
+# the title's board is on the page, "first:" that it leads. Asked by a word of its own
+# ("market:college basketball"), a page that opened with "NCAAB Championship Winner"
+# missed, and passed once any other card on the page happened to hold those two words.
+#
 # NAMED WITH NO PRICE IS NOT A MISS OF SEARCH (#16893). The night it was filed, "stanford march
 # madness" failed "names:stanford": the board was found and Stanford's line was on it, and
 # the venue had no price for Stanford that night. Search cannot state a number that does
 # not exist. The marker holds when the card names the option; a line with no price is
 # written in the evidence (`noted`) and files nothing.
 # ---------------------------------------------------------------------------
+_NBA_BOARDS = "=nba champion|=nba championship winner|=nba finals winner|=nba finals champion"
+_MLB_BOARDS = (
+    "=mlb champion|=mlb world series champion|=world series champion"
+    "|=mlb world series winner|=world series winner|=mlb championship winner"
+)
+_COLLEGE_BASKETBALL_BOARDS = (
+    "=men's college basketball national champion|=men's college basketball champion"
+    "|=women's college basketball national champion|=women's college basketball champion"
+    "|=college basketball national champion|=college basketball champion"
+    "|=ncaab championship winner|=ncaab national champion|=ncaab champion"
+)
+_NBA_TITLE = f"first:{_NBA_BOARDS}"
+_MLB_TITLE = f"first:{_MLB_BOARDS}"
+_COLLEGE_BASKETBALL_TITLE = f"first:{_COLLEGE_BASKETBALL_BOARDS}"
 GOLD_FAMILY: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("stanford march madness", ("market:college basketball champion", "names:stanford",)),
     ("duke march madness", ("market:college basketball champion", "names:duke",)),
     ("stanford final four", ("market:college basketball", "shows",)),
-    ("march madness", ("market:college basketball", "first:college basketball champion",)),
+    ("march madness", (f"market:{_COLLEGE_BASKETBALL_BOARDS}", _COLLEGE_BASKETBALL_TITLE,)),
     ("final four", ("market:final four",)),
     ("rory mcilroy masters", ("market:masters", "names:mcilroy",)),
     ("scottie scheffler masters", ("market:masters", "names:scheffler",)),
     ("masters", ("concept:event:golf:",)),
     ("rory mcilroy", ("market:mcilroy",)),
-    ("nba finals", ("market:nba", "first:nba champion",)),
+    ("nba finals", (f"market:{_NBA_BOARDS}", _NBA_TITLE,)),
     ("nba champion", ("market:nba champion",)),
     ("celtics nba finals", ("market:nba", "names:celtics",)),
     ("lakers nba finals", ("market:nba", "names:lakers",)),
     # A winner question opens with the board that says who wins (#14073), not with the
     # ad, halftime and attendance markets that only hold the event's name. The bare name
     # of a marquee championship asks for its winner too (ruled 2026-12-27).
-    ("super bowl", ("first:nfl champion",)),
+    ("super bowl", ("first:=nfl champion|=nfl super bowl winner",)),
     # Its ad and halftime markets, which no venue titles the way a fan types them.
     ("super bowl ads", ("shows",)),
     ("super bowl commercials", ("shows",)),
     ("super bowl halftime", ("market:halftime",)),
-    ("who will win the super bowl", ("first:nfl champion",)),
-    ("super bowl winner", ("first:nfl champion",)),
-    ("who will win march madness", ("first:college basketball champion",)),
-    ("world series winner", ("first:mlb champion",)),
+    ("who will win the super bowl", ("first:=nfl champion|=nfl super bowl winner",)),
+    ("super bowl winner", ("first:=nfl champion|=nfl super bowl winner",)),
+    ("who will win march madness", (_COLLEGE_BASKETBALL_TITLE,)),
+    ("world series winner", (_MLB_TITLE,)),
     ("chiefs super bowl", ("market:nfl champion", "names:kansas city",)),
     ("patriots super bowl", ("market:nfl champion", "names:new england",)),
-    ("world series", ("market:world series", "first:mlb champion",)),
+    ("world series", (f"market:{_MLB_BOARDS}", _MLB_TITLE,)),
     ("dodgers world series", ("market:world series champion", "names:dodgers",)),
     ("yankees world series", ("market:world series champion", "names:yankees",)),
     ("stanley cup", ("market:stanley cup",)),
@@ -499,6 +536,26 @@ def _family_card_names(card: dict, option: str) -> str | None:
     return None
 
 
+_TITLE_WORD = re.compile(r"[^\W_]+")
+
+
+def _title_holds_a_wording(title: str, wordings: str) -> bool:
+    """One of the "|"-separated wordings has every word among the title's whole words.
+
+    A wording written "=a b" is met only by a title that says nothing more: every
+    word of the title that is not a number is one of the wording's. "NFL: 2030 NFC
+    Champion" holds "nfl champion" and is a conference's board, not the title's.
+    """
+    held = set(_TITLE_WORD.findall(title.lower()))
+    said = {word for word in held if not word.isdigit()}
+    for wording in wordings.split("|"):
+        # Read as the title is, so "men's" is the two words the title's "Men's" is.
+        words = set(_TITLE_WORD.findall(wording))
+        if words and words <= held and (not wording.startswith("=") or said <= words):
+            return True
+    return False
+
+
 def _family_marker_reading(payload: Any, markers: tuple[str, ...]) -> tuple[list[str], list[str]]:
     """(the markers this page does not meet, what is worth writing beside them). Pure."""
     if not isinstance(payload, dict):
@@ -510,19 +567,28 @@ def _family_marker_reading(payload: Any, markers: tuple[str, ...]) -> tuple[list
         kind, _, text = marker.partition(":")
         text = text.strip().lower()
         if kind == "market":
-            words = text.split()
-            found = [
-                card
-                for card in _family_market_cards(payload)
-                if words and all(w in str(card.get("name") or "").lower() for w in words)
-            ]
+            cards = _family_market_cards(payload)
+            if text.startswith("=") or "|" in text:
+                # Asked by title, as "first:" is and of any card: the same wordings, so
+                # the two never disagree about which board is the title's.
+                found = [
+                    card
+                    for card in cards
+                    if _title_holds_a_wording(str(card.get("name") or ""), text)
+                ]
+            else:
+                words = text.split()
+                found = [
+                    card
+                    for card in cards
+                    if words and all(w in str(card.get("name") or "").lower() for w in words)
+                ]
             ok = bool(found)
         elif kind == "first":
             # The first market card the page draws, where a "market:" marker takes any card.
             card = first_market(payload)
-            words = text.split()
             title = str(card.get("name") or "") if card else ""
-            ok = bool(words) and all(w in title.lower() for w in words)
+            ok = _title_holds_a_wording(title, text)
             if not ok:
                 noted.append(
                     f"{marker}: the page opens with {title!r}"

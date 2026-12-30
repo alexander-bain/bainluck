@@ -55,6 +55,7 @@ from app.services.anchor_channel import (
     find_event_by_anchor,
     record_anchor,
 )
+from app.utils.authority_agreement import is_placeholder
 from app.utils.espn_helpers import commence_correction_inverts_completion
 from app.utils.espn_id_stamp import espn_id_holder
 from app.utils.event_completion import (
@@ -550,9 +551,37 @@ async def find_or_create_event(
                         session, identity.claim, event
                     ),
                 )
+                prior_home_placeholder = is_placeholder(event.home_team_name)
+                prior_away_placeholder = is_placeholder(event.away_team_name)
                 _update_fields_by_priority(
                     event, identity, same_record=same_record,
                 )
+                home_filled = (
+                    prior_home_placeholder
+                    and not is_placeholder(event.home_team_name)
+                    and bool((event.home_team_name or "").strip())
+                )
+                away_filled = (
+                    prior_away_placeholder
+                    and not is_placeholder(event.away_team_name)
+                    and bool((event.away_team_name or "").strip())
+                )
+                if home_filled or away_filled:
+                    # Keep #1918 row_name <-> FK aligned when replacing a
+                    # placeholder side (e.g. away_team_id pointing at 'TBD').
+                    from app.utils.event_team_linking import resolve_team_ids_for_new_event
+
+                    resolved_home_id, resolved_away_id = await resolve_team_ids_for_new_event(
+                        session,
+                        sport_id=sport_id,
+                        home_team_name=event.home_team_name,
+                        away_team_name=event.away_team_name,
+                        source=f"event_registry:{identity.claim.source}",
+                    )
+                    if home_filled:
+                        event.home_team_id = resolved_home_id
+                    if away_filled:
+                        event.away_team_id = resolved_away_id
                 await session.flush()
                 # A correspondence is established when a previously-empty column
                 # just took this id, or when the provider has no column that
@@ -1102,7 +1131,67 @@ async def _structured_matches(
             )
             if found:
                 return found
+
+        # #16899: One-sided placeholder reconciliation (e.g. "TBD @ Utah Utes"
+        # once an id-anchored schedule claim names "Miami Hurricanes @ Utah Utes").
+        # Only when exact both-teams matching (including college aliases) found
+        # nothing, only for scheduled rows with exactly one placeholder side,
+        # always gated by `_could_be_this_game`, and only when the candidate is
+        # unique so we never guess across ambiguous multi-TBD slots.
+        if (
+            (home_team or "").strip()
+            and (away_team or "").strip()
+            and not is_placeholder(home_team)
+            and not is_placeholder(away_team)
+        ):
+            placeholder_matches = [
+                candidate
+                for candidate in candidates
+                if candidate.status == "scheduled"
+                and _match_one_sided_placeholder(candidate, home_team, away_team) is not None
+                and _could_be_this_game(candidate, commence_time, claim)
+            ]
+            if len(placeholder_matches) == 1:
+                return placeholder_matches
     return [candidate for _, candidate in matches]
+
+
+def _match_one_sided_placeholder(
+    candidate: Event,
+    home_team: str,
+    away_team: str,
+) -> Optional[bool]:
+    """Return False (normal), True (swapped), or None if not a one-sided TBD match.
+
+    Matches only when the incoming claim names two real teams and the candidate
+    row has exactly one placeholder side (``is_placeholder`` from
+    ``authority_agreement``) whose known real side matches the corresponding
+    incoming team via ``names_match_one_team``.
+    """
+    if (
+        not (home_team or "").strip()
+        or not (away_team or "").strip()
+        or is_placeholder(home_team)
+        or is_placeholder(away_team)
+    ):
+        return None
+    cand_home_ph = is_placeholder(candidate.home_team_name)
+    cand_away_ph = is_placeholder(candidate.away_team_name)
+    if cand_home_ph == cand_away_ph:
+        # Either neither side is a placeholder (handled by exact both-teams match)
+        # or both sides are placeholders (no real club anchors which game this is).
+        return None
+    if cand_home_ph:
+        if names_match_one_team(away_team, candidate.away_team_name):
+            return False
+        if names_match_one_team(home_team, candidate.away_team_name):
+            return True
+        return None
+    if names_match_one_team(home_team, candidate.home_team_name):
+        return False
+    if names_match_one_team(away_team, candidate.home_team_name):
+        return True
+    return None
 
 
 def _could_be_this_game(
@@ -1405,12 +1494,38 @@ def _update_fields_by_priority(
     incoming_priority = _SOURCE_PRIORITY.get(identity.claim.source, 0)
     current_priority = _SOURCE_PRIORITY.get(event.commence_time_source or "", 0)
 
+    swapped_placeholder = _match_one_sided_placeholder(
+        event, identity.home_team_name, identity.away_team_name
+    )
+    if swapped_placeholder is True:
+        aligned_home = identity.away_team_name
+        aligned_away = identity.home_team_name
+    else:
+        aligned_home = identity.home_team_name
+        aligned_away = identity.away_team_name
+
     if incoming_priority > current_priority:
-        # Higher-priority source: update team names.
-        if identity.home_team_name:
-            event.home_team_name = identity.home_team_name
-        if identity.away_team_name:
-            event.away_team_name = identity.away_team_name
+        # Higher-priority source: update team names, but never replace a real
+        # team name with a placeholder token such as "TBD".
+        if aligned_home and (
+            is_placeholder(event.home_team_name) or not is_placeholder(aligned_home)
+        ):
+            event.home_team_name = aligned_home
+        if aligned_away and (
+            is_placeholder(event.away_team_name) or not is_placeholder(aligned_away)
+        ):
+            event.away_team_name = aligned_away
+    elif (
+        swapped_placeholder is not None
+        and (incoming_priority >= current_priority or same_record)
+        and getattr(event, "status", None) not in ("completed", "closed")
+    ):
+        # #16899: Fill a one-sided placeholder (e.g. "TBD") with the aligned
+        # real team name even at equal priority (or on a same-record update).
+        if is_placeholder(event.home_team_name) and aligned_home:
+            event.home_team_name = aligned_home
+        if is_placeholder(event.away_team_name) and aligned_away:
+            event.away_team_name = aligned_away
 
     # commence_time has its own authority question, because it accepts one thing
     # the team names do not: the owning provider revising its own record (q066b).

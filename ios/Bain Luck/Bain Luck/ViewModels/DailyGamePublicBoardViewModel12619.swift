@@ -385,7 +385,9 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         }
 
         do {
-            let response = try await loader(requestedDay, targetPage, Self.defaultPageSize, entryId)
+            let response = try await askAgainIfCalledOff { [loader] in
+                try await loader(requestedDay, targetPage, Self.defaultPageSize, entryId)
+            }
             let daySnapshots = snapshotStore.confirmedSelfSnapshots(dayPT: response.day)
             let currentActiveGroup: String? = hasExplicitActiveGroup545 ? activeGroupCode545 : groupCode
             let responseConflictKey = "\(response.day)|\(groupCode ?? "")"

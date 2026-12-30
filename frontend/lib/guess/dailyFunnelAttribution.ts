@@ -163,6 +163,12 @@ export function captureDailyFunnelAttribution(
   return inMemoryUtm;
 }
 
+/** Card 6 counts only for the versions of what comes before it. The Daily funnel has no such step. */
+export function recordCardSixForVersions(roundKey: string): void {
+  const utm = inMemoryUtm ?? captureDailyFunnelAttribution();
+  countVersionStep("card_6", roundKey, utm);
+}
+
 /** Whether this page load has counted `step` for that day's cards. A reload starts over. */
 export function dailyFunnelStepCounted(step: DailyFunnelStep, roundKey: string): boolean {
   return firedSteps.has(`${roundKey}:${step}`);

@@ -13,16 +13,16 @@ import { ManualChallengeLink } from "./BackTomorrowChecklist";
 import { QUIET } from "./playStyles";
 
 /**
- * The link holds the day and the answer tapped, and nothing else about the sender. `tag` says
- * which screen it was sent from.
+ * The link holds the day, the answer tapped and, past card 1, which card it was. Nothing else about
+ * the sender. `tag` says which screen it was sent from.
  */
-export function questionShareUrl(pack: GamePack, pick: number, tag: string = ONE_QUESTION_TAG): string {
+export function questionShareUrl(pack: GamePack, pick: number, tag: string = ONE_QUESTION_TAG, index = 0): string {
   return buildOutgoingShareUrl({
     path: "/guess",
     surface: "game",
     contentType: "game",
     itemId: pack.id,
-    params: { c: "invite", day: pack.id, ask: String(pick), utm_content: tag },
+    params: { c: "invite", day: pack.id, ask: String(pick), ...(index > 0 ? { card: String(index + 1) } : {}), utm_content: tag },
   });
 }
 
