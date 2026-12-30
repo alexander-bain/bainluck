@@ -48,7 +48,7 @@ test.each(fixtures)("server wire, both readers and expiry for $hub.slug", wire =
     expect(html).toContain(text);
     for (const quote of wire.feed.data.items[0].data.top_outcomes) {
       const printed = formatProbabilityPercent(quote.probability);
-      expect(html).toContain(printed.replace("<", "&lt;").replace(">", "&gt;"));
+      expect(html).toContain(printed.replace(/</g, "&lt;").replace(/>/g, "&gt;"));
     }
   }
   const cutoff = now + (6 * 60 - 2) * 60000;

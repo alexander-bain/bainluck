@@ -185,6 +185,7 @@ def write_machinery_caption(item: dict, *, now: datetime) -> dict:
                     "why_not": None,
                 }
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        # Withhold malformed snapshots below so one bad item cannot stop the batch.
         pass
     return {
         "caption": None,
