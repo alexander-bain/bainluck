@@ -70,6 +70,18 @@ describe("Ruling 740 — short privacy page", () => {
     expect(visible).toContain(
       "You can turn notifications and email off. To delete your account or ask about your information, write to us. Where you live may give you more rights; write to us for those too.",
     );
+    // Ruling 924: the page says what Meta is told before the site tells it.
+    expect(visible).toContain(
+      "If you come from one of our ads on Facebook or Instagram, we tell Meta when you play your fifth card, so it can show our ads to people who like to play. We do not send your answers, name or email. Meta&#x27;s code also collects your IP address, browser and device details and the page address, and uses cookies. Meta may use this to measure ads and choose who sees them, on its own apps and elsewhere.",
+    );
+    expect(visible).toContain(
+      "If you do not want us to tell Meta, press Decline on the privacy notice before your fifth card, or press either button in Privacy choices",
+    );
+    expect(visible).toContain(
+      "If your browser asks sites not to track or share, we do not tell Meta.",
+    );
+    expect(html).toContain('href="/preferences#telemetry"');
+    expect(html).toContain('href="https://www.aboutads.info/choices"');
     expect(visible).toContain("Bain Luck is not for children under 13.");
     expect(visible).toContain("privacy@bainluck.com");
     expect(html).toContain('href="mailto:privacy@bainluck.com"');

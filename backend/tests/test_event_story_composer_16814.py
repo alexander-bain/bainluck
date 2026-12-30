@@ -1252,3 +1252,384 @@ async def test_coverage_loss_8_8_7_and_recovery_8_7_8_stay_quiet_through_route(
     by_oid_p = {r["outcome_id"]: r["delta_1h_points"] for r in comp_partial_move["ripples"]}
     assert by_oid_p[8001] == pytest.approx((now_partial[8001] - base_partial[8001]) * 100.0, abs=0.1)
     assert by_oid_p[8002] == pytest.approx((now_partial[8002] - base_partial[8002]) * 100.0, abs=0.1)
+
+
+def test_ripples_withhold_settled_voided_graded_and_418a_pinned_markets():
+    """#16814: terminal/voided/graded and 418-A pinned/withheld sibling futures never emit open 1h badges."""
+    valid_open = _future(
+        market_id=500,
+        outcome_id=5001,
+        label="Win AFC East",
+        prob=0.62,
+        move_1h=0.045,
+        merge_group="nfl_afc_east_division",
+    )
+    candidates = [
+        valid_open,
+        {**_future(market_id=501, outcome_id=5011, label="Settled Div", prob=0.99, move_1h=0.05, merge_group="nfl_afc_east_division"), "status": "resolved"},
+        {**_future(market_id=502, outcome_id=5021, label="Voided Div", prob=0.50, move_1h=0.08, merge_group="nfl_afc_east_division"), "status": "voided"},
+        {**_future(market_id=503, outcome_id=5031, label="Cancelled Div", prob=0.50, move_1h=0.08, merge_group="nfl_afc_east_division"), "status": "cancelled"},
+        {**_future(market_id=504, outcome_id=5041, label="Postponed Div", prob=0.50, move_1h=0.08, merge_group="nfl_afc_east_division"), "status": "postponed"},
+        {**_future(market_id=505, outcome_id=5051, label="Flagged Settled", prob=0.50, move_1h=0.08, merge_group="nfl_afc_east_division"), "settled": True},
+        {**_future(market_id=506, outcome_id=5061, label="Graded Winner", prob=1.0, move_1h=0.08, merge_group="nfl_afc_east_division"), "is_winner": True},
+        {**_future(market_id=507, outcome_id=5071, label="Graded Source", prob=0.0, move_1h=-0.08, merge_group="nfl_afc_east_division"), "resolution_source": "api_settlement"},
+        {**_future(market_id=508, outcome_id=5081, label="Pinned Market", prob=0.55, move_1h=0.06, merge_group="nfl_afc_east_division"), "live_probability_pinned": {"pinned": True}},
+        {**_future(market_id=509, outcome_id=5091, label="Withheld Mark", prob=0.55, move_1h=0.06, merge_group="nfl_afc_east_division"), "source_mark": {"state": "withheld", "label": "Withheld"}},
+        {**_future(market_id=510, outcome_id=5101, label="Pinned Mark", prob=0.55, move_1h=0.06, merge_group="nfl_afc_east_division"), "source_mark": {"state": "pinned", "label": "Pinned"}},
+        {**_future(market_id=511, outcome_id=5111, label="Withheld Flag", prob=0.55, move_1h=0.06, merge_group="nfl_afc_east_division"), "source_mark": {"state": "quoted", "withheld": True}},
+    ]
+
+    ripples, ctx = build_cross_event_ripples(
+        home_team="Buffalo Bills",
+        away_team="Miami Dolphins",
+        home_futures=candidates,
+        away_futures=[],
+        sport_key="americanfootball_nfl",
+        phase="in_play",
+        game_last_updated=FRESH_GAME,
+        now=FIXED_NOW,
+    )
+
+    assert [r["market_id"] for r in ripples] == [500]
+    assert ctx["withheld_settled_count"] == 7
+    assert ctx["withheld_stale_count"] == 4
+
+
+def test_ripples_count_route_projected_graded_outcomes_as_settled_not_stale():
+    """#16814 / Checker #8210077587: outcomes passing through related_futures_quote_mark
+    arrive as source_mark={state:'none', reason:'result_unknown'} without raw grade fields.
+    The composer must count them as withheld_settled_count=1, withheld_stale_count=0,
+    while retracted grades remain eligible.
+    """
+    from types import SimpleNamespace
+    from app.utils.related_futures import related_futures_quote_mark
+    from app.utils.settlement_display import RETRACTED_SOURCE
+
+    mkt = SimpleNamespace(source="kalshi", status="open")
+    cases = [
+        ("is_winner", SimpleNamespace(is_winner=True, resolution_source=None)),
+        ("resolution_source", SimpleNamespace(is_winner=False, resolution_source="api_settlement")),
+        ("closed_status", SimpleNamespace(is_winner=False, resolution_source=None)),
+    ]
+    for label, outcome in cases:
+        m = SimpleNamespace(source="kalshi", status="closed" if label == "closed_status" else "open")
+        projected = _future(
+            market_id=600,
+            outcome_id=6001,
+            label="Win AFC East",
+            prob=0.62,
+            move_1h=0.08,
+            merge_group="nfl_afc_east_division",
+            source_mark=related_futures_quote_mark(m, outcome, 0.62),
+        )
+        ripples, ctx = build_cross_event_ripples(
+            home_team="Buffalo Bills",
+            away_team="Miami Dolphins",
+            home_futures=[projected],
+            away_futures=[],
+            sport_key="americanfootball_nfl",
+            phase="in_play",
+            game_last_updated=FRESH_GAME,
+            now=FIXED_NOW,
+        )
+        assert ripples == [], f"{label} should be withheld"
+        assert ctx["withheld_settled_count"] == 1, f"{label} expected settled=1, got {ctx}"
+        assert ctx["withheld_stale_count"] == 0, f"{label} expected stale=0, got {ctx}"
+
+    # Retracted grade still projects as a quoted source mark and keeps its fresh move.
+    retracted = SimpleNamespace(is_winner=False, resolution_source=RETRACTED_SOURCE)
+    retracted_item = _future(
+        market_id=601,
+        outcome_id=6011,
+        label="Win AFC East",
+        prob=0.62,
+        move_1h=0.08,
+        merge_group="nfl_afc_east_division",
+        source_mark=related_futures_quote_mark(mkt, retracted, 0.62),
+    )
+    ripples, ctx = build_cross_event_ripples(
+        home_team="Buffalo Bills",
+        away_team="Miami Dolphins",
+        home_futures=[retracted_item],
+        away_futures=[],
+        sport_key="americanfootball_nfl",
+        phase="in_play",
+        game_last_updated=FRESH_GAME,
+        now=FIXED_NOW,
+    )
+    assert [r["market_id"] for r in ripples] == [601]
+    assert ctx["withheld_settled_count"] == 0
+    assert ctx["withheld_stale_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_kalshi_baseline_zero_bid_withholds_1h_move_across_phases_and_orders(monkeypatch):
+    """#16814 / Checker #8230216819:
+    Open two-outcome Kalshi market with polls 65 and 2 minutes ago (6%/94% -> 14%/86%):
+    - Opening quote with yes_bid=0.0, yes_ask=0.12 (valid current 0.13/0.15) MUST
+      withhold the +8.0 pt move across live play, halftime, and delay in both row orders (6/6).
+    - Valid opening quote 0.05/0.07 MUST still emit +8.0 pts across all 6 cases.
+    - Zero bid on the current quote (0.0/0.15) MUST withhold across all 6 cases.
+    """
+    import sqlalchemy as sa
+    from sqlalchemy import event as sa_event
+    from sqlalchemy.orm import Session
+    from types import SimpleNamespace
+
+    from app.models.models import (
+        Base,
+        Event,
+        FuturesMarket,
+        FuturesOddsSnapshot,
+        FuturesOutcome,
+        Sport,
+        Team,
+    )
+    import app.utils.ilike_any as ilike_mod
+    from app.routes import events as events_route
+    from sqlalchemy import or_, text
+
+    monkeypatch.setattr(events_route, "datetime", _FrozenDatetime)
+
+    async def _no_withheld(*_a, **_kw):
+        return set()
+
+    async def _fake_season_ids(*_a, **_kw):
+        return [7100]
+
+    monkeypatch.setattr(events_route, "_related_futures_withheld_ids", _no_withheld)
+    monkeypatch.setattr(events_route, "_query_season_market_ids", _fake_season_ids)
+    monkeypatch.setattr(
+        ilike_mod,
+        "ilike_any_lowered_once",
+        lambda col, pats: or_(*(col.ilike(p) for p in pats)),
+    )
+
+    class _Nested:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    class _AsyncShim:
+        def __init__(self, sync_session):
+            self._s = sync_session
+
+        async def execute(self, stmt, params=None):
+            if params and "outcome_ids" in params:
+                oids = [int(x) for x in params["outcome_ids"]]
+                if not oids:
+                    return type("R", (), {"all": staticmethod(lambda: [])})()
+                ph = ", ".join(str(x) for x in oids)
+                rows = self._s.execute(
+                    text(
+                        f"SELECT outcome_id, COUNT(DISTINCT bookmaker) AS bm_count "
+                        f"FROM futures_odds_snapshots WHERE outcome_id IN ({ph}) GROUP BY outcome_id"
+                    )
+                ).all()
+                return type("R", (), {"all": staticmethod(lambda: rows)})()
+            return self._s.execute(stmt, params or {})
+
+        async def scalar(self, stmt, params=None):
+            return self._s.scalar(stmt, params or {})
+
+        async def begin_nested(self):
+            return _Nested()
+
+        async def flush(self):
+            return None
+
+    t_open = FIXED_NOW - timedelta(minutes=65)
+    t_curr = FIXED_NOW - timedelta(minutes=2)
+
+    async def _run_case(
+        *,
+        status: str,
+        period: str,
+        game_clock: str,
+        open_bid: float,
+        open_ask: float,
+        curr_bid: float,
+        curr_ask: float,
+        reverse_rows: bool,
+    ):
+        engine = sa.create_engine("sqlite:///:memory:")
+
+        @sa_event.listens_for(engine, "connect")
+        def _fk_off(conn, _rec):
+            conn.execute("PRAGMA foreign_keys=OFF")
+
+        Base.metadata.create_all(
+            engine,
+            tables=[
+                Sport.__table__,
+                Team.__table__,
+                Event.__table__,
+                FuturesMarket.__table__,
+                FuturesOutcome.__table__,
+                FuturesOddsSnapshot.__table__,
+            ],
+        )
+        with Session(engine) as s:
+            @sa_event.listens_for(s, "loaded_as_persistent")
+            def _attach_utc(_sess, target):
+                for attr, val in list(target.__dict__.items()):
+                    if isinstance(val, datetime) and val.tzinfo is None:
+                        target.__dict__[attr] = val.replace(tzinfo=timezone.utc)
+
+            s.add(Sport(id=1, key="americanfootball_nfl", name="NFL", active=True))
+            s.add_all([
+                Team(
+                    id=10,
+                    sport_id=1,
+                    name="Buffalo Bills",
+                    abbreviation="BUF",
+                    standings_data={"conference": "AFC", "division": "AFC East"},
+                ),
+                Team(
+                    id=11,
+                    sport_id=1,
+                    name="Miami Dolphins",
+                    abbreviation="MIA",
+                    standings_data={"conference": "AFC", "division": "AFC East"},
+                ),
+            ])
+            s.add(
+                Event(
+                    id=9002,
+                    sport_id=1,
+                    external_id="evt-16814-zbid",
+                    home_team_id=10,
+                    away_team_id=11,
+                    home_team_name="Buffalo Bills",
+                    away_team_name="Miami Dolphins",
+                    commence_time=FIXED_NOW - timedelta(hours=1),
+                    status=status,
+                    period=period,
+                    game_clock=game_clock,
+                    win_probability_sources={
+                        "kalshi": {"home": 0.62, "updated_at": FRESH_GAME},
+                    },
+                )
+            )
+            s.add(
+                FuturesMarket(
+                    id=7100,
+                    sport_id=1,
+                    name="AFC East Division Winner",
+                    source="kalshi",
+                    external_id="KXNFLEAST-26",
+                    market_tier=2,
+                    category="division",
+                    llm_sport_category="football",
+                    llm_league="nfl",
+                    status="open",
+                    mutually_exclusive=True,
+                    updated_at=t_curr,
+                )
+            )
+            s.add_all([
+                FuturesOutcome(
+                    id=8101,
+                    market_id=7100,
+                    name="Buffalo Bills",
+                    external_id="KXNFLEAST-26-BUF",
+                    team_id=10,
+                    current_probability=0.14,
+                    current_yes_bid=curr_bid,
+                    current_yes_ask=curr_ask,
+                    is_winner=False,
+                    last_updated=t_curr,
+                ),
+                FuturesOutcome(
+                    id=8102,
+                    market_id=7100,
+                    name="Miami Dolphins",
+                    external_id="KXNFLEAST-26-MIA",
+                    team_id=11,
+                    current_probability=0.86,
+                    current_yes_bid=0.85,
+                    current_yes_ask=0.87,
+                    is_winner=False,
+                    last_updated=t_curr,
+                ),
+            ])
+            snap_specs = [
+                (1, 8101, 0.06, open_bid, open_ask, t_open),
+                (2, 8102, 0.94, 0.93, 0.95, t_open),
+                (3, 8101, 0.14, curr_bid, curr_ask, t_curr),
+                (4, 8102, 0.86, 0.85, 0.87, t_curr),
+            ]
+            if reverse_rows:
+                snap_specs = list(reversed(snap_specs))
+            for sid, oid, prob, bid, ask, ts in snap_specs:
+                s.add(
+                    FuturesOddsSnapshot(
+                        id=sid,
+                        outcome_id=oid,
+                        bookmaker="kalshi",
+                        probability=prob,
+                        yes_bid=bid,
+                        yes_ask=ask,
+                        captured_at=ts,
+                    )
+                )
+            s.commit()
+            resp, _st, _mids, _c = await events_route._build_related_futures(
+                9002, _AsyncShim(s), debug=False
+            )
+        engine.dispose()
+        return resp["story_composition"]
+
+    phases = [
+        ("live", "Q2", "08:00", "in_play"),
+        ("live", "Halftime", "00:00", "intermission"),
+        ("delayed", "Q2", "08:00", "delayed"),
+    ]
+    for status, period, clock, expected_phase in phases:
+        for reverse_rows in (False, True):
+            # 1. Opening zero bid (0.0/0.12 -> 0.13/0.15): withheld in all 6 cases.
+            comp_zero_open = await _run_case(
+                status=status,
+                period=period,
+                game_clock=clock,
+                open_bid=0.0,
+                open_ask=0.12,
+                curr_bid=0.13,
+                curr_ask=0.15,
+                reverse_rows=reverse_rows,
+            )
+            assert comp_zero_open["phase"] == expected_phase
+            assert comp_zero_open["ripples"] == [], (expected_phase, reverse_rows, comp_zero_open)
+
+            # 2. Valid opening quote (0.05/0.07 -> 0.13/0.15): emits +8.0 pts in all 6 controls.
+            comp_valid = await _run_case(
+                status=status,
+                period=period,
+                game_clock=clock,
+                open_bid=0.05,
+                open_ask=0.07,
+                curr_bid=0.13,
+                curr_ask=0.15,
+                reverse_rows=reverse_rows,
+            )
+            assert comp_valid["phase"] == expected_phase
+            by_oid = {r["outcome_id"]: r for r in comp_valid["ripples"]}
+            assert 8101 in by_oid, (expected_phase, reverse_rows, comp_valid)
+            assert by_oid[8101]["probability"] == pytest.approx(0.14)
+            assert by_oid[8101]["delta_1h_points"] == pytest.approx(8.0, abs=0.1)
+
+            # 3. Current zero bid (0.05/0.07 -> 0.0/0.15): withheld in all 6 controls.
+            comp_zero_curr = await _run_case(
+                status=status,
+                period=period,
+                game_clock=clock,
+                open_bid=0.05,
+                open_ask=0.07,
+                curr_bid=0.0,
+                curr_ask=0.15,
+                reverse_rows=reverse_rows,
+            )
+            assert comp_zero_curr["phase"] == expected_phase
+            assert comp_zero_curr["ripples"] == [], (expected_phase, reverse_rows, comp_zero_curr)

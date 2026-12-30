@@ -74,7 +74,7 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
     /* eslint-enable @typescript-eslint/no-var-requires */
     const homeSocialTitle = "Bain Luck — Probability, not betting.";
     const privacyDescription =
-      "You can use Bain Luck without an account. We never sell information about you.";
+      "You can use Bain Luck without an account. See what we keep, who helps us and your choices.";
 
     expect(privacyMetadata.title).toBe("Privacy");
     expect(privacyMetadata.description).toBe(privacyDescription);
@@ -121,6 +121,9 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
     );
     expect(plain).toContain(
       "Our web host measures how fast each page loaded and counts visits by page, country and kind of device. Neither sets a cookie, reads anything from your browser or can recognize you on your next visit.",
+    );
+    expect(plain).toContain(
+      "If you come from one of our ads on Facebook or Instagram, we tell Meta when you play your fifth card, unless you said no. Press either button here and we stop.",
     );
     expect(plain).toContain("More detail on our Privacy page.");
     expect(markup).not.toContain("text-text-muted");
