@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { CollectionWeekNavigation } from "./CollectionWeekNavigation";
 import { CollectionMemberCard } from "./CollectionMemberCard";
 import { KitContainerPageView } from "./KitContainerPageView";
+import HubStoryPanel from "./HubStoryPanel";
 import {
   fetchLiveKeptCollection,
   liveCollectionMatchesSlug,
@@ -625,6 +626,14 @@ export default function CollectionHub({
         );
       })()}
     </header>
+    {!machineryReadIncomplete &&
+      shown?.state === "published" &&
+      (shown.storyRankedModules || shown.storyCommentary) && (
+        <HubStoryPanel
+          rankedModules={shown.storyRankedModules}
+          commentary={shown.storyCommentary}
+        />
+      )}
     {fetching && !shown && !shownLive && !error && <p role="status" className="min-h-[85vh] py-8 text-text-secondary">Loading collection…</p>}
     {error && (shown || shownLive) && !machineryReadIncomplete && <div role="status" className="sticky top-16 z-40 flex items-center justify-between gap-3 rounded-card border border-surface-border bg-surface-card px-4 py-2 text-sm shadow-sm">
       <p className="text-text-secondary">{error}</p>

@@ -421,6 +421,39 @@
     ],
     "slug": "nfl-2026-week-5",
     "state": "published",
+    "story_commentary": {
+      "as_of": null,
+      "lines": [],
+      "phase": "in_play",
+      "phase_label": "Live",
+      "schema_version": 1,
+      "source_label": null,
+      "status": "withheld",
+      "withheld_reason": "missing_timestamp"
+    },
+    "story_ranked_modules": {
+      "modules": [],
+      "phase": "in_play",
+      "phase_label": "Live",
+      "schema_version": 1,
+      "withheld_modules": [
+        {
+          "kind": "live_swing",
+          "reason": "stale",
+          "title": "Live Games"
+        },
+        {
+          "kind": "pre_game_outlook",
+          "reason": "stale",
+          "title": "Upcoming Matchups"
+        },
+        {
+          "kind": "prop_spotlight",
+          "reason": "stale",
+          "title": "Key Markets"
+        }
+      ]
+    },
     "withheld": [
       {
         "id": 599,

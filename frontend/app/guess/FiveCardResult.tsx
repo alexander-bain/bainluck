@@ -13,6 +13,7 @@ import { cardMarkOutcome } from "./CardProgressMarks";
 import { Header } from "./DailyHeader";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { FiveCardAppLink } from "./FiveCardAppLink";
+import { FiveCardRemindMe } from "./FiveCardRemindMe";
 import { AskAFriend, questionShareUrl } from "./OneQuestion";
 import { PANEL, PRIMARY } from "./playStyles";
 import type { Daily } from "./useDailyGame";
@@ -125,6 +126,7 @@ export function fiveCardResult(daily: Daily) {
           </div>
         )}
         <FiveCardAppLink roundKey={pack.id} isToday={isToday} />
+        <FiveCardRemindMe roundKey={pack.id} isToday={isToday} />
         </FirstMomentShield>
       </div>
     </div>
