@@ -945,8 +945,15 @@ struct DailyGameView12619: View {
                         ?? groupStore.boardName
                         ?? "You",
                     coinSliders: pack.coinSliders,
-                    completedCount: scoreboard.completedCount
+                    completedCount: scoreboard.completedCount,
+                    groupEntries: activeResultGraphEntries15797(forPackId: pack.id),
+                    selfGroupEntryId: resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
+                    blockedNicknames: Set(boardReportController.blockedEntries.map(\.key)),
+                    groupBoardStatus: loadedOnlyResultGraphBoardStatus16927(forPackId: pack.id)
                 )
+                .task(id: "\(activeGroupBoardCode ?? "")|\(effectiveGroupDay ?? pack.id)|inPlay") {
+                    await loadGroupBoardForGraphsIfNeeded16927(forPackId: pack.id)
+                }
             }
         }
     }
@@ -1810,8 +1817,15 @@ struct DailyGameView12619: View {
                     ?? groupStore.boardName
                     ?? "You",
                 coinSliders: pack.coinSliders,
-                completedCount: completedCards
+                completedCount: completedCards,
+                groupEntries: activeResultGraphEntries15797(forPackId: pack.id),
+                selfGroupEntryId: resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
+                blockedNicknames: Set(boardReportController.blockedEntries.map(\.key)),
+                groupBoardStatus: loadedOnlyResultGraphBoardStatus16927(forPackId: pack.id)
             )
+            .task(id: "\(activeGroupBoardCode ?? "")|\(effectiveGroupDay ?? pack.id)|stepEnd|\(completedCards)") {
+                await loadGroupBoardForGraphsIfNeeded16927(forPackId: pack.id)
+            }
 
             if let nextStep {
                 Button {
@@ -2601,6 +2615,43 @@ struct DailyGameView12619: View {
             return false
         }
         return dayHumanEntries.allSatisfy { groupHumanEntryIds.contains($0.entryId) }
+    }
+
+    /// Starts a non-blocking group-board load for the active saved group code when the
+    /// player opens the scoreboard graph or reaches the between-round graph (`#16927`).
+    /// Never blocks gameplay, never shows a loading spinner mid-game, and never reveals
+    /// answers past `completedCount` (peers' curves are sliced to `0...completedCount`).
+    /// Allows a single deliberate retry when `groupBoardVM.state` is `.failed` on a fresh
+    /// presentation/task transition (reopening the chart or advancing to step end); the
+    /// `.task(id:)` key excludes `groupBoardVM.state` so failed reads never loop.
+    func loadGroupBoardForGraphsIfNeeded16927(forPackId packId: String) async {
+        guard !vm.isPracticeReplay,
+              let activeGroupCode = activeGroupBoardCode else {
+            return
+        }
+        let targetDay = effectiveGroupDay ?? packId
+        let needsLoad: Bool = {
+            switch groupBoardVM.state {
+            case .idle, .failed:
+                return true
+            case .loading:
+                return false
+            case .loaded(let board):
+                return board.groupCode != activeGroupCode || board.day != targetDay
+            }
+        }()
+        guard needsLoad else { return }
+        await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: targetDay)
+    }
+
+    func loadedOnlyResultGraphBoardStatus16927(forPackId packId: String) -> DailyGameResultGraphsGroupState15797 {
+        guard let activeGroupCode = activeGroupBoardCode,
+              case .loaded(let board) = groupBoardVM.state,
+              board.groupCode == activeGroupCode,
+              board.day == packId else {
+            return .noGroup
+        }
+        return .loaded
     }
 
     func resultGraphBoardStatus15797(forPackId packId: String) -> DailyGameResultGraphsGroupState15797 {

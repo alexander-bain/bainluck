@@ -32,6 +32,12 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
+from app.utils.roundup_page_percent import (
+    as_on_their_pages,
+    book_columns,
+    percent_on_its_page,
+    percent_text,
+)
 
 __all__ = [
     "CANDIDATE_NBA_DIVISION_RACES_PATH",
@@ -276,8 +282,10 @@ class DivisionStanding:
     division: str
     leader_club: str
     leader_probability: float
+    leader_percent: int
     runner_up_club: Optional[str]
     runner_up_probability: Optional[float]
+    runner_up_percent: Optional[int]
     gap_points: float
     primary_market_id: int
     contributing_market_ids: tuple[int, ...]
@@ -474,13 +482,22 @@ def _resolve_single_division(
     primary_id = int(primary_market["id"])
     contrib_ids = tuple(sorted(int(by_source[s][0]["id"]) for s in sources_sorted))
 
+    def _percent(club: str, probability: float) -> int:
+        return percent_on_its_page(
+            probability,
+            (by_source[s][0] for s in (primary_src, *sources_sorted)),
+            lambda name: _canonical_club(name, aliases) == club,
+        )
+
     return (
         DivisionStanding(
             division=division,
             leader_club=leader_club,
             leader_probability=leader_prob,
+            leader_percent=_percent(leader_club, leader_prob),
             runner_up_club=runner_club,
             runner_up_probability=runner_prob,
+            runner_up_percent=_percent(runner_club, runner_prob),
             gap_points=gap_pts,
             primary_market_id=primary_id,
             contributing_market_ids=contrib_ids,
@@ -503,24 +520,24 @@ def _compose_context_line(
 ) -> str:
     _ = (league_label, all_standings)
     first = card_standings[0]
-    first_pct = int(round(first.leader_probability * 100))
+    first_pct = percent_text(first.leader_probability, first.leader_percent)
     if first.runner_up_club:
         if 0.25 <= first.gap_points <= 0.75:
             gap_phrase = "half a point"
-        elif round(first.gap_points) <= 1:
+        elif first.leader_percent - first.runner_up_percent <= 1:
             gap_phrase = "1 point"
         else:
-            gap_phrase = f"{int(round(first.gap_points))} points"
+            gap_phrase = f"{first.leader_percent - first.runner_up_percent} points"
         text = (
-            f"The {first.leader_club} lead the {first.division} at {first_pct}%, "
+            f"The {first.leader_club} lead the {first.division} at {first_pct}, "
             f"{gap_phrase} ahead of the {first.runner_up_club}."
         )
     else:
         last = card_standings[-1]
-        last_pct = int(round(last.leader_probability * 100))
+        last_pct = percent_text(last.leader_probability, last.leader_percent)
         text = (
-            f"The {first.leader_club} lead the {first.division} at {first_pct}%. "
-            f"The {last.leader_club} lead the {last.division} at {last_pct}%."
+            f"The {first.leader_club} lead the {first.division} at {first_pct}. "
+            f"The {last.leader_club} lead the {last.division} at {last_pct}."
         )
     return _assert_clean_copy(text)
 
@@ -540,7 +557,7 @@ def select_league_division_races(
         return RoundupRefusal([("unsupported_sport", sport)])
 
     grouped: dict[str, list[Mapping[str, Any]]] = {d: [] for d in cfg["divisions"]}
-    for m in markets:
+    for m in as_on_their_pages(markets):
         if not isinstance(m, Mapping) or not isinstance(m.get("id"), int):
             continue
         div = _match_league_and_division(m, sport)
@@ -585,10 +602,10 @@ def select_league_division_races(
 
     rows: list[dict[str, Any]] = []
     for s in card_standings:
-        pct = int(round(s.leader_probability * 100))
+        pct = s.leader_percent
         sub = (
-            f"{s.runner_up_club} {int(round(s.runner_up_probability * 100))}%"
-            if s.runner_up_club and s.runner_up_probability is not None
+            f"{s.runner_up_club} {percent_text(s.runner_up_probability, s.runner_up_percent)}"
+            if s.runner_up_club and s.runner_up_percent is not None
             else None
         )
         row: dict[str, Any] = {
@@ -688,6 +705,7 @@ async def produce_league_division_races(
         {
             "id": int(m.id),
             "name": m.name,
+            "mutually_exclusive": m.mutually_exclusive,
             "status": m.status,
             "source": m.source,
             "category": m.category,
@@ -706,6 +724,7 @@ async def produce_league_division_races(
                         if getattr(o, "current_probability", None) is not None
                         else getattr(o, "probability", None)
                     ),
+                    **book_columns(m, o),
                 }
                 for o in (m.outcomes or [])
             ],

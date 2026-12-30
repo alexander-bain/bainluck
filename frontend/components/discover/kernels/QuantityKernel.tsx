@@ -18,6 +18,7 @@
 
 import { KernelCard, type KernelState, type KernelGrade } from "./KernelCard";
 import type { AngleValue } from "./AngleBadge";
+import { kernelBarPercent, kernelPercent } from "./kernelPercent";
 import type { QuantityRung } from "../../QuantityGroup";
 import { propVerdictLabel, propVerdictMark } from "@/lib/propGrade";
 
@@ -56,10 +57,6 @@ export interface QuantityKernelProps {
   settledRungs?: QuantitySettledRung[];
 }
 
-function fmtPct(p: number | null): string {
-  return p == null ? "—" : `${Math.round(p * 100)}%`;
-}
-
 /** Probability → prob-label emphasis (graphite / slate / silver by band). */
 function probClass(p: number | null): string {
   if (p == null) return "font-semibold text-text-muted";
@@ -70,7 +67,7 @@ function probClass(p: number | null): string {
 
 function LadderRow({ rung, wideLabels }: { rung: QuantityRung; wideLabels?: boolean }) {
   const p = rung.probability;
-  const width = Math.max(2, Math.round((p ?? 0) * 100));
+  const width = Math.max(2, kernelBarPercent(p, rung.renderedPercent));
   // Fill opacity encodes probability (design: emerald fades with belief), floored
   // so a low rung is still visible.
   const opacity = Math.max(0.3, Math.min(1, p ?? 0));
@@ -91,7 +88,7 @@ function LadderRow({ rung, wideLabels }: { rung: QuantityRung; wideLabels?: bool
         />
       </span>
       <span className={`w-9 shrink-0 text-right font-mono text-[13px] tabular-nums ${probClass(p)}`}>
-        {fmtPct(p)}
+        {kernelPercent(p, rung.renderedPercent) ?? "—"}
       </span>
     </div>
   );
