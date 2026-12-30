@@ -148,9 +148,18 @@ async def test_whatever_the_whole_stock_can_build_is_still_built(monkeypatch, st
     day, now, entry, details = stock
     everything = _schedule_market_ids(entry)
     built_before = refused_before = 0
-    for seed in range(12):
-        dice = random.Random(seed)
-        gone = frozenset(dice.sample(everything, int(len(everything) * seed / 12)))
+    cases = [
+        frozenset(random.Random(seed).sample(everything, int(len(everything) * seed / 12)))
+        for seed in range(12)
+    ]
+    # A better spare search can rescue most of the random outages. Keep a
+    # definite refusal for each difficulty as well as all twelve original cases.
+    for step in entry["step_cards"]:
+        cases.append(frozenset(_schedule_market_ids({
+            "step_cards": {step: entry["step_cards"][step]},
+            "spares": {step: entry["spares"][step]},
+        })))
+    for seed, gone in enumerate(cases):
         left = {mid: detail for mid, detail in details.items() if mid not in gone}
         try:
             build_daily_pack(day, entry, left, now)

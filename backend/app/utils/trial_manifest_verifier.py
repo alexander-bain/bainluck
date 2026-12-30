@@ -113,75 +113,112 @@ def _fail(
     )
 
 
+_OFFER_TIME_FIELDS: tuple[str, ...] = ("first_offered_at", "first_shown_at")
+_GRADE_TIME_FIELDS: tuple[str, ...] = ("first_graded_at", "first_answered_at")
+
+
+def _parse_supplied_timestamps(
+    mapping: Mapping[str, Any],
+    field_names: tuple[str, ...],
+    label: str,
+) -> tuple[list[datetime], list[tuple[int, str]]]:
+    """Validate every present non-null timestamp field without `or` masking.
+
+    Rejects empty strings, whitespace-only strings, non-strings (ints/bools/dicts),
+    and invalid ISO-8601 values with ``EXIT_MALFORMED`` (exit 2).
+    """
+    parsed: list[datetime] = []
+    issues: list[tuple[int, str]] = []
+    for field_name in field_names:
+        if field_name not in mapping:
+            continue
+        raw = mapping[field_name]
+        if raw is None:
+            continue
+        if not isinstance(raw, str) or not raw.strip():
+            issues.append(
+                (EXIT_MALFORMED, f"{label}: invalid {field_name} timestamp {raw!r}")
+            )
+            continue
+        dt = parse_utc_datetime(raw)
+        if dt is None:
+            issues.append(
+                (EXIT_MALFORMED, f"{label}: invalid {field_name} timestamp {raw!r}")
+            )
+            continue
+        parsed.append(dt)
+    return parsed, issues
+
+
+def _min_dt(current: datetime | None, candidate: datetime | None) -> datetime | None:
+    if candidate is None:
+        return current
+    if current is None or candidate < current:
+        return candidate
+    return current
+
+
 def _check_ordering(
     label: str,
     sealed_dt: datetime,
-    offered_raw: Any,
-    graded_raw: Any,
+    offered_dts: list[datetime],
+    graded_dts: list[datetime],
 ) -> list[tuple[int, str]]:
     """Return list of ``(exit_code, message)`` violations for one record."""
     issues: list[tuple[int, str]] = []
-    offered_dt: datetime | None = None
-    graded_dt: datetime | None = None
-
-    if offered_raw is not None:
-        offered_dt = parse_utc_datetime(offered_raw)
-        if offered_dt is None:
+    for offered_dt in offered_dts:
+        if not (sealed_dt < offered_dt):
             issues.append(
-                (EXIT_MALFORMED, f"{label}: invalid first_offered_at timestamp {offered_raw!r}")
+                (
+                    EXIT_TEMPORAL_ERROR,
+                    f"{label}: sealed_at ({sealed_dt.isoformat()}) must be strictly before "
+                    f"first_offered_at ({offered_dt.isoformat()})",
+                )
             )
-    if graded_raw is not None:
-        graded_dt = parse_utc_datetime(graded_raw)
-        if graded_dt is None:
+    for graded_dt in graded_dts:
+        if not (sealed_dt < graded_dt):
             issues.append(
-                (EXIT_MALFORMED, f"{label}: invalid first_graded_at timestamp {graded_raw!r}")
+                (
+                    EXIT_TEMPORAL_ERROR,
+                    f"{label}: sealed_at ({sealed_dt.isoformat()}) must be strictly before "
+                    f"first_graded_at ({graded_dt.isoformat()})",
+                )
             )
-
-    if offered_dt is not None and not (sealed_dt < offered_dt):
-        issues.append(
-            (
-                EXIT_TEMPORAL_ERROR,
-                f"{label}: sealed_at ({sealed_dt.isoformat()}) must be strictly before "
-                f"first_offered_at ({offered_dt.isoformat()})",
+    if offered_dts and graded_dts:
+        earliest_offer = min(offered_dts)
+        earliest_grade = min(graded_dts)
+        if not (earliest_offer <= earliest_grade):
+            issues.append(
+                (
+                    EXIT_TEMPORAL_ERROR,
+                    f"{label}: first_offered_at ({earliest_offer.isoformat()}) must be <= "
+                    f"first_graded_at ({earliest_grade.isoformat()})",
+                )
             )
-        )
-    if graded_dt is not None and not (sealed_dt < graded_dt):
-        issues.append(
-            (
-                EXIT_TEMPORAL_ERROR,
-                f"{label}: sealed_at ({sealed_dt.isoformat()}) must be strictly before "
-                f"first_graded_at ({graded_dt.isoformat()})",
-            )
-        )
-    if offered_dt is not None and graded_dt is not None and not (offered_dt <= graded_dt):
-        issues.append(
-            (
-                EXIT_TEMPORAL_ERROR,
-                f"{label}: first_offered_at ({offered_dt.isoformat()}) must be <= "
-                f"first_graded_at ({graded_dt.isoformat()})",
-            )
-        )
     return issues
 
 
-def _extract_observation_records(bundle: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    records: list[Mapping[str, Any]] = []
+def _extract_observation_records(
+    bundle: Mapping[str, Any],
+) -> list[tuple[str, str | int, str | None, Mapping[str, Any]]]:
+    """Return ``(field_name, index_or_key, outer_key, entry)`` without hiding conflicts."""
+    records: list[tuple[str, str | int, str | None, Mapping[str, Any]]] = []
     for field_name in ("observations", "grades", "offers"):
         raw = bundle.get(field_name)
         if raw is None:
             continue
         if isinstance(raw, list):
-            for entry in raw:
+            for idx, entry in enumerate(raw):
                 if not isinstance(entry, Mapping):
                     raise ValueError(f"{field_name} entries must be JSON objects")
-                records.append(entry)
+                records.append((field_name, idx, None, entry))
         elif isinstance(raw, Mapping):
             for k, entry in raw.items():
+                if not isinstance(k, str) or not k.strip():
+                    raise ValueError(f"{field_name} map keys must be non-empty strings")
                 if not isinstance(entry, Mapping):
                     raise ValueError(f"{field_name}[{k!r}] must be a JSON object")
-                merged = dict(entry)
-                merged.setdefault("item_key", str(k))
-                records.append(merged)
+                records.append((field_name, k, k, entry))
         else:
             raise ValueError(f"{field_name} must be a list or mapping")
     return records
@@ -560,7 +597,11 @@ def verify_manifest_bundle(
             if is_historical
             else bundle.get("frozen_at")
         )
-        sealed_dt = parse_utc_datetime(sealed_raw)
+        sealed_dt = (
+            parse_utc_datetime(sealed_raw)
+            if isinstance(sealed_raw, str) and sealed_raw.strip()
+            else None
+        )
         if sealed_dt is None:
             return _fail(
                 EXIT_MALFORMED,
@@ -603,8 +644,15 @@ def verify_manifest_bundle(
         item_count = raw_count
     else:
         fmt = "portable_pre_offer"
-        sealed_raw = bundle.get("sealed_at") or bundle.get("frozen_at")
-        sealed_dt = parse_utc_datetime(sealed_raw)
+        if "sealed_at" in bundle and bundle["sealed_at"] is not None:
+            sealed_raw = bundle["sealed_at"]
+        else:
+            sealed_raw = bundle.get("frozen_at")
+        sealed_dt = (
+            parse_utc_datetime(sealed_raw)
+            if isinstance(sealed_raw, str) and sealed_raw.strip()
+            else None
+        )
         if sealed_dt is None:
             return _fail(
                 EXIT_MALFORMED,
@@ -676,10 +724,10 @@ def verify_manifest_bundle(
         else bundle.get("expected_item_keys")
     )
     if req_keys_raw is not None:
-        if isinstance(req_keys_raw, (str, bytes)):
+        if not isinstance(req_keys_raw, (list, tuple, set, frozenset)):
             return _fail(
                 EXIT_MALFORMED,
-                ["expected_item_keys must be a list/set of strings."],
+                ["expected_item_keys must be a list/set of non-empty strings."],
                 fmt=fmt,
                 trial_key=trial_key,
                 manifest_sha256=stored_sha,
@@ -687,7 +735,20 @@ def verify_manifest_bundle(
                 item_count=item_count,
                 is_historical_backfill=is_historical,
             )
-        expected_set = {str(k).strip() for k in req_keys_raw if str(k).strip()}
+        expected_set: set[str] = set()
+        for idx, k in enumerate(req_keys_raw):
+            if not isinstance(k, str) or not k.strip():
+                return _fail(
+                    EXIT_MALFORMED,
+                    [f"expected_item_keys[{idx}] must be a non-empty string, got {k!r}."],
+                    fmt=fmt,
+                    trial_key=trial_key,
+                    manifest_sha256=stored_sha,
+                    sealed_at=sealed_iso,
+                    item_count=item_count,
+                    is_historical_backfill=is_historical,
+                )
+            expected_set.add(k.strip())
         actual_set = set(items.keys())
         missing = sorted(expected_set - actual_set)
         extra = sorted(actual_set - expected_set)
@@ -720,13 +781,16 @@ def verify_manifest_bundle(
             is_historical_backfill=is_historical,
         )
 
-    # Top-level temporal ordering (if provided on bundle).
-    top_issues = _check_ordering(
-        "bundle",
-        sealed_dt,
-        bundle.get("first_offered_at") or bundle.get("first_shown_at"),
-        bundle.get("first_graded_at") or bundle.get("first_answered_at"),
+    # Top-level temporal ordering (validating every supplied timestamp field).
+    top_offered, top_off_issues = _parse_supplied_timestamps(
+        bundle, _OFFER_TIME_FIELDS, "bundle"
     )
+    top_graded, top_grd_issues = _parse_supplied_timestamps(
+        bundle, _GRADE_TIME_FIELDS, "bundle"
+    )
+    top_issues = [*top_off_issues, *top_grd_issues]
+    if not top_issues:
+        top_issues.extend(_check_ordering("bundle", sealed_dt, top_offered, top_graded))
     if top_issues:
         first_code = top_issues[0][0]
         return _fail(
@@ -740,7 +804,7 @@ def verify_manifest_bundle(
             is_historical_backfill=is_historical,
         )
 
-    # Per-observation coverage & temporal ordering.
+    # Per-observation coverage, map-key alignment, & cross-record temporal ordering.
     try:
         obs_records = _extract_observation_records(bundle)
     except ValueError as err:
@@ -756,24 +820,71 @@ def verify_manifest_bundle(
         )
 
     obs_issues: list[tuple[int, str]] = []
-    for idx, rec in enumerate(obs_records):
-        ikey = rec.get("item_key")
-        if not isinstance(ikey, str) or ikey not in items:
+    earliest_offered_by_item: dict[str, datetime] = {}
+    earliest_graded_by_item: dict[str, datetime] = {}
+
+    for field_name, ref, outer_key, rec in obs_records:
+        label = f"{field_name}[{ref!r}]"
+        if outer_key is not None:
+            if outer_key not in items:
+                obs_issues.append(
+                    (
+                        EXIT_COVERAGE_ERROR,
+                        f"{label}: outer key {outer_key!r} not present in sealed items",
+                    )
+                )
+                continue
+            if "item_key" in rec and rec["item_key"] != outer_key:
+                obs_issues.append(
+                    (
+                        EXIT_COVERAGE_ERROR,
+                        f"{label}: outer key {outer_key!r} disagrees with inner item_key {rec['item_key']!r}",
+                    )
+                )
+                continue
+            ikey = outer_key
+        else:
+            ikey = rec.get("item_key")
+            if not isinstance(ikey, str) or ikey not in items:
+                obs_issues.append(
+                    (
+                        EXIT_COVERAGE_ERROR,
+                        f"{label}: item_key {ikey!r} not present in sealed items",
+                    )
+                )
+                continue
+
+        rec_label = f"{label}({ikey})"
+        rec_offered, off_issues = _parse_supplied_timestamps(
+            rec, _OFFER_TIME_FIELDS, rec_label
+        )
+        rec_graded, grd_issues = _parse_supplied_timestamps(
+            rec, _GRADE_TIME_FIELDS, rec_label
+        )
+        obs_issues.extend(off_issues)
+        obs_issues.extend(grd_issues)
+        obs_issues.extend(_check_ordering(rec_label, sealed_dt, rec_offered, rec_graded))
+
+        for odt in rec_offered:
+            prev = earliest_offered_by_item.get(ikey)
+            earliest_offered_by_item[ikey] = _min_dt(prev, odt) or odt
+        for gdt in rec_graded:
+            prev = earliest_graded_by_item.get(ikey)
+            earliest_graded_by_item[ikey] = _min_dt(prev, gdt) or gdt
+
+    # Cross-record invariant: earliest offered_at <= earliest graded_at per item.
+    for ikey in sorted(set(earliest_offered_by_item) & set(earliest_graded_by_item)):
+        first_offer = earliest_offered_by_item[ikey]
+        first_grade = earliest_graded_by_item[ikey]
+        if not (first_offer <= first_grade):
             obs_issues.append(
                 (
-                    EXIT_COVERAGE_ERROR,
-                    f"observation[{idx}]: item_key {ikey!r} not present in sealed items",
+                    EXIT_TEMPORAL_ERROR,
+                    f"item {ikey!r}: earliest offered ({first_offer.isoformat()}) must be <= "
+                    f"earliest graded ({first_grade.isoformat()})",
                 )
             )
-            continue
-        obs_issues.extend(
-            _check_ordering(
-                f"observation[{idx}]({ikey})",
-                sealed_dt,
-                rec.get("first_offered_at") or rec.get("first_shown_at"),
-                rec.get("first_graded_at") or rec.get("first_answered_at"),
-            )
-        )
+
     if obs_issues:
         first_code = obs_issues[0][0]
         return _fail(

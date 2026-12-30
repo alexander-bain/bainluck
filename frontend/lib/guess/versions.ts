@@ -8,15 +8,24 @@
  *
  * A test is `card_one_N`, `after_five_N` or `share_N`; the server refuses any other name. To start a new
  * one, take the next number, so its counts never mix with an earlier one's.
- * To end one, take its draw out of `GuessPageClient.tsx` and keep the winner's look.
+ * To end one, take out its `drawVersion` call and keep the winner's look.
  */
 
 import { isPaidAdLink } from "./adLink";
 
-/** Card 1. a: as it was. b: no small text, bigger answers. c: the ad's own split screen. */
+/**
+ * Card 1, for both kinds a day can open on: one question to put above or below 50%, and the more
+ * likely of two. a: as it was. b: no small text, bigger answers. c: the ad's own split screen.
+ * d (added December 30): c with the clover ad's opponent on it. Compare it from its own start.
+ */
 export const CARD_ONE_TEST = "card_one_1";
-export const CARD_ONE_VERSIONS = ["a", "b", "c"] as const;
+export const CARD_ONE_VERSIONS = ["a", "b", "c", "d"] as const;
 export type CardOneVersion = (typeof CARD_ONE_VERSIONS)[number];
+
+/** The way on from the five-card score. a: ten more to rank. b: card 6's question. c: five more. */
+export const AFTER_FIVE_TEST = "after_five_1";
+export const AFTER_FIVE_VERSIONS = ["a", "b", "c"] as const;
+export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 
 export const VERSIONS_STORE = "bl_guess_versions";
 
@@ -129,6 +138,7 @@ export function versionOf<V extends string>(test: string, versions: readonly V[]
 }
 
 export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
+export const afterFiveVersion = (round: string): AfterFiveVersion => versionOf(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, round);
 
 /**
  * Counts a step for every test this visit is in, once a visit, reloads included. The visit keeps the

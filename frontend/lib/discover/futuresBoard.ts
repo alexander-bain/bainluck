@@ -132,23 +132,35 @@ function boardRowDay(row: FuturesBoardRow): string | null {
 /**
  * #14071 — THE WHOLE PERCENT SERVED WITH AN ANSWER, FOR A ROW THAT CAME WITHOUT ONE.
  *
- * A ladder's rungs and a date board's rows arrive with a chance only. The same answer
- * in `top_outcomes` also carries the percent that its own page prints. A half per cent
- * rounded here a second time is another number: 80% on the card, 79% on the page it
- * opens. Only the three highest answers are served this way. A row at the same price as
- * one of them prints the same number, or four rungs at 98.5% would read 98, 98, 98, 99.
- * Any other row still rounds its own chance (`null`).
+ * A ladder's rungs and a date board's rows arrive with a chance only. The percent that the
+ * answer's own page prints is elsewhere in the same payload, and a half per cent rounded here a
+ * second time is another number: 80% on the card, 79% on the page it opens. In this order:
  *
- * Not for a race: its rows share one hundred, and come with their own shares.
+ *   1. The answer's own, in `top_outcomes`: the three highest answers.
+ *   2. The answer's own, on its board row. A ladder with one winner sends every amount's share
+ *      of one hundred there, also below the three highest. Two amounts at 12% can have shares
+ *      of 12 and 11, so an amount never takes another one's row.
+ *   3. A highest answer's at the same price, or four rungs at 98.5% would read 98, 98, 98, 99.
+ *
+ * Any other row still rounds its own chance (`null`). A percent that came with another price is
+ * not this row's. The iPhone has the same rule (`DiscoverOptionPercent14071`).
+ *
+ * Not for a race's board: its rows share one hundred, and come with their own shares.
  */
 export function servedPercentFor(
   data: Pick<FeedFuturesData, "top_outcomes">,
   row: { label: string; probability: number | null },
 ): number | null {
+  const card = (data as { discover_card?: Partial<DiscoverCardBoardFields> | null }).discover_card;
   const label = row.label.trim().toLowerCase();
-  const atThisPrice = (data.top_outcomes ?? []).filter((o) => o.probability === row.probability);
-  const same = atThisPrice.find((o) => o.name.trim().toLowerCase() === label) ?? atThisPrice[0];
-  return same?.rendered_percent ?? null;
+  const highest = (data.top_outcomes ?? []).filter((o) => o.probability === row.probability);
+  const own = [
+    highest.find((o) => o.name.trim().toLowerCase() === label),
+    (card?.distribution_outcomes ?? []).find(
+      (o) => o.probability === row.probability && o.label.trim().toLowerCase() === label,
+    ),
+  ];
+  return [...own, ...highest].find((o) => o?.rendered_percent != null)?.rendered_percent ?? null;
 }
 
 /**

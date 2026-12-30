@@ -51,9 +51,11 @@ def _load_expected_keys(path_arg: str) -> list[str]:
         return []
     if raw.startswith("["):
         data = json.loads(raw)
-        if not isinstance(data, list):
-            raise ValueError("--expected-keys JSON must be a list of strings")
-        return [str(x) for x in data]
+        if not isinstance(data, list) or any(
+            not isinstance(x, str) or not x.strip() for x in data
+        ):
+            raise ValueError("--expected-keys JSON must be a list of non-empty strings")
+        return [x.strip() for x in data]
     return [line.strip() for line in raw.splitlines() if line.strip()]
 
 
@@ -101,13 +103,18 @@ def main(argv: list[str] | None = None) -> int:
             if type(count) is not int or count < 1:
                 raise ManifestValidationError("item_count must be an integer >= 1.")
             validate_sealed_items(count, {"items": items})
-            sealed_at = doc.get("sealed_at") or doc.get("frozen_at")
+            if "sealed_at" in doc and doc["sealed_at"] is not None:
+                sealed_at = doc["sealed_at"]
+            else:
+                sealed_at = doc.get("frozen_at")
             trial_key = doc.get("trial_key")
             if not isinstance(trial_key, str) or not trial_key.strip():
                 raise ValueError("Missing or invalid trial_key.")
+            if not isinstance(sealed_at, str) or not sealed_at.strip():
+                raise ValueError("Missing or invalid sealed_at timestamp.")
             digest = compute_portable_bundle_sha256(
                 trial_key=trial_key,
-                sealed_at=str(sealed_at or ""),
+                sealed_at=sealed_at,
                 items=items,
             )
         except ManifestValidationError as exc:
