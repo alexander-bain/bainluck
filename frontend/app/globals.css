@@ -285,6 +285,22 @@ body {
   animation: gold-shimmer 3s ease-in-out infinite;
 }
 
+/* #15273: the clover between the two halves of an ad visitor's card 1 leans to one, then the other. */
+@keyframes clover-picks {
+  0%, 40%, 100% { transform: translateY(-5px) rotate(-10deg); }
+  50%, 90% { transform: translateY(5px) rotate(10deg); }
+}
+
+.clover-picks {
+  animation: clover-picks 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .clover-picks {
+    animation: none;
+  }
+}
+
 /* Modal animations */
 @keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
 .animate-fade-in { animation: fade-in 0.2s ease-out; }

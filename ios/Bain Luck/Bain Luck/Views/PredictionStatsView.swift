@@ -51,7 +51,7 @@ struct PredictionStatsView: View {
         #endif
         .onAppear { AnalyticsService.trackScreen(name: "prediction_stats", type: "prediction_stats") }
         .task { await loadStats() }
-        .refreshable { await loadStats() }
+        .pullToRefresh { await loadStats() }
     }
 
     @MainActor

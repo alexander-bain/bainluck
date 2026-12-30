@@ -85,6 +85,7 @@ from app.utils.guess_rodeo_rules import (
     writer_context_requirement_faults,
 )
 from app.utils.guess_sheet_v3_rules import rodeo_writer_sheet_v3_faults
+from app.utils.guess_story_clusters import story_cluster
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 from app.utils.league_classification import is_not_promoted_league
 from app.utils.market_team_sport import market_event_slug, market_league_sport_key
@@ -3280,6 +3281,7 @@ async def load_served_rodeo_cards(
     include_grade_retired: bool = False,
     include_waiting_reasons: bool = False,
     entity_metadata_by_outcome_id: Optional[Mapping[int, Mapping[str, Any]]] = None,
+    showdown_recent_ids: Optional[set[int]] = None,
 ) -> dict[str, Any]:
     """Load active Rodeo cards paired with market-route whole percents and live status."""
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
@@ -3375,6 +3377,9 @@ async def load_served_rodeo_cards(
     grade_block_entries = floor_grade_entries if not include_grade_retired else {}
     candidate_entries: list[tuple[int, str, dict[str, Any]]] = []
     base_by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
+    # Showdown needs the market name to recognize a board across venues.
+    # Ordinary Rodeo responses keep the existing opaque keys.
+    cluster_key = story_cluster if showdown_recent_ids is not None else resolve_card_cluster
 
     for card, market in rows:
         if card.topic not in RODEO_TOPICS:
@@ -3486,7 +3491,7 @@ async def load_served_rodeo_cards(
                     "market_id": mid,
                     "outcome_id": int(outcome.id) if outcome is not None else None,
                     "topic": card.topic,
-                    "cluster": resolve_card_cluster(
+                    "cluster": cluster_key(
                         card,
                         market,
                         market_id=mid,
@@ -3565,6 +3570,34 @@ async def load_served_rodeo_cards(
         "max_percent": RODEO_MAX_PERCENT,
         "ready_for_switch": ready_for_switch,
     }
+    if showdown_recent_ids:
+        # Reuse even filtered rows. A retired card can also cool a board, but
+        # only its identity is needed and it must never re-enter the deal.
+        recent = {
+            int(card.id): story_cluster(card, market, market_id=int(market.id), card_id=int(card.id))
+            for card, market in rows
+            if int(card.id) in showdown_recent_ids
+        }
+        missing = showdown_recent_ids - recent.keys()
+        if missing:
+            # At most two rounds per history, all missing IDs in a single read.
+            identities = await db.execute(
+                select(
+                    GuessRodeoCard.id.label("card_id"),
+                    GuessRodeoCard.market_id,
+                    func.coalesce(GuessRodeoCard.event_id, FuturesMarket.event_id).label("event_id"),
+                    FuturesMarket.group_id,
+                    FuturesMarket.name.label("market_name"),
+                    FuturesMarket.external_id,
+                    FuturesMarket.market_metadata["event_title"].as_string().label("group_title"),
+                    FuturesMarket.market_metadata["canonical_market_id"].as_string().label("canonical_market_id"),
+                )
+                .join(FuturesMarket, FuturesMarket.id == GuessRodeoCard.market_id)
+                .where(GuessRodeoCard.id.in_(missing))
+            )
+            for row in identities.mappings():
+                recent[row["card_id"]] = story_cluster(row, card_id=row["card_id"])
+        result["recent_clusters"] = list(recent.values())
     if include_waiting_reasons:
         served_cids = {int(c["card_id"]) for c in cards if c.get("card_id") is not None}
         result["waiting_behind_floor"] = {

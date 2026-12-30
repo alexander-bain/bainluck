@@ -95,7 +95,7 @@ test("the sentences quote what the cards print", () => {
       quoted += 1;
     }
   }
-  expect(quoted).toBe(10);
+  expect(quoted).toBe(14);
 });
 
 test("a board's leader is shared at the percent its row prints, not the one it was served", async () => {
