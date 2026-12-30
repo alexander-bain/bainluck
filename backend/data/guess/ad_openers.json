@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "openers": {
+    "boston": {
+      "kind": "versus",
+      "topic": "Sports",
+      "emoji": "🏆",
+      "prompt": "Which is more likely?",
+      "short": "A Boston team wins a title, or Costco's $1.50 hot dog combo costs more",
+      "context": "The Celtics, Red Sox, Bruins and Patriots all count, until June 30, 2030. Costco has until December 31, 2029.",
+      "options": [
+        {
+          "market_id": 52755546,
+          "outcome_name": "1+ championships",
+          "label": "A Boston team wins a championship before July 2030",
+          "short": "Boston wins a title",
+          "emoji": "🏆"
+        },
+        {
+          "market_id": 112833,
+          "outcome_name": "Before 2030",
+          "label": "Costco's $1.50 hot dog combo costs more before 2030",
+          "short": "Costco hot dog costs more",
+          "emoji": "🌭"
+        }
+      ],
+      "event_dates": {
+        "52755546": "2030-06-30",
+        "112833": "2029-12-31"
+      }
+    }
+  }
+}
