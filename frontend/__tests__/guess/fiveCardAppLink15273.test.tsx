@@ -1,15 +1,18 @@
 /** @jest-environment jsdom */
-// The "Get the app" line under an ad visitor's five-card score (#15273). Every tag here is made up.
+// The "Get the app" line under an ad visitor's five-card score, and "Remind me tomorrow" where the app
+// is not offered (#15273). Every tag here is made up.
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { appStoreLinkOpens, FiveCardAppLink } from "@/app/guess/FiveCardAppLink";
+import { FiveCardRemindMe } from "@/app/guess/FiveCardRemindMe";
 import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
 import {
   captureDailyFunnelAttribution,
   recordDailyFunnelStep,
   resetDailyFunnelAttributionForTests,
 } from "@/lib/guess/dailyFunnelAttribution";
+import { remindHref } from "@/lib/guess/remindTomorrow";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -221,6 +224,87 @@ describe("#15273: the way back tomorrow under the five-card score", () => {
     expect(seen()).toBe(0);
     await tap();
     expect(steps().map((event) => event.step)).toEqual(["five_card_app_seen", "five_card_app_tap"]);
+  });
+
+  describe("Remind me tomorrow", () => {
+    // Noon Pacific on the game's own day: only the clock is set, so React still runs by itself.
+    beforeEach(() => {
+      jest.useFakeTimers({
+        doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setTimeout", "clearTimeout", "queueMicrotask"],
+        now: new Date("2025-11-18T20:00:00Z"),
+      });
+    });
+    afterEach(() => jest.useRealTimers());
+
+    async function showBoth(userAgent: string, isToday = true): Promise<void> {
+      agent.mockReturnValue(userAgent);
+      root = createRoot(host);
+      await act(async () =>
+        root?.render(
+          <>
+            <FiveCardAppLink roundKey={ROUND} isToday={isToday} />
+            <FiveCardRemindMe roundKey={ROUND} isToday={isToday} />
+          </>,
+        ),
+      );
+    }
+    const remindAt = (top: number) => {
+      layout = { ...layout, "five-card-remind-link": [top, top + 44] };
+    };
+    async function tapReminder(): Promise<void> {
+      const link = find("five-card-remind-link")!;
+      link.addEventListener("click", (event) => event.preventDefault());
+      await act(async () => link.click());
+    }
+
+    test.each([
+      ["Facebook on an iPhone", IN_FACEBOOK, true, false],
+      ["Safari on an iPhone", IPHONE, true, false],
+      ["Instagram on an iPhone", IN_INSTAGRAM, false, true],
+      ["Facebook on Android", ANDROID_IN_FACEBOOK, false, true],
+      ["Windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", false, false],
+    ])("%s gets one of the two lines at most", async (_where, userAgent, app, remind) => {
+      await showBoth(userAgent);
+      expect(find("five-card-app") !== null).toBe(app);
+      expect(find("five-card-remind") !== null).toBe(remind);
+    });
+
+    it("is one line with a link to a filled-in calendar, in the same tab", async () => {
+      await showBoth(ANDROID_IN_FACEBOOK);
+      expect(find("five-card-remind")?.textContent).toBe("Remind me tomorrow. Puts a note in your calendar.");
+      const link = find("five-card-remind-link");
+      expect(link?.getAttribute("href")).toBe(remindHref("android", "2025-11-19"));
+      expect(link?.getAttribute("target")).toBeNull();
+      expect(host.querySelector("button")).toBeNull();
+    });
+
+    it("counts a view once it is clear of the bars, and a tap, under names of its own", async () => {
+      shortPhone();
+      remindAt(446);
+      await showBoth(IN_INSTAGRAM);
+      expect(steps()).toEqual([]);
+      remindAt(366);
+      await scroll();
+      expect(steps().map((event) => event.step)).toEqual(["five_card_remind_seen"]);
+      await tapReminder();
+      await tapReminder();
+      expect(steps().map((event) => event.step)).toEqual(["five_card_remind_seen", "five_card_remind_tap"]);
+      expect(steps().at(-1)).toEqual({
+        step: "five_card_remind_tap",
+        utm_source: "meta",
+        utm_medium: "paid",
+        utm_campaign: "made_up",
+        utm_content: "ad_a",
+        device_class: "mobile",
+      });
+    });
+
+    it("counts nothing on an earlier day's cards", async () => {
+      remindAt(300);
+      await showBoth(ANDROID_IN_FACEBOOK, false);
+      await tapReminder();
+      expect(steps()).toEqual([]);
+    });
   });
 
   it("counts nothing on an earlier day's cards", async () => {

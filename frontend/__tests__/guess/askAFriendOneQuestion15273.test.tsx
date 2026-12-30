@@ -13,7 +13,7 @@ import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttr
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import {
   comparePicks,
-  friendPickFrom,
+  friendQuestionFrom,
   questionInWords,
   questionShareText,
   todaysGameAfterQuestion,
@@ -22,6 +22,7 @@ import { GUESS_PACK } from "@/lib/guess/pack";
 import { buildGuessShareMetadata, ONE_QUESTION_DESCRIPTION } from "@/lib/guess/sharePreview";
 import { hasAnsweredBetCheck, saveGame } from "@/lib/guess/storage";
 import type { GamePack, PackCard, VersusCard } from "@/lib/guess/types";
+import { resetVersionsForTests } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -105,6 +106,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     window.localStorage.clear();
     window.sessionStorage.clear();
     resetDailyFunnelAttributionForTests();
+    resetVersionsForTests();
     window.scrollTo = jest.fn();
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -139,6 +141,8 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
       .mockResolvedValue(undefined);
     setSharing(share, undefined);
     await open("/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=card_1");
+    // One of card 1's versions takes no tap in its first moment.
+    jest.setSystemTime(Date.now() + 1000);
     expect(find("ask-a-friend")).toBeNull();
     await click(find("tap-0"));
     jest.setSystemTime(Date.now() + 1000);
@@ -161,7 +165,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     expect([...link.searchParams.keys()].sort()).toEqual(
       ["ask", "c", "content_type", "day", "item_id", "utm_campaign", "utm_content", "utm_medium", "utm_source"],
     );
-    expect(friendPickFrom(link.searchParams, PACK)).toBe(0);
+    expect(friendQuestionFrom(link.searchParams, PACK)).toEqual({ index: 0, pick: 0 });
 
     // Only the lead question is sent on its own.
     await click(find("next-button"));
@@ -176,6 +180,8 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     const writeText = jest.fn().mockRejectedValueOnce(new Error("blocked")).mockResolvedValue(undefined);
     setSharing(undefined, { writeText });
     await open("/guess?utm_medium=paid");
+    // One of card 1's versions takes no tap in its first moment.
+    jest.setSystemTime(Date.now() + 1000);
     await click(find("tap-1"));
     await click(find("ask-a-friend-send"));
     await settle(() => (find("ask-a-friend")?.textContent ?? "").includes("Sharing is blocked here."));
@@ -241,7 +247,7 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
     // The friend's own pick travels, not the one they were sent.
     expect(sent.text).toContain("I said “A kite record.”");
     const link = new URL(sent.url);
-    expect(friendPickFrom(link.searchParams, PACK)).toBe(0);
+    expect(friendQuestionFrom(link.searchParams, PACK)).toEqual({ index: 0, pick: 0 });
     expect(link.searchParams.get("utm_content")).toBe("one_question_passed_on");
     expect(link.hash).toBe("");
 
@@ -313,6 +319,8 @@ describe("#15273: one question sent to a friend, with the sender's own pick", ()
 
   it("keeps a returning friend's game, compares the answer they had given, and counts them apart", async () => {
     await open("/guess?utm_medium=paid");
+    // One of card 1's versions takes no tap in its first moment.
+    jest.setSystemTime(Date.now() + 1000);
     await click(find("tap-1"));
     jest.setSystemTime(Date.now() + 1000);
     await click(find("next-button"));

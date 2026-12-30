@@ -19,7 +19,7 @@ import GuessPageClient from "@/app/guess/GuessPageClient";
 import { PRIMARY } from "@/app/guess/playStyles";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { coinEntry, emptyEntry, stepScore } from "@/lib/guess/engine";
-import { friendPickFrom, pickInWords, questionShareText } from "@/lib/guess/oneQuestion";
+import { friendQuestionFrom, pickInWords, questionShareText } from "@/lib/guess/oneQuestion";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
@@ -35,7 +35,8 @@ const PLAIN = "/guess?from=start";
 const FIRST_CHOICES = { ...emptyEntry(PACK, "You", "here"), guesses: PACK.cards.map((_, i) => (i < 5 ? 0 : null)) };
 const RIGHT = stepScore(PACK, FIRST_CHOICES, 0).right;
 const PURE_LUCK = stepScore(PACK, coinEntry(PACK), 0).right;
-const SHARE_TEXT = questionShareText(PACK.cards[0], 0);
+/** Of those five answers, card 2 is the one furthest from the right one: 26% tapped, 48% on the other. */
+const SHARE_TEXT = questionShareText(PACK.cards[1], 0);
 
 function reply(status: number, body: unknown): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => body } as unknown as Response;
@@ -183,10 +184,10 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(find("five-card-played")?.textContent).toBe("You've played today's game.");
     expect(find("five-card-stop-note")?.textContent).toBe("You can stop here.");
     expect(find("five-card-rank-note")?.textContent).toBe("Finish all 15 to get on today's leaderboard.");
-    // The other ten are the main button. Card 1 for a friend comes under it.
+    // The other ten are the main button. One card for a friend comes under it.
     expect(find("round-button")?.className).toBe(PRIMARY);
     expect(find("five-card-ask-line")?.textContent).toBe(
-      `On card 1 you said ${pickInWords(PACK.cards[0], 0)} Would a friend agree?`,
+      "Your biggest miss: A Canadian Stanley Cup, or the Yankees in the World Series. Would a friend get it?",
     );
     expect(find("ask-a-friend-send")?.textContent).toBe("Ask a friend that one");
     expect(find("ask-a-friend-send")?.className).not.toContain(PRIMARY);
@@ -195,6 +196,7 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     ).toBeTruthy();
     // The way back tomorrow is an iPhone app, and this browser is not on an Apple device.
     expect(find("five-card-app")).toBeNull();
+    expect(find("five-card-remind")).toBeNull();
     // Nobody is signed in, so there is no streak to keep or to show.
     expect(find("five-card-streak")).toBeNull();
     expect(daysCounted()).toEqual([]);
@@ -243,6 +245,30 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
       await click(link);
       expect(steps().filter((step) => step === "five_card_app_tap")).toHaveLength(1);
       expect(counted().at(-1)).toMatchObject({ step: "five_card_app_tap", utm_source: "meta", utm_content: "card_1" });
+    } finally {
+      agent.mockRestore();
+    }
+  });
+
+  it("offers a reminder on Android, under both buttons and safe from a double tap", async () => {
+    const agent = jest
+      .spyOn(window.navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 (Linux; Android 15; Pixel 9; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A]");
+    try {
+      await open(AD);
+      await play(5);
+      await click(find("next-button"));
+      expect(find("five-card-app")).toBeNull();
+      const link = find("five-card-remind-link");
+      expect(
+        find("ask-a-friend-send")!.compareDocumentPosition(link!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      // The calendar does not open in a test.
+      link!.addEventListener("click", (event) => event.preventDefault());
+      await act(async () => link!.click());
+      expect(steps()).not.toContain("five_card_remind_tap");
+      await click(link);
+      expect(steps().filter((step) => step === "five_card_remind_tap")).toHaveLength(1);
     } finally {
       agent.mockRestore();
     }
@@ -328,7 +354,7 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(steps()).toEqual(["landing", "card_1_tap", "card_1", "card_2", "card_3", "card_4", "card_5"]);
   });
 
-  it("sends card 1 with the player's pick, and counts only a share that went out, apart from one on card 1", async () => {
+  it("sends the biggest miss in one tap, and counts only a share that went out, apart from one on card 1", async () => {
     const share = jest
       .fn()
       .mockRejectedValueOnce(Object.assign(new Error("closed"), { name: "AbortError" }))
@@ -353,9 +379,11 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     expect(link.searchParams.get("day")).toBe(DAY);
     expect(link.searchParams.get("utm_source")).toBe("share");
     expect(link.searchParams.get("utm_medium")).toBe("web");
-    expect(link.searchParams.get("utm_content")).toBe("five_card_question");
-    // The link opens the question with this player's pick. Their score and other answers stay here.
-    expect(friendPickFrom(link.searchParams, PACK)).toBe(0);
+    expect(link.searchParams.get("utm_content")).toBe("five_card_surprise");
+    // The link opens the question with this player's pick. Their score and other answers stay here,
+    // and so does the news that they missed it: on a card with two answers that gives it away.
+    expect(friendQuestionFrom(link.searchParams, PACK)).toEqual({ index: 1, pick: 0 });
+    expect(sent.text).not.toMatch(/miss|got|wrong|right|surpris|26|48/i);
     expect(link.hash).toBe("");
     expect(sent.text).not.toContain(`${RIGHT} of 5`);
     expect(steps()).not.toContain("question_share");
@@ -370,7 +398,7 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
 
     await click(find("ask-a-friend-send"));
     await settle(() => (find("ask-a-friend")?.textContent ?? "").includes("Sharing is blocked here."));
-    expect(find("ask-a-friend")?.querySelector("input")?.value).toContain("utm_content=five_card_question");
+    expect(find("ask-a-friend")?.querySelector("input")?.value).toContain("utm_content=five_card_surprise");
     expect(steps()).not.toContain("five_card_share");
 
     await click(find("ask-a-friend-send"));

@@ -12,6 +12,8 @@
  *   gameplay latency is 0 ms and cross-origin CORS sends zero credentials.
  */
 
+import { countVersionStep } from "./versions";
+
 export const DAILY_FUNNEL_STEPS = [
   "landing",
   "card_1_tap",
@@ -29,6 +31,8 @@ export const DAILY_FUNNEL_STEPS = [
   "question_share",
   "five_card_app_seen",
   "five_card_app_tap",
+  "five_card_remind_seen",
+  "five_card_remind_tap",
 ] as const;
 
 export type DailyFunnelStep = (typeof DAILY_FUNNEL_STEPS)[number];
@@ -187,6 +191,8 @@ export function recordDailyFunnelStep(
   }
 
   firedSteps.add(dedupKey);
+  // For a visit that drew a version of a screen. Everyone else has drawn none, so this does nothing.
+  countVersionStep(step, roundKey, utm);
 
   if (typeof fetch !== "function") return false;
 

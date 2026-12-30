@@ -9,6 +9,7 @@ verify that what the server emits and what ``ios/`` decodes cannot drift apart.
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -21,6 +22,8 @@ REPO_ROOT = BACKEND_DIR.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from app.models.models import FuturesMarket, FuturesOutcome
+from app.routes import feed, futures
 from app.routes.admin import admin_access_levels_me
 from app.routes.admin_utils import (
     ACCOUNT_ACCESS_LEVEL_STATE_ATTR,
@@ -29,6 +32,12 @@ from app.routes.admin_utils import (
     ACCOUNT_USER_ID_STATE_ATTR,
 )
 from app.utils import daily_label_set, guess_daily, unified_labeling
+from app.utils.container_member_rendered_percent import (
+    apply_board_member_rendered_percents,
+    load_board_member_rendered_percents,
+)
+from app.utils.futures_market_snapshot import from_plain, to_plain
+from app.utils.personalization import PersonalizationContext
 
 FIXTURE_DIR = (
     REPO_ROOT / "ios" / "Bain Luck" / "BainLuckTests" / "Fixtures" / "ServerBuilt"
@@ -422,6 +431,257 @@ def build_ranking_label_batch_fixture(daily_spec: dict[str, Any]) -> dict[str, A
     payload["flagged_resolved_message"] = None
     return payload
 
+# The whole percent of each option (#14071): made-up markets as a Discover card and as
+# their own page. A card sends the percent of its three likeliest options, and the shares
+# of a one-winner market on the board's rows too. (label, price), in the order of the scale.
+_FOUR_AMOUNTS = ("Below $10 million", "$20 million", "$30 million", "Above $40 million")
+_FIVE_AMOUNTS = (*_FOUR_AMOUNTS[:3], "$40 million", "Above $50 million")
+_OPTION_PERCENT_MARKETS: tuple[dict[str, Any], ...] = (
+    {
+        "case": "one winner of four, likeliest first",
+        "name": "How much will the Ashfern bridge cost?",
+        "options": list(zip(_FOUR_AMOUNTS, (0.435, 0.345, 0.175, 0.045))),
+        "one_winner": True,
+    },
+    {
+        "case": "one winner of four, likeliest last",
+        "name": "How much will the Ashfern tunnel cost?",
+        "options": list(zip(_FOUR_AMOUNTS, (0.085, 0.195, 0.335, 0.385))),
+        "one_winner": True,
+    },
+    {
+        # $30 million and $40 million have one price and two shares: 12% and 11%.
+        "case": "one winner of five, likeliest first",
+        "name": "How much will the Ashfern station cost?",
+        "options": list(zip(_FIVE_AMOUNTS, (0.43, 0.265, 0.12, 0.12, 0.1))),
+        "one_winner": True,
+    },
+    {
+        "case": "one winner of five, likeliest last",
+        "name": "How much will the Ashfern harbor cost?",
+        "options": list(zip(_FIVE_AMOUNTS, (0.045, 0.065, 0.235, 0.325, 0.33))),
+        "one_winner": True,
+    },
+    {
+        "case": "one winner of four names",
+        "name": "Who will open the Ashfern festival?",
+        "options": [
+            ("Avery Stone", 0.435),
+            ("Blake Rivers", 0.345),
+            ("Casey Moor", 0.175),
+            ("Dana Hill", 0.045),
+        ],
+        "one_winner": True,
+    },
+    {
+        "case": "each amount has its own chance",
+        "name": "How many visitors will Ashfern have?",
+        "options": [
+            ("Above 10,000", 0.885),
+            ("Above 20,000", 0.795),
+            ("Above 30,000", 0.655),
+            ("Above 40,000", 0.565),
+            ("Above 50,000", 0.245),
+        ],
+        "one_winner": False,
+    },
+    {
+        "case": "each date is a market of its own",
+        "name": "When will the Ashfern line open?",
+        "options": [
+            ("June 16, 2097", 0.345),
+            ("June 17, 2097", 0.525),
+            ("June 18, 2097", 0.555),
+            ("June 19, 2097", 0.795),
+            ("June 20, 2097", 0.885),
+        ],
+        "one_winner": False,
+        "dates": True,
+    },
+    {
+        # June 17 and June 18 have one price. Only June 18 is one of the three likeliest.
+        "case": "a board of dates, each a market of its own",
+        "name": "When will the Ashfern ferry return?",
+        "options": [
+            ("June 16, 2097", 0.125),
+            ("June 17, 2097", 0.555),
+            ("June 18, 2097", 0.555),
+            ("June 19, 2097", 0.795),
+            ("Not in June 2097", 0.885),
+        ],
+        "ranked_first": "June 18, 2097",
+        "one_winner": False,
+        "dates": True,
+    },
+)
+_CARD_KEYS = (
+    "display_scale",
+    "full_field_rendered",
+    "group_id",
+    "id",
+    "mutually_exclusive",
+    "name",
+    "outcome_count",
+    "source",
+    "status",
+    "top_outcomes",
+)
+_DISCOVER_CARD_KEYS = (
+    "distribution_order",
+    "distribution_outcomes",
+    "remaining_outcome_count",
+    "suggested_format",
+    "threshold_points",
+)
+_PAGE_KEYS = (
+    "id",
+    "market_type",
+    "mutually_exclusive",
+    "name",
+    "outcomes",
+    "source",
+    "status",
+)
+_OPTION_KEYS = (
+    "date",
+    "id",
+    "label",
+    "name",
+    "probability",
+    "rendered_percent",
+    "source",
+    "value",
+)
+
+
+class _OnlyMemberRows:
+    """A database with nothing in it but the yes-or-no markets behind the boards of dates."""
+
+    def __init__(self, members: list[tuple[Any, ...]]) -> None:
+        self._members = members
+
+    async def execute(self, statement: Any, *_args: Any, **_kwargs: Any) -> Any:
+        asked = [
+            column["name"] for column in getattr(statement, "column_descriptions", [])
+        ]
+        member_columns = [
+            "group_id",
+            "id",
+            "external_id",
+            "name",
+            "current_probability",
+        ]
+        rows = self._members if asked == member_columns else []
+        return SimpleNamespace(
+            all=lambda: rows,
+            first=lambda: None,
+            scalars=lambda: SimpleNamespace(all=list, first=lambda: None),
+            scalar_one_or_none=lambda: None,
+        )
+
+    def begin_nested(self) -> Any:
+        return nullcontext()
+
+
+def _option_percent_market(market_id: int, spec: dict[str, Any]) -> FuturesMarket:
+    ranked = sorted(
+        spec["options"],
+        key=lambda option: (
+            -option[1],
+            option[0] != spec.get("ranked_first"),
+            option[0],
+        ),
+    )
+    return FuturesMarket(
+        id=market_id,
+        name=spec["name"],
+        status="open",
+        source="polymarket",
+        external_id=f"made-up-{market_id}",
+        group_id=f"made-up-group-{market_id}" if spec.get("dates") else None,
+        category="economics",
+        llm_sport_category="economics",
+        mutually_exclusive=spec["one_winner"],
+        market_type="field",
+        market_tier=2,
+        volume_24h=250000,
+        created_at=FIXTURE_FROZEN_AT - timedelta(days=30),
+        updated_at=FIXTURE_FROZEN_AT,
+        resolution_date=datetime(2097, 12, 31, tzinfo=FIXTURE_FROZEN_AT.tzinfo),
+        outcomes=[
+            FuturesOutcome(
+                id=market_id * 10 + rank,
+                market_id=market_id,
+                name=label,
+                external_id=f"made-up-{market_id}-{rank}",
+                current_probability=price,
+                probability_change_24h=0.0,
+                rank=rank,
+                last_updated=FIXTURE_FROZEN_AT,
+            )
+            for rank, (label, price) in enumerate(ranked, start=1)
+        ],
+    )
+
+
+def _kept(row: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    return {key: row[key] for key in keys if row.get(key) is not None}
+
+
+async def _option_percent_cards_and_pages() -> list[dict[str, Any]]:
+    markets = [
+        _option_percent_market(990101 + index, spec)
+        for index, spec in enumerate(_OPTION_PERCENT_MARKETS)
+    ]
+    db = _OnlyMemberRows(
+        [
+            (market.group_id, outcome.id, outcome.external_id, side, price)
+            for market in markets
+            if market.group_id
+            for outcome in market.outcomes
+            for side, price in (
+                ("Yes", outcome.current_probability),
+                ("No", round(1 - outcome.current_probability, 3)),
+            )
+        ]
+    )
+    items = await feed._score_futures(
+        db,
+        FIXTURE_FROZEN_AT,
+        None,
+        PersonalizationContext(),
+        preloaded_base={
+            "markets": from_plain(to_plain(markets, withheld_by_market={}))
+        },
+        price_refresh=True,
+    )
+    cards = {item["data"]["id"]: item["data"] for item in items}
+    member_percents = await load_board_member_rendered_percents(db, markets)
+
+    built = []
+    for spec, market in zip(_OPTION_PERCENT_MARKETS, markets):
+        card = _kept(cards[market.id], _CARD_KEYS)
+        card["top_outcomes"] = [
+            _kept(row, _OPTION_KEYS) for row in card["top_outcomes"]
+        ]
+        form = _kept(cards[market.id]["discover_card"], _DISCOVER_CARD_KEYS)
+        for rows in ("distribution_outcomes", "threshold_points"):
+            form[rows] = [_kept(row, _OPTION_KEYS) for row in form[rows]]
+        card["discover_card"] = form
+
+        page = _kept(futures._format_market_detail(market, [], set()), _PAGE_KEYS)
+        apply_board_member_rendered_percents(
+            page["outcomes"], member_percents.get(market.id)
+        )
+        page["outcomes"] = [_kept(row, _OPTION_KEYS) for row in page["outcomes"]]
+        built.append({"case": spec["case"], "card": card, "page": page})
+    return built
+
+
+def build_discover_option_percents_fixture() -> dict[str, Any]:
+    """Build `GET /api/feed` cards and their `GET /api/futures/{id}` pages, trimmed (#14071)."""
+    return {"markets": asyncio.run(_option_percent_cards_and_pages())}
+
 
 def build_all_fixtures() -> dict[str, dict[str, Any]]:
     guess_today = build_guess_today_payload()
@@ -436,6 +696,7 @@ def build_all_fixtures() -> dict[str, dict[str, Any]]:
         "access_levels_me.json": access_levels_me,
         "ranking_label_batches.json": ranking_label_batches,
         "ranking_label_batch.json": ranking_label_batch,
+        "discover_option_percents.json": build_discover_option_percents_fixture(),
     }
 
 

@@ -3,6 +3,11 @@ import { isEventHubSlug, MACHINERY_SLUG_PREFIX, publicContainerSlug, safeCollect
 import { parsePublishedEventKit, type PublishedEventKit } from "@/lib/liveCollections";
 import type { FeedEventData, FeedFuturesData, FeedItem } from "@/lib/types";
 import { priceKey } from "@/lib/discover/priceRefresh";
+import { parseHubStoryFields } from "@/lib/hubStoryComposer";
+import type {
+  GroundedCommentaryPayload,
+  StoryRankedModulesPayload,
+} from "@/lib/storyComposerModules";
 
 export { isEventHubSlug, MACHINERY_SLUG_PREFIX, publicContainerSlug, safeCollectionSlug };
 
@@ -153,6 +158,8 @@ export interface CollectionHub {
   subtitle?: string | null;
   caption?: CollectionCaption | null;
   machineryExplanation?: unknown;
+  storyRankedModules?: StoryRankedModulesPayload | null;
+  storyCommentary?: GroundedCommentaryPayload | null;
   pin?: CollectionPin | null;
   pairedMetricSet?: import("@/lib/discover/visualForms").PairedMetricSet | null;
   relatedSummary?: { count: number; unclassifiedCount: number };
@@ -624,6 +631,7 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
     ? (row.paired_metric_set as unknown as CollectionHub["pairedMetricSet"])
     : null;
   const weekLeaders = parseWeekLeadersStatus(row.week_leaders);
+  const hubStory = parseHubStoryFields(row);
   const keptSections = sections
     .map((section) => ({ ...section, members: section.members.filter((m) => !relatedKeys.has(m.key)) }))
     .filter((s) => s.members.length > 0 || s.visualBlock?.form_id === "leader_bars");
@@ -632,6 +640,7 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
     ...(isRoundup && !partial && row.machinery_explanation != null
       ? { machineryExplanation: row.machinery_explanation } : {}),
     ...(weekLeaders ? { weekLeaders } : {}),
+    ...hubStory,
     sections: keptSections,
     note: partial ? (slug === "midterms-2026" || isRoundup ? "Some markets aren't available right now." : "Some games or markets aren't available right now.") : !members.length && !children.length && !keptSections.some((s) => s.visualBlock?.form_id === "leader_bars") ? "No markets are available right now." : null };
 }

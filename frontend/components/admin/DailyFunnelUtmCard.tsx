@@ -23,6 +23,10 @@ export interface DailyFunnelStepCounts {
   five_card_app_seen?: number;
   /** A tap on that line. Not an install: App Store Connect counts those. */
   five_card_app_tap?: number;
+  /** "Remind me tomorrow" under the five-card score came on screen (Android, and Instagram on an iPhone). */
+  five_card_remind_seen?: number;
+  /** A tap on that line. It does not say the calendar note was saved. */
+  five_card_remind_tap?: number;
 }
 
 export interface DailyFunnelConversionRates {
@@ -213,6 +217,8 @@ const STEP_META: ReadonlyArray<{
   { key: "question_share", label: "Question Sent", shortLabel: "Ask" },
   { key: "five_card_app_seen", label: "App Line Seen", shortLabel: "App seen" },
   { key: "five_card_app_tap", label: "App Line Tap", shortLabel: "App tap" },
+  { key: "five_card_remind_seen", label: "Reminder Seen", shortLabel: "Remind seen" },
+  { key: "five_card_remind_tap", label: "Reminder Tap", shortLabel: "Remind tap" },
 ];
 
 const PER_CARD_SEQUENCE: ReadonlyArray<keyof DailyFunnelStepCounts> = [
