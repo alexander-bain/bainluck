@@ -133,9 +133,11 @@ def _most_outside(
     """The most that one contender who is not in the table has over all places together.
 
     An answer like "Other" can be somebody else for each place, so it is nobody here. The
-    same name with another artist or entity is another contender.
+    same name with another artist or entity is another contender. Matches carry on: #1 and
+    #2 by name, and #2 and #3 by entity, are one contender in all three.
     """
-    totals: defaultdict[tuple[str, ...], float] = defaultdict(float)
+    chances: list[float] = []
+    members: defaultdict[tuple[str, ...], list[int]] = defaultdict(list)
     known: defaultdict[tuple[str, ...], set[tuple[str, str]]] = defaultdict(set)
     for place, (field, page) in enumerate(zip(fields, pages, strict=True)):
         for leg in field["outcomes"]:
@@ -155,16 +157,18 @@ def _most_outside(
                     known[group].add(("entity", entity))
                 groups.append(("entity", entity))
             for group in groups:
-                totals[group] += page[answer].probability
-    return max(
-        (
-            total
-            for group, total in totals.items()
-            # Two artists, or two entities, are two contenders.
-            if len({kind for kind, _ in known[group]}) == len(known[group])
-        ),
-        default=0.0,
-    )
+                members[group].append(len(chances))
+            chances.append(page[answer].probability)
+    contender = list(range(len(chances)))
+    for group, legs in members.items():
+        # Two artists, or two entities, are two contenders.
+        if len({kind for kind, _ in known[group]}) == len(known[group]):
+            same = {contender[leg] for leg in legs}
+            contender = [min(same) if one in same else one for one in contender]
+    totals: defaultdict[int, float] = defaultdict(float)
+    for one, chance in zip(contender, chances, strict=True):
+        totals[one] += chance
+    return max(totals.values(), default=0.0)
 
 
 def _check(

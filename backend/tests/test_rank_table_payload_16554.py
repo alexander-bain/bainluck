@@ -330,6 +330,57 @@ def test_who_is_one_contender_outside_the_table(name, changes, reason):
     assert _build(markets, podium).get("reason") == reason
 
 
+@pytest.mark.parametrize("source", ["polymarket", "kalshi"])
+@pytest.mark.parametrize(
+    ("share", "changes", "most"),
+    [
+        # #1 and #2 are one by name, #2 and #3 by entity: 5, 50 and 50 is 105.
+        (
+            0.5,
+            ({}, {"entity_id": 7}, {"entity_id": 7, "name": "The Ember Coast"}),
+            None,
+        ),
+        # The same the other way round, and with the middle list as one end.
+        (
+            0.5,
+            ({"name": "The Ember Coast", "entity_id": 7}, {"entity_id": 7}, {}),
+            None,
+        ),
+        (
+            0.5,
+            ({"entity_id": 7}, {}, {"entity_id": 7, "name": "The Ember Coast"}),
+            None,
+        ),
+        # Nothing joins #3 to the others.
+        (
+            0.5,
+            ({}, {"entity_id": 7}, {"entity_id": 8, "name": "The Ember Coast"}),
+            0.55,
+        ),
+        # 102 in all can be true.
+        (
+            0.485,
+            ({}, {"entity_id": 7}, {"entity_id": 7, "name": "The Ember Coast"}),
+            1.02,
+        ),
+    ],
+)
+def test_a_match_by_name_and_a_match_by_entity_carry_on(source, share, changes, most):
+    lists = (LEFT_OUT[0], *[(*[(1 - share) / 4] * 4, share)] * 2)
+    for backwards in (False, True):
+        markets = _markets(lists, FIVE, source)
+        for market, change in zip(markets.values(), changes, strict=True):
+            market["outcomes"][4].update(change)
+            if backwards:
+                market["outcomes"].reverse()
+        for order in permutations(markets):
+            built = _build(markets, _podium({i: markets[i] for i in order}))
+            if most is None:
+                assert built["reason"] == "total"
+            else:
+                assert built["most_outside"] == pytest.approx(most)
+
+
 @pytest.mark.parametrize("name", DEADLINES)
 @pytest.mark.parametrize("where", ["market", "answer"])
 def test_a_sent_table_ends_when_a_new_one_would(name, where):
