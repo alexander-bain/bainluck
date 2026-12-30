@@ -40,7 +40,9 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.models.models import DurableStateSnapshot, RankingGrade
 from app.services.trial_manifests import (
+    audit_trial_manifest_benchmark,
     export_trial_manifest,
     get_unsealed_trial_manifest,
     list_unsealed_trial_manifests,
@@ -145,6 +147,8 @@ async def pg_env():
         conn.execute(
             text("DROP FUNCTION IF EXISTS reject_research_trial_manifest_truncate() CASCADE")
         )
+        RankingGrade.__table__.create(conn, checkfirst=True)
+        DurableStateSnapshot.__table__.create(conn, checkfirst=True)
 
     _run_op("upgrade")
     _run_op("downgrade")
@@ -389,6 +393,109 @@ async def test_zero_sealed_leakage_sql_and_tamper_fail_closed_and_cli(pg_env):
             timeout=20,
         )
         assert v_live.returncode == 5
+
+        # Slice 3 real-Postgres joined benchmark audit (live DB-stamped seal +
+        # Classic grade + unanswered pre-seal Arena offer for #16490).
+        from datetime import timedelta as _td
+
+        async with maker() as s:
+            live_doc, _ = await seal_trial_manifest(
+                s, **_sample_manifest("rtm-slice3-live"), commit=True
+            )
+            sealed_dt = datetime.fromisoformat(live_doc["frozen_at"])
+            # h-0: Classic post-seal first_shown + post-seal answer -> blind_verified.
+            # h-1: unanswered pre-seal Arena offer (#16490) -> pre_seal_contaminated.
+            s.add(
+                RankingGrade(
+                    slate_id="harbor-batch-12",
+                    surface="label_private_draft",
+                    grader="user:99",
+                    expert=True,
+                    position=1,
+                    item_key="h-0",
+                    grade="interesting",
+                    graded_at=sealed_dt + _td(seconds=30),
+                )
+            )
+            s.add(
+                DurableStateSnapshot(
+                    identity="label-drafts-first-shown:99:harbor-batch-12",
+                    schema_version="private-drafts-first-shown/v1",
+                    generation=1,
+                    generated_at=sealed_dt + _td(seconds=10),
+                    payload={
+                        "tracked_from_import": True,
+                        "arena_tracked_from_import": True,
+                        "items": {"h-0": (sealed_dt + _td(seconds=5)).isoformat()},
+                    },
+                    checksum="1" * 64,
+                    complete=True,
+                    source="pg_gate",
+                )
+            )
+            s.add(
+                DurableStateSnapshot(
+                    identity="taste-arena-profile:99",
+                    schema_version="taste-arena-profile/v1",
+                    generation=1,
+                    generated_at=sealed_dt + _td(seconds=10),
+                    payload={
+                        "served_duels": {
+                            "d-pre": {
+                                "offered_at": (sealed_dt - _td(seconds=5)).isoformat(),
+                                "card_a": {
+                                    "draft_batch_id": "harbor-batch-12",
+                                    "draft_item_key": "h-1",
+                                },
+                            }
+                        }
+                    },
+                    checksum="2" * 64,
+                    complete=True,
+                    source="pg_gate",
+                )
+            )
+            await s.commit()
+
+            joined = await audit_trial_manifest_benchmark(s, "rtm-slice3-live")
+            assert joined["counts"] == {
+                "blind_verified": 1,
+                "pre_seal_contaminated": 1,
+                "unverified_missing_first_shown": 0,
+                "historical_backfill": 0,
+                "pending_unanswered": 0,
+            }
+            assert joined["blind_credit_eligible"] == 1
+            assert SEALED_SENTINEL not in json.dumps(joined)
+            assert "user:99" not in json.dumps(joined)
+
+        j_proc = subprocess.run(
+            [sys.executable, str(verifier_cli), "--input", "-", "--require-live"],
+            input=json.dumps(joined),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert j_proc.returncode == 0, j_proc.stderr
+        assert json.loads(j_proc.stdout)["counts"] == joined["counts"]
+        assert SEALED_SENTINEL not in j_proc.stdout
+
+        # Clean up only the synthetic rows inserted by this test.
+        async with maker() as s:
+            await s.execute(
+                text(
+                    "DELETE FROM ranking_grades "
+                    "WHERE slate_id = 'harbor-batch-12' AND grader = 'user:99'"
+                )
+            )
+            await s.execute(
+                text(
+                    "DELETE FROM durable_state_snapshots "
+                    "WHERE source = 'pg_gate' AND identity IN "
+                    "('label-drafts-first-shown:99:harbor-batch-12', 'taste-arena-profile:99')"
+                )
+            )
+            await s.commit()
 
         # CLI --verify-only prints digest_verified=true and NO sealed sentinel.
         proc = subprocess.run(

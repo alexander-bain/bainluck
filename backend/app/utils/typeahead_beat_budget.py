@@ -1694,7 +1694,7 @@ def free_background_slots(
 #: adding 1 to 121 (#1910). The fall-through half is UNMOVED at **45**: the beat
 #: names its queue, the benign direction this guard reserves.
 #:
-#: Cost: one Oscars aggregation query an hour, and six gpt-4o-mini calls when
+#: Cost: one Oscars aggregation query an hour, and six small-model calls when
 #: there is anything to preview — the beat self-gates on DATA, so if the markets
 #: go away it costs the query alone and no OpenAI call. It is here rather than on
 #: the request path because that is where it was: `GET /api/oscars` measured

@@ -850,7 +850,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             dynamicType: .large,
             outDir: nil,
             expected: [
-                "No scores on this group board yet.",
+                "Everyone today",
                 "Kept on this phone for now",
                 "Numbers as of Mon Dec 7, 6:00 AM PT",
             ],

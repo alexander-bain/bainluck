@@ -165,6 +165,12 @@ export function versionOf<V extends string>(test: string, versions: readonly V[]
   return versions.find((one) => one === version) ?? "a";
 }
 
+/** The version this visit drew, if it counts. Null for one that was shown a version by its link. */
+export function countedVersion(test: string, round: string): string | null {
+  const mine = all()[test];
+  return mine?.round === round && !mine.out ? mine.version : null;
+}
+
 export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
 export const cardOneWords = (round: string): CardOneWordsVersion =>
   versionOf(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, round);

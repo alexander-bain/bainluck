@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.routes import admin_utils
 from app.services.database import get_db, get_db_rw
 from app.services.trial_manifests import (
+    audit_trial_manifest_benchmark,
     export_trial_manifest,
     list_unsealed_trial_manifests,
     seal_trial_manifest,
@@ -96,6 +97,49 @@ async def export_trial_manifest_endpoint(
             trial_key,
             include_sealed=include_sealed is True,
         )
+    except ManifestNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc), headers=PRIVATE) from exc
+    except ManifestIntegrityError as exc:
+        raise HTTPException(status_code=500, detail=str(exc), headers=PRIVATE) from exc
+
+
+def _is_readonly_token_caller(request: Request) -> bool:
+    """True when request authenticated solely via ``ADMIN_READONLY_TOKEN``."""
+    import os
+
+    admin_token = os.getenv("ADMIN_TOKEN") or os.getenv("ADMIN_SECRET")
+    presented = admin_utils.bearer_credentials(request)
+    if admin_token and admin_utils._tokens_match(presented, admin_token):
+        return False
+    if admin_utils.account_admin_email(request):
+        return False
+    readonly_expected = admin_utils._valid_readonly_token()
+    return bool(
+        readonly_expected and admin_utils._tokens_match(presented, readonly_expected)
+    )
+
+
+@router.get("/admin/ranking/evals/manifests/{trial_key}/benchmark")
+async def benchmark_trial_manifest_endpoint(
+    trial_key: str,
+    request: Request,
+    response: Response,
+    include_sealed_items: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Read-only joined benchmark audit across Classic + Arena grades and exposure logs."""
+    admin_utils._check_admin_secret(request=request, allow_readonly=True)
+    response.headers.update(PRIVATE)
+    is_readonly = _is_readonly_token_caller(request)
+    try:
+        return await audit_trial_manifest_benchmark(
+            db,
+            trial_key,
+            include_sealed_items=include_sealed_items is True,
+            allow_incomplete_sealed=not is_readonly,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc), headers=PRIVATE) from exc
     except ManifestNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc), headers=PRIVATE) from exc
     except ManifestIntegrityError as exc:

@@ -79,7 +79,7 @@ def _micros(usd: float) -> int:
     return llm_request._to_micros(usd)
 
 
-RESERVATION = _micros(cost_upper_bound_usd(LEGACY_MODEL, MESSAGES, MAX_OUT))
+RESERVATION = _micros(cost_upper_bound_usd(REPLACEMENT_MODEL, MESSAGES, MAX_OUT))
 
 
 class _Usage:
@@ -163,11 +163,29 @@ def test_cost_bound_charges_a_full_answer_at_the_models_rates():
 # --------------------------------------------------------------------------
 
 
+def test_a_task_pinned_back_to_the_old_model_is_booked_at_the_old_models_rates(ledger, monkeypatch):
+    monkeypatch.setenv("LLM_MODEL_CLASSIFY", LEGACY_MODEL)
+    held: list[int] = []
+    reserve = ledger.reserve
+
+    def recording(day, task, micros, cap_micros):
+        held.append(micros)
+        return reserve(day, task, micros, cap_micros)
+
+    monkeypatch.setattr(ledger, "reserve", recording)
+    client = _Client(_Usage(900, 20))
+    result = _call(client)
+    assert [c["model"] for c in client.calls] == [LEGACY_MODEL] and "max_tokens" in client.calls[0]
+    assert held == [_micros(cost_upper_bound_usd(LEGACY_MODEL, MESSAGES, MAX_OUT))] and held[0] > RESERVATION
+    assert (result.model, result.cost_usd) == (LEGACY_MODEL, pytest.approx((900 * 0.15 + 20 * 0.60) / 1e6))
+    assert ledger.totals[DAY.isoformat()] == _micros((900 * 0.15 + 20 * 0.60) / 1e6)
+
+
 def test_a_response_with_usage_is_settled_to_its_real_cost(ledger):
     result = _call(_Client(_Usage(900, 20)))
-    real = _micros((900 * 0.15 + 20 * 0.60) / 1e6)
-    assert result.cost_usd == pytest.approx((900 * 0.15 + 20 * 0.60) / 1e6)
-    assert result.model == LEGACY_MODEL
+    real = _micros((900 * 0.10 + 20 * 0.50) / 1e6)
+    assert result.cost_usd == pytest.approx((900 * 0.10 + 20 * 0.50) / 1e6)
+    assert result.model == REPLACEMENT_MODEL
     assert ledger.totals[DAY.isoformat()] == real
     assert ledger.tasks[(DAY.isoformat(), "classify")] == real
 
@@ -237,7 +255,7 @@ def test_an_unreachable_ledger_refuses_and_releases_the_job(monkeypatch):
 def test_a_job_budget_refuses_when_its_remainder_cannot_cover_the_worst_case(ledger):
     job = JobBudget(RESERVATION / 1e6)
     _call(_Client(_Usage(10, 1)), job_budget=job)  # settles far below the reservation
-    assert job.spent_usd == pytest.approx(_micros((10 * 0.15 + 0.60) / 1e6) / 1e6)
+    assert job.spent_usd == pytest.approx(_micros((10 * 0.10 + 0.50) / 1e6) / 1e6)
     _call(_Client(None), job_budget=JobBudget(RESERVATION / 1e6))
     tight = JobBudget(RESERVATION / 1e6 - 1e-6)
     client = _Client(_Usage(1, 1))
@@ -277,7 +295,7 @@ def test_a_rate_limit_is_retried_and_each_answered_error_is_released(ledger, _cl
     result = _call(client)
     assert len(client.calls) == 3
     assert result.cost_usd is not None
-    assert ledger.totals[DAY.isoformat()] == _micros((900 * 0.15 + 20 * 0.60) / 1e6)
+    assert ledger.totals[DAY.isoformat()] == _micros((900 * 0.10 + 20 * 0.50) / 1e6)
     assert _clean_env[0] == 1.0  # honoured a short Retry-After
     assert len(_clean_env) == 2 and all(0 <= s <= llm_request.BACKOFF_CAP_S for s in _clean_env)
 
@@ -570,7 +588,7 @@ def test_a_retry_after_midnight_books_the_new_days_budget(ledger, monkeypatch):
     result = _call(client, today=None)
     assert len(client.calls) == 2 and result.cost_usd is not None
     assert ledger.totals["2026-12-01"] == RESERVATION  # the timed-out attempt stays booked where it was taken
-    assert ledger.totals["2026-12-02"] == _micros((900 * 0.15 + 20 * 0.60) / 1e6)
+    assert ledger.totals["2026-12-02"] == _micros((900 * 0.10 + 20 * 0.50) / 1e6)
 
 
 def test_a_slot_wait_across_midnight_books_the_new_day(ledger, monkeypatch):
@@ -602,10 +620,11 @@ def test_a_hold_settles_on_the_day_it_was_booked(ledger, monkeypatch):
 
     client.chat.completions.create = create
     _call(client, today=None)
-    assert ledger.totals == {"2026-12-01": _micros((900 * 0.15 + 20 * 0.60) / 1e6)}
+    assert ledger.totals == {"2026-12-01": _micros((900 * 0.10 + 20 * 0.50) / 1e6)}
 
 
 def test_a_retry_past_the_shutdown_date_asks_for_the_replacement(ledger, monkeypatch):
+    monkeypatch.setenv("LLM_MODEL_CLASSIFY", LEGACY_MODEL)  # the rollback pin; nobody's default since 2026-12-30
     clock = _Clock(datetime(2027, 1, 13, 23, 59, 59, tzinfo=timezone.utc))
     monkeypatch.setattr(llm_request, "_utc_now", clock)
     monkeypatch.setattr(
