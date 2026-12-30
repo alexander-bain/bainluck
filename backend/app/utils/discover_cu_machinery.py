@@ -971,7 +971,7 @@ def _first_reason(reasons):
     return next((reason for reason in _REASONS if reason in reasons), None)
 
 
-def _claims_without_faults(entries, entities, now):
+def _claims_without_faults(key, entries, entities, now):
     """Each contender's own markets, every rung of them. One fault withholds the contender.
 
     Every market of every contender is read before anyone is left out, the ones of a
@@ -979,12 +979,14 @@ def _claims_without_faults(entries, entities, now):
     wherever it sits. That is each leg's book, and the agreement of each market's two
     sides wherever both sent a quote.
     """
-    reasons, stale = defaultdict(set), {}
-    for market, _level, (eid,) in entries:
+    reasons, stale, rungs = defaultdict(set), {}, defaultdict(list)
+    for market, level, (eid,) in entries:
         found = _own_faults(market, now)
         reasons[eid].update(*found.values())
         stale[market["id"]] = found
-        _align(_pair_as_far_as_sent(market), [eid], entities)
+        yes = _align(_pair_as_far_as_sent(market), [eid], entities)[eid]
+        # The side the table would print, as the venue sent it.
+        rungs[eid].append((level, next(o for o in market["outcomes"] if o["id"] == yes["id"])))
     # A title either prints its contender's exact name or it does not. Where some of
     # the group's titles do, one that does not is not known to be the same claim.
     named = {
@@ -1007,6 +1009,21 @@ def _claims_without_faults(entries, entities, now):
         for m, level, subjects in worded
         if _UNPRICED not in reasons[subjects[0]]
     ]
+    # A contender that pass cannot hold, for an unsent quote or a nameless title, is
+    # still asked what its own markets can answer: every rung once, and each quote
+    # falling from rung to rung wherever the venue sent it.
+    asked = {subjects[0] for _, _, subjects in fresh}
+    levels = {level for points in rungs.values() for level, _ in points}
+    for eid, points in rungs.items():
+        if eid in asked:
+            continue
+        held = [level for level, _ in points]
+        _require(len(set(held)) == len(held), "duplicate_rung")
+        _require(set(held) == levels, "missing_rung")
+        points.sort(key=lambda point: point[0])
+        for quote in _QUOTES:
+            sent = [o[quote] for _, o in points if _sent(o.get(quote))]
+            _check_curve([dict.fromkeys(_QUOTES, value) for value in sent], key[6])
     faults = {eid: _first_reason(found) for eid, found in reasons.items()}
     kept = [entry for entry in entries if faults[entry[2][0]] is None]
     legs = {
@@ -1022,7 +1039,7 @@ def _stamped(market, faults, now):
     return [{**o, "last_updated": now} if o["id"] in faults else o for o in market["outcomes"]]
 
 
-def _fields_without_faults(entries, entities, now):
+def _fields_without_faults(key, entries, entities, now):
     """Each venue field without the options that cannot be shown, in every field alike.
 
     A field the venue has proved exhaustive is one book: its total is checked over
@@ -1042,29 +1059,34 @@ def _fields_without_faults(entries, entities, now):
             legs[eid].append(option["id"])
             reasons[eid].update(found.get(option["id"], ()))
     faults = {eid: _first_reason(found) for eid, found in reasons.items()}
+    if key[6] == "eq":
+        # Every bid the venue sent still takes its room in its rank and from its
+        # contender, the bids of a contender with an unsent quote elsewhere too. An
+        # unsent bid takes none.
+        placed = defaultdict(dict)
+        for market, level, by_entity, _found in bound:
+            for eid, option in by_entity.items():
+                bid = option["current_yes_bid"] if _sent(option.get("current_yes_bid")) else 0
+                ask = option["current_yes_ask"] if _sent(option.get("current_yes_ask")) else bid
+                sent = {**option, "current_yes_bid": bid, "current_yes_ask": ask}
+                placed[eid][level] = (str(market["id"]), sent)
+        ranks = sorted({level for market, level, by_entity, _found in bound})
+        _check_podium(entries, ranks, placed)
 
     def without(left_out):
         return [
             (
-                {
-                    **market,
-                    "outcomes": [
-                        {**o, "last_updated": now} if o["id"] in found else o
-                        for eid, o in by_entity.items()
-                        if eid not in left_out
-                    ],
-                },
+                {**market, "outcomes": [o for eid, o in by_entity.items() if eid not in left_out]},
                 level,
                 [eid for eid in by_entity if eid not in left_out],
             )
-            for market, level, by_entity, found in bound
+            for market, level, by_entity, _found in bound
         ]
 
-    # What is shown holds no contender at fault, so no leg of it is restamped. The
-    # other pass is the podium as if its stale options were fresh.
+    # What is shown holds no contender at fault. Each option was read alone above and
+    # the ranks' sent bids together, so a field has nothing left to ask as if fresh.
     kept = without({eid for eid, reason in faults.items() if reason is not None})
-    fresh = without({eid for eid, found in reasons.items() if _UNPRICED in found})
-    return kept, fresh, entries, faults, legs, {eid: [] for eid in faults}
+    return kept, kept, entries, faults, legs, {eid: [] for eid in faults}
 
 
 def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocked_by, veto):
@@ -1083,7 +1105,8 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
     * a fault of its own excuses a contender from that one check and from no other. A
       stale quote is read on as if it were fresh, and an unsent one as far as the
       quotes that were sent go: a wide or crossed book, two sides that disagree, a
-      curve that does not fall or a podium with no room still refuse the group;
+      curve that does not fall or a podium with no room still refuse the group. A
+      quote the venue did send is never set aside because another one is missing;
     * the wording is the whole group's too, a stale contender's title included. Only
       a title without its name is excused from it;
     * what is left passes every check a complete group passes, unchanged: the wording,
@@ -1100,7 +1123,7 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
     _require(veto in (None, "mixed_wording"), veto)
     fields = entries[0][0]["market_type"] == "field"
     isolate = _fields_without_faults if fields else _claims_without_faults
-    kept, fresh, worded, faults, legs, markets = isolate(entries, entities, now)
+    kept, fresh, worded, faults, legs, markets = isolate(key, entries, entities, now)
     left_out = {eid: reason for eid, reason in faults.items() if reason is not None}
     # A staged card always says who it left out. With nobody at fault there is none.
     _require(left_out, blocked_by)
@@ -1110,9 +1133,10 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
     for members in (worded, kept):
         again = _group_vetoes({**groups, key: members}, rejected, entities).get(key)
         _require(again is None, again)
-    # The group as if its stale quotes were fresh: a curve that does not fall, a rung
-    # missing, a podium with no room, two sides that disagree. Its table is not kept.
-    _table(key, fresh, entities, now, duplicate_legs)
+    # The claims as if their stale quotes were fresh: a curve that does not fall, a
+    # rung missing, a title that says more than the rest. That table is not kept.
+    if fresh is not kept:
+        _table(key, fresh, entities, now, duplicate_legs)
     card = _table(key, kept, entities, now, duplicate_legs)
     # A contender with no usable price may lead any column. Name no leader.
     card["field_highs"] = [None] * len(card["columns"])

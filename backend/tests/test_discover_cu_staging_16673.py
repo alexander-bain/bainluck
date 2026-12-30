@@ -785,9 +785,166 @@ def test_a_stale_contenders_curve_must_still_fall():
     for order in _orders(rows, mine):
         result = stage(order)
         assert not result.staged and result.staged_rejections == {"non_monotone": 1}
-    # With an unsent quote there is no curve to ask about, and the rest is staged.
+    # An unsent ask on that rung changes nothing: the bid and the probability it did
+    # send still do not fall.
     mine[1]["outcomes"][0]["current_yes_ask"] = None
-    assert shown(stage(rows).staged[0]) == {1, 3, 4, 5}
+    result = stage(rows)
+    assert not result.staged and result.staged_rejections == {"non_monotone": 1}
+
+
+@pytest.mark.parametrize("unsent", _UNSENT, ids=["+".join(q[8:] for q in u) for u in _UNSENT])
+@pytest.mark.parametrize("contender", [1, 3, 5])
+def test_an_unsent_quote_on_one_rung_hides_no_curve_between_the_others(unsent, contender):
+    # The first and last rungs are whole, and the last is priced above the first.
+    for missing_at, a, b in ((1, 0, 2), (0, 1, 2), (2, 0, 1)):
+        rows = ladder()
+        mine = of(rows, contender)
+        high, low = mine[a]["outcomes"][0], mine[b]["outcomes"][0]
+        for quote in ("current_yes_bid", "current_probability", "current_yes_ask"):
+            high[quote], low[quote] = low[quote], high[quote]
+        assert build(rows).group_rejections == {"non_monotone": 1}
+        mine[missing_at]["outcomes"][0].update(dict.fromkeys(unsent))
+        for order in _orders(rows, mine):
+            result = stage(order)
+            assert not result.cards and not result.staged
+            assert result.staged_rejections == {"non_monotone": 1}
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+def test_an_unpriced_contenders_curve_is_read_on_the_side_the_table_prints(source):
+    # Its No side comes first, and rises from rung to rung as its Yes side falls.
+    rows = two_sided_on(source)
+    mine = of(rows, 3)
+    for m in mine:
+        m["outcomes"].reverse()
+    mine[1]["outcomes"][0]["current_probability"] = None
+    (card,) = stage(rows).staged
+    assert shown(card) == {1, 2, 4, 5}
+    # And a Yes side that does not fall is still refused, wherever it sits in the pair.
+    high, low = mine[0]["outcomes"], mine[2]["outcomes"]
+    mine[0]["outcomes"], mine[2]["outcomes"] = low, high
+    for o in (*high, *low):
+        o["market_id"] = mine[2]["id"] if o in high else mine[0]["id"]
+    result = stage(rows)
+    assert not result.staged and result.staged_rejections == {"non_monotone": 1}
+
+
+def test_a_quote_sent_on_the_unpriced_rung_must_fall_with_the_rest():
+    # No probability on the middle rung, and its bid is above the first rung's bid.
+    rows = ladder()
+    mine = of(rows, 4)
+    mine[1]["outcomes"][0].update(
+        current_probability=None, current_yes_bid=0.70, current_yes_ask=0.72
+    )
+    result = stage(rows)
+    assert not result.staged and result.staged_rejections == {"non_monotone": 1}
+    # Sent where it should be, the same contender is withheld and the rest staged.
+    mine[1]["outcomes"][0].update(current_yes_bid=0.37, current_yes_ask=0.41)
+    (card,) = stage(rows).staged
+    assert shown(card) == {1, 2, 3, 5}
+
+
+@pytest.mark.parametrize("fault", ["unpriced", "nameless"])
+def test_a_contender_with_an_unsent_quote_or_a_nameless_title_must_still_hold_every_rung(fault):
+    def spoiled():
+        rows = named(ladder())
+        mine = of(rows, 5)
+        if fault == "unpriced":
+            mine[0]["outcomes"][0]["current_probability"] = None
+        else:
+            for m in mine:
+                m["name"] = m["name"].replace("Aster Vale ", "")
+        return rows, mine
+
+    rows, mine = spoiled()
+    assert shown(stage(rows).staged[0]) == {1, 2, 3, 4}
+    rows.remove(mine[2])
+    for order in (rows, rows[::-1]):
+        result = stage(order)
+        assert not result.staged and result.staged_rejections == {"missing_rung": 1}
+    rows, mine = spoiled()
+    twin = deepcopy(mine[1])
+    twin.update(id=59, external_id="arbitrary-59")
+    twin["outcomes"][0].update(id=5901, market_id=59, external_id="x-59-5")
+    for order in (rows + [twin], [twin] + rows):
+        result = stage(order)
+        assert not result.staged
+        assert set(result.staged_rejections) <= {"duplicate_rung", "unbound_sibling", "split_curve"}
+        assert sum(result.staged_rejections.values()) == 1
+
+
+def test_a_nameless_contenders_curve_must_still_fall():
+    rows = named(ladder())
+    mine = of(rows, 5)
+    for m in mine:
+        m["name"] = m["name"].replace("Aster Vale ", "")
+    high, low = mine[0]["outcomes"][0], mine[2]["outcomes"][0]
+    for quote in ("current_yes_bid", "current_probability", "current_yes_ask"):
+        high[quote], low[quote] = low[quote], high[quote]
+    for order in _orders(rows, mine):
+        result = stage(order)
+        assert not result.staged and result.staged_rejections == {"non_monotone": 1}
+
+
+@pytest.mark.parametrize("contender", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize(
+    "elsewhere",
+    [
+        {"current_probability": None},
+        {"current_yes_bid": None},
+        {"current_yes_bid": None, "current_probability": None, "current_yes_ask": None},
+        {"last_updated": NOW - timedelta(hours=13)},
+        {"last_updated": NOW - timedelta(hours=13), "current_probability": None},
+    ],
+    ids=["no probability", "no bid", "no quote", "stale", "stale and no probability"],
+)
+def test_a_ranks_sent_bids_still_take_their_room_when_another_rank_is_unpriced(
+    contender, elsewhere
+):
+    # One rank's five bids add up to more than one. Every one of them was sent.
+    for full_at, other_at in permutations(range(3), 2):
+        rows = podium()
+        option = option_of(rows[full_at], contender)
+        for quote in ("current_yes_bid", "current_probability", "current_yes_ask"):
+            option[quote] = round(option[quote] + 0.14, 4)
+        assert build(rows).group_rejections == {"impossible_podium": 1}
+        option_of(rows[other_at], contender).update(elsewhere)
+        for order in _orders(rows, rows):
+            result = stage(order)
+            assert not result.cards and not result.staged
+            assert result.staged_rejections == {"impossible_podium": 1}
+
+
+def test_the_checkers_rank_of_one_point_oh_four():
+    rows = podium()
+    option_of(rows[0], 1).update(
+        current_yes_bid=0.48, current_probability=0.50, current_yes_ask=0.52
+    )
+    assert build(rows).group_rejections == {"impossible_podium": 1}
+    option_of(rows[1], 1)["current_probability"] = None
+    result = stage(rows)
+    assert not result.staged and result.staged_rejections == {"impossible_podium": 1}
+
+
+def test_a_contenders_sent_bids_across_the_ranks_still_cannot_pass_certainty():
+    # 0.45 + 0.35 + 0.30 across the three ranks, and the middle one has no probability.
+    rows = podium()
+    for m, p in zip(rows, (0.45, 0.35, 0.30), strict=True):
+        option_of(m, 1).update(current_probability=p, current_yes_bid=p - 0.02, current_yes_ask=p)
+    option_of(rows[1], 1)["current_probability"] = None
+    result = stage(rows)
+    assert not result.staged and result.staged_rejections == {"impossible_podium": 1}
+
+
+def test_an_unsent_bid_takes_no_room():
+    # The same podium with nothing out of place: an unsent bid is not counted as one.
+    for unsent in ({"current_yes_bid": None}, {"current_probability": None}):
+        for rank in range(3):
+            rows = podium()
+            option_of(rows[rank], 1).update(unsent)
+            (card,) = stage(rows).staged
+            assert shown(card) == {2, 3, 4, 5}
+            assert card["review"]["withheld"][0]["reason"] == "missing_probability"
 
 
 def test_a_stale_contender_must_still_hold_every_rung():
