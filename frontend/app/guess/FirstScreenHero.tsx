@@ -97,19 +97,24 @@ function TickMark({ className }: { className: string }) {
  * short phone drops the last line, so both answers still show. With `clover`, the ad's clover is on
  * the card below, and the line is the ad's own dare.
  *
- * Someone who played yesterday gets yesterday's score in the same line instead, so nothing moves.
+ * An ad visitor who played yesterday gets yesterday's score in the same line instead, so nothing
+ * moves. A friend sent one question shares this line, and gets it with no `gameDay` and no look back.
  */
 export function AdVisitorIdentity({
   gameDay,
   scoreAfter,
   clover = false,
 }: {
-  gameDay: string;
+  gameDay: string | null;
   scoreAfter: number | null;
   clover?: boolean;
 }) {
   const [yesterday, setYesterday] = useState<string | null>(null);
   useEffect(() => {
+    if (gameDay === null) {
+      setYesterday(null);
+      return;
+    }
     let left = false;
     void yesterdayLine(gameDay).then((line) => {
       if (!left) setYesterday(line);

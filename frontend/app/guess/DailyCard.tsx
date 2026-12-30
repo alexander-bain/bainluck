@@ -282,7 +282,7 @@ export function dailyCard(daily: Daily) {
           {askedPick !== null ? (
             <FriendAsk card={card} pick={askedPick} />
           ) : answersFirst ? (
-            <AdVisitorIdentity gameDay={pack.id} scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
+            <AdVisitorIdentity gameDay={adGame ? pack.id : null} scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
           ) : (
             aroundCard
           )}

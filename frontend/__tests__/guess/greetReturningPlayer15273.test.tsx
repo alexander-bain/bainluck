@@ -148,30 +148,75 @@ describe("#15273: a greeting for someone who played yesterday", () => {
     expect(await yesterdayLine(TODAY)).toBe("You got 3 of 5 yesterday. Day 2!");
   });
 
-  async function openTheAd(): Promise<string | null> {
-    saveBetCheckAnswer("no");
-    jest.spyOn(Math, "random").mockReturnValue(0);
-    window.history.replaceState(null, "", AD);
-    root = createRoot(host);
-    await act(async () => root?.render(<GuessPageClient />));
+  const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+  const lineAboveCard = () => find("identity-row-guessing-game")?.querySelector('[data-testid="identity-word"]')?.textContent ?? null;
+
+  async function settle(): Promise<void> {
     for (let i = 0; i < 20; i += 1) {
       await act(async () => {
         for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
       });
     }
+  }
+
+  async function open(address: string): Promise<void> {
+    if (root) await act(async () => root?.unmount());
+    window.history.replaceState(null, "", address);
+    root = createRoot(host);
+    await act(async () => root?.render(<GuessPageClient />));
+    await settle();
+  }
+
+  async function click(testId: string): Promise<void> {
+    const button = find(testId);
+    if (!button) throw new Error(`No ${testId}`);
+    await act(async () => button.click());
+    await settle();
+  }
+
+  async function openTheAd(): Promise<string | null> {
+    saveBetCheckAnswer("no");
+    jest.spyOn(Math, "random").mockReturnValue(0);
+    await open(AD);
     jest.mocked(Math.random).mockRestore();
-    return host.querySelector('[data-testid="identity-row-guessing-game"] [data-testid="identity-word"]')?.textContent ?? null;
+    return lineAboveCard();
   }
 
   it("takes the place of the line above an ad visitor's card 1", async () => {
     played(YESTERDAY, 3);
     expect(await openTheAd()).toBe("You got 3 of 5 yesterday. Day 2!");
     // What the game is not stays above it.
-    expect(host.querySelector('[data-testid="identity-row-not-gambling"]')).not.toBeNull();
+    expect(find("identity-row-not-gambling")).not.toBeNull();
   });
 
   it("leaves a new visitor's line as it was", async () => {
     expect(await openTheAd()).toBe("5 quick guesses, then your score");
+    expect(askedForYesterday()).toBe(0);
+  });
+
+  // A friend sent one question shares the ad visitor's line, and is no ad visitor.
+  const friendLink = (card: number) =>
+    `/guess?c=invite&day=${TODAY}&ask=0&card=${card}&utm_source=share&utm_medium=web&utm_campaign=game&utm_content=one_question`;
+
+  test.each([2, 3, 4, 5])("leaves a friend's line as it was when they go on from card %i", async (card) => {
+    played(YESTERDAY, 3);
+    await open(friendLink(card));
+    await click("tap-0");
+    jest.setSystemTime(Date.now() + 1000);
+    await click("friend-card-play");
+    expect(find("prompt")?.textContent).toBe(GUESS_PACK.cards[0].prompt);
+    expect(lineAboveCard()).toBe("A free daily guessing game");
+    expect(askedForYesterday()).toBe(0);
+  });
+
+  it("leaves a friend's line as it was when they carry on with card 1 later", async () => {
+    played(YESTERDAY, 3);
+    await open(friendLink(1));
+    expect(find("friend-ask")).not.toBeNull();
+    await open("/guess");
+    await click("carry-on");
+    expect(find("prompt")?.textContent).toBe(GUESS_PACK.cards[0].prompt);
+    expect(lineAboveCard()).toBe("A free daily guessing game");
     expect(askedForYesterday()).toBe(0);
   });
 });
