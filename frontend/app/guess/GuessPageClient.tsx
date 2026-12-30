@@ -410,6 +410,7 @@ export default function GuessPage({
       {edition && typeof edition.friendScore === "number" && (
         <TwoScores
           pack={edition.pack}
+          packVersion={edition.packVersion ?? null}
           theirs={edition.friendScore}
           isToday={edition.isToday && !previousEdition}
         />

@@ -7,14 +7,13 @@ import { useEffect, useState } from "react";
 
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { compareScores, fiveCardScore, scoreBackText, scoreBackUrl } from "@/lib/guess/scoreBack";
-import { loadGame } from "@/lib/guess/storage";
-import type { GamePack, PlayerEntry } from "@/lib/guess/types";
+import { GUESS_STORAGE_CHANGED_EVENT, loadGame } from "@/lib/guess/storage";
+import type { GamePack } from "@/lib/guess/types";
 import { recordFunnelStep } from "@/lib/funnelCount";
 
 import { AskAFriend } from "./OneQuestion";
 
-export function SendScoreBack({ pack, player, label }: { pack: GamePack; player: PlayerEntry; label: string }) {
-  const score = fiveCardScore(pack, player);
+export function SendScoreBack({ pack, score, label }: { pack: GamePack; score: number | null; label: string }) {
   if (score === null) return null;
   return (
     <AskAFriend
@@ -37,35 +36,47 @@ export function SendScoreBack({ pack, player, label }: { pack: GamePack; player:
 
 const LOOK_AGAIN_MS = 1_500;
 
-/** This browser's own player on that day's cards. Several people on one phone have no single score. */
-function soloPlayer(pack: GamePack): PlayerEntry | undefined {
+/**
+ * This browser's own score on that day's first five, as its saved game stands now. Null for several
+ * people on one phone, who have no single score, and for a game played on other cards than these.
+ */
+function ownScore(pack: GamePack, packVersion: string | null): number | null {
   const saved = loadGame(pack);
-  return saved?.here.length === 1 ? saved.here[0] : undefined;
+  if (!saved || saved.here.length !== 1 || saved.packChanged) return null;
+  if (saved.packVersion && packVersion && saved.packVersion !== packVersion) return null;
+  return fiveCardScore(pack, saved.here[0]);
 }
 
 export function TwoScores({
   pack,
+  packVersion,
   theirs,
   isToday,
 }: {
   pack: GamePack;
+  packVersion: string | null;
   theirs: number;
   isToday: boolean;
 }) {
-  const [player, setPlayer] = useState(() => soloPlayer(pack));
-  const mine = fiveCardScore(pack, player);
-  // Someone still on their first five finishes them under this, in the same page.
+  const [mine, setMine] = useState(() => ownScore(pack, packVersion));
+  // The game goes on under this, in the same page: they can finish the five, or start over. A save
+  // that this browser refused says nothing, so it is also looked at again now and then.
   useEffect(() => {
-    if (mine !== null) return;
-    const timer = setInterval(() => setPlayer(soloPlayer(pack)), LOOK_AGAIN_MS);
-    return () => clearInterval(timer);
-  }, [mine, pack]);
+    const look = () => setMine(ownScore(pack, packVersion));
+    look();
+    window.addEventListener(GUESS_STORAGE_CHANGED_EVENT, look);
+    const timer = setInterval(look, LOOK_AGAIN_MS);
+    return () => {
+      window.removeEventListener(GUESS_STORAGE_CHANGED_EVENT, look);
+      clearInterval(timer);
+    };
+  }, [pack, packVersion]);
   return (
     <section
       className="mx-auto mb-4 max-w-md rounded-3xl border-2 border-surface-border bg-surface-card p-4 text-center"
       data-testid="two-scores"
     >
-      {mine === null || !player ? (
+      {mine === null ? (
         <>
           <p className="text-lg font-black text-text-primary">
             Your friend got {theirs} of {pack.perRound}.
@@ -82,7 +93,8 @@ export function TwoScores({
             {isToday ? "New cards tomorrow. That's the rematch." : "Today's cards are the rematch."}
           </p>
           <div className="mt-2">
-            <SendScoreBack pack={pack} player={player} label="Send them your score" />
+            {/* Another score is another message, so "Sent" never stands beside one that wasn't. */}
+            <SendScoreBack key={mine} pack={pack} score={mine} label="Send them your score" />
           </div>
         </>
       )}

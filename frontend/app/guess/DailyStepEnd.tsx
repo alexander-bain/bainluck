@@ -1,6 +1,7 @@
 "use client";
 
 import { stepIsTaps, stepMax, stepScore, stepScoreLabel, totalPoints } from "@/lib/guess/engine";
+import { fiveCardScore } from "@/lib/guess/scoreBack";
 import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 
 import { BoardErrorBanner } from "./BoardErrors";
@@ -24,7 +25,7 @@ export function dailyStepEnd(daily: Daily) {
     pack, isLegacyPack, game, groupCode, boardError, returnSelfForecast, total, coin,
     returnForecastSyncPending, liveReturnForecast, effectiveReturnStage, chooseReturnSelfForecast,
     retryReturnForecastSync, loadBoard, leaveFailedGroup, step, ownEntryIdSet, visiblePeople, board,
-    boardSkills, leaveRound, friendGame,
+    boardSkills, leaveRound, friendGame, packChanged,
   } = daily;
 
   const last = game.index + 1 >= total;
@@ -103,8 +104,8 @@ export function dailyStepEnd(daily: Daily) {
           </p>
         )}
         {/* A friend who came from one sent card. Whoever sent it sees the two scores together. */}
-        {friendGame && step === 0 && !last && !isLegacyPack && !groupCode && game.here.length === 1 && (
-          <SendScoreBack pack={pack} player={game.here[0]} label="Send your score back" />
+        {friendGame && step === 0 && !last && !isLegacyPack && !groupCode && !packChanged && game.here.length === 1 && (
+          <SendScoreBack pack={pack} score={fiveCardScore(pack, game.here[0])} label="Send your score back" />
         )}
         {!last && (() => {
           const chartData = buildChartData(pack, visiblePeople, board, game.index + 1, ownEntryIdSet, boardSkills);

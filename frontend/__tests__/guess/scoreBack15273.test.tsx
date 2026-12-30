@@ -57,6 +57,7 @@ describe("#15273: two scores side by side", () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot> | null = null;
   let share: jest.Mock;
+  let packVersion: string | undefined;
   const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
 
   async function settle(done: () => boolean): Promise<void> {
@@ -92,11 +93,12 @@ describe("#15273: two scores side by side", () => {
     resetDailyFunnelAttributionForTests();
     saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
+    packVersion = undefined;
     share = jest.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "share", { configurable: true, value: share });
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const body = String(input).includes("/api/guess/today")
-        ? { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack: PACK }
+        ? { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack_version: packVersion, pack: PACK }
         : { entries: [] };
       return { ok: true, status: 200, json: async () => body } as unknown as Response;
     }) as typeof fetch;
@@ -142,9 +144,22 @@ describe("#15273: two scores side by side", () => {
     expect(find("ask-a-friend-send")).toBeNull();
   });
 
+  /** Leaves a solo game on this browser with this many of the first five right. */
+  const played = (right: number, version?: string) => {
+    const guesses = PACK.cards.map((_, i) => (i < 5 ? (i < right ? RIGHT[i] : 1 - RIGHT[i]) : null));
+    saveGame({
+      packId: DAY,
+      phase: "play",
+      index: 5,
+      turn: 0,
+      here: [{ ...emptyEntry(PACK, "You", "here"), guesses }],
+      link: [],
+      ...(version ? { packVersion: version } : {}),
+    });
+  };
+
   it("puts both scores together for whoever sent the card, and lets them answer", async () => {
-    const mine = { ...emptyEntry(PACK, "You", "here"), guesses: PACK.cards.map((_, i) => (i < 5 ? (i < 3 ? RIGHT[i] : 1 - RIGHT[i]) : null)) };
-    saveGame({ packId: DAY, phase: "play", index: 5, turn: 0, here: [mine], link: [] });
+    played(3);
     await open(linkFor(4));
     expect(find("two-scores")?.textContent).toContain("You 3, your friend 4");
     expect(find("two-scores")?.textContent).toContain("Your friend wins this one. New cards tomorrow. That's the rematch.");
@@ -164,5 +179,36 @@ describe("#15273: two scores side by side", () => {
     });
     expect(find("two-scores")?.textContent).toContain("You 5, your friend 4");
     expect(find("two-scores")?.textContent).toContain("You win this one.");
+  });
+
+  it("forgets the old score when they start over, and shows and sends the new one", async () => {
+    played(5);
+    await open(linkFor(4));
+    expect(find("two-scores")?.textContent).toContain("You 5, your friend 4");
+    await click("start-over");
+    expect(find("two-scores")?.textContent).toContain("Your friend got 4 of 5.");
+    expect(find("ask-a-friend-send")).toBeNull();
+
+    await click("start-button");
+    await settle(() => find("card") !== null);
+    const picks = RIGHT.map((right, i) => (i < 2 ? right : 1 - right));
+    await play(picks.slice(0, 4));
+    // Four answers are not a score yet.
+    expect(find("two-scores")?.textContent).toContain("Your friend got 4 of 5.");
+    await play(picks.slice(4));
+    expect(find("two-scores")?.textContent).toContain("You 2, your friend 4");
+    await click("ask-a-friend-send");
+    expect(friendScoreFrom(new URL(share.mock.calls[0][0].url).searchParams, PACK)).toBe(2);
+  });
+
+  it.each([
+    ["the same cards", "one", "You 5, your friend 4"],
+    ["cards that changed since", "two", "Your friend got 4 of 5."],
+  ])("scores a saved game on %s", async (_, served, expected) => {
+    packVersion = served;
+    played(5, "one");
+    await open(linkFor(4));
+    expect(find("two-scores")?.textContent).toContain(expected);
+    expect(find("ask-a-friend-send") !== null).toBe(served === "one");
   });
 });
