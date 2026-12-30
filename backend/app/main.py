@@ -33,9 +33,10 @@ from app.routes import activitykit
 from app.routes import devices
 from app.routes import paired_metrics
 from app.routes import metrickit
-from app.routes import containers, events, search, event_stream, event_publications, market_stream, sports, health, futures, admin, admin_analytics, admin_backfill_linkage, admin_backfill_odds, admin_cu_labeling, admin_judgments, admin_llm_diagnosis, admin_source_health, admin_rate_limit, admin_speed_switch, admin_feed_config, admin_label_pass, admin_team_clusters, admin_cockpit, admin_file_issue, admin_cohort, admin_ranking_eval, taste_arena, auth, user, feed, feed_prices, market_moves, oscars, oscars_pool, golf, event, hub, march_madness, playoffs, tournaments, weather, economics, politics, entertainment, league_futures, predictions, og_image, teams, prop_families, feedback, calibration, evals, evals_ladder, source_intelligence, notifications, challenges, unsubscribe, telemetry, guess, guess_quality, guess_showdown, guess_sync, funnel, guess_funnel, guess_first_day
+from app.routes import containers, events, search, event_stream, event_publications, market_stream, sports, health, futures, admin, admin_analytics, admin_backfill_linkage, admin_backfill_odds, admin_cu_labeling, admin_judgments, admin_llm_diagnosis, admin_source_health, admin_rate_limit, admin_speed_switch, admin_feed_config, admin_label_pass, admin_team_clusters, admin_cockpit, admin_file_issue, admin_cohort, admin_ranking_eval, admin_trial_manifests, taste_arena, auth, user, feed, feed_prices, market_moves, oscars, oscars_pool, golf, event, hub, march_madness, playoffs, tournaments, weather, economics, politics, entertainment, league_futures, predictions, og_image, teams, prop_families, feedback, calibration, evals, evals_ladder, source_intelligence, notifications, challenges, unsubscribe, telemetry, guess, guess_quality, guess_showdown, guess_sync, funnel, guess_funnel, guess_first_day
 from app.routes import probability_radar
 from app.routes import guess_versions
+from app.routes import guess_ad_openers
 from app.services.database import init_db
 from app.utils import event_hubs, event_relations
 
@@ -405,6 +406,7 @@ app.include_router(admin_cockpit.router, prefix="/api", tags=["Admin Cockpit"], 
 app.include_router(admin_file_issue.router, prefix="/api", tags=["Admin File Issue"], dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(admin_cohort.router, prefix="/api", tags=["Admin Cohort"], dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(admin_ranking_eval.router, prefix="/api", tags=["Admin Ranking Eval"], dependencies=ADMIN_ROUTER_DEPENDENCIES)
+app.include_router(admin_trial_manifests.router, prefix="/api", tags=["Admin Trial Manifests"], dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(taste_arena.router, prefix="/api/admin", tags=["Taste Arena"], dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(auth.router, prefix="/api/auth", tags=["Auth"])
 app.include_router(user.router, prefix="/api/me", tags=["User"])
@@ -447,6 +449,7 @@ app.include_router(guess_quality.router)
 app.include_router(guess_showdown.router)
 app.include_router(probability_radar.router)
 app.include_router(guess_versions.router)
+app.include_router(guess_ad_openers.router)
 app.include_router(funnel.router)
 app.include_router(funnel.admin_router, dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(guess_funnel.router)

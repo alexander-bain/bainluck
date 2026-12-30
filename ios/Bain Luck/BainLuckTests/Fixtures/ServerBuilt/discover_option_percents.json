@@ -1,0 +1,981 @@
+{
+  "markets": [
+    {
+      "card": {
+        "discover_card": {
+          "distribution_order": "probability",
+          "distribution_outcomes": [
+            {
+              "label": "Below $10 million",
+              "probability": 0.435,
+              "rendered_percent": 43
+            },
+            {
+              "label": "$20 million",
+              "probability": 0.345,
+              "rendered_percent": 35
+            },
+            {
+              "label": "$30 million",
+              "probability": 0.175,
+              "rendered_percent": 18
+            },
+            {
+              "label": "Above $40 million",
+              "probability": 0.045,
+              "rendered_percent": 4
+            }
+          ],
+          "remaining_outcome_count": 0,
+          "suggested_format": "threshold_heatmap",
+          "threshold_points": [
+            {
+              "label": "Below $10 million",
+              "probability": 0.435,
+              "source": "outcome",
+              "value": 10.0
+            },
+            {
+              "label": "$20 million",
+              "probability": 0.345,
+              "source": "outcome",
+              "value": 20.0
+            },
+            {
+              "label": "$30 million",
+              "probability": 0.175,
+              "source": "outcome",
+              "value": 30.0
+            },
+            {
+              "label": "Above $40 million",
+              "probability": 0.045,
+              "source": "outcome",
+              "value": 40.0
+            }
+          ]
+        },
+        "display_scale": 1.0,
+        "full_field_rendered": true,
+        "id": 990101,
+        "mutually_exclusive": true,
+        "name": "How much will the Ashfern bridge cost?",
+        "outcome_count": 4,
+        "source": "polymarket",
+        "status": "open",
+        "top_outcomes": [
+          {
+            "id": 9901011,
+            "name": "Below $10 million",
+            "probability": 0.435,
+            "rendered_percent": 43
+          },
+          {
+            "id": 9901012,
+            "name": "$20 million",
+            "probability": 0.345,
+            "rendered_percent": 35
+          },
+          {
+            "id": 9901013,
+            "name": "$30 million",
+            "probability": 0.175,
+            "rendered_percent": 18
+          }
+        ]
+      },
+      "case": "one winner of four, likeliest first",
+      "page": {
+        "id": 990101,
+        "market_type": "field",
+        "mutually_exclusive": true,
+        "name": "How much will the Ashfern bridge cost?",
+        "outcomes": [
+          {
+            "id": 9901011,
+            "name": "Below $10 million",
+            "probability": 0.435,
+            "rendered_percent": 43
+          },
+          {
+            "id": 9901012,
+            "name": "$20 million",
+            "probability": 0.345,
+            "rendered_percent": 35
+          },
+          {
+            "id": 9901013,
+            "name": "$30 million",
+            "probability": 0.175,
+            "rendered_percent": 18
+          },
+          {
+            "id": 9901014,
+            "name": "Above $40 million",
+            "probability": 0.045,
+            "rendered_percent": 4
+          }
+        ],
+        "source": "polymarket",
+        "status": "open"
+      }
+    },
+    {
+      "card": {
+        "discover_card": {
+          "distribution_order": "probability",
+          "distribution_outcomes": [
+            {
+              "label": "Above $40 million",
+              "probability": 0.385,
+              "rendered_percent": 38
+            },
+            {
+              "label": "$30 million",
+              "probability": 0.335,
+              "rendered_percent": 34
+            },
+            {
+              "label": "$20 million",
+              "probability": 0.195,
+              "rendered_percent": 20
+            },
+            {
+              "label": "Below $10 million",
+              "probability": 0.085,
+              "rendered_percent": 8
+            }
+          ],
+          "remaining_outcome_count": 0,
+          "suggested_format": "threshold_heatmap",
+          "threshold_points": [
+            {
+              "label": "Below $10 million",
+              "probability": 0.085,
+              "source": "outcome",
+              "value": 10.0
+            },
+            {
+              "label": "$20 million",
+              "probability": 0.195,
+              "source": "outcome",
+              "value": 20.0
+            },
+            {
+              "label": "$30 million",
+              "probability": 0.335,
+              "source": "outcome",
+              "value": 30.0
+            },
+            {
+              "label": "Above $40 million",
+              "probability": 0.385,
+              "source": "outcome",
+              "value": 40.0
+            }
+          ]
+        },
+        "display_scale": 1.0,
+        "full_field_rendered": true,
+        "id": 990102,
+        "mutually_exclusive": true,
+        "name": "How much will the Ashfern tunnel cost?",
+        "outcome_count": 4,
+        "source": "polymarket",
+        "status": "open",
+        "top_outcomes": [
+          {
+            "id": 9901021,
+            "name": "Above $40 million",
+            "probability": 0.385,
+            "rendered_percent": 38
+          },
+          {
+            "id": 9901022,
+            "name": "$30 million",
+            "probability": 0.335,
+            "rendered_percent": 34
+          },
+          {
+            "id": 9901023,
+            "name": "$20 million",
+            "probability": 0.195,
+            "rendered_percent": 20
+          }
+        ]
+      },
+      "case": "one winner of four, likeliest last",
+      "page": {
+        "id": 990102,
+        "market_type": "field",
+        "mutually_exclusive": true,
+        "name": "How much will the Ashfern tunnel cost?",
+        "outcomes": [
+          {
+            "id": 9901021,
+            "name": "Above $40 million",
+            "probability": 0.385,
+            "rendered_percent": 38
+          },
+          {
+            "id": 9901022,
+            "name": "$30 million",
+            "probability": 0.335,
+            "rendered_percent": 34
+          },
+          {
+            "id": 9901023,
+            "name": "$20 million",
+            "probability": 0.195,
+            "rendered_percent": 20
+          },
+          {
+            "id": 9901024,
+            "name": "Below $10 million",
+            "probability": 0.085,
+            "rendered_percent": 8
+          }
+        ],
+        "source": "polymarket",
+        "status": "open"
+      }
+    },
+    {
+      "card": {
+        "discover_card": {
+          "distribution_order": "probability",
+          "distribution_outcomes": [
+            {
+              "label": "Below $10 million",
+              "probability": 0.41545894,
+              "rendered_percent": 41
+            },
+            {
+              "label": "$20 million",
+              "probability": 0.25603865,
+              "rendered_percent": 26
+            },
+            {
+              "label": "$30 million",
+              "probability": 0.11594203,
+              "rendered_percent": 12
+            },
+            {
+              "label": "$40 million",
+              "probability": 0.11594203,
+              "rendered_percent": 11
+            },
+            {
+              "label": "Above $50 million",
+              "probability": 0.09661836,
+              "rendered_percent": 10
+            }
+          ],
+          "remaining_outcome_count": 0,
+          "suggested_format": "threshold_heatmap",
+          "threshold_points": [
+            {
+              "label": "Below $10 million",
+              "probability": 0.41545894,
+              "source": "outcome",
+              "value": 10.0
+            },
+            {
+              "label": "$20 million",
+              "probability": 0.25603865,
+              "source": "outcome",
+              "value": 20.0
+            },
+            {
+              "label": "$30 million",
+              "probability": 0.11594203,
+              "source": "outcome",
+              "value": 30.0
+            },
+            {
+              "label": "$40 million",
+              "probability": 0.11594203,
+              "source": "outcome",
+              "value": 40.0
+            },
+            {
+              "label": "Above $50 million",
+              "probability": 0.09661836,
+              "source": "outcome",
+              "value": 50.0
+            }
+          ]
+        },
+        "display_scale": 1.0350000000000001,
+        "full_field_rendered": true,
+        "id": 990103,
+        "mutually_exclusive": true,
+        "name": "How much will the Ashfern station cost?",
+        "outcome_count": 5,
+        "source": "polymarket",
+        "status": "open",
+        "top_outcomes": [
+          {
+            "id": 9901031,
+            "name": "Below $10 million",
+            "probability": 0.41545894,
+            "rendered_percent": 41
+          },
+          {
+            "id": 9901032,
+            "name": "$20 million",
+            "probability": 0.25603865,
+            "rendered_percent": 26
+          },
+          {
+            "id": 9901033,
+            "name": "$30 million",
+            "probability": 0.11594203,
+            "rendered_percent": 12
+          }
+        ]
+      },
+      "case": "one winner of five, likeliest first",
+      "page": {
+        "id": 990103,
+        "market_type": "field",
+        "mutually_exclusive": true,
+        "name": "How much will the Ashfern station cost?",
+        "outcomes": [
+          {
+            "id": 9901031,
+            "name": "Below $10 million",
+            "probability": 0.41545894,
+            "rendered_percent": 41
+          },
+          {
+            "id": 9901032,
+            "name": "$20 million",
+            "probability": 0.25603865,
+            "rendered_percent": 26
+          },
+          {
+            "id": 9901033,
+            "name": "$30 million",
+            "probability": 0.11594203,
+            "rendered_percent": 12
+          },
+          {
+            "id": 9901034,
+            "name": "$40 million",
+            "probability": 0.11594203,
+            "rendered_percent": 11
+          },
+          {
+            "id": 9901035,
+            "name": "Above $50 million",
+            "probability": 0.09661836,
+            "rendered_percent": 10
+          }
+        ],
+        "source": "polymarket",
+        "status": "open"
+      }
+    },
+    {
+      "card": {
+        "discover_card": {
+          "distribution_order": "probability",
+          "distribution_outcomes": [
+            {
+              "label": "Above $50 million",
+              "probability": 0.33,
+              "rendered_percent": 33
+            },
+            {
+              "label": "$40 million",
+              "probability": 0.325,
+              "rendered_percent": 32
+            },
+            {
+              "label": "$30 million",
+              "probability": 0.235,
+              "rendered_percent": 24
+            },
+            {
+              "label": "$20 million",
+              "probability": 0.065,
+              "rendered_percent": 7
+            },
+            {
+              "label": "Below $10 million",
+              "probability": 0.045,
+              "rendered_percent": 4
+            }
+          ],
+          "remaining_outcome_count": 0,
+          "suggested_format": "threshold_heatmap",
+          "threshold_points": [
+            {
+              "label": "Below $10 million",
+              "probability": 0.045,
+              "source": "outcome",
+              "value": 10.0
+            },
+            {
+              "label": "$20 million",
+              "probability": 0.065,
+              "source": "outcome",
+              "value": 20.0
+            },
+            {
+              "label": "$30 million",
+              "probability": 0.235,
+              "source": "outcome",
+              "value": 30.0
+            },
+            {
+              "label": "$40 million",
+              "probability": 0.325,
+              "source": "outcome",
+              "value": 40.0
+            },
+            {
+              "label": "Above $50 million",
+              "probability": 0.33,
+              "source": "outcome",
+              "value": 50.0
+            }
+          ]
+        },
+        "display_scale": 1.0,
+        "full_field_rendered": true,
+        "id": 990104,
+        "mutually_exclusive": true,
+        "name": "How much will the Ashfern harbor cost?",
+        "outcome_count": 5,
+        "source": "polymarket",
+        "status": "open",
+        "top_outcomes": [
+          {
+            "id": 9901041,
+            "name": "Above $50 million",
+            "probability": 0.33,
+            "rendered_percent": 33
+          },
+          {
+            "id": 9901042,
+            "name": "$40 million",
+            "probability": 0.325,
+            "rendered_percent": 32
+          },
+          {
+            "id": 9901043,
+            "name": "$30 million",
+            "probability": 0.235,
+            "rendered_percent": 24
+          }
+        ]
+      },
+      "case": "one winner of five, likeliest last",
+      "page": {
+        "id": 990104,
+        "market_type": "field",
+        "mutually_exclusive": true,
+        "name": "How much will the Ashfern harbor cost?",
+        "outcomes": [
+          {
+            "id": 9901041,
+            "name": "Above $50 million",
+            "probability": 0.33,
+            "rendered_percent": 33
+          },
+          {
+            "id": 9901042,
+            "name": "$40 million",
+            "probability": 0.325,
+            "rendered_percent": 32
+          },
+          {
+            "id": 9901043,
+            "name": "$30 million",
+            "probability": 0.235,
+            "rendered_percent": 24
+          },
+          {
+            "id": 9901044,
+            "name": "$20 million",
+            "probability": 0.065,
+            "rendered_percent": 7
+          },
+          {
+            "id": 9901045,
+            "name": "Below $10 million",
+            "probability": 0.045,
+            "rendered_percent": 4
+          }
+        ],
+        "source": "polymarket",
+        "status": "open"
+      }
+    },
+    {
+      "card": {
+        "discover_card": {
+          "distribution_order": "probability",
+          "distribution_outcomes": [
+            {
+              "label": "Avery Stone",
+              "probability": 0.435,
+              "rendered_percent": 44
+            },
+            {
+              "label": "Blake Rivers",
+              "probability": 0.345,
+              "rendered_percent": 35
+            },
+            {
+              "label": "Casey Moor",
+              "probability": 0.175,
+              "rendered_percent": 17
+            },
+            {
+              "label": "Dana Hill",
+              "probability": 0.045,
+              "rendered_percent": 4
+            }
+          ],
+          "remaining_outcome_count": 0,
+          "suggested_format": "outcome_distribution",
+          "threshold_points": []
+        },
+        "display_scale": 1.0,
+        "full_field_rendered": true,
+        "id": 990105,
+        "mutually_exclusive": true,
+        "name": "Who will open the Ashfern festival?",
+        "outcome_count": 4,
+        "source": "polymarket",
+        "status": "open",
+        "top_outcomes": [
+          {
+            "id": 9901051,
+            "name": "Avery Stone",
+            "probability": 0.435,
+            "rendered_percent": 44
+          },
+          {
+            "id": 9901052,
+            "name": "Blake Rivers",
+            "probability": 0.345,
+            "rendered_percent": 35
+          },
+          {
+            "id": 9901053,
+            "name": "Casey Moor",
+            "probability": 0.175,
+            "rendered_percent": 17
+          }
+        ]
+      },
+      "case": "one winner of four names",
+      "page": {
+        "id": 990105,
+        "market_type": "field",
+        "mutually_exclusive": true,
+        "name": "Who will open the Ashfern festival?",
+        "outcomes": [
+          {
+            "id": 9901051,
+            "name": "Avery Stone",
+            "probability": 0.435,
+            "rendered_percent": 44
+          },
+          {
+            "id": 9901052,
+            "name": "Blake Rivers",
+            "probability": 0.345,
+            "rendered_percent": 35
+          },
+          {
+            "id": 9901053,
+            "name": "Casey Moor",
+            "probability": 0.175,
+            "rendered_percent": 17
+          },
+          {
+            "id": 9901054,
+            "name": "Dana Hill",
+            "probability": 0.045,
+            "rendered_percent": 4
+          }
+        ],
+        "source": "polymarket",
+        "status": "open"
+      }
+    },
+    {
+      "card": {
+        "discover_card": {
+          "distribution_order": "probability",
+          "distribution_outcomes": [
+            {
+              "label": "Above 10,000",
+              "probability": 0.885
+            },
+            {
+              "label": "Above 20,000",
+              "probability": 0.795
+            },
+            {
+              "label": "Above 30,000",
+              "probability": 0.655
+            },
+            {
+              "label": "Above 40,000",
+              "probability": 0.565
+            },
+            {
+              "label": "Above 50,000",
+              "probability": 0.245
+            }
+          ],
+          "remaining_outcome_count": 0,
+          "suggested_format": "threshold_heatmap",
+          "threshold_points": [
+            {
+              "label": "Above 10,000",
+              "probability": 0.885,
+              "source": "outcome",
+              "value": 10000.0
+            },
+            {
+              "label": "Above 20,000",
+              "probability": 0.795,
+              "source": "outcome",
+              "value": 20000.0
+            },
+            {
+              "label": "Above 30,000",
+              "probability": 0.655,
+              "source": "outcome",
+              "value": 30000.0
+            },
+            {
+              "label": "Above 40,000",
+              "probability": 0.565,
+              "source": "outcome",
+              "value": 40000.0
+            },
+            {
+              "label": "Above 50,000",
+              "probability": 0.245,
+              "source": "outcome",
+              "value": 50000.0
+            }
+          ]
+        },
+        "display_scale": 1.0,
+        "id": 990106,
+        "mutually_exclusive": false,
+        "name": "How many visitors will Ashfern have?",
+        "outcome_count": 5,
+        "source": "polymarket",
+        "status": "open",
+        "top_outcomes": [
+          {
+            "id": 9901061,
+            "name": "Above 10,000",
+            "probability": 0.885,
+            "rendered_percent": 89
+          },
+          {
+            "id": 9901062,
+            "name": "Above 20,000",
+            "probability": 0.795,
+            "rendered_percent": 80
+          },
+          {
+            "id": 9901063,
+            "name": "Above 30,000",
+            "probability": 0.655,
+            "rendered_percent": 66
+          }
+        ]
+      },
+      "case": "each amount has its own chance",
+      "page": {
+        "id": 990106,
+        "market_type": "field",
+        "mutually_exclusive": false,
+        "name": "How many visitors will Ashfern have?",
+        "outcomes": [
+          {
+            "id": 9901061,
+            "name": "Above 10,000",
+            "probability": 0.885
+          },
+          {
+            "id": 9901062,
+            "name": "Above 20,000",
+            "probability": 0.795
+          },
+          {
+            "id": 9901063,
+            "name": "Above 30,000",
+            "probability": 0.655
+          },
+          {
+            "id": 9901064,
+            "name": "Above 40,000",
+            "probability": 0.565
+          },
+          {
+            "id": 9901065,
+            "name": "Above 50,000",
+            "probability": 0.245
+          }
+        ],
+        "source": "polymarket",
+        "status": "open"
+      }
+    },
+    {
+      "card": {
+        "discover_card": {
+          "distribution_order": "chronological",
+          "distribution_outcomes": [
+            {
+              "date": "2097-06-20",
+              "label": "June 20, 2097",
+              "probability": 0.885
+            },
+            {
+              "date": "2097-06-19",
+              "label": "June 19, 2097",
+              "probability": 0.795
+            },
+            {
+              "date": "2097-06-18",
+              "label": "June 18, 2097",
+              "probability": 0.555
+            },
+            {
+              "date": "2097-06-17",
+              "label": "June 17, 2097",
+              "probability": 0.525
+            },
+            {
+              "date": "2097-06-16",
+              "label": "June 16, 2097",
+              "probability": 0.345
+            }
+          ],
+          "remaining_outcome_count": 0,
+          "suggested_format": "threshold_heatmap",
+          "threshold_points": [
+            {
+              "label": "June 16, 2097",
+              "probability": 0.345,
+              "source": "date_bucket",
+              "value": 20970616
+            },
+            {
+              "label": "June 17, 2097",
+              "probability": 0.525,
+              "source": "date_bucket",
+              "value": 20970617
+            },
+            {
+              "label": "June 18, 2097",
+              "probability": 0.555,
+              "source": "date_bucket",
+              "value": 20970618
+            },
+            {
+              "label": "June 19, 2097",
+              "probability": 0.795,
+              "source": "date_bucket",
+              "value": 20970619
+            },
+            {
+              "label": "June 20, 2097",
+              "probability": 0.885,
+              "source": "date_bucket",
+              "value": 20970620
+            }
+          ]
+        },
+        "display_scale": 1.0,
+        "group_id": "made-up-group-990107",
+        "id": 990107,
+        "mutually_exclusive": false,
+        "name": "When will the Ashfern line open?",
+        "outcome_count": 5,
+        "source": "polymarket",
+        "status": "open",
+        "top_outcomes": [
+          {
+            "id": 9901071,
+            "name": "June 20, 2097",
+            "probability": 0.885,
+            "rendered_percent": 88
+          },
+          {
+            "id": 9901072,
+            "name": "June 19, 2097",
+            "probability": 0.795,
+            "rendered_percent": 79
+          },
+          {
+            "id": 9901073,
+            "name": "June 18, 2097",
+            "probability": 0.555,
+            "rendered_percent": 55
+          }
+        ]
+      },
+      "case": "each date is a market of its own",
+      "page": {
+        "id": 990107,
+        "market_type": "field",
+        "mutually_exclusive": false,
+        "name": "When will the Ashfern line open?",
+        "outcomes": [
+          {
+            "id": 9901071,
+            "name": "June 20, 2097",
+            "probability": 0.885,
+            "rendered_percent": 88
+          },
+          {
+            "id": 9901072,
+            "name": "June 19, 2097",
+            "probability": 0.795,
+            "rendered_percent": 79
+          },
+          {
+            "id": 9901073,
+            "name": "June 18, 2097",
+            "probability": 0.555,
+            "rendered_percent": 55
+          },
+          {
+            "id": 9901074,
+            "name": "June 17, 2097",
+            "probability": 0.525,
+            "rendered_percent": 52
+          },
+          {
+            "id": 9901075,
+            "name": "June 16, 2097",
+            "probability": 0.345,
+            "rendered_percent": 34
+          }
+        ],
+        "source": "polymarket",
+        "status": "open"
+      }
+    },
+    {
+      "card": {
+        "discover_card": {
+          "distribution_order": "chronological",
+          "distribution_outcomes": [
+            {
+              "label": "Not in June 2097",
+              "probability": 0.885
+            },
+            {
+              "date": "2097-06-19",
+              "label": "June 19, 2097",
+              "probability": 0.795
+            },
+            {
+              "date": "2097-06-18",
+              "label": "June 18, 2097",
+              "probability": 0.555
+            },
+            {
+              "date": "2097-06-17",
+              "label": "June 17, 2097",
+              "probability": 0.555
+            },
+            {
+              "date": "2097-06-16",
+              "label": "June 16, 2097",
+              "probability": 0.125
+            }
+          ],
+          "remaining_outcome_count": 0,
+          "suggested_format": "outcome_distribution",
+          "threshold_points": []
+        },
+        "display_scale": 1.0,
+        "group_id": "made-up-group-990108",
+        "id": 990108,
+        "mutually_exclusive": false,
+        "name": "When will the Ashfern ferry return?",
+        "outcome_count": 5,
+        "source": "polymarket",
+        "status": "open",
+        "top_outcomes": [
+          {
+            "id": 9901081,
+            "name": "Not in June 2097",
+            "probability": 0.885,
+            "rendered_percent": 88
+          },
+          {
+            "id": 9901082,
+            "name": "June 19, 2097",
+            "probability": 0.795,
+            "rendered_percent": 79
+          },
+          {
+            "id": 9901083,
+            "name": "June 18, 2097",
+            "probability": 0.555,
+            "rendered_percent": 55
+          }
+        ]
+      },
+      "case": "a board of dates, each a market of its own",
+      "page": {
+        "id": 990108,
+        "market_type": "field",
+        "mutually_exclusive": false,
+        "name": "When will the Ashfern ferry return?",
+        "outcomes": [
+          {
+            "id": 9901081,
+            "name": "Not in June 2097",
+            "probability": 0.885,
+            "rendered_percent": 88
+          },
+          {
+            "id": 9901082,
+            "name": "June 19, 2097",
+            "probability": 0.795,
+            "rendered_percent": 79
+          },
+          {
+            "id": 9901083,
+            "name": "June 18, 2097",
+            "probability": 0.555,
+            "rendered_percent": 55
+          },
+          {
+            "id": 9901084,
+            "name": "June 17, 2097",
+            "probability": 0.555,
+            "rendered_percent": 55
+          },
+          {
+            "id": 9901085,
+            "name": "June 16, 2097",
+            "probability": 0.125,
+            "rendered_percent": 12
+          }
+        ],
+        "source": "polymarket",
+        "status": "open"
+      }
+    }
+  ]
+}

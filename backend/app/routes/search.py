@@ -226,6 +226,7 @@ from app.routes.events import (
     _is_over_match_cap,
     _is_query_timeout,
     _is_teamless_sport,
+    _is_the_reviewed_title_board,
     _last_match_query,
     _last_token_prefix_tsquery,
     _lead_team_finals_with_latest_fallback,
@@ -7826,6 +7827,9 @@ async def typeahead_search(
     _ta_mark("futures_containers")
 
     futures_pool = []
+    # #16893: the number of the reviewed title board, if this dropdown holds it and it
+    # is still this season's. Asked of the row in the loop below, as the page asks.
+    _ta_reviewed_board: int | None = None
     seen_futures_keys: set[str] = set()
     # #9404: the search page's per-row repeat decision, bookkeeping included.
     # See the call in the loop below.
@@ -7920,6 +7924,10 @@ async def typeahead_search(
         # not be carried across that distance — an expired attribute would be a
         # lazy refresh inside async on the hottest path in the API.
         _ta_market_facts.append(_market_facts(market))
+        # #16893: the same row, the same reason: the reviewed board's own facts say
+        # whether it is still the current title, and only its number is kept.
+        if _is_the_reviewed_title_board(market):
+            _ta_reviewed_board = market.id
         # #7369 — asked FIRST, because `_TIER_LABELS` covers all five tiers and
         # so the `not label` arm below is reachable only on a NULL tier: the
         # non-sport fallback written right there has never once fired for the
@@ -8418,7 +8426,11 @@ async def typeahead_search(
         _ta_mark("intent_promote")
     # #14073: a winner question's own board leads the market rows of the seven. Like
     # the promotion above: after the slice, a stable partition, a named function.
-    suggestions = winner_board_first_in_the_dropdown(suggestions, q, ta_expanded)
+    # #16893: the reviewed title board is the event's own, whatever its league word,
+    # while it is the current title: the page's own decision (`_winner_boards_first`).
+    suggestions = winner_board_first_in_the_dropdown(
+        suggestions, q, ta_expanded, reviewed_board=_ta_reviewed_board
+    )
     # #14073: and the board of "super bowl ads" or "super bowl halftime" leads its
     # yes-or-no slices. The same kind of step: after the slice, a stable partition.
     suggestions = side_market_board_first_in_the_dropdown(suggestions, terms)
