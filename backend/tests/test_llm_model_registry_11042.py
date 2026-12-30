@@ -675,6 +675,51 @@ async def test_cu_v2_default_records_the_legacy_model_and_its_cost(monkeypatch):
     assert stats["cost_unknown_responses"] == 0
 
 
+@pytest.mark.parametrize("day", [date(2027, 1, 13), SHUTDOWN], ids=["last-day", "shutdown-day"])
+async def test_the_real_callers_of_the_five_held_tasks_ask_the_old_model_until_the_date(monkeypatch, day):
+    """Decision 922 C, through the code that makes each request: the CU writer, the
+    matching-audit judge, both Oscars writers and the Radar scout report. With nothing
+    set, each asks the old model in its old shape on the last day and the replacement
+    in its own shape on the shutdown date. The hooks writer, which is not held, asks
+    the replacement on both days."""
+    from datetime import datetime, timezone
+
+    from app.services import llm, llm_request, probability_radar_service
+
+    client, _ = _install(monkeypatch, usage=_Usage(900, 260), contents=[
+        json.dumps(_llm_payload()), '{"match": true}', "A two-way race.", "One mover rose.",
+        "Calm numbers. Nothing moved.", "A hook.",
+    ])
+    monkeypatch.setattr(llm_models, "_today_utc", lambda: day)
+    monkeypatch.setattr(llm_request, "_utc_now", lambda: datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc))
+    ledger = llm_request.MemoryBudgetLedger()
+    llm_request.set_ledger(ledger)
+
+    await enrich_cu_v2_profiles(limit=1)
+    assert llm.audit_match("Compare two invented rows.") == {"match": True}
+    nominee = {"name": "Film A", "probability": 0.6, "movement_24h": 0.02}
+    assert llm.generate_oscars_category_preview("Best Invented Film", [nominee, {**nominee, "name": "Film B"}])
+    assert llm.generate_oscars_movers_summary([{**nominee, "category_name": "Best Invented Film"}])
+    assert probability_radar_service._ask_model([{"role": "user", "content": "Three invented numbers."}])
+    from scripts import enrich_feed_markets
+
+    assert enrich_feed_markets._write_hook(client, "An invented hook prompt") == "A hook."
+
+    held = ["cu_v2", "audit_match", "oscars_category_preview", "oscars_movers_summary", "radar_scout_report"]
+    assert set(held) == HELD_ON_THE_OLD_MODEL and len(client.calls) == len(held) + 1
+    for task, call, limit in zip(held, client.calls, (500, 300, 150, 100, 180)):
+        if day < SHUTDOWN:
+            assert call["model"] == LEGACY_MODEL and call["max_tokens"] == limit, task
+            assert "max_completion_tokens" not in call and "reasoning_effort" not in call, task
+        else:
+            assert call["model"] == REPLACEMENT_MODEL and call["max_completion_tokens"] == limit, task
+            assert call["reasoning_effort"] == "none" and "max_tokens" not in call, task
+    moved = client.calls[-1]
+    assert moved["model"] == REPLACEMENT_MODEL and moved["max_completion_tokens"] == 150
+    booked = {task for (_, task), spend in ledger.tasks.items() if spend > 0}
+    assert booked == {*held, "hooks"}
+
+
 async def test_cu_v2_on_the_replacement_records_it_and_prices_it(monkeypatch):
     monkeypatch.setenv("LLM_MODEL_CU_V2", REPLACEMENT_MODEL)
     client, write_session = _install(monkeypatch, usage=_Usage(900, 260))
