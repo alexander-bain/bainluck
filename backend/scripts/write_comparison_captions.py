@@ -19,6 +19,10 @@ market's id, market_type, market_metadata, outcome_count and complete outcomes).
 Each outcome needs id, name, probability and observed_at, matching the roundup
 rows. This mode uses fixed copy, with no drafts or live reads.
 
+--machinery uses saved collections with a slug and the complete feed_item from
+a single independent-outcome spotlight. Both the original market order and
+the order shown on the card must still match at read time.
+
 --drafts takes a file of {slug: "two sentences"} from a person. A draft is used only when
 the fact sheet proves every word of it.
 """
@@ -162,6 +166,33 @@ async def _live(slugs: Collection[str], drafts: Mapping[str, str], now: datetime
         return await write_live(db, slugs, drafts, now=now)
 
 
+def write_machinery_caption(item: dict, *, now: datetime) -> dict:
+    """For write_comparison_captions --machinery only. No request-time writing."""
+    from app.utils.collection_explanation_cache import explanation_repeats_card_numbers
+    from app.utils.machinery_explanation import VERIFIED_COPY, feed_binding
+
+    try:
+        proof = feed_binding(item["feed_item"], now)
+        if proof and proof["slug"] == item["slug"]:
+            text = VERIFIED_COPY[proof["shape"]]
+            if not explanation_repeats_card_numbers(text):
+                return {
+                    "caption": {
+                        "kind": "comparison",
+                        "machinery": proof,
+                        "commentary": text,
+                    },
+                    "why_not": None,
+                }
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        # Withhold malformed snapshots below so one bad item cannot stop the batch.
+        pass
+    return {
+        "caption": None,
+        "why_not": "missing, stale or incompatible machinery readings",
+    }
+
+
 def publish_written_cache(
     written: Mapping[str, Mapping[str, Any]],
     *,
@@ -187,7 +218,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--source-file", type=Path)
     inputs.add_argument("--live", action="store_true")
-    parser.add_argument("--discover-fields", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--discover-fields", action="store_true")
+    mode.add_argument(
+        "--machinery", action="store_true",
+        help="Saved slug and complete feed_item for each spotlight.",
+    )
+
     parser.add_argument("--slug", action="append", default=[])
     parser.add_argument("--drafts", type=Path)
     parser.add_argument("--out", type=Path)
@@ -197,6 +234,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Write verified captions to the bounded Redis explanation cache.",
     )
     args = parser.parse_args(argv)
+    if args.machinery and (args.live or args.drafts):
+        parser.error("--machinery requires --source-file without drafts")
     if args.discover_fields and (args.live or args.drafts):
         parser.error("--discover-fields requires --source-file without drafts")
 
@@ -208,7 +247,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         saved = json.loads(args.source_file.read_text(encoding="utf-8"))
         # A saved file is judged at the time it was saved.
         now = datetime.fromisoformat(saved["saved_at"])
-        if args.discover_fields:
+        if args.machinery:
+            written = {
+                item["slug"]: write_machinery_caption(item, now=now)
+                for item in saved["collections"]
+            }
+        elif args.discover_fields:
             from scripts.discover_field_caption import write_field_caption
 
             written = {

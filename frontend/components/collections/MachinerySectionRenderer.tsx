@@ -3,6 +3,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import MachineryExplanation from "./MachineryExplanation";
 import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPairedCard";
 import EventCard183A, { buildUnifiedCardFromEvent } from "@/components/EventCard183A";
 import {
@@ -76,6 +77,7 @@ export interface MachineryCardContract {
   unpriced_outcomes?: Record<string, unknown>[];
   mini_chart?: MachineryHistoryChartItem | null;
   caption?: FeedCollectionExplanation | null;
+  machinery_explanation?: unknown;
 }
 
 /**
@@ -1299,7 +1301,9 @@ export function MachineryDiscoverCard({
       {card.subtitle && (
         <p className="mt-0.5 text-xs text-text-secondary">{card.subtitle}</p>
       )}
-      {explanation && (
+      {card.machinery_explanation != null ? (
+        <MachineryExplanation saved={card.machinery_explanation} slug={card.slug} items={items} visual={{ ...card }} />
+      ) : explanation && (
         <p
           data-testid="machinery-collection-explanation"
           className="mt-2 rounded-xl border border-surface-border bg-surface-elevated/60 px-3 py-2 text-[13px] leading-[1.45] text-text-secondary-strong"

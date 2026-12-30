@@ -379,6 +379,7 @@ async def audit_trial_manifest_benchmark(
     answered_by_item_grader: dict[str, dict[str, datetime | None]] = {
         k: {} for k in manifest_keys
     }
+    missing_first_answer_graders: dict[str, set[str]] = {k: set() for k in manifest_keys}
     arena_timed_by_grader: dict[str, set[str]] = {}
     arena_dealt_by_grader: dict[str, set[str]] = {}
     arena_history_whole_by_grader: dict[str, bool] = {}
@@ -414,7 +415,10 @@ async def audit_trial_manifest_benchmark(
             ans_dt = parse_utc_datetime(graded_at)
         grader_id = str(raw_grader).strip() if raw_grader is not None else ""
         earliest_answered[ikey] = _min_dt(earliest_answered[ikey], ans_dt)
-        if ans_dt is not None:
+        if ans_dt is None:
+            missing_first_answer_graders[ikey].add(grader_id)
+            answered_by_item_grader[ikey].setdefault(grader_id, None)
+        else:
             answered_by_item_grader[ikey][grader_id] = _min_dt(
                 answered_by_item_grader[ikey].get(grader_id), ans_dt
             )
@@ -451,7 +455,10 @@ async def audit_trial_manifest_benchmark(
             if ikey not in manifest_key_set:
                 continue
             earliest_answered[ikey] = _min_dt(earliest_answered[ikey], ans_dt)
-            if ans_dt is not None:
+            if ans_dt is None:
+                missing_first_answer_graders[ikey].add(grader_token)
+                answered_by_item_grader[ikey].setdefault(grader_token, None)
+            else:
                 answered_by_item_grader[ikey][grader_token] = _min_dt(
                     answered_by_item_grader[ikey].get(grader_token), ans_dt
                 )
@@ -562,24 +569,29 @@ async def audit_trial_manifest_benchmark(
         if ans_dt is not None:
             answered_item_count += 1
         grader_answers = answered_by_item_grader[ikey]
+        missing_ans_graders = missing_first_answer_graders[ikey]
         untracked_arena = False
         grader_timeline_verified = False
         if grader_answers:
             all_graders_ok = True
             for g_id, g_ans_dt in grader_answers.items():
-                if not g_id or g_ans_dt is None:
-                    all_graders_ok = False
-                    continue
-                g_untracked_arena = (ikey not in arena_timed_by_grader.get(g_id, set())) and (
-                    ikey in arena_dealt_by_grader.get(g_id, set())
-                    or (
-                        g_id in arena_history_whole_by_grader
-                        and not arena_history_whole_by_grader[g_id]
-                        and not arena_tracked_from_import_by_grader.get(g_id, False)
+                g_untracked_arena = (
+                    bool(g_id)
+                    and (ikey not in arena_timed_by_grader.get(g_id, set()))
+                    and (
+                        ikey in arena_dealt_by_grader.get(g_id, set())
+                        or (
+                            g_id in arena_history_whole_by_grader
+                            and not arena_history_whole_by_grader[g_id]
+                            and not arena_tracked_from_import_by_grader.get(g_id, False)
+                        )
                     )
                 )
                 if g_untracked_arena:
                     untracked_arena = True
+                    all_graders_ok = False
+                    continue
+                if not g_id or g_ans_dt is None or g_id in missing_ans_graders:
                     all_graders_ok = False
                     continue
                 if not classic_tracked_from_import_by_grader.get(g_id, False):

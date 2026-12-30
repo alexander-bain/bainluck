@@ -49,6 +49,7 @@ from app.utils.trial_manifest_verifier import (
     EXIT_MALFORMED,
     EXIT_OK,
     EXIT_TEMPORAL_ERROR,
+    verify_joined_benchmark_bundle,
     verify_manifest_bundle,
 )
 
@@ -714,3 +715,266 @@ def test_inherited_16956_split_timestamp_and_map_conflict_rejected():
         }
     }
     assert verify_manifest_bundle(map_conflict).exit_code == EXIT_COVERAGE_ERROR
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("a_surface", ["classic", "arena"])
+@pytest.mark.parametrize("b_side", ["a", "b"])
+@pytest.mark.parametrize("input_order", ["a_then_b", "b_then_a"])
+@pytest.mark.parametrize("mode", ["legacy_missing_first_ans", "restored_first_ans", "both_tracked"])
+async def test_legacy_revised_arena_turn_never_earns_blind_credit(
+    a_surface, b_side, input_order, mode
+):
+    """Checker #8229804897: all 8 arrangements + restored / both-tracked controls."""
+    from app.services.taste_arena_service import _first_answered_at
+
+    s, _eng = _make_sqlite_session()
+    try:
+        ikey = "item-rev-1"
+        batch_id = "batch-rev-8"
+        trial_key = f"rtm-rev-{a_surface}-{b_side}-{input_order}-{mode[:6]}".replace("_", "-")
+        _seed_manifest(
+            s,
+            trial_key=trial_key,
+            batch_id=batch_id,
+            item_keys=[ikey],
+        )
+
+        # Grader A (user:11): fully tracked first view at +1s, answer at +2s.
+        a_fs_payload = {
+            "tracked_from_import": True,
+            "arena_tracked_from_import": True,
+            "items": {ikey: (SEAL_TS + timedelta(seconds=1)).isoformat()},
+            "arena_timed": {ikey: (SEAL_TS + timedelta(seconds=1)).isoformat()},
+        }
+        _add_snapshot(s, f"label-drafts-first-shown:11:{batch_id}", "private-drafts-first-shown/v1", a_fs_payload)
+
+        if a_surface == "classic":
+            grade_a = RankingGrade(
+                id=101,
+                slate_id=batch_id,
+                surface="label_private_draft",
+                grader="user:11",
+                expert=True,
+                position=1,
+                item_key=ikey,
+                grade="interesting",
+                graded_at=SEAL_TS + timedelta(seconds=2),
+                served_card_json={"first_answered_at": (SEAL_TS + timedelta(seconds=2)).isoformat()},
+            )
+        else:
+            grade_a = RankingGrade(
+                id=101,
+                slate_id="duel-a",
+                surface="taste_arena_duel",
+                grader="user:11",
+                expert=True,
+                position=1,
+                item_key="duel-a",
+                grade="interesting",
+                graded_at=SEAL_TS + timedelta(seconds=2),
+                served_card_json={
+                    "user_id": 11,
+                    "draft_batch_a": batch_id,
+                    "draft_key_a": ikey,
+                    "first_answered_at": (SEAL_TS + timedelta(seconds=2)).isoformat(),
+                },
+            )
+
+        # Grader B (user:22): Classic first view at +3s, Arena answer revised at +6s.
+        b_prior_card = {
+            "user_id": 22,
+            f"draft_batch_{b_side}": batch_id,
+            f"draft_key_{b_side}": ikey,
+            "revised": True,
+        }
+        if mode == "legacy_missing_first_ans":
+            b_first_ans = _first_answered_at(
+                type("Row", (), {"served_card_json": b_prior_card, "graded_at": SEAL_TS + timedelta(seconds=6)})(),
+                SEAL_TS + timedelta(seconds=6),
+            )
+            assert b_first_ans is None
+            b_tracked_arena = False
+            b_arena_timed: dict = {}
+            b_offered = [f"{batch_id}:{ikey}"]
+        elif mode == "restored_first_ans":
+            b_first_ans = (SEAL_TS + timedelta(seconds=4)).isoformat()
+            b_tracked_arena = False
+            b_arena_timed = {}
+            b_offered = [f"{batch_id}:{ikey}"]
+        else:
+            b_first_ans = (SEAL_TS + timedelta(seconds=4)).isoformat()
+            b_tracked_arena = True
+            b_arena_timed = {ikey: (SEAL_TS + timedelta(seconds=3)).isoformat()}
+            b_offered = []
+
+        _add_snapshot(
+            s,
+            f"label-drafts-first-shown:22:{batch_id}",
+            "private-drafts-first-shown/v1",
+            {
+                "tracked_from_import": True,
+                "arena_tracked_from_import": b_tracked_arena,
+                "items": {ikey: (SEAL_TS + timedelta(seconds=3)).isoformat()},
+                "arena_timed": b_arena_timed,
+            },
+        )
+        _add_snapshot(
+            s,
+            "taste-arena-profile:22",
+            "taste-arena-profile/v1",
+            {"offered_draft_keys": b_offered, "served_duels": {}},
+        )
+
+        b_card = dict(b_prior_card)
+        if b_first_ans is not None:
+            b_card["first_answered_at"] = b_first_ans
+        grade_b = RankingGrade(
+            id=102,
+            slate_id="duel-b",
+            surface="taste_arena_duel",
+            grader="user:22",
+            expert=True,
+            position=1,
+            item_key="duel-b",
+            grade="interesting",
+            graded_at=SEAL_TS + timedelta(seconds=6),
+            served_card_json=b_card,
+        )
+
+        ordered = (grade_a, grade_b) if input_order == "a_then_b" else (grade_b, grade_a)
+        for row in ordered:
+            s.add(row)
+        s.commit()
+
+        audit = await audit_trial_manifest_benchmark(_AsyncAdapter(s), trial_key)
+        item = audit["items"][ikey]
+        assert len(item["anonymized_grader_hashes"]) == 2
+        assert audit["complete"] is True
+
+        v_report = verify_joined_benchmark_bundle(audit)
+        assert v_report.ok is True, v_report.errors
+        assert v_report.exit_code == EXIT_OK
+
+        if mode == "both_tracked":
+            assert item["status"] == "blind_verified"
+            assert audit["blind_credit_eligible"] == 1
+            assert item["untracked_arena_deal"] is False
+            assert item["grader_timeline_verified"] is True
+        else:
+            assert item["status"] == "unverified_missing_first_shown"
+            assert audit["blind_credit_eligible"] == 0
+            assert item["untracked_arena_deal"] is True
+            assert item["grader_timeline_verified"] is False
+    finally:
+        s.close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_revised_arena_turn_controls_a_alone_and_historical():
+    """Checker #8229804897: A alone, missing first_answered_at without untimed deal, and historical control."""
+    s, _eng = _make_sqlite_session()
+    try:
+        # Control 1: A alone (fully tracked) -> blind_verified, 1 credit.
+        _seed_manifest(s, row_id=1, trial_key="rtm-ctrl-a-alone", batch_id="batch-a-alone", item_keys=["k1"])
+        _add_snapshot(
+            s,
+            "label-drafts-first-shown:11:batch-a-alone",
+            "private-drafts-first-shown/v1",
+            {
+                "tracked_from_import": True,
+                "arena_tracked_from_import": True,
+                "items": {"k1": (SEAL_TS + timedelta(seconds=1)).isoformat()},
+            },
+        )
+        s.add(
+            RankingGrade(
+                id=201,
+                slate_id="batch-a-alone",
+                surface="label_private_draft",
+                grader="user:11",
+                expert=True,
+                position=1,
+                item_key="k1",
+                grade="interesting",
+                graded_at=SEAL_TS + timedelta(seconds=2),
+            )
+        )
+
+        # Control 2: B has NO untimed Arena deal, but first_answered_at is None (revised legacy turn)
+        # alongside tracked A -> still 0 blind credit.
+        _seed_manifest(s, row_id=2, trial_key="rtm-ctrl-miss-fa", batch_id="batch-miss-fa", item_keys=["k1"])
+        for uid, ts in ((11, 1), (22, 3)):
+            _add_snapshot(
+                s,
+                f"label-drafts-first-shown:{uid}:batch-miss-fa",
+                "private-drafts-first-shown/v1",
+                {
+                    "tracked_from_import": True,
+                    "arena_tracked_from_import": True,
+                    "items": {"k1": (SEAL_TS + timedelta(seconds=ts)).isoformat()},
+                    "arena_timed": {"k1": (SEAL_TS + timedelta(seconds=ts)).isoformat()},
+                },
+            )
+        s.add(
+            RankingGrade(
+                id=202,
+                slate_id="batch-miss-fa",
+                surface="label_private_draft",
+                grader="user:11",
+                expert=True,
+                position=1,
+                item_key="k1",
+                grade="interesting",
+                graded_at=SEAL_TS + timedelta(seconds=2),
+            )
+        )
+        s.add(
+            RankingGrade(
+                id=203,
+                slate_id="duel-miss",
+                surface="taste_arena_duel",
+                grader="user:22",
+                expert=True,
+                position=1,
+                item_key="duel-miss",
+                grade="interesting",
+                graded_at=SEAL_TS + timedelta(seconds=6),
+                served_card_json={
+                    "user_id": 22,
+                    "draft_batch_a": "batch-miss-fa",
+                    "draft_key_a": "k1",
+                    "revised": True,
+                },
+            )
+        )
+
+        # Control 3: historical backfill with same rows -> historical_backfill, 0 blind credit.
+        _seed_manifest(
+            s,
+            row_id=3,
+            trial_key="rtm-ctrl-hist",
+            batch_id="batch-miss-fa",
+            item_keys=["k1"],
+            is_historical_backfill=True,
+            historical_frozen_at=SEAL_TS - timedelta(days=1),
+        )
+        s.commit()
+
+        a_alone = await audit_trial_manifest_benchmark(_AsyncAdapter(s), "rtm-ctrl-a-alone")
+        assert a_alone["blind_credit_eligible"] == 1
+        assert a_alone["items"]["k1"]["status"] == "blind_verified"
+        assert verify_joined_benchmark_bundle(a_alone).ok is True
+
+        miss_fa = await audit_trial_manifest_benchmark(_AsyncAdapter(s), "rtm-ctrl-miss-fa")
+        assert miss_fa["blind_credit_eligible"] == 0
+        assert miss_fa["items"]["k1"]["status"] == "unverified_missing_first_shown"
+        assert miss_fa["items"]["k1"]["grader_timeline_verified"] is False
+        assert verify_joined_benchmark_bundle(miss_fa).ok is True
+
+        hist = await audit_trial_manifest_benchmark(_AsyncAdapter(s), "rtm-ctrl-hist")
+        assert hist["blind_credit_eligible"] == 0
+        assert hist["items"]["k1"]["status"] == "historical_backfill"
+        assert verify_joined_benchmark_bundle(hist).ok is True
+    finally:
+        s.close()
