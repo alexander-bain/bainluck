@@ -708,6 +708,52 @@ async def test_one_market_that_cannot_be_read_does_not_cost_the_others(site):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("won", [True, False])
+@pytest.mark.parametrize("open_first", [True, False])
+@pytest.mark.parametrize("settled", [1, 2, 14])
+async def test_results_are_shown_when_no_open_market_can_be_read(
+    site, settled, open_first, won
+):
+    """A result is stored, so it does not wait for the page of another market."""
+    over = [_over(i, won) for i in range(2, settled + 2)]
+    cards = [_card(f"s{market['id']}", market["id"], 40) for market in over]
+    still_open = _card("open", 1, 40)
+    cards = [still_open, *cards] if open_first else [*cards, still_open]
+    site.store(_binary(1, 0.6), *over, cards=cards)
+    site.broken = {1}
+    (res,) = await _get()
+    assert res.status_code == 200
+    items = res.json()["items"]
+    assert len(items) == min(settled, 3)
+    assert {item["status"] for item in items} == {"settled"}
+    assert {item["now_display"] for item in items} == {"100%" if won else "0%"}
+    assert site.reads == [1]
+
+
+@pytest.mark.asyncio
+async def test_one_page_that_was_read_and_did_not_move_is_an_answer(site):
+    site.store(
+        _binary(1, 0.6), _binary(2, 0.4), cards=[_card("a", 1, 40), _card("b", 2, 40)]
+    )
+    site.broken = {1}
+    (res,) = await _get()
+    assert (res.status_code, res.json()["items"]) == (200, [])
+
+
+@pytest.mark.asyncio
+async def test_an_old_result_does_not_pass_for_an_answer(site):
+    """Nothing to show and no page read: that is unknown, and not "nothing happened"."""
+    old = _over(2, True, settled_at=FROZEN - timedelta(days=1))
+    site.store(_binary(1, 0.6), old, cards=[_card("open", 1, 40), _card("old", 2, 40)])
+    site.broken = {1}
+    (res,) = await _get()
+    assert (res.status_code, res.headers["cache-control"]) == (503, "no-store")
+    assert route._kept == {}
+    site.broken = set()
+    assert [i["card_id"] for i in (await _get())[0].json()["items"]] == ["open"]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_read_is_not_kept(site):
     site.store(_binary(1, 0.6), cards=[_card("a", 1, 40)])
     site.broken = {1}

@@ -109,8 +109,13 @@ async def _stored_markets(
     return markets
 
 
-async def _pages(db: AsyncSession, market_ids: list[int]) -> dict[int, dict[str, Any]]:
-    """What the page of each open market serves. One page that fails does not cost the others."""
+async def _pages(
+    db: AsyncSession, market_ids: list[int]
+) -> tuple[dict[int, dict[str, Any]], Exception | None]:
+    """What the page of each open market serves, and the last failure, if one failed.
+
+    One page that fails does not cost the others.
+    """
     pages: dict[int, dict[str, Any]] = {}
     failed: Exception | None = None
     for market_id in market_ids:
@@ -124,9 +129,7 @@ async def _pages(db: AsyncSession, market_ids: list[int]) -> dict[int, dict[str,
                 type(exc).__name__,
             )
             await db.rollback()
-    if failed is not None and not pages:
-        raise failed
-    return pages
+    return pages, failed
 
 
 async def _build(
@@ -148,16 +151,19 @@ async def _build(
         frozen_at = frozen_at.replace(tzinfo=timezone.utc)
     answers = frozen_answers(edition.source_snapshot)
     markets = await _stored_markets(db, (answer["market_id"] for answer in answers))
-    pages = await _pages(
+    pages, failed = await _pages(
         db, [i for i, market in markets.items() if not is_settled(market)]
     )
+    items = build_live_pulse(answers, markets, pages, frozen_at=frozen_at, now=now)
+    # A settled card needs no page. Only when no page could be read and nothing is left to show
+    # is the answer unknown, and an empty list would say that nothing happened.
+    if failed is not None and not pages and not items:
+        raise failed
     return {
         "day": day_pt.isoformat(),
         "frozen_at": frozen_at.isoformat(),
         "checked_at": now.isoformat(),
-        "items": build_live_pulse(
-            answers, markets, pages, frozen_at=frozen_at, now=now
-        ),
+        "items": items,
     }
 
 
