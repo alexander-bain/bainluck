@@ -55,6 +55,69 @@ def test_tier_b_review_caps_ordinary_prs_and_rechecks_before_launch():
     assert "--max-budget-usd 1.50" in args
 
 
+@pytest.mark.parametrize(
+    "configured, sent",
+    [(None, "high"), ("medium", "medium"), ("low", "low"), ("max", "max")],
+)
+def test_the_second_look_sends_the_registrys_effort_through_the_request_layer(monkeypatch, configured, sent):
+    """The Daily's verification calls pass no effort of their own (#11042). What goes out
+    is the registry's "high" (Call 187) until LLM_EFFORT_GUESS_DAILY_SECOND_LOOK says otherwise."""
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_MODEL_GUESS_DAILY_SECOND_LOOK", raising=False)
+    if configured is None:
+        monkeypatch.delenv("LLM_EFFORT_GUESS_DAILY_SECOND_LOOK", raising=False)
+    else:
+        monkeypatch.setenv("LLM_EFFORT_GUESS_DAILY_SECOND_LOOK", configured)
+    llm_request.set_ledger(llm_request.MemoryBudgetLedger())
+    received: list[dict] = []
+
+    class _Client:
+        class _Messages:
+            def create(self, **kwargs):
+                received.append(dict(kwargs))
+                return SimpleNamespace(usage=SimpleNamespace(input_tokens=10, output_tokens=5))
+
+        messages = _Messages()
+
+    result = llm_request.complete_chat_detailed(
+        "guess_daily_second_look",
+        _Client(),
+        messages=[{"role": "user", "content": "Check these cards."}],
+        max_output_tokens=200,
+        temperature=0.0,
+        today=DAY,
+    )
+    assert result.model == STRONGEST_MODEL
+    assert [call["output_config"] for call in received] == [{"effort": sent}]
+    assert "temperature" not in received[0]
+
+
+def test_an_unknown_second_look_effort_refuses_before_any_request(monkeypatch):
+    from app.services.llm_models import UnsupportedModelError
+
+    monkeypatch.setenv("LLM_EFFORT_GUESS_DAILY_SECOND_LOOK", "ultra")
+    llm_request.set_ledger(llm_request.MemoryBudgetLedger())
+    received: list[dict] = []
+
+    class _Client:
+        class _Messages:
+            def create(self, **kwargs):
+                received.append(dict(kwargs))
+
+        messages = _Messages()
+
+    with pytest.raises(UnsupportedModelError):
+        llm_request.complete_chat_detailed(
+            "guess_daily_second_look",
+            _Client(),
+            messages=[{"role": "user", "content": "Check these cards."}],
+            max_output_tokens=200,
+            temperature=0.0,
+            today=DAY,
+        )
+    assert received == []
+
+
 def test_anthropic_prompt_caching_attached_only_when_large_and_supported():
     ledger = llm_request.MemoryBudgetLedger()
     llm_request.set_ledger(ledger)
