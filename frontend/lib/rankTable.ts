@@ -29,8 +29,11 @@ export interface RankPlace {
   period: string;
   /** The market about this place. */
   marketId: number | string;
-  /** The highest chance that anybody has of this place, in the table or not. */
-  highest: number;
+  /**
+   * The highest chance that anybody has of this place, in the table or not. In the table it is that
+   * row's own. When two are level, it is the one whose page reads higher.
+   */
+  highest: RankChance | null;
 }
 
 export interface RankRow {
@@ -72,8 +75,6 @@ export type RankBoardGap = "places" | "period" | "contenders" | "chance" | "deci
 
 /** Chances are read and rounded one market at a time, so a total may be two points over. */
 const MOST_IN_TOTAL = 1.02 + 1e-9;
-/** Two readings of one chance may differ in the last digit that was kept. */
-const SAME_CHANCE = 0.0005;
 
 const isChance = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
@@ -82,35 +83,6 @@ const total = (chances: number[]) => chances.reduce((sum, chance) => sum + chanc
 
 const rowKey = (row: RankRow) => [row.name, row.detail ?? ""].map((part) => part.trim().toLowerCase()).join(" · ");
 
-/** The highest chance of each place when somebody outside the table has it, and else null. */
-const highestOutside = (places: RankPlace[], chances: number[][]) =>
-  places.map(({ highest }, i) => (Math.max(...chances.map((row) => row[i])) > highest - SAME_CHANCE ? null : highest));
-
-/** The first reason why this board can't be a table, or null when it can. */
-export function rankBoardGap({ places, rows }: RankBoard): RankBoardGap | null {
-  // #1 alone has a card of its own, and #2 or #3 never stands without the places above it.
-  if (places.length < 2 || places.length > 3 || places.some(({ place }, i) => place !== i + 1)) return "places";
-  if (places.some(({ period }) => period !== places[0].period)) return "period";
-  if (rows.length < 2 || new Set(rows.map(rowKey)).size < rows.length) return "contenders";
-
-  const grid = rows.map((row) => row.chances.map((chance) => chance?.probability));
-  if (grid.some((chances) => chances.length !== places.length)) return "chance";
-  if (![...grid.flat(), ...places.map(({ highest }) => highest)].every(isChance)) return "chance";
-  // Somebody takes each place, so a highest chance of 0 is a number that nobody sent.
-  if (places.some(({ highest }) => highest === 0)) return "chance";
-  const chances = grid as number[][];
-
-  // A place that somebody has already won is a result. It has its own words, not 100%.
-  if ([...chances.flat(), ...places.map(({ highest }) => highest)].some((chance) => chance === 1)) return "decided";
-  const outside = highestOutside(places, chances);
-  if (outside[0] !== null) return "favorite";
-  // A place goes to one contender, and a contender takes one place. Somebody outside the table who
-  // leads a place has a part of it too.
-  const inOnePlace = places.map((_, i) => total(chances.map((row) => row[i])) + (outside[i] ?? 0));
-  if ([...inOnePlace, ...chances.map(total)].some((sum) => sum > MOST_IN_TOTAL)) return "total";
-  return null;
-}
-
 /** An open place never reads 0% or 100%. */
 const percentLabel = ({ probability, renderedPercent: sent }: RankChance) =>
   formatProbabilityPercent(Math.max(probability, Number.MIN_VALUE), { rendered: sent });
@@ -118,19 +90,55 @@ const percentLabel = ({ probability, renderedPercent: sent }: RankChance) =>
 /** The whole percent behind that label, to tell which one reads highest. */
 const wholePercent = ({ probability, renderedPercent: sent }: RankChance) => sent ?? renderedPercent(probability) ?? 0;
 
+/** The chances of a complete board, one place at a time, and whether its leader is outside the table. */
+const byPlace = ({ places, rows }: RankBoard) =>
+  places.map((place, i) => {
+    const highest = place.highest as RankChance;
+    const chances = rows.map((row) => row.chances[i] as RankChance);
+    const isLeader = (chance: RankChance) =>
+      chance.probability >= highest.probability &&
+      (highest.renderedPercent == null || wholePercent(chance) >= highest.renderedPercent);
+    return { highest, chances, outside: !chances.some(isLeader) };
+  });
+
+/** The first reason why this board can't be a table, or null when it can. */
+export function rankBoardGap(board: RankBoard): RankBoardGap | null {
+  const { places, rows } = board;
+  // #1 alone has a card of its own, and #2 or #3 never stands without the places above it.
+  if (places.length < 2 || places.length > 3 || places.some(({ place }, i) => place !== i + 1)) return "places";
+  if (places.some(({ period }) => period !== places[0].period)) return "period";
+  if (rows.length < 2 || new Set(rows.map(rowKey)).size < rows.length) return "contenders";
+
+  const chances = rows.map((row) => row.chances.map((chance) => chance?.probability)) as number[][];
+  const highest = places.map((place) => place.highest?.probability) as number[];
+  if (chances.some((row) => row.length !== places.length)) return "chance";
+  if (![...chances.flat(), ...highest].every(isChance)) return "chance";
+  // Somebody takes each place, so a highest chance of 0 is a number that nobody sent.
+  if (highest.includes(0)) return "chance";
+
+  // A place that somebody has already won is a result. It has its own words, not 100%.
+  if ([...chances.flat(), ...highest].includes(1)) return "decided";
+  const columns = byPlace(board);
+  if (columns[0].outside) return "favorite";
+  // A place goes to one contender, and a contender takes one place. Somebody outside the table who
+  // leads a place has a part of it too.
+  const inOnePlace = columns.map(({ outside }, i) => total(chances.map((row) => row[i])) + (outside ? highest[i] : 0));
+  if ([...inOnePlace, ...chances.map(total)].some((sum) => sum > MOST_IN_TOTAL)) return "total";
+  return null;
+}
+
 /** What the table says, or null when the board is not complete. */
 export function rankTable(board: RankBoard): RankTable | null {
   if (rankBoardGap(board)) return null;
   const { title, subject, places } = board;
   const rows = board.rows
     .map((row) => ({ ...row, chances: row.chances as RankChance[] }))
-    .sort((a, b) => b.chances[0].probability - a.chances[0].probability);
+    .sort(({ chances: [a] }, { chances: [b] }) => b.probability - a.probability || wholePercent(b) - wholePercent(a));
 
   // The highest number that a reader sees in each column, or null when somebody outside the table reads higher.
-  const outside = highestOutside(places, rows.map((row) => row.chances.map((chance) => chance.probability)));
-  const highest = outside.map((chance, i) => {
-    const inTable = Math.max(...rows.map((row) => wholePercent(row.chances[i])));
-    return chance !== null && wholePercent({ probability: chance }) > inTable ? null : inTable;
+  const columns = byPlace(board).map(({ highest, chances, outside }) => {
+    const inTable = Math.max(...chances.map(wholePercent));
+    return { highest, reads: outside && wholePercent(highest) > inTable ? null : inTable };
   });
 
   return {
@@ -146,11 +154,11 @@ export function rankTable(board: RankBoard): RankTable | null {
       cells: row.chances.map((chance, i) => ({
         label: percentLabel(chance),
         percent: chance.probability * 100,
-        leads: wholePercent(chance) === highest[i],
+        leads: wholePercent(chance) === columns[i].reads,
       })),
     })),
-    elsewhere: places.flatMap((place, i) =>
-      highest[i] === null ? [{ label: `#${place.place}`, highest: percentLabel({ probability: place.highest }) }] : [],
+    elsewhere: columns.flatMap(({ highest, reads }, i) =>
+      reads === null ? [{ label: `#${places[i].place}`, highest: percentLabel(highest) }] : [],
     ),
   };
 }

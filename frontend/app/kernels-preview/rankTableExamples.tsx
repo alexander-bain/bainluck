@@ -10,7 +10,7 @@ const chances = (...probabilities: number[]) => probabilities.map((probability) 
 
 /** One market for each place, given the highest chance that anybody has of it. */
 const places = (period: string, firstMarketId: number, ...highest: number[]) =>
-  highest.map((chance, i) => ({ place: i + 1, period, marketId: firstMarketId + i, highest: chance }));
+  highest.map((probability, i) => ({ place: i + 1, period, marketId: firstMarketId + i, highest: { probability } }));
 
 /** An initials chip, where a real list has a cover, a portrait or a logo. */
 function Initials({ of }: { of: string }) {
