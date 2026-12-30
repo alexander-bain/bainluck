@@ -288,12 +288,11 @@ describe("#15273: the names on an ad's links", () => {
   });
 
   it("tells the two sides of every hand-picked question apart", () => {
-    const read = (name: string) =>
-      JSON.parse(readFileSync(path.join(__dirname, "../../../backend/data/guess", name), "utf8"));
-    const questions = [
-      ...Object.values(read("daily_lead_questions.json").days),
-      ...Object.values(read("ad_openers.json").openers),
-    ] as VersusCard[];
+    const leads = JSON.parse(
+      readFileSync(path.join(__dirname, "../../../backend/data/guess/daily_lead_questions.json"), "utf8"),
+    );
+    const openers = JSON.parse(readFileSync(path.join(__dirname, "../../../backend/data/guess/ad_openers.json"), "utf8"));
+    const questions = [...Object.values(leads.days), ...Object.values(openers.openers)] as VersusCard[];
     expect(questions.length).toBeGreaterThan(0);
     for (const card of questions) {
       const [first, second] = card.options.map((option) => sideName(option.short));
