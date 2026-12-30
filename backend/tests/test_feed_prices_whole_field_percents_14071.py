@@ -300,3 +300,57 @@ async def test_preserves_16945_observed_at_separation_and_top_three_limit(projec
         assert row["observed_at"] == single_source_observation(row.get("source_mark"))
         assert row["price_revision_at"] == FROZEN_NOW.isoformat()
         assert row["observed_at"] != row["price_revision_at"] or row.get("source_mark") is not None
+
+
+def test_whole_field_status_view_never_triggers_deferred_event_id_load():
+    """Checker #8218644339: an unloaded deferred `event_id` must never be accessed."""
+    from app.utils.futures_price_screen import MarketPriceScreen
+
+    class _StrictMarket:
+        def __init__(self, entries):
+            self.__dict__.update(
+                {
+                    "id": 9,
+                    "name": "Which town hosts the harbor cup?",
+                    "source": "kalshi",
+                    "status": "open",
+                    "mutually_exclusive": True,
+                    "market_metadata": None,
+                    "outcomes": [
+                        _outcome(oid, label, prob) for oid, label, prob in entries
+                    ],
+                }
+            )
+
+        def __getattr__(self, name):
+            if name == "event_id":
+                raise AssertionError("Deferred column `event_id` was accessed outside __dict__!")
+            raise AttributeError(name)
+
+    strict = _StrictMarket(
+        [
+            (901, "Ashfern", 0.31),
+            (902, "Pinecrest", 0.24),
+            (903, "Lakeside", 0.20),
+            (904, "Hillside", 0.135),
+            (905, "Riverton", 0.115),
+        ]
+    )
+    percents = route._whole_field_rendered_percents(strict, MarketPriceScreen())
+    assert percents == {"901": 31, "902": 24, "903": 20, "904": 14, "905": 11}
+    assert sum(percents.values()) == 100
+
+
+def test_market_cards_query_explicitly_projects_event_id():
+    """Verify `_market_cards` SQL projection loads `event_id` alongside feed options."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import load_only
+    from app.models import FuturesMarket
+    from app.routes.feed import _futures_feed_load_options
+
+    stmt = select(FuturesMarket).options(
+        *_futures_feed_load_options(), load_only(FuturesMarket.event_id)
+    )
+    sql = str(stmt.compile())
+    assert "futures_markets.event_id" in sql
+

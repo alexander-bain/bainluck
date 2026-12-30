@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from app.models import Event, FuturesMarket
 from app.services import get_db
@@ -187,6 +187,18 @@ async def _event_cards(db, ids, now):
     return items, dispositions
 
 
+class _MarketStatusView:
+    """Read-only view preventing deferred `event_id` loads inside `served_market_status`."""
+
+    def __init__(self, market):
+        state = getattr(market, "__dict__", {})
+        self.status = state.get("status")
+        self.mutually_exclusive = state.get("mutually_exclusive")
+        self.event_id = state.get("event_id")
+        self.market_metadata = state.get("market_metadata")
+        self.outcomes = state.get("outcomes") or ()
+
+
 def _whole_field_rendered_percents(market, prices_screen) -> dict[str, int]:
     """Compute whole-field served integer percentages matching `_format_market_detail` (#14071).
 
@@ -204,7 +216,11 @@ def _whole_field_rendered_percents(market, prices_screen) -> dict[str, int]:
     if mutually_exclusive is not True:
         return {}
 
-    board_status = served_market_status(market)
+    board_status = served_market_status(
+        market
+        if "event_id" in getattr(market, "__dict__", {})
+        else _MarketStatusView(market)
+    )
     market_is_open = board_status == "open"
     raw_outcomes = list(getattr(market, "outcomes", None) or ())
     if len(raw_outcomes) < 2:
@@ -302,7 +318,8 @@ async def _market_cards(db, ids, now):
     from app.utils.futures_price_screen import dated_trade_points, served_outcome_probability
 
     rows = (await db.execute(
-        select(FuturesMarket).options(*_futures_feed_load_options())
+        select(FuturesMarket)
+        .options(*_futures_feed_load_options(), load_only(FuturesMarket.event_id))
         .where(FuturesMarket.id.in_(ids))
     )).scalars().unique().all()
     dispositions = {f"futures-{mid}": "missing" for mid in ids}
