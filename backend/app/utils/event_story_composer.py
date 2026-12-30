@@ -734,6 +734,7 @@ def compute_comparable_1h_moves(
       withhold the move rather than falling back to a raw snapshot.
     """
     from app.routes.playoffs import _ALREADY_PROBABILITY_SOURCES
+    from app.utils.kalshi_empty_book import KALSHI_BOOKMAKER
     from app.utils.odds_math import devig_consensus
 
     eligible: list[tuple[int, int, float]] = []
@@ -791,6 +792,7 @@ def compute_comparable_1h_moves(
         book = _row_field(row, "bookmaker", 2)
         prob = _row_field(row, "probability", 3)
         captured_at = _row_field(row, "captured_at", 4)
+        yes_bid = _row_field(row, "yes_bid", 5)
         if (
             not isinstance(o_id, int)
             or isinstance(o_id, bool)
@@ -809,6 +811,21 @@ def compute_comparable_1h_moves(
         if not math.isfinite(prob_f) or prob_f < 0.0:
             bad_times_by_market.setdefault(mid, set()).add(ts)
             continue
+        # Ruling 418-A: an open Kalshi snapshot with an explicit zero bid has no
+        # comparable quote, so withhold the 1h move whenever either the baseline
+        # or current poll carries one.
+        if book_key == KALSHI_BOOKMAKER and yes_bid is not None:
+            if isinstance(yes_bid, bool):
+                bad_times_by_market.setdefault(mid, set()).add(ts)
+                continue
+            try:
+                bid_f = float(yes_bid)
+            except (TypeError, ValueError):
+                bad_times_by_market.setdefault(mid, set()).add(ts)
+                continue
+            if not math.isfinite(bid_f) or bid_f == 0.0:
+                bad_times_by_market.setdefault(mid, set()).add(ts)
+                continue
         sid = int(snap_id) if isinstance(snap_id, int) and not isinstance(snap_id, bool) else 0
         parsed_rows.append((ts, sid, mid, book_key, o_id, prob_f))
 
