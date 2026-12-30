@@ -52,7 +52,7 @@ export function PinnedNext({ children, className = "", testId }: { children: Rea
   return (
     <div
       ref={ref}
-      className={[GAME_STICKY_CTA_CLASS, covers && "max-md:static", className].filter(Boolean).join(" ")}
+      className={[GAME_STICKY_CTA_CLASS, covers && "!static", className].filter(Boolean).join(" ")}
       data-testid={testId}
     >
       {children}

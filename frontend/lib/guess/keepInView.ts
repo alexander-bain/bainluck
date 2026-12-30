@@ -20,9 +20,6 @@ export const ENOUGH_TO_TAP_PX = 44;
 /** Air kept between what is shown and the edge of the clear area. */
 export const VIEW_MARGIN_PX = 8;
 
-/** The site's `md` width: from here up there are no bars at the bottom. */
-const PHONE_BELOW_PX = 768;
-
 /** How close to the bars the game's sticking button sits while it is stuck (its own 8px gap, and slack). */
 const STUCK_GAP_PX = 24;
 
@@ -166,13 +163,28 @@ export function scrollForAnswer(first: number, read: Span, button: Span | null, 
   return Math.round(Math.min(0, most));
 }
 
-/** Measure the answer over `cta` on a phone and say how far to move the page. */
+/**
+ * Whether the board of scores comes above this answer on the page. Asked of the page's order, not
+ * of where things are now: past the top, the answer's first line can be higher than the stuck board.
+ */
+function boardIsAbove(answer: Element): boolean {
+  const board = answer.ownerDocument.querySelector('[data-testid="board"]');
+  if (!board) return false;
+  const order = Number.parseInt(answer.ownerDocument.defaultView?.getComputedStyle(answer).order ?? "", 10);
+  if (order < 0) return false;
+  return Boolean(board.compareDocumentPosition(answer) & 4); // DOCUMENT_POSITION_FOLLOWING
+}
+
+/** Measure the answer over `cta` and say how far to move the page. */
 export function scrollForAnswerOnPage(cta: HTMLElement | null, inItsPlace: boolean): number {
   const win = cta?.ownerDocument.defaultView;
   const read = answerToRead(cta);
-  if (!cta || !win || !read || win.innerWidth >= PHONE_BELOW_PX) return 0;
+  const answer = cta?.closest?.("section");
+  if (!cta || !win || !read || !answer) return 0;
   const button = spanOf(cta);
-  const verdict = spanOf(cta.closest("section")!.querySelector('[data-testid="reveal-verdict"]'));
+  const verdict = spanOf(answer.querySelector('[data-testid="reveal-verdict"]'));
   const first = Math.min(read.top, verdict?.top ?? read.top);
-  return scrollForAnswer(first, read, inItsPlace ? button : null, clearArea(cta.ownerDocument, win.innerHeight, first));
+  // The board counts as stuck over the page when it is above the answer, and never otherwise.
+  const under = boardIsAbove(answer) ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
+  return scrollForAnswer(first, read, inItsPlace ? button : null, clearArea(cta.ownerDocument, win.innerHeight, under));
 }

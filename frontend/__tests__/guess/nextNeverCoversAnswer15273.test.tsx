@@ -23,6 +23,8 @@ let answerEnds = 0;
 let scrolled = 0;
 /** Where the button is on the page when it isn't pinned. */
 let ownPlace = 0;
+/** The board of scores: how tall it is, and whether the answer is drawn above it. Null: no board. */
+let board: { height: number; answerFirst: boolean } | null = null;
 let scrollBy: jest.Mock;
 let host: HTMLDivElement;
 let root: Root;
@@ -36,26 +38,31 @@ function screen(height: number, what: "world-number" | "row-percent" | "context"
   Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
   act(() => {
     root.render(
-      <section>
+      <>
+      {board && <div data-testid="board" style={{ position: "sticky", top: 56 }} />}
+      <section style={board?.answerFirst ? { order: -9999 } : undefined}>
         <p data-testid={what}>60% chance</p>
         <PinnedNext testId="next">
           <button type="button">Next card</button>
         </PinnedNext>
-      </section>,
+      </section>
+      </>,
     );
   });
 }
-const pinned = () => !host.querySelector('[data-testid="next"]')!.className.split(" ").includes("max-md:static");
+const pinned = () => !host.querySelector('[data-testid="next"]')!.className.split(" ").includes("!static");
 
 beforeEach(() => {
   scrolled = 0;
   ownPlace = 0;
-  Object.defineProperty(window, "innerWidth", { value: 375, configurable: true });
+  board = null;
   scrollBy = jest.fn();
   Object.defineProperty(window, "scrollBy", { value: scrollBy, configurable: true });
   Object.defineProperty(window, "scrollY", { get: () => scrolled, configurable: true });
   jest.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     if (this.getAttribute("data-testid") === "next") return box(ownPlace - scrolled, ownPlace + BUTTON - scrolled);
+    // Stuck under the site's header, wherever the page is.
+    if (this.getAttribute("data-testid") === "board") return box(56, 56 + board!.height);
     return box(answerEnds - 60 - scrolled, answerEnds - scrolled);
   });
   const real = window.getComputedStyle.bind(window);
@@ -139,6 +146,26 @@ describe("the button under an answer", () => {
     screen(667);
     expect(pinned()).toBe(true);
     expect(scrollBy.mock.calls[0][0].top).toBe(200 - 60 - 285 - 8);
+  });
+
+  it.each([
+    [false, 56 + 66],
+    [true, 0],
+  ])("clears the stuck board of scores on the way back up only when the board is above it (answer first: %s)", (answerFirst, lid) => {
+    board = { height: 66, answerFirst };
+    answerEnds = 300;
+    // The answer's first line is higher than the stuck board, so where it is now says nothing.
+    scrolled = 230;
+    screen(667);
+    expect(scrollBy.mock.calls[0]?.[0].top ?? 0).toBe(Math.min(0, 300 - 60 - 230 - 8 - lid));
+  });
+
+  it("steps aside at any width: a phone on its side is as wide as a small tablet", () => {
+    Object.defineProperty(window, "innerWidth", { value: 844, configurable: true });
+    answerEnds = 407;
+    screen(390);
+    expect(pinned()).toBe(false);
+    expect(host.querySelector('[data-testid="next"]')!.className).not.toContain("max-md:static");
   });
 
   it("gives up the first line, then the button, never the percentages", () => {
