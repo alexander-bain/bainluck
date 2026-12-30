@@ -37,6 +37,8 @@ import {
   CARD_ONE_WORDS_VERSIONS,
   drawVersion,
   resumeVersions,
+  SURPRISE_SEND_TEST,
+  SURPRISE_SEND_VERSIONS,
 } from "@/lib/guess/versions";
 
 import { AdOpenerCard } from "./AdOpenerCard";
@@ -166,10 +168,11 @@ export default function GuessPage({
       const savedGame = asked === null ? null : loadGame(resp.pack);
       const kept = asked === null ? null : loadFriendAnswers(resp.pack).find((old) => old.index === asked.index)?.pick ?? null;
       const earlierPick = asked === null ? null : savedGame?.here[0]?.guesses[asked.index] ?? kept;
-      // An ad visitor on a new game draws a version of card 1. One already on their way isn't in the
-      // test, and neither is one whose ad asks its own question first.
+      // An ad visitor on a new game draws their versions. One already on their way isn't in the tests,
+      // and one whose ad asks its own question first is in no test of how card 1 looks.
       const newAdGame =
         fromPaidAd && isToday && asked === null && !loadGame(resp.pack) && !loadPendingGroup(resp.pack.id);
+      if (newAdGame) drawVersion(SURPRISE_SEND_TEST, SURPRISE_SEND_VERSIONS, resp.pack.id);
       if (newAdGame && !params.has("opener") && resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0])) {
         drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, resp.pack.id);
         if (hasShortQuestion(resp.pack.cards[0])) {

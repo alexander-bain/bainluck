@@ -1191,7 +1191,7 @@ def generate_line_movement_explanation(prompt: str) -> Optional[str]:
     """
     Generate a natural-language explanation for why odds moved.
 
-    Uses GPT-4o-mini to analyze odds movement context and produce
+    Uses the task's registered model to analyze odds movement context and produce
     a casual-fan-friendly explanation of likely causes.
 
     Args:
@@ -1600,7 +1600,7 @@ Summary:"""
 
 def audit_match(prompt: str) -> Optional[dict]:
     """
-    Send an audit prompt to GPT-4o-mini and parse a structured JSON response.
+    Send an audit prompt to the task's registered model and parse a structured JSON response.
 
     Used by the matching audit system to verify canonical key dedup,
     prediction market → event links, and related futures coverage.
@@ -1649,7 +1649,7 @@ def enrich_event_taxonomy(
     broadcast_info: Optional[str] = None,
     injuries_summary: Optional[str] = None,
 ) -> Optional[dict[str, list[str]]]:
-    """Use GPT-4o-mini to generate contextual taxonomy tags for an event.
+    """Use the task's registered model to generate contextual taxonomy tags for an event.
 
     Returns dict mapping namespace to list of tag values, e.g.:
         {"stakes": ["playoff_race"], "narrative": ["rivalry", "upset_alert"]}
@@ -1769,7 +1769,7 @@ def enrich_market_taxonomy(
     top_outcomes: Optional[list[str]] = None,
     resolution_date: Optional[str] = None,
 ) -> Optional[dict[str, list[str]]]:
-    """Use GPT-4o-mini to generate contextual taxonomy tags for a futures market.
+    """Use the task's registered model to generate contextual taxonomy tags for a futures market.
 
     Returns dict mapping namespace to list of tag values, or None on failure.
     Only generates stakes, narrative, audience (competitive_structure is deterministic).

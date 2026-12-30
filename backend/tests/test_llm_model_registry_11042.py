@@ -6,9 +6,11 @@ pin the three rules in ``app.services.llm_models``:
 
 * the call sites cannot name a model or a token limit themselves. The model
   literal guard scans both ``backend/app`` and ``backend/scripts`` recursively;
-* with no config var set, every task keeps the model it called before — merging
-  changes no production request — and the replacement gets a reasoning-model
-  request shape when it is selected;
+* with no config var set, every task asks its registered default. Since 2026-12-30
+  (Decision 922 C) that is the replacement, in a reasoning-model request shape, for
+  24 tasks; five named tasks are held on the old model until their checks are done,
+  and it stays recorded so a config var can put any task back on it until its
+  shutdown date;
 * an unknown model refuses and a response with no usage has an unknown cost,
   which stops the CU v2 batch instead of counting as free.
 
@@ -56,7 +58,12 @@ FACTORY_NOTES = APP.parents[1] / "scripts" / "factory" / "notes.py"
 BEFORE_SHUTDOWN = date(2026, 12, 1)
 SHUTDOWN = date(2027, 1, 14)
 
-_ENV = ("LLM_MODEL", "DISCOVER_LLM_MODEL", *(f"LLM_MODEL_{t.upper()}" for t in TASKS))
+_ENV = (
+    "LLM_MODEL",
+    "DISCOVER_LLM_MODEL",
+    *(f"LLM_MODEL_{t.upper()}" for t in TASKS),
+    *(f"LLM_EFFORT_{t.upper()}" for t in TASKS),
+)
 
 
 @pytest.fixture(autouse=True)
@@ -267,15 +274,19 @@ def test_the_static_guard_bites_on_a_hard_coded_call(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------
 
 
-def test_with_no_config_every_task_keeps_todays_model_and_request_shape():
+def test_with_no_config_every_task_asks_its_registered_default_in_that_models_shape():
     for task in TASKS:
         expected_model = default_model_for_task(task)
         spec = MODELS[expected_model]
-        expected = {"model": expected_model, "max_tokens": 50}
+        limit = (
+            {"max_completion_tokens": 50, "reasoning_effort": "none"} if spec.reasoning else {"max_tokens": 50}
+        )
+        expected = {"model": expected_model, **limit}
         if spec.supports_sampling:
             expected["temperature"] = 0
-        if spec.effort is not None:
-            expected["output_config"] = {"effort": spec.effort}
+        effort = llm_models.default_effort_for_task(task) or spec.effort
+        if effort is not None:
+            expected["output_config"] = {"effort": effort}
         assert chat_request_kwargs(task, max_output_tokens=50, temperature=0, today=BEFORE_SHUTDOWN) == expected
     assert default_model_for_task("fun_scout_sets") == CLAUDE_SONNET_MODEL
     assert default_model_for_task("guess_rodeo_writer") == STRONGEST_MODEL
@@ -324,10 +335,83 @@ def test_an_unrecorded_model_or_task_refuses(monkeypatch):
 
 
 def test_a_shut_down_model_is_never_requested_on_or_after_its_date(monkeypatch):
-    assert resolve_model("classify", today=date(2027, 1, 13)) == LEGACY_MODEL
+    eve = date(2027, 1, 13)
+    assert resolve_model("classify", today=eve) == REPLACEMENT_MODEL  # no longer anyone's default
+    monkeypatch.setenv("LLM_MODEL_CLASSIFY", LEGACY_MODEL)  # the rollback, for one task
+    assert resolve_model("classify", today=eve) == LEGACY_MODEL
+    assert resolve_model("hooks", today=eve) == REPLACEMENT_MODEL
+    assert resolve_model("classify", today=SHUTDOWN) == REPLACEMENT_MODEL  # a pin does not survive the date
+    monkeypatch.delenv("LLM_MODEL_CLASSIFY")
+    monkeypatch.setenv("LLM_MODEL", LEGACY_MODEL)  # the rollback, for every task of that family
+    assert resolve_model("classify", today=eve) == LEGACY_MODEL
     assert resolve_model("classify", today=SHUTDOWN) == REPLACEMENT_MODEL
-    monkeypatch.setenv("LLM_MODEL", LEGACY_MODEL)  # an explicit pin does not survive it either
-    assert resolve_model("classify", today=SHUTDOWN) == REPLACEMENT_MODEL
+
+
+HELD_ON_THE_OLD_MODEL = {
+    "cu_v2",
+    "audit_match",
+    "oscars_category_preview",
+    "oscars_movers_summary",
+    "radar_scout_report",
+}
+
+
+def test_five_tasks_are_held_on_the_old_model_and_every_other_one_asks_the_replacement(monkeypatch):
+    """Decision 922 C (ruled 2026-12-30): 24 tasks move to the replacement by default
+    and five named tasks stay on the old model until their checks are done. The old
+    model stays recorded, with its date and its replacement, so a variable can put any
+    task back on it until the date."""
+    others = {t for t in TASKS if MODELS[default_model_for_task(t)].provider != "anthropic"}
+    held = {t for t in others if default_model_for_task(t) == LEGACY_MODEL}
+    moved = others - held
+    assert held == HELD_ON_THE_OLD_MODEL
+    assert (len(TASKS), len(TASKS) - len(others), len(held), len(moved)) == (34, 5, 5, 24)
+    new_shape = {"model": REPLACEMENT_MODEL, "max_completion_tokens": 50, "reasoning_effort": "none", "temperature": 0.2}
+    old_shape = {"model": LEGACY_MODEL, "max_tokens": 50, "temperature": 0.2}
+
+    def asked(task, day):
+        return chat_request_kwargs(task, max_output_tokens=50, temperature=0.2, today=day)
+
+    for day in (BEFORE_SHUTDOWN, date(2027, 1, 13), SHUTDOWN, date(2027, 6, 1)):
+        for task in sorted(moved):
+            assert default_model_for_task(task) == REPLACEMENT_MODEL
+            assert asked(task, day) == new_shape, (task, day)
+        for task in sorted(held):
+            # Nothing holds past the shutdown date: the date check moves the five too.
+            assert asked(task, day) == (old_shape if day < SHUTDOWN else new_shape), (task, day)
+    legacy = MODELS[LEGACY_MODEL]
+    assert (legacy.shutdown, legacy.replacement) == (SHUTDOWN, REPLACEMENT_MODEL)
+    assert (legacy.input_per_m, legacy.output_per_m) == (0.15, 0.60)
+    assert MODELS[REPLACEMENT_MODEL].shutdown is None
+    # The rollback, one moved task at a time, takes the old request shape with it.
+    monkeypatch.setenv("LLM_MODEL_HOOKS", LEGACY_MODEL)
+    assert asked("hooks", BEFORE_SHUTDOWN) == old_shape
+    assert resolve_model("classify", today=BEFORE_SHUTDOWN) == REPLACEMENT_MODEL
+    # On and after the date the same variable asks the replacement, in its shape.
+    for day in (SHUTDOWN, date(2027, 6, 1)):
+        assert asked("hooks", day) == new_shape
+
+
+@pytest.mark.parametrize("task", sorted(HELD_ON_THE_OLD_MODEL))
+def test_a_held_task_is_released_by_its_own_variable_and_no_other_task_moves(monkeypatch, task):
+    """The owner's switch for one held group is one config line (805 A)."""
+    monkeypatch.setenv(f"LLM_MODEL_{task.upper()}", REPLACEMENT_MODEL)
+    assert chat_request_kwargs(task, max_output_tokens=50, temperature=0.2, today=BEFORE_SHUTDOWN) == {
+        "model": REPLACEMENT_MODEL,
+        "max_completion_tokens": 50,
+        "reasoning_effort": "none",
+        "temperature": 0.2,
+    }
+    for other in HELD_ON_THE_OLD_MODEL - {task}:
+        assert resolve_model(other, today=BEFORE_SHUTDOWN) == LEGACY_MODEL
+
+
+def test_the_rollback_for_every_task_leaves_the_claude_tasks_alone(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL", LEGACY_MODEL)
+    for task in TASKS:
+        default = default_model_for_task(task)
+        expected = default if MODELS[default].provider == "anthropic" else LEGACY_MODEL
+        assert resolve_model(task, today=BEFORE_SHUTDOWN) == expected, task
 
 
 def test_on_the_shutdown_day_every_task_has_a_live_model_with_a_price():
@@ -417,6 +501,203 @@ def test_an_unpriced_model_has_unknown_cost():
 
 
 # --------------------------------------------------------------------------
+# Effort: one place per task, a variable per task, and unknown refuses
+# --------------------------------------------------------------------------
+
+_SHAPE = dict(max_output_tokens=50, temperature=0, today=BEFORE_SHUTDOWN)
+
+
+def _effort_sent(task, **more):
+    return (chat_request_kwargs(task, **{**_SHAPE, **more}).get("output_config") or {}).get("effort")
+
+
+def test_each_claude_task_asks_for_the_effort_it_asked_for_before():
+    """The registry's answer with nothing configured. The second look's "high" used to be
+    a constant beside its two calls (Call 187); the others are their model's own."""
+    claude = {t for t in TASKS if MODELS[default_model_for_task(t)].provider == "anthropic"}
+    assert {task: _effort_sent(task) for task in claude} == {
+        "fun_scout_sets": None,
+        "guess_daily_writer": "max",
+        "guess_daily_second_look": "high",
+        "guess_rodeo_writer": "max",
+        "discover_card_lines": "max",
+    }
+    assert llm_models.default_effort_for_task("guess_daily_second_look") == "high"
+    assert {t for t in TASKS if llm_models.default_effort_for_task(t)} == {"guess_daily_second_look"}
+    # No effort is ever sent to a model of the other family.
+    assert all(_effort_sent(t) is None for t in set(TASKS) - claude)
+
+
+@pytest.mark.parametrize("effort", sorted(llm_models.VALID_ANTHROPIC_EFFORTS))
+def test_a_tasks_effort_variable_changes_that_task_and_no_other(monkeypatch, effort):
+    monkeypatch.setenv("LLM_EFFORT_GUESS_DAILY_SECOND_LOOK", f" {effort} ")
+    assert _effort_sent("guess_daily_second_look") == effort
+    assert _effort_sent("guess_rodeo_writer") == "max"
+    assert _effort_sent("discover_card_lines") == "max"
+    assert _effort_sent("fun_scout_sets") is None
+    monkeypatch.setenv("LLM_EFFORT_FUN_SCOUT_SETS", effort)  # a model with no effort of its own
+    assert _effort_sent("fun_scout_sets") == effort
+
+
+@pytest.mark.parametrize("value", ["ultra", "MAX", "none", "0", "high,low", "minimal"])
+def test_an_unknown_effort_refuses_the_call(monkeypatch, value):
+    monkeypatch.setenv("LLM_EFFORT_GUESS_RODEO_WRITER", value)
+    with pytest.raises(UnsupportedModelError):
+        chat_request_kwargs("guess_rodeo_writer", **_SHAPE)
+    with pytest.raises(UnsupportedModelError):
+        llm_models.effort_for_task("guess_rodeo_writer", STRONGEST_MODEL)
+    # Another task is not refused by it.
+    assert _effort_sent("discover_card_lines") == "max"
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_effort_variable_is_not_set(monkeypatch, blank):
+    monkeypatch.setenv("LLM_EFFORT_GUESS_DAILY_SECOND_LOOK", blank)
+    assert _effort_sent("guess_daily_second_look") == "high"
+
+
+def test_an_effort_for_a_task_on_the_other_family_refuses(monkeypatch):
+    """An effort means nothing to a Chat Completions model: refusing is louder than
+    dropping it, and the variable is the operator's mistake to see."""
+    monkeypatch.setenv("LLM_EFFORT_HOOKS", "low")
+    with pytest.raises(UnsupportedModelError):
+        chat_request_kwargs("hooks", **_SHAPE)
+    # The same holds when a Claude task is moved to the other family with its variable left set.
+    monkeypatch.setenv("LLM_EFFORT_GUESS_DAILY_SECOND_LOOK", "medium")
+    monkeypatch.setenv("LLM_MODEL_GUESS_DAILY_SECOND_LOOK", REPLACEMENT_MODEL)
+    with pytest.raises(UnsupportedModelError):
+        chat_request_kwargs("guess_daily_second_look", **_SHAPE)
+    # Without the variable the moved task sends no effort, as before: its registered
+    # "high" is for a Claude model and is not handed to either Chat Completions shape.
+    monkeypatch.delenv("LLM_EFFORT_GUESS_DAILY_SECOND_LOOK")
+    for other in (REPLACEMENT_MODEL, LEGACY_MODEL):
+        monkeypatch.setenv("LLM_MODEL_GUESS_DAILY_SECOND_LOOK", other)
+        assert "output_config" not in chat_request_kwargs("guess_daily_second_look", **_SHAPE)
+        assert llm_models.effort_for_task("guess_daily_second_look", other) is None
+
+
+def test_a_call_that_names_its_own_effort_is_not_changed_by_the_variable(monkeypatch):
+    """The Daily writer passes its own (high, then medium after a cut-off). That ladder is
+    the call's choice, so the variable does not flatten it; passing None still sends none."""
+    monkeypatch.setenv("LLM_EFFORT_GUESS_DAILY_WRITER", "low")
+    assert _effort_sent("guess_daily_writer", effort_override="high") == "high"
+    assert _effort_sent("guess_daily_writer", effort_override="medium") == "medium"
+    assert _effort_sent("guess_daily_writer", effort_override=None) is None
+    assert _effort_sent("guess_daily_writer") == "low"
+    with pytest.raises(UnsupportedModelError):
+        _effort_sent("guess_daily_writer", effort_override="ultra")
+
+
+def test_the_effort_lookup_refuses_what_the_registry_does_not_know():
+    with pytest.raises(UnsupportedModelError):
+        llm_models.effort_for_task("not_a_task", STRONGEST_MODEL)
+    with pytest.raises(UnsupportedModelError):
+        llm_models.effort_for_task("hooks", "claude-unrecorded-9")
+    with pytest.raises(UnsupportedModelError):
+        llm_models.default_effort_for_task("not_a_task")
+
+
+def test_the_second_looks_two_calls_leave_their_effort_to_the_registry():
+    """Both of the Daily's verification calls name the task and no effort, so the
+    registry's answer (and the task's variable) is what is sent and what is logged."""
+    source = (APP / "utils" / "guess_daily_writer.py").read_text()
+    calls = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call) and _entry_task(node) == "guess_daily_second_look"
+        and isinstance(node.func, ast.Name) and node.func.id == "complete_chat_detailed"
+    ]
+    assert len(calls) == 2
+    assert all("effort_override" not in {kw.arg for kw in call.keywords} for call in calls)
+    assert source.count('effort=effort_for_task("guess_daily_second_look", chat_res.model)') == 2
+
+
+# --------------------------------------------------------------------------
+# The small Claude model: selectable, priced at both list rates, nobody's default
+# --------------------------------------------------------------------------
+
+
+def test_the_small_claude_model_can_be_selected_and_is_nobodys_default(monkeypatch):
+    haiku = llm_models.CLAUDE_HAIKU_MODEL
+    spec = MODELS[haiku]
+    assert (spec.provider, spec.reasoning, spec.supports_sampling, spec.effort) == (
+        "anthropic", False, False, None,
+    )
+    assert spec.shutdown is None
+    assert haiku not in {default_model_for_task(task) for task in TASKS}
+    monkeypatch.setenv("LLM_MODEL_HOOKS", haiku)
+    # No sampling arguments and no effort: the provider's own default applies.
+    assert chat_request_kwargs("hooks", max_output_tokens=150, temperature=0.7, today=BEFORE_SHUTDOWN) == {
+        "model": haiku, "max_tokens": 150,
+    }
+    assert resolve_model("classify", today=BEFORE_SHUTDOWN) == default_model_for_task("classify")  # one task only
+    monkeypatch.setenv("LLM_EFFORT_HOOKS", "low")
+    assert _effort_sent("hooks") == "low"
+    # An offline run names it directly, with or without an effort.
+    assert chat_request_kwargs("cu_v2", model_override=haiku, **_SHAPE) == {"model": haiku, "max_tokens": 50}
+    assert _effort_sent("cu_v2", model_override=haiku, effort_override="high") == "high"
+
+
+def _claude_usage(input_tokens, output_tokens, **cache):
+    return SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens, **cache)
+
+
+def test_the_small_claude_model_is_priced_at_the_rate_for_its_prompts_size():
+    haiku = llm_models.CLAUDE_HAIKU_MODEL
+    cost = lambda *a, **k: estimate_cost_usd(haiku, _claude_usage(*a, **k))  # noqa: E731
+    # Up to 100,000 prompt tokens: $0.10 in, $0.50 out. One token more: $0.50 and $2.50.
+    assert cost(100_000, 1_000) == pytest.approx((100_000 * 0.10 + 1_000 * 0.50) / 1e6)
+    assert cost(100_001, 1_000) == pytest.approx((100_001 * 0.50 + 1_000 * 2.50) / 1e6)
+    assert cost(1_000_000, 1_000_000) == pytest.approx(3.00)
+    assert cost(1_000, 1_000_000) == pytest.approx(0.5001)
+    # Cached prompt tokens count toward the line, at their own multiples of the rate.
+    assert cost(1_000, 100, cache_read_input_tokens=99_000) == pytest.approx(
+        (1_000 * 0.10 + 99_000 * 0.10 * 0.10 + 100 * 0.50) / 1e6
+    )
+    assert cost(1_000, 100, cache_read_input_tokens=99_001) == pytest.approx(
+        (1_000 * 0.50 + 99_001 * 0.10 * 0.50 + 100 * 2.50) / 1e6
+    )
+    assert cost(1_000, 100, cache_creation_input_tokens=99_001) == pytest.approx(
+        (1_000 * 0.50 + 99_001 * 1.25 * 0.50 + 100 * 2.50) / 1e6
+    )
+    assert cost(None, 10) is None and cost(10, 10, cache_read_input_tokens=-1) is None
+
+
+def test_a_reservation_for_a_long_prompt_uses_the_long_rate():
+    """The bound is taken before the call, from the prompt's bytes. It may not undercount."""
+    haiku = llm_models.CLAUDE_HAIKU_MODEL
+    short = [{"role": "user", "content": "x" * 1_000}]
+    long = [{"role": "user", "content": "x" * 100_000}]
+    for messages, (rate_in, rate_out) in ((short, (0.10, 0.50)), (long, (0.50, 2.50))):
+        prompt = llm_models.prompt_tokens_upper_bound(messages)
+        assert llm_models.cost_upper_bound_usd(haiku, messages, 2_000) == pytest.approx(
+            (prompt * rate_in + 2_000 * rate_out) / 1e6
+        )
+    assert llm_models.prompt_tokens_upper_bound(long) > 100_000
+
+
+def test_a_model_with_one_rate_is_priced_as_before_at_any_size():
+    for model in (LEGACY_MODEL, REPLACEMENT_MODEL, CLAUDE_SONNET_MODEL, CLAUDE_OPUS_MODEL, STRONGEST_MODEL):
+        spec = MODELS[model]
+        assert spec.long_prompt_over is None
+        for size in (1, 100_000, 100_001, 5_000_000):
+            assert spec.rates_for_prompt(size) == (spec.input_per_m, spec.output_per_m)
+    assert estimate_cost_usd(STRONGEST_MODEL, _claude_usage(2_000_000, 1_000)) == pytest.approx(
+        (2_000_000 * 8.0 + 1_000 * 40.0) / 1e6
+    )
+
+
+def test_a_long_prompt_line_with_no_long_rate_refuses_rather_than_guessing():
+    spec = llm_models.ModelSpec(
+        model="claude-half-recorded", reasoning=False, input_per_m=1.0, output_per_m=2.0,
+        provider="anthropic", long_prompt_over=10,
+    )
+    assert spec.rates_for_prompt(10) == (1.0, 2.0)
+    with pytest.raises(UnsupportedModelError):
+        spec.rates_for_prompt(11)
+
+
+# --------------------------------------------------------------------------
 # The CU v2 writer end to end: provenance, request shape, unknown-cost stop
 # --------------------------------------------------------------------------
 
@@ -443,9 +724,15 @@ class _RecordingClient:
         self.chat = type("Chat", (), {"completions": _Completions()})()
 
 
-@pytest.mark.parametrize("day,expected", [(BEFORE_SHUTDOWN, LEGACY_MODEL), (SHUTDOWN, REPLACEMENT_MODEL)])
-def test_five_scripts_follow_the_registry_and_book_their_own_tasks(monkeypatch, day, expected):
+@pytest.mark.parametrize(
+    "day,pinned",
+    [(BEFORE_SHUTDOWN, None), (BEFORE_SHUTDOWN, LEGACY_MODEL), (SHUTDOWN, LEGACY_MODEL), (SHUTDOWN, None)],
+)
+def test_five_scripts_follow_the_registry_and_book_their_own_tasks(monkeypatch, day, pinned):
     from types import SimpleNamespace
+
+    if pinned:
+        monkeypatch.setenv("LLM_MODEL", pinned)
 
     from app.services import llm, llm_request
     from scripts import (
@@ -482,8 +769,11 @@ def test_five_scripts_follow_the_registry_and_book_their_own_tasks(monkeypatch, 
     tasks = ["hooks", "hooks", "audit_match", "social_ground_truth", "enrich_ground_truth"]
     assert {task for (_, task), spend in ledger.tasks.items() if spend > 0} == set(tasks)
     assert len(client.calls) == 5
-    for call, limit in zip(client.calls, (150, 50, 800, 4000, 300)):
-        assert call["model"] == expected
+    for call, task, limit in zip(client.calls, tasks, (150, 50, 800, 4000, 300)):
+        # Before the date: the old model where it is pinned, and for the held audit task.
+        old = day < SHUTDOWN and (pinned == LEGACY_MODEL or task in HELD_ON_THE_OLD_MODEL)
+        expected = LEGACY_MODEL if old else REPLACEMENT_MODEL
+        assert call["model"] == expected, task
         if expected == LEGACY_MODEL:
             assert call["max_tokens"] == limit and "max_completion_tokens" not in call
         else:
@@ -586,6 +876,51 @@ async def test_cu_v2_default_records_the_legacy_model_and_its_cost(monkeypatch):
     assert [p["model"] for p in _profiles(write_session)] == [LEGACY_MODEL]
     assert stats["estimated_cost_usd"] == pytest.approx((900 * 0.15 + 260 * 0.60) / 1e6)
     assert stats["cost_unknown_responses"] == 0
+
+
+@pytest.mark.parametrize("day", [date(2027, 1, 13), SHUTDOWN], ids=["last-day", "shutdown-day"])
+async def test_the_real_callers_of_the_five_held_tasks_ask_the_old_model_until_the_date(monkeypatch, day):
+    """Decision 922 C, through the code that makes each request: the CU writer, the
+    matching-audit judge, both Oscars writers and the Radar scout report. With nothing
+    set, each asks the old model in its old shape on the last day and the replacement
+    in its own shape on the shutdown date. The hooks writer, which is not held, asks
+    the replacement on both days."""
+    from datetime import datetime, timezone
+
+    from app.services import llm, llm_request, probability_radar_service
+
+    client, _ = _install(monkeypatch, usage=_Usage(900, 260), contents=[
+        json.dumps(_llm_payload()), '{"match": true}', "A two-way race.", "One mover rose.",
+        "Calm numbers. Nothing moved.", "A hook.",
+    ])
+    monkeypatch.setattr(llm_models, "_today_utc", lambda: day)
+    monkeypatch.setattr(llm_request, "_utc_now", lambda: datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc))
+    ledger = llm_request.MemoryBudgetLedger()
+    llm_request.set_ledger(ledger)
+
+    await enrich_cu_v2_profiles(limit=1)
+    assert llm.audit_match("Compare two invented rows.") == {"match": True}
+    nominee = {"name": "Film A", "probability": 0.6, "movement_24h": 0.02}
+    assert llm.generate_oscars_category_preview("Best Invented Film", [nominee, {**nominee, "name": "Film B"}])
+    assert llm.generate_oscars_movers_summary([{**nominee, "category_name": "Best Invented Film"}])
+    assert probability_radar_service._ask_model([{"role": "user", "content": "Three invented numbers."}])
+    from scripts import enrich_feed_markets
+
+    assert enrich_feed_markets._write_hook(client, "An invented hook prompt") == "A hook."
+
+    held = ["cu_v2", "audit_match", "oscars_category_preview", "oscars_movers_summary", "radar_scout_report"]
+    assert set(held) == HELD_ON_THE_OLD_MODEL and len(client.calls) == len(held) + 1
+    for task, call, limit in zip(held, client.calls, (500, 300, 150, 100, 180)):
+        if day < SHUTDOWN:
+            assert call["model"] == LEGACY_MODEL and call["max_tokens"] == limit, task
+            assert "max_completion_tokens" not in call and "reasoning_effort" not in call, task
+        else:
+            assert call["model"] == REPLACEMENT_MODEL and call["max_completion_tokens"] == limit, task
+            assert call["reasoning_effort"] == "none" and "max_tokens" not in call, task
+    moved = client.calls[-1]
+    assert moved["model"] == REPLACEMENT_MODEL and moved["max_completion_tokens"] == 150
+    booked = {task for (_, task), spend in ledger.tasks.items() if spend > 0}
+    assert booked == {*held, "hooks"}
 
 
 async def test_cu_v2_on_the_replacement_records_it_and_prices_it(monkeypatch):

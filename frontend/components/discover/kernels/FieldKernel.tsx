@@ -18,12 +18,15 @@
 
 import { KernelCard, type KernelState, type KernelGrade } from "./KernelCard";
 import type { AngleValue } from "./AngleBadge";
+import { kernelBarPercent, kernelPercent } from "./kernelPercent";
 
 export interface FieldEntrant {
   /** Entrant name ("Buffalo Bills", "Scottie Scheffler"). */
   name: string;
   /** 0–1 probability of winning the prize. */
   probability: number | null;
+  /** The whole percent served with it, as on the market's page. Absent: rounded here. */
+  renderedPercent?: number | null;
   /** Optional 24h/period movement in POINTS (shown on the leader row). */
   deltaPoints?: number | null;
 }
@@ -41,6 +44,8 @@ export interface FieldKernelProps {
   moreCount?: number | null;
   /** Combined probability of all not-shown entrants (0–1) for the "more" line. */
   moreProbability?: number | null;
+  /** The whole percents served with those entrants, added up. */
+  moreRenderedPercent?: number | null;
   /** Header-left state copy ("31 entrants · Resolves Feb '27"). */
   stateLabel?: string;
   liveLabel?: string;
@@ -53,11 +58,6 @@ export interface FieldKernelProps {
   winnerContext?: string;
 }
 
-function fmtPct(p: number | null | undefined): string {
-  if (p == null) return "—";
-  return `${Math.round(p * 100)}%`;
-}
-
 function fmtDelta(pts: number | null | undefined): { text: string; up: boolean } | null {
   if (pts == null || Math.abs(pts) < 0.1) return null;
   const up = pts >= 0;
@@ -66,7 +66,7 @@ function fmtDelta(pts: number | null | undefined): { text: string; up: boolean }
 
 function EntrantRow({ entrant, rank }: { entrant: FieldEntrant; rank: number }) {
   const isLeader = rank === 1;
-  const width = Math.max(2, Math.round((entrant.probability ?? 0) * 100));
+  const width = Math.max(2, kernelBarPercent(entrant.probability, entrant.renderedPercent));
   const delta = isLeader ? fmtDelta(entrant.deltaPoints) : null;
   return (
     <div className="flex items-center gap-2 text-[13px]">
@@ -98,14 +98,14 @@ function EntrantRow({ entrant, rank }: { entrant: FieldEntrant; rank: number }) 
       <span
         className={`shrink-0 font-mono text-[13px] tabular-nums ${isLeader ? "font-bold text-text-primary" : "font-medium text-text-muted"}`}
       >
-        {fmtPct(entrant.probability)}
+        {kernelPercent(entrant.probability, entrant.renderedPercent) ?? "—"}
       </span>
     </div>
   );
 }
 
 export function FieldKernel(props: FieldKernelProps) {
-  const { state, title, entrants, moreCount, moreProbability, winner, winnerContext } = props;
+  const { state, title, entrants, moreCount, moreProbability, moreRenderedPercent, winner, winnerContext } = props;
   const settled = state === "settled";
   const top = entrants.slice(0, 3);
 
@@ -142,7 +142,7 @@ export function FieldKernel(props: FieldKernelProps) {
               <div className="pl-[26px] text-[12px] text-text-muted">
                 +{moreCount} more
                 {moreProbability != null && (
-                  <> · <span className="font-mono font-medium">{fmtPct(moreProbability)}</span></>
+                  <> · <span className="font-mono font-medium">{kernelPercent(moreProbability, moreRenderedPercent)}</span></>
                 )}
               </div>
             )}

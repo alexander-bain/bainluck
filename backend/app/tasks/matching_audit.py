@@ -1,7 +1,7 @@
 """
 LLM-based auditing of matching quality across the system.
 
-Three audit functions that sample records, ask GPT-4o-mini to verify
+Three audit functions that sample records, ask the task's registered model to verify
 correctness, and store structured findings for admin review.
 
 Audit 1: Canonical key dedup (false positive/negative detection)

@@ -2,15 +2,17 @@
 
 // One question, sent to a friend and answered by them (#15273).
 
-import { useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
+import { recordSurpriseForVersions } from "@/lib/guess/dailyFunnelAttribution";
 import { fullGuess } from "@/lib/guess/engine";
 import { comparePicks, ONE_QUESTION_TAG, pickInWords, questionInWords } from "@/lib/guess/oneQuestion";
 import type { GamePack, PackCard } from "@/lib/guess/types";
 import { buildOutgoingShareUrl, shareContent } from "@/lib/share";
 
 import { ManualChallengeLink } from "./BackTomorrowChecklist";
-import { QUIET } from "./playStyles";
+import { FirstMomentShield } from "./FirstMomentShield";
+import { GAME_STICKY_CTA_CLASS, QUIET } from "./playStyles";
 
 /**
  * The link holds the day, the answer tapped and, past card 1, which card it was. Nothing else about
@@ -26,18 +28,14 @@ export function questionShareUrl(pack: GamePack, pick: number, tag: string = ONE
   });
 }
 
-/** One tap opens the share sheet. Where there is none, it copies the message and the link. */
-export function AskAFriend({
-  text,
-  url,
-  label = "Ask a friend this one",
-  onSent,
-}: {
+interface Sending {
   text: string;
   url: string;
-  label?: string;
   onSent: (method: "native_share" | "copy") => void;
-}) {
+}
+
+/** One tap opens the share sheet. Where there is none, it copies the message and the link. */
+function useSendToFriend({ text, url, onSent }: Sending) {
   const [state, setState] = useState<"" | "sent" | "copied" | "failed">("");
   const send = async () => {
     setState("");
@@ -54,6 +52,20 @@ export function AskAFriend({
       if (!(error instanceof Error && error.name === "AbortError")) setState("failed");
     }
   };
+  return { state, send };
+}
+
+function SharingBlocked({ url }: { url: string }) {
+  return (
+    <>
+      <p className="mt-1 text-sm text-text-primary">Sharing is blocked here.</p>
+      <ManualChallengeLink url={url} />
+    </>
+  );
+}
+
+export function AskAFriend({ label = "Ask a friend this one", ...sending }: Sending & { label?: string }) {
+  const { state, send } = useSendToFriend(sending);
   return (
     <div data-testid="ask-a-friend">
       <button type="button" className={`${QUIET} w-full text-base`} onClick={send} data-testid="ask-a-friend-send">
@@ -61,15 +73,47 @@ export function AskAFriend({
       </button>
       <div role="status">
         {state === "sent" && <p className="mt-1 text-center text-sm font-semibold text-accent-success">Sent.</p>}
-        {state === "failed" && (
-          <>
-            <p className="mt-1 text-sm text-text-primary">Sharing is blocked here.</p>
-            <ManualChallengeLink url={url} />
-          </>
-        )}
+        {state === "failed" && <SharingBlocked url={sending.url} />}
       </div>
     </div>
   );
+}
+
+const ROW_LABEL = { "": "Ask a friend", sent: "Sent", copied: "Copied. Paste it", failed: "Ask a friend" } as const;
+
+/**
+ * The same send, right after an answer that surprised the player. It shares the pinned row with the
+ * button for the next card, so it adds no height and moves nothing on the way to card 5.
+ */
+export function SurpriseSendRow({ next, ...sending }: Sending & { next: ReactNode }) {
+  const { state, send } = useSendToFriend(sending);
+  return (
+    <>
+      <div className={`${GAME_STICKY_CTA_CLASS} flex gap-2`} data-testid="next-button-sticky">
+        {/* It comes up where an answer was just tapped, so a double tap must not press it. */}
+        <FirstMomentShield className="flex w-[38%] shrink-0">
+          <button
+            type="button"
+            className={`${QUIET} min-h-[52px] w-full px-2 text-sm leading-tight shadow-lg`}
+            onClick={send}
+            data-testid="surprise-send"
+          >
+            {ROW_LABEL[state]}
+          </button>
+        </FirstMomentShield>
+        <div className="min-w-0 flex-1">{next}</div>
+      </div>
+      <div role="status" data-testid="surprise-send-status">
+        {state === "failed" && <SharingBlocked url={sending.url} />}
+      </div>
+    </>
+  );
+}
+
+/** Counts that an answer surprised this ad visitor, in both versions, so each has the same base. */
+export function CountSurprise({ round }: { round: string }) {
+  useEffect(() => recordSurpriseForVersions(round), [round]);
+  return null;
 }
 
 /** Above the card a friend was sent: who said what, and what this is. */
