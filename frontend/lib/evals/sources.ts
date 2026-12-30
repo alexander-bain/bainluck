@@ -141,7 +141,7 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     id: "scoreboard-unregistered",
     label: "The test library's unregistered scripts",
     date: "2026-12-30",
-    href: `${REPO}/tree/63b85050ac/backend/scripts/evals`,
+    href: `${REPO}/tree/ae8ec70d14/backend/scripts/evals`,
     usedBy: ["test-library"],
   },
   {
