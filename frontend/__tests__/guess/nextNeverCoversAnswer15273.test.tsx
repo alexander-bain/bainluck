@@ -9,6 +9,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { PinnedNext } from "@/app/guess/PinnedNext";
+import { scrollForAnswer } from "@/lib/guess/keepInView";
 import { GAME_STICKY_CTA_CLASS } from "@/app/guess/playStyles";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,6 +50,7 @@ const pinned = () => !host.querySelector('[data-testid="next"]')!.className.spli
 beforeEach(() => {
   scrolled = 0;
   ownPlace = 0;
+  Object.defineProperty(window, "innerWidth", { value: 375, configurable: true });
   scrollBy = jest.fn();
   Object.defineProperty(window, "scrollBy", { value: scrollBy, configurable: true });
   Object.defineProperty(window, "scrollY", { get: () => scrolled, configurable: true });
@@ -129,6 +131,27 @@ describe("the button under an answer", () => {
     screen(553);
     expect(pinned()).toBe(false);
     expect(scrollBy).not.toHaveBeenCalled();
+  });
+
+  it("goes back up to an answer that starts above the screen, where the question left the page", () => {
+    answerEnds = 200;
+    scrolled = 285;
+    screen(667);
+    expect(pinned()).toBe(true);
+    expect(scrollBy.mock.calls[0][0].top).toBe(200 - 60 - 285 - 8);
+  });
+
+  it("gives up the first line, then the button, never the percentages", () => {
+    const clear = { top: 60, bottom: 420 };
+    const read = { top: 160, bottom: 330 };
+    // All of it fits as it is, or with a move.
+    expect(scrollForAnswer(100, read, { top: 350, bottom: 402 }, clear)).toBe(0);
+    expect(scrollForAnswer(100, read, { top: 370, bottom: 422 }, clear)).toBe(10);
+    // The button and the percentages fit without the first line.
+    expect(scrollForAnswer(100, read, { top: 440, bottom: 492 }, clear)).toBe(80);
+    // The button doesn't fit: the answer from its first line.
+    expect(scrollForAnswer(100, read, { top: 560, bottom: 612 }, clear)).toBe(0);
+    expect(scrollForAnswer(-100, { top: -40, bottom: 130 }, { top: 360, bottom: 412 }, clear)).toBe(-168);
   });
 
   it("never moves the page later, under someone who is reading", async () => {

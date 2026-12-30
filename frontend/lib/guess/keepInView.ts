@@ -20,6 +20,9 @@ export const ENOUGH_TO_TAP_PX = 44;
 /** Air kept between what is shown and the edge of the clear area. */
 export const VIEW_MARGIN_PX = 8;
 
+/** The site's `md` width: from here up there are no bars at the bottom. */
+const PHONE_BELOW_PX = 768;
+
 /** How close to the bars the game's sticking button sits while it is stuck (its own 8px gap, and slack). */
 const STUCK_GAP_PX = 24;
 
@@ -146,16 +149,30 @@ export function pinnedButtonCovers(cta: HTMLElement | null): boolean {
 }
 
 /**
- * How far down to move the page so a button in its own place under the answer can be tapped with
- * every percentage and the explanation still on screen. 0 when it already can be, and when they
- * don't fit together: then the page stays put.
+ * How far to move the page as an answer comes up (down is positive, 0 to leave it).
+ *
+ * The question may have left the page scrolled past where the answer starts. So the page goes back
+ * far enough to show the answer from its first line (`first`), and to a button in its own place
+ * under it (`button`; null while it is pinned, and so on screen anyway). When the two don't fit
+ * together, the first line gives way, then the button: the percentages and explanation (`read`) never do.
  */
-export function scrollToButtonUnderAnswer(cta: HTMLElement | null): number {
+export function scrollForAnswer(first: number, read: Span, button: Span | null, clear: Span): number {
+  const most = first - VIEW_MARGIN_PX - clear.top;
+  if (button) {
+    const least = button.bottom + VIEW_MARGIN_PX - clear.bottom;
+    if (least <= most) return Math.round(Math.min(Math.max(0, least), most));
+    if (least <= read.top - VIEW_MARGIN_PX - clear.top) return Math.round(least);
+  }
+  return Math.round(Math.min(0, most));
+}
+
+/** Measure the answer over `cta` on a phone and say how far to move the page. */
+export function scrollForAnswerOnPage(cta: HTMLElement | null, inItsPlace: boolean): number {
   const win = cta?.ownerDocument.defaultView;
   const read = answerToRead(cta);
   const button = spanOf(cta);
-  if (!cta || !win || !read || !button) return 0;
-  const clear = clearArea(cta.ownerDocument, win.innerHeight, read.top);
-  const by = scrollToShow([button], read.top, clear);
-  return showsEnough({ top: button.top - by, bottom: button.bottom - by }, clear) ? by : 0;
+  if (!cta || !win || !read || !button || win.innerWidth >= PHONE_BELOW_PX) return 0;
+  const verdict = spanOf(cta.closest("section")!.querySelector('[data-testid="reveal-verdict"]'));
+  const first = Math.min(read.top, verdict?.top ?? read.top);
+  return scrollForAnswer(first, read, inItsPlace ? button : null, clearArea(cta.ownerDocument, win.innerHeight, first));
 }
