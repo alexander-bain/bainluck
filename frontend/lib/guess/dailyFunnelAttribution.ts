@@ -190,7 +190,8 @@ export function recordDailyFunnelStep(
   options: { roundKey?: string; search?: string | null; viewportWidth?: number; versionStep?: string } = {},
 ): boolean {
   const roundKey = (options.roundKey || "daily").trim() || "daily";
-  const dedupKey = `${roundKey}:${step}`;
+  // An ad's question and a card of the day's can both be sent in one visit. Each counts once.
+  const dedupKey = `${roundKey}:${options.versionStep ?? step}`;
   if (firedSteps.has(dedupKey)) return false;
 
   const utm =
