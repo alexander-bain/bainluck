@@ -41,7 +41,7 @@ const MOVED_ITEM: LivePulseItem = {
   now_percent: 99,
   now_display: ">99%",
   delta_pp: 11,
-  closes_at: "2026-12-31T22:00:00+00:00",
+  closes_at: "2024-07-16T22:00:00+00:00",
   href: "/futures/5002",
 };
 
@@ -56,7 +56,7 @@ const CLOSING_ITEM: LivePulseItem = {
   now_percent: 51,
   now_display: "51%",
   delta_pp: 0,
-  closes_at: "2026-12-31T02:00:00+00:00",
+  closes_at: "2024-07-16T02:00:00+00:00",
   href: "/events/7701",
 };
 
@@ -76,9 +76,9 @@ const EXTRA_FOURTH_ITEM: LivePulseItem = {
 };
 
 const SAMPLE_PULSE: LivePulseResponse = {
-  day: "2026-12-30",
-  frozen_at: "2026-12-30T12:00:00+00:00",
-  checked_at: "2026-12-30T20:00:00+00:00",
+  day: "2024-07-15",
+  frozen_at: "2024-07-15T12:00:00+00:00",
+  checked_at: "2024-07-15T20:00:00+00:00",
   items: [SETTLED_ITEM, MOVED_ITEM, CLOSING_ITEM],
 };
 
@@ -111,7 +111,7 @@ describe("LiveCallsPulseCard (#15273 Beat 4)", () => {
 
   it("renders settled, moved >99%, and closing soon cards verbatim with return prompt", () => {
     const mounted = mount(
-      <LiveCallsPulseCard dayPt="2026-12-30" preloaded={SAMPLE_PULSE} />
+      <LiveCallsPulseCard dayPt="2024-07-15" preloaded={SAMPLE_PULSE} />
     );
     try {
       const text = mounted.host.textContent || "";
@@ -171,7 +171,7 @@ describe("LiveCallsPulseCard (#15273 Beat 4)", () => {
 
     const mounted = mount(
       <LiveCallsPulseCard
-        dayPt="2026-12-30"
+        dayPt="2024-07-15"
         preloaded={{
           ...SAMPLE_PULSE,
           items: [SETTLED_ITEM, MOVED_ITEM, CLOSING_ITEM, EXTRA_FOURTH_ITEM],
@@ -194,7 +194,7 @@ describe("LiveCallsPulseCard (#15273 Beat 4)", () => {
 
     const mounted = mount(
       <LiveCallsPulseCard
-        dayPt="2026-12-30"
+        dayPt="2024-07-15"
         preloaded={SAMPLE_PULSE}
         onSaveCalls={onSaveCalls}
         onRemindTomorrow={onRemindTomorrow}
@@ -232,7 +232,7 @@ describe("LiveCallsPulseCard (#15273 Beat 4)", () => {
   it("hides cleanly on empty items, invalid day, HTTP error, and network failure", async () => {
     const emptyMounted = mount(
       <LiveCallsPulseCard
-        dayPt="2026-12-30"
+        dayPt="2024-07-15"
         preloaded={{ ...SAMPLE_PULSE, items: [] }}
       />
     );
@@ -251,21 +251,21 @@ describe("LiveCallsPulseCard (#15273 Beat 4)", () => {
 
     // Network error fails closed to null.
     fetchMock.mockRejectedValueOnce(new Error("offline"));
-    expect(await fetchDailyLivePulse("2026-12-30")).toBeNull();
+    expect(await fetchDailyLivePulse("2024-07-15")).toBeNull();
 
     // 503 fails closed to null.
     fetchMock.mockResolvedValueOnce({ ok: false, status: 503 });
-    expect(await fetchDailyLivePulse("2026-12-30")).toBeNull();
+    expect(await fetchDailyLivePulse("2024-07-15")).toBeNull();
 
     // Valid response uses credentials: "omit" and zero storage writes.
     fetchMock.mockResolvedValueOnce({
       ok: true,
       json: async () => SAMPLE_PULSE,
     });
-    const out = await fetchDailyLivePulse("2026-12-30");
+    const out = await fetchDailyLivePulse("2024-07-15");
     expect(out?.items).toHaveLength(3);
     expect(fetchMock).toHaveBeenLastCalledWith(
-      expect.stringContaining("/api/guess/daily/2026-12-30/live-pulse"),
+      expect.stringContaining("/api/guess/daily/2024-07-15/live-pulse"),
       expect.objectContaining({
         method: "GET",
         credentials: "omit",
@@ -280,7 +280,7 @@ describe("LiveCallsPulseCard (#15273 Beat 4)", () => {
     const fetchMock = jest.fn().mockRejectedValueOnce(new Error("boom"));
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    const mounted = mount(<LiveCallsPulseCard dayPt="2026-12-30" />);
+    const mounted = mount(<LiveCallsPulseCard dayPt="2024-07-15" />);
     try {
       await act(async () => {
         await Promise.resolve();
