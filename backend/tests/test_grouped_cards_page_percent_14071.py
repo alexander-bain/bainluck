@@ -1230,3 +1230,127 @@ def test_the_words_at_the_ends_and_the_two_sides_of_a_game():
         63,
         37,
     )
+
+
+#: Every answer's reading at the start and at the end. The first answer of 471 is the one that
+#: nobody bids on at the start.
+OPENINGS = {
+    470: ("Ashfern", (0.55, 0.44, 0.32), (0.61, 0.34, 0.29)),
+    471: ("Dorrin", (0.06, 0.54, 0.40), (0.66, 0.19, 0.15)),
+    472: ("Varn", (0.35, 0.34, 0.31), (0.58, 0.22, 0.20)),
+    473: ("Tash", (0.40, 0.37, 0.23), (0.54, 0.24, 0.22)),
+}
+
+
+def _opening(window: str, late: timedelta, first_book: tuple) -> tuple[dict, list]:
+    """The stored markets and every snapshot, with the third answer's first one ``late``."""
+    opened = NOW - timedelta(hours=BIGGEST_MOVERS_BY_WINDOW[window].window_hours)
+    stored, readings = {}, []
+    for market_id, (league, start, end) in OPENINGS.items():
+        market = _market(
+            market_id,
+            f"Who wins the {league} cup?",
+            dict(zip(PEOPLE, end, strict=False)),
+        )
+        _quoted(market, *((p, round(p - 0.01, 2), round(p + 0.01, 2)) for p in end))
+        stored[market_id] = _stored(market)
+        stored[market_id].llm_league = league
+        stored[market_id].created_at = NOW - timedelta(days=90)
+        stored[market_id].resolution_date = None
+        for place, (out, first, last) in enumerate(
+            zip(stored[market_id].outcomes, start, end, strict=True)
+        ):
+            for at, price in ((opened, first), (NOW, last)):
+                bid, ask = price - 0.01, price + 0.01
+                if (market_id, place, at) == (471, 0, opened):
+                    bid, ask = first_book
+                delay = late if (market_id, place, at) == (471, 2, opened) else 0 * late
+                readings.append(
+                    SimpleNamespace(
+                        outcome_id=out.id,
+                        bookmaker="kalshi",
+                        captured_at=at + delay,
+                        valid_until=None,
+                        probability=price,
+                        yes_bid=bid,
+                        yes_ask=ask,
+                    )
+                )
+    return stored, readings
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window", BIGGEST_MOVERS_BY_WINDOW)
+@pytest.mark.parametrize("late", [timedelta(0), timedelta(minutes=15)])
+@pytest.mark.parametrize("first_book", [(0, 0.12), (0.05, 0.07)])
+async def test_a_late_sibling_does_not_hide_that_nobody_bid(window, late, first_book):
+    stored, readings = _opening(window, late, first_book)
+    for order in permutations(OPENINGS):
+        db = _session([])
+
+        def answer(stmt, *_, order=order):
+            found = readings if "yes_bid" in str(stmt).split("FROM")[0] else []
+            if "futures_markets" in str(stmt):
+                found = [stored[market_id] for market_id in order]
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: found))
+
+        db.execute.side_effect = answer
+        built = await produce_biggest_movers(window, db, now=NOW)
+        rows = {
+            row["market_id"]: (row["start_percent"], row["rendered_percent"])
+            for row in built.rows
+        }
+        assert len(rows) >= 3
+        assert rows.get(471) == (None if first_book[0] == 0 else (6, 66))
+
+
+@pytest.mark.parametrize(
+    ("bids", "books", "nobody"),
+    [
+        ((0, 0.3), ("kalshi",), True),
+        ((0.05, 0), ("kalshi",), False),  # another answer
+        ((None, 0.3), ("kalshi",), False),
+        ((0, 0.3), ("polymarket",), False),
+        # A blend holds the price that nobody bid on, too.
+        ((0, 0.3), ("kalshi", "polymarket"), True),
+    ],
+)
+def test_a_reading_knows_if_nobody_bid_on_it(bids, books, nobody):
+    market = _stored(
+        _quoted(
+            _market(1, "Which one?", {"Yes": 0.4, "No": 0.6}), *[(0.5, 0.4, 0.6)] * 2
+        )
+    )
+    readings = {
+        out.id: [
+            SimpleNamespace(
+                bookmaker=book,
+                captured_at=NOW,
+                valid_until=None,
+                probability=0.5,
+                yes_bid=bid,
+                yes_ask=0.6,
+            )
+            for book in books
+        ]
+        for out, bid in zip(market.outcomes, bids, strict=True)
+    }
+    _, (seen,) = _snapshot_series_for_market(market, market.outcomes, readings)
+    assert seen["nobody_bid"] is nobody
+
+
+@pytest.mark.parametrize("end", ["start_observation", "now_observation"])
+def test_neither_reading_of_a_mover_is_one_that_nobody_bid_on(end):
+    markets = [
+        _window(0.55, {"Yes": 0.795, "No": 0.205}, 460, "Ashfern"),
+        _window(0.40, {"Yes": 0.655, "No": 0.345}, 461, "Dorrin"),
+        _window(0.35, {"Yes": 0.575, "No": 0.425}, 462, "Varn"),
+        _window(0.30, {"Yes": 0.525, "No": 0.475}, 463, "Tash"),
+    ]
+    markets[0][end]["nobody_bid"] = True
+    seen: dict = {}
+    built = select_biggest_movers(
+        markets, window_key="today", now=NOW, diagnostics=seen
+    )
+    assert {row["market_id"] for row in built.rows} == {461, 462, 463}
+    assert seen["trap_counts"]["nobody_bids"] == 1

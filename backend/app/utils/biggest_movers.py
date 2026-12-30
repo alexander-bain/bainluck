@@ -286,6 +286,8 @@ class _ParsedObservation:
     reverted_within_1h: bool = False
     #: Every answer of the market at this time, when they are all known.
     answers: tuple[Mapping[str, Any], ...] = ()
+    #: Nobody bid on the tracked answer, so its page printed no number at this time (418-A).
+    nobody_bid: bool = False
 
 
 def _parse_observation(
@@ -322,6 +324,7 @@ def _parse_observation(
         valid_until=valid_until,
         reverted_within_1h=reverted,
         answers=tuple(raw.get("outcomes") or ()),
+        nobody_bid=raw.get("nobody_bid") is True,
     )
 
 
@@ -945,8 +948,10 @@ def select_biggest_movers(
                 continue
 
             start_obs, now_obs = resolved
-            # The reading comes from its history, so the answer's own quote is asked for here.
-            if any(
+            # Neither end may be a price that the page held back. The readings come from their
+            # history, so the answer's own quote is asked for here too. What is known about
+            # the answer counts also when the rest of its list is not known.
+            if start_obs.nobody_bid or now_obs.nobody_bid or any(
                 out.get("name") == raw_market.get("outcome_name") and nobody_bids(raw_market, out)
                 for out in _iter_outcome_dicts(raw_market)
             ):
@@ -1342,6 +1347,7 @@ def _snapshot_series_for_market(
     # Only read snapshots belonging to this market's own outcomes (never cross-market pools).
     bucketed: dict[datetime, dict[str, dict[int, float]]] = defaultdict(lambda: defaultdict(dict))
     raw_valid_until: dict[datetime, Optional[datetime]] = {}
+    unbid: dict[tuple[datetime, str], bool] = {}
     for oid in outcome_by_id:
         for snap in snapshots_by_outcome.get(oid, ()):
             cap = _parse_utc(getattr(snap, "captured_at", None))
@@ -1351,6 +1357,10 @@ def _snapshot_series_for_market(
                 continue
             bucket = cap.replace(minute=(cap.minute // 15) * 15, second=0, microsecond=0)
             bucketed[bucket][book][int(oid)] = prob
+            if int(oid) == target_id:
+                unbid[bucket, book] = (
+                    book == "kalshi" and getattr(snap, "yes_bid", None) == 0
+                )
             vu = _parse_utc(getattr(snap, "valid_until", None))
             if int(oid) == target_id and vu is not None:
                 prev_vu = raw_valid_until.get(bucket)
@@ -1414,6 +1424,7 @@ def _snapshot_series_for_market(
                 "is_vigged": False,
                 "de_vigged": True,
                 "valid_until": raw_valid_until.get(bucket_ts),
+                "nobody_bid": any(unbid[bucket_ts, book] for book in sorted_books),
                 "outcomes": (
                     _answers_at(bucket_ts, already_norm[0], outcomes, snapshots_by_outcome)
                     if len(sorted_books) == 1 and already_norm
