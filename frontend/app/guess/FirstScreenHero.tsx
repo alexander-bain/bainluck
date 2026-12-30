@@ -92,9 +92,18 @@ function TickMark({ className }: { className: string }) {
  * They land on the card and never see the hero below. Where a score comes after the first few
  * cards, it says how short that is, in place of the two lines on what the game is. Otherwise a
  * short phone drops the last line, so both answers still show. With `clover`, the ad's clover is on
- * the card below, and the line is the ad's own dare.
+ * the card below, and the line is the ad's own dare. `answered` is how many of those cards the
+ * visitor has answered already, by tapping a side of the ad.
  */
-export function AdVisitorIdentity({ scoreAfter, clover = false }: { scoreAfter: number | null; clover?: boolean }) {
+export function AdVisitorIdentity({
+  scoreAfter,
+  clover = false,
+  answered = 0,
+}: {
+  scoreAfter: number | null;
+  clover?: boolean;
+  answered?: number;
+}) {
   return (
     <div className="text-center" data-testid="ad-visitor-identity">
       <ul className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
@@ -115,7 +124,7 @@ export function AdVisitorIdentity({ scoreAfter, clover = false }: { scoreAfter: 
               ? "A free daily guessing game"
               : clover
                 ? `Beat this clover in ${scoreAfter} guesses`
-                : `${scoreAfter} quick guesses, then your score`}
+                : `${scoreAfter - answered}${answered > 0 ? " more" : ""} quick guesses, then your score`}
           </span>
         </li>
       </ul>

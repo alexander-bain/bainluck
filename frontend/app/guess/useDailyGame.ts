@@ -11,6 +11,7 @@ import { usePlayChances } from "@/hooks/usePlayChances";
 import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
+import { adPickMarked, forgetAdPick } from "@/lib/guess/adPick";
 import { AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, drawVersion, resumeVersions } from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
@@ -285,6 +286,8 @@ export interface DailyGameProps {
   autoStartFromDoor?: boolean;
   /** Ad visitors open on card 1 and are told there is no betting, with no bet check (#15273). */
   startedFromAd?: boolean;
+  /** This visitor's own answer to card 1, given by the side of the ad they tapped (#15273). */
+  adPick?: number | null;
   /** The answer to card 1 that a friend sent with it. This visitor opens on that card (#15273). */
   friendPick?: number | null;
   /** Their own answer to one of cards 2 to 5, given from a friend's link before the game (#15273). */
@@ -306,6 +309,7 @@ export function useDailyGame({
   isToday = true,
   autoStartFromDoor = false,
   startedFromAd = false,
+  adPick = null,
   friendPick = null,
   keptAnswer = null,
   initialGroupError = null,
@@ -772,8 +776,11 @@ export function useDailyGame({
   const [kept, setKept] = useState<FriendQuestion[]>(() => {
     const stored = loadFriendAnswers(pack);
     // A browser that refuses storage still has the one just given.
-    return keptAnswer && !stored.some((k) => k.index === keptAnswer.index) ? [...stored, keptAnswer] : stored;
+    const given = keptAnswer ?? (adPick !== null ? { index: 0, pick: adPick } : null);
+    return given && !stored.some((k) => k.index === given.index) ? [...stored, given] : stored;
   });
+  // Card 1 was answered in the ad, so the first answer given on the page is card 2's.
+  const [pickedInAd, setPickedInAd] = useState(false);
   const [boardGraphsOpen, setBoardGraphsOpen] = useState(false);
 
   useEffect(() => {
@@ -1597,6 +1604,7 @@ export function useDailyGame({
         setBetCheckStage(startedFromAd || fromFriend || hasAnsweredBetCheck() ? "hidden" : "ask");
         setAdGame(startedFromAd);
         setFriendGame(fromFriend);
+        setPickedInAd(adPick !== null);
         if (!autoStartedRef.current) {
           autoStartedRef.current = true;
           trackGuessGameStart({
@@ -1620,7 +1628,7 @@ export function useDailyGame({
     }
     setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
     setHydrated(true);
-  }, [pack, packVersion, initialGroupCode, isLegacyPack, loadBoard, autoStartFromDoor, startedFromAd, fromFriend]);
+  }, [pack, packVersion, initialGroupCode, isLegacyPack, loadBoard, autoStartFromDoor, startedFromAd, fromFriend, adPick]);
 
   useEffect(() => {
     if (
@@ -2159,6 +2167,7 @@ export function useDailyGame({
     setSaveError(null);
     setAdGame(startedFromAd);
     setFriendGame(fromFriend);
+    setPickedInAd(false);
     if (!startedFromAd && !fromFriend && !hasAnsweredBetCheck()) {
       setBetCheckAnswer(null);
       setBetCheckStage("ask");
@@ -2204,6 +2213,7 @@ export function useDailyGame({
     // The saved game decides whether it is an ad visitor's, not the link it was reopened from.
     const savedAdGame = saved.betCheckBeforeCardTwo === true;
     setAdGame(savedAdGame);
+    setPickedInAd(savedAdGame && adPickMarked(pack.id) === "card_1");
     const savedFriendGame = saved.fromFriendQuestion === true || (fromFriend && !savedAdGame);
     setFriendGame(savedFriendGame);
     if (!savedAdGame && !savedFriendGame && saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
@@ -2214,7 +2224,7 @@ export function useDailyGame({
     }
     setGame({ phase: saved.phase, index: saved.index, turn: saved.turn, here: saved.here, link: saved.link });
     setSaved(null);
-  }, [saved, packVersion, isLegacyPack, groupCode, loadBoard, effectiveReturnStage, markPackChanged, fromFriend]);
+  }, [saved, packVersion, isLegacyPack, groupCode, loadBoard, effectiveReturnStage, markPackChanged, fromFriend, pack.id]);
 
   const startOver = useCallback(() => {
     submitGenRef.current += 1;
@@ -2229,6 +2239,8 @@ export function useDailyGame({
     saveStatusRef.current = "idle";
     playedPackVersionRef.current = normalizePackVersion(packVersion);
     clearGame(pack.id);
+    forgetAdPick();
+    setPickedInAd(false);
     setSaved(null);
     setNames([]);
     setJoinedGroups([]);
@@ -2300,6 +2312,8 @@ export function useDailyGame({
     const prevEntryId = boardEntryId;
     rememberOwnEntryIds([prevEntryId, ...game.here.map((p) => p.entryId)]);
     clearGame(pack.id);
+    forgetAdPick();
+    setPickedInAd(false);
     setSaved(null);
     setNames([]);
     setJoinedGroups([]);
@@ -2369,12 +2383,17 @@ export function useDailyGame({
     const waited = shownAt.current.at === draftAt ? (Date.now() - shownAt.current.time) / 1000 : 0;
     const seconds = Math.max(0, Math.min(MAX_CARD_SECONDS, Math.round(waited * 10) / 10));
     if (game.turn === game.here.length - 1) {
-      if (game.index === 0) noteFirstDayStage("card_1");
+      // One tapped in the ad was not given on this page, so it is counted as no answer here. The
+      // first one that is given here is card 2's.
+      const answeredInAd = pickedInAd && game.index === 0;
+      if (game.index === (pickedInAd ? 1 : 0)) {
+        noteFirstDayStage("card_1");
+        recordFunnelStep("G", "first_card_answered");
+      }
       if (game.index === 4) noteFirstDayStage("card_5");
       if (game.index === 0) {
-        recordFunnelStep("G", "first_card_answered");
         // A friend who opens the question a day late still answered the question they were sent.
-        if (!isLegacyPack && (isToday || friendPick !== null)) {
+        if (!answeredInAd && !isLegacyPack && (isToday || friendPick !== null)) {
           recordDailyFunnelStep("card_1", { roundKey: pack.id });
         }
       } else if (game.index === 1 && !isLegacyPack && isToday) {
@@ -2390,15 +2409,17 @@ export function useDailyGame({
       } else if (game.index === 9 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_10", { roundKey: pack.id });
       }
-      trackGuessStepCardAnswer({
-        guess_day: pack.id,
-        card_index: game.index + 1,
-        step_index: stepOf(pack, game.index) + 1,
-        card_kind: card.kind,
-        seconds_spent: seconds,
-        player_count: game.here.length,
-        is_legacy_pack: isLegacyPack,
-      });
+      if (!answeredInAd) {
+        trackGuessStepCardAnswer({
+          guess_day: pack.id,
+          card_index: game.index + 1,
+          step_index: stepOf(pack, game.index) + 1,
+          card_kind: card.kind,
+          seconds_spent: seconds,
+          player_count: game.here.length,
+          is_legacy_pack: isLegacyPack,
+        });
+      }
     }
     if (game.turn >= game.here.length - 1) {
       setBetCheckAnswer(null);
@@ -2417,7 +2438,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [card, draftAt, pack, kept, game.turn, game.here.length, game.index, isLegacyPack, isToday, friendPick]);
+  }, [card, draftAt, pack, kept, game.turn, game.here.length, game.index, isLegacyPack, isToday, friendPick, pickedInAd]);
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
@@ -2451,6 +2472,8 @@ export function useDailyGame({
     oneTapAnsweredAt.current = Date.now();
     answerCard(keptPick);
   }, [keptPick, answerCard]);
+  // The ad's visitor has tapped already. Their card 1 is never drawn with nothing tapped on it.
+  const openingOnAdResult = pickedInAd && keptPick !== null;
 
   const voteKey = useCallback((cardId: string, target: CardRatingTarget) => `${pack.id}:${cardId}:${target}`, [pack.id]);
 
@@ -5322,7 +5345,7 @@ export function useDailyGame({
     handleUnblockName, flushDailyAndForecastPending, persistOddlyFunReminder, startReminderSignIn,
     activeRefusedBoardName, commitUnnamedPlayerName, renameUnnamedBoardEntry, renameConflictAndSave,
     retrySave, voteFun, hashPart, shareCarriesOwnAnswers, buildChallengeShareUrl, url, boardAdminModeration,
-    boardReport, boardBlock, friendPick, friendGame, kept,
+    boardReport, boardBlock, friendPick, friendGame, kept, pickedInAd, openingOnAdResult,
   };
 }
 

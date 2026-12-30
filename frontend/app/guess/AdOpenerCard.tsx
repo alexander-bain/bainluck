@@ -16,21 +16,25 @@ import CardReveal, { VerdictCircleMark } from "./CardReveal";
 import { DOTS } from "./DailyBoard";
 import { FirstMomentShield } from "./FirstMomentShield";
 import { AdVisitorIdentity } from "./FirstScreenHero";
+import { PickedInAd } from "./PickedInAd";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
 
 export function AdOpenerCard({
   card,
   pack,
+  picked = null,
   onAnswered,
   onPlay,
 }: {
   card: VersusCard;
   /** Today's game, which this comes before. */
   pack: GamePack;
+  /** The side of the ad they tapped, which is their answer. It isn't counted as one given here. */
+  picked?: number | null;
   onAnswered: () => void;
   onPlay: () => void;
 }) {
-  const [mine, setMine] = useState<number | null>(null);
+  const [mine, setMine] = useState<number | null>(picked);
 
   const answer = (place: number) => {
     // The first card this visitor answers, though it is none of the day's fifteen.
@@ -63,7 +67,8 @@ export function AdOpenerCard({
       className="mx-auto max-w-md px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4"
       data-testid="ad-opener-answered"
     >
-      <section className={`${PANEL} space-y-3`}>
+      {picked !== null && <AdVisitorIdentity scoreAfter={pack.cards.length > pack.perRound ? pack.perRound : null} />}
+      <section className={`${PANEL} space-y-3${picked !== null ? " mt-2" : ""}`}>
         <p
           className={`flex items-center gap-2 text-2xl font-black leading-tight ${right ? "text-kit-accent" : "text-text-primary"}`}
           role="status"
@@ -72,6 +77,7 @@ export function AdOpenerCard({
           <VerdictCircleMark outcome={right ? "right" : "wrong"} />
           {right ? "Good guess!" : "Not this time"}
         </p>
+        {picked !== null && <PickedInAd side={card.options[picked].short} />}
         <CardReveal
           card={card}
           slots={[{ name: "You", guess: mine, points: pointsFor(card, mine), dot: DOTS[0], house: false }]}
