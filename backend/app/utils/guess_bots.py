@@ -60,7 +60,7 @@ _LINK_RE = re.compile(r"https?:|www\.|\S+@\S+", re.IGNORECASE)
 _BETTING_RE = re.compile(
     r"\b(?:bets?|bett(?:ing|ors?)|wager\w*|gambl\w*|odds|parlays?|punt(?:s|ers?|ing)?|book(?:ie|maker)s?|"
     r"sports?\s?books?|casinos?|lotter(?:y|ies)|jackpots?|payouts?|money\s?lines?|point spreads?|over/under|stak(?:e|es|ed|ing)|"
-    r"(?:put|lay|risk|place)\s+(?:(?:your|some|my|real|the)\s+)*(?:money|cash|dollars?|bucks|\$))",
+    r"(?:put|lay|risk|place)\s+(?:(?:your|some|my|real|the)\s+)*(?:money|cash|dollars?|bucks|\$))\b",
     re.IGNORECASE,
 )
 

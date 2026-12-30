@@ -142,7 +142,7 @@ def test_a_line_in_betting_words_is_left_out_and_the_answer_stands(line):
 
 @pytest.mark.parametrize(
     "line",
-    ["They have a better team.", "Their best player is back.", "Alphabet is growing fast.", "It rarely happens this early."],
+    ["They have a better team.", "It is close between the two.", "Their best player is back.", "Alphabet is growing fast.", "It rarely happens this early."],
 )
 def test_an_ordinary_line_is_kept(line):
     assert guess_bots.read_game(CARDS, reply(c1={"why": line}))["reasons"][0] == line
