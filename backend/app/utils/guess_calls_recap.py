@@ -26,6 +26,12 @@ from typing import Any
 from app.utils.graded_card import rendered_percent
 from app.utils.guess_served_cards import Target, bank_card_number, true_target
 from app.utils.kit_container_page_builder import _pct_display
+from app.utils.outcome_display import (
+    display_field_is_complete,
+    mark_kalshi_ask_ceilings,
+    normalize_display_probs,
+    open_kalshi_yes_bid,
+)
 from app.utils.resolution_authority import CALIBRATION_TRUTH_ELIGIBLE_SOURCES
 from app.utils.settlement_display import (
     RETRACTED_SOURCE,
@@ -171,6 +177,99 @@ def _direction_verdict(
     return None
 
 
+def _is_zero_bid_open_kalshi(market_view: Any, outcome_view: Any) -> bool:
+    """Ruling 418-A: open Kalshi outcome with zero bid has no current quote."""
+    bid = open_kalshi_yes_bid(market_view, outcome_view)
+    if bid is None or isinstance(bid, bool):
+        return False
+    f_bid = _finite_prob(bid)
+    return f_bid is not None and f_bid == 0.0
+
+
+def _compute_open_field_allocation(
+    market: Any,
+    market_outcomes: Iterable[Any],
+    *,
+    now_utc: datetime,
+    max_open_quote_age_s: int,
+) -> tuple[dict[int, int], set[int]]:
+    """Compute whole-field display percents and 418-A withheld IDs for an open market.
+
+    Reuses the detail page's shared helpers (``open_kalshi_yes_bid``,
+    ``mark_kalshi_ask_ceilings``, ``display_field_is_complete``, and
+    ``normalize_display_probs``) before the 5-point recap cutoff is checked.
+    """
+    market_view = _as_attr_view(market)
+    source_views: dict[int, Any] = {}
+    rows: list[dict[str, Any]] = []
+    no_bid_ids: set[int] = set()
+    withheld_ids: set[int] = set()
+    stale_ids: set[int] = set()
+
+    for outcome in market_outcomes:
+        oid = _strict_int(_get(outcome, "id"))
+        if oid is None or oid <= 0:
+            continue
+        o_view = _as_attr_view(outcome)
+        source_views[oid] = o_view
+        updated_utc = _to_utc(_get(outcome, "last_updated"))
+        is_fresh = (
+            updated_utc is not None
+            and 0 <= (now_utc - updated_utc).total_seconds() <= max_open_quote_age_s
+        )
+        if not is_fresh:
+            stale_ids.add(oid)
+
+        prob = _finite_prob(_get(outcome, "current_probability"))
+        bad_prob = prob is None or not (0.0 < prob < 1.0)
+        is_no_bid = _is_zero_bid_open_kalshi(market_view, o_view)
+        if is_no_bid:
+            no_bid_ids.add(oid)
+            withheld_ids.add(oid)
+        elif bad_prob or not is_fresh:
+            withheld_ids.add(oid)
+
+        rows.append(
+            {
+                "id": oid,
+                "name": str(_get(outcome, "name") or "").strip(),
+                "probability": None if (is_no_bid or bad_prob or not is_fresh) else prob,
+                "is_winner": _get(outcome, "is_winner"),
+                "resolution_source": _get(outcome, "resolution_source"),
+            }
+        )
+
+    rows.sort(key=lambda r: (r["id"], r["name"]))
+    mark_kalshi_ask_ceilings(
+        market_view,
+        rows,
+        source_views,
+        stale_outcome_ids=stale_ids,
+    )
+    field_complete = display_field_is_complete(
+        market_view,
+        list(source_views.values()),
+        withheld_ids=withheld_ids,
+        stale_outcome_ids=stale_ids,
+    )
+    me_raw = _get(market, "mutually_exclusive")
+    mutually_exclusive = True if me_raw is None else bool(me_raw)
+    normalize_display_probs(
+        rows,
+        key="probability",
+        mutually_exclusive=mutually_exclusive,
+        field_complete=field_complete,
+        question=str(_get(market, "name") or ""),
+    )
+
+    percents: dict[int, int] = {}
+    for row in rows:
+        pct = row.get("rendered_percent")
+        if isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100:
+            percents[int(row["id"])] = pct
+    return percents, no_bid_ids
+
+
 def _build_item(
     *,
     answer: Any,
@@ -182,6 +281,7 @@ def _build_item(
     now_utc: datetime,
     min_swing_pp: int,
     max_open_quote_age_s: int,
+    open_field_cache: dict[int, tuple[dict[int, int], set[int]]] | None = None,
 ) -> dict[str, Any] | None:
     card_kind = str(_get(answer, "card_kind") or "").strip().lower()
     if card_kind not in SINGLE_MARKET_PROB_KINDS:
@@ -260,7 +360,21 @@ def _build_item(
         age_s = (now_utc - updated_utc).total_seconds()
         if age_s < 0 or age_s > max_open_quote_age_s:
             return None
-        now_pct = rendered_percent(prob)
+        if open_field_cache is not None and market_id in open_field_cache:
+            field_percents, no_bid_ids = open_field_cache[market_id]
+        else:
+            field_percents, no_bid_ids = _compute_open_field_allocation(
+                market,
+                market_outcomes,
+                now_utc=now_utc,
+                max_open_quote_age_s=max_open_quote_age_s,
+            )
+            if open_field_cache is not None:
+                open_field_cache[market_id] = (field_percents, no_bid_ids)
+        if outcome_id in no_bid_ids:
+            return None
+        allocated_pct = field_percents.get(outcome_id)
+        now_pct = allocated_pct if allocated_pct is not None else rendered_percent(prob)
         if now_pct is None or not 0 <= now_pct <= 100:
             return None
         delta_pp = now_pct - then_pct
@@ -329,6 +443,7 @@ def build_calls_recap(
     # Sort descending by (answered_at_utc, id) so reversed inputs match identically.
     ordered = sorted(answers, key=_answer_sort_key, reverse=True)
     seen_targets: set[tuple[int, int]] = set()
+    open_field_cache: dict[int, tuple[dict[int, int], set[int]]] = {}
     candidates: list[tuple[tuple[int, int, float, int, int], dict[str, Any]]] = []
     checked_count = 0
     withheld_count = 0
@@ -371,6 +486,7 @@ def build_calls_recap(
             now_utc=now_utc,
             min_swing_pp=min_swing_pp,
             max_open_quote_age_s=max_open_quote_age_s,
+            open_field_cache=open_field_cache,
         )
         if item is None:
             withheld_count += 1

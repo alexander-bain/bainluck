@@ -510,6 +510,141 @@ class TestBuildCallsRecapPure:
         assert res["items"][0]["outcome_id"] == 5012
         assert res["items"][0]["now_pct"] == 58
 
+    @pytest.mark.parametrize("reverse_outcomes", [False, True])
+    @pytest.mark.parametrize("inferred_outcome", [False, True])
+    @pytest.mark.parametrize("age_minutes", [15, 360])
+    def test_ruling_418a_zero_bid_open_kalshi_withheld_and_positive_bid_kept(
+        self, reverse_outcomes, inferred_outcome, age_minutes
+    ):
+        updated = NOW - timedelta(minutes=age_minutes)
+        ans = _mk_answer(
+            id=1,
+            market_id=610,
+            outcome_id=None if inferred_outcome else 6101,
+            answer_value=40,
+            guess_value=45,
+        )
+        mkt = _mk_market(610, source="kalshi", status="open", mutually_exclusive=True)
+        pair = [
+            _mk_outcome(
+                6101,
+                610,
+                name="Yes",
+                current_probability=Decimal("0.010000"),
+                current_yes_bid=Decimal("0.0000"),
+                current_yes_ask=Decimal("0.0100"),
+                last_updated=updated,
+            ),
+            _mk_outcome(
+                6102,
+                610,
+                name="No",
+                current_probability=Decimal("0.990000"),
+                current_yes_bid=Decimal("0.9900"),
+                current_yes_ask=Decimal("1.0000"),
+                last_updated=updated,
+            ),
+        ]
+        if reverse_outcomes:
+            pair.reverse()
+        outcomes = {o["id"]: o for o in pair}
+        withheld_res = build_calls_recap([ans], {610: mkt}, outcomes, now=NOW)
+        assert withheld_res["items"] == []
+        assert withheld_res["withheld_count"] == 1
+        assert withheld_res["moved_count"] == 0
+
+        # Positive-bid control: bid=0.01, ask=0.03, prob=0.02 -> shown at 2% (-38 pts).
+        control_pair = [
+            _mk_outcome(
+                6101,
+                610,
+                name="Yes",
+                current_probability=Decimal("0.020000"),
+                current_yes_bid=Decimal("0.0100"),
+                current_yes_ask=Decimal("0.0300"),
+                last_updated=updated,
+            ),
+            _mk_outcome(
+                6102,
+                610,
+                name="No",
+                current_probability=Decimal("0.980000"),
+                current_yes_bid=Decimal("0.9700"),
+                current_yes_ask=Decimal("0.9900"),
+                last_updated=updated,
+            ),
+        ]
+        if reverse_outcomes:
+            control_pair.reverse()
+        control_outcomes = {o["id"]: o for o in control_pair}
+        kept_res = build_calls_recap([ans], {610: mkt}, control_outcomes, now=NOW)
+        assert len(kept_res["items"]) == 1
+        item = kept_res["items"][0]
+        assert item["outcome_id"] == 6101
+        assert item["now_pct"] == 2
+        assert item["now_display"] == "2%"
+        assert item["delta_pp"] == -38
+
+    @pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+    @pytest.mark.parametrize("reverse_outcomes", [False, True])
+    @pytest.mark.parametrize("inferred_outcome", [False, True])
+    def test_whole_field_percent_allocation_parity_before_5pt_cutoff(
+        self, source, reverse_outcomes, inferred_outcome
+    ):
+        mkt = _mk_market(620, source=source, status="open", mutually_exclusive=True)
+        pair = [
+            _mk_outcome(
+                6201,
+                620,
+                name="Yes",
+                current_probability=Decimal("0.435000"),
+                current_yes_bid=Decimal("0.4300") if source == "kalshi" else None,
+                current_yes_ask=Decimal("0.4400") if source == "kalshi" else None,
+                last_updated=NOW - timedelta(minutes=20),
+            ),
+            _mk_outcome(
+                6202,
+                620,
+                name="No",
+                current_probability=Decimal("0.565000"),
+                current_yes_bid=Decimal("0.5600") if source == "kalshi" else None,
+                current_yes_ask=Decimal("0.5700") if source == "kalshi" else None,
+                last_updated=NOW - timedelta(minutes=20),
+            ),
+        ]
+        if reverse_outcomes:
+            pair.reverse()
+        outcomes = {o["id"]: o for o in pair}
+
+        # Starting at 39%: whole-field Yes is 43% (+4 pts < 5) -> withheld.
+        ans_39 = _mk_answer(
+            id=1,
+            market_id=620,
+            outcome_id=None if inferred_outcome else 6201,
+            answer_value=39,
+            guess_value=50,
+        )
+        res_39 = build_calls_recap([ans_39], {620: mkt}, outcomes, now=NOW)
+        assert res_39["items"] == []
+        assert res_39["withheld_count"] == 1
+        assert res_39["moved_count"] == 0
+
+        # Starting at 30%: whole-field Yes is 43% (+13 pts, not +14 pts) -> included.
+        ans_30 = _mk_answer(
+            id=2,
+            market_id=620,
+            outcome_id=None if inferred_outcome else 6201,
+            answer_value=30,
+            guess_value=50,
+        )
+        res_30 = build_calls_recap([ans_30], {620: mkt}, outcomes, now=NOW)
+        assert len(res_30["items"]) == 1
+        item = res_30["items"][0]
+        assert item["outcome_id"] == 6201
+        assert item["now_pct"] == 43
+        assert item["now_display"] == "43%"
+        assert item["delta_pp"] == 13
+
 
 class _SyncAsyncSession:
     def __init__(self, session):
@@ -741,3 +876,67 @@ async def test_calls_recap_route_returns_available_false_when_table_missing():
     body = resp.json()
     assert body["available"] is False
     assert body["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_calls_recap_route_enforces_418a_and_whole_field_percent_parity():
+    session = _setup_recap_db()
+    _seed_user(session, 1, "parity_player")
+    recent_day = today_pt() - timedelta(days=1)
+    now_utc = datetime.now(timezone.utc)
+
+    # Market 7101: open Kalshi zero-bid Yes=0.01, bid=0, ask=0.01 -> withheld under 418-A.
+    session.add(FuturesMarket(id=7101, source="kalshi", external_id="KX-7101", name="Zero Bid Call", status="open", mutually_exclusive=True))
+    session.add_all([
+        FuturesOutcome(id=71011, market_id=7101, external_id="KX-7101-Y", name="Yes", current_probability=Decimal("0.010000"), current_yes_bid=Decimal("0.0000"), current_yes_ask=Decimal("0.0100"), is_winner=False, last_updated=now_utc - timedelta(minutes=10)),
+        FuturesOutcome(id=71012, market_id=7101, external_id="KX-7101-N", name="No", current_probability=Decimal("0.990000"), current_yes_bid=Decimal("0.9900"), current_yes_ask=Decimal("1.0000"), is_winner=False, last_updated=now_utc - timedelta(minutes=10)),
+    ])
+    # Market 7102: positive-bid control Yes=0.02, bid=0.01, ask=0.03 -> kept at 2% (-38 pts).
+    session.add(FuturesMarket(id=7102, source="kalshi", external_id="KX-7102", name="Positive Bid Control", status="open", mutually_exclusive=True))
+    session.add_all([
+        FuturesOutcome(id=71021, market_id=7102, external_id="KX-7102-Y", name="Yes", current_probability=Decimal("0.020000"), current_yes_bid=Decimal("0.0100"), current_yes_ask=Decimal("0.0300"), is_winner=False, last_updated=now_utc - timedelta(minutes=10)),
+        FuturesOutcome(id=71022, market_id=7102, external_id="KX-7102-N", name="No", current_probability=Decimal("0.980000"), current_yes_bid=Decimal("0.9700"), current_yes_ask=Decimal("0.9900"), is_winner=False, last_updated=now_utc - timedelta(minutes=10)),
+    ])
+    # Market 7103: Yes 0.435 / No 0.565, started at 39% -> allocated 43% (+4 pts < 5) -> withheld.
+    session.add(FuturesMarket(id=7103, source="polymarket", external_id="PM-7103", name="Whole Field Below Cutoff", status="open", mutually_exclusive=True))
+    session.add_all([
+        FuturesOutcome(id=71031, market_id=7103, external_id="PM-7103-Y", name="Yes", current_probability=Decimal("0.435000"), is_winner=False, last_updated=now_utc - timedelta(minutes=10)),
+        FuturesOutcome(id=71032, market_id=7103, external_id="PM-7103-N", name="No", current_probability=Decimal("0.565000"), is_winner=False, last_updated=now_utc - timedelta(minutes=10)),
+    ])
+    # Market 7104: Yes 0.435 / No 0.565, started at 30% -> allocated 43% (+13 pts, not +14).
+    session.add(FuturesMarket(id=7104, source="polymarket", external_id="PM-7104", name="Whole Field Control", status="open", mutually_exclusive=True))
+    session.add_all([
+        FuturesOutcome(id=71041, market_id=7104, external_id="PM-7104-Y", name="Yes", current_probability=Decimal("0.435000"), is_winner=False, last_updated=now_utc - timedelta(minutes=10)),
+        FuturesOutcome(id=71042, market_id=7104, external_id="PM-7104-N", name="No", current_probability=Decimal("0.565000"), is_winner=False, last_updated=now_utc - timedelta(minutes=10)),
+    ])
+    session.commit()
+
+    _seed_game_answer(session, user_id=1, game_id=101, card_id="d-1", market_id=7101, outcome_id=None, day=recent_day, answer_value=40, guess_value=45)
+    _seed_game_answer(session, user_id=1, game_id=102, card_id="d-2", market_id=7102, outcome_id=None, day=recent_day - timedelta(days=1), answer_value=40, guess_value=45)
+    _seed_game_answer(session, user_id=1, game_id=103, card_id="d-3", market_id=7103, outcome_id=None, day=recent_day - timedelta(days=2), answer_value=39, guess_value=50)
+    _seed_game_answer(session, user_id=1, game_id=104, card_id="d-4", market_id=7104, outcome_id=None, day=recent_day - timedelta(days=3), answer_value=30, guess_value=50)
+
+    async def _override_db():
+        yield _SyncAsyncSession(session)
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[auth_deps.get_current_user] = lambda: SimpleNamespace(id=1)
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/api/guess/me/calls-recap?limit=6")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["withheld_count"] == 2
+    assert body["moved_count"] == 2
+    by_mid = {item["market_id"]: item for item in body["items"]}
+    assert set(by_mid) == {7102, 7104}
+    assert by_mid[7102]["now_pct"] == 2
+    assert by_mid[7102]["now_display"] == "2%"
+    assert by_mid[7102]["delta_pp"] == -38
+    assert by_mid[7104]["now_pct"] == 43
+    assert by_mid[7104]["now_display"] == "43%"
+    assert by_mid[7104]["delta_pp"] == 13

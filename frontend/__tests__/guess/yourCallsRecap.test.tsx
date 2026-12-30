@@ -334,6 +334,86 @@ describe("YourCallsRecapStrip", () => {
     );
   });
 
+  test("mounted strip hides withheld empty responses and renders 418-A positive-bid and whole-field controls verbatim", async () => {
+    mockAuthState = {
+      isAuthenticated: true,
+      isLoading: false,
+      authError: null,
+      getToken: jest.fn(async () => "tok-parity"),
+      loginWithGoogle: jest.fn(async () => {}),
+    };
+
+    // Withheld by 418-A or <5 pt whole-field cutoff -> server returns items: [] -> renders null.
+    (globalThis.fetch as jest.Mock).mockResolvedValueOnce(
+      mockJsonResponse(200, {
+        ...SAMPLE_RECAP,
+        checked_count: 2,
+        withheld_count: 2,
+        settled_count: 0,
+        moved_count: 0,
+        items: [],
+      }),
+    );
+    await act(async () => {
+      root.render(<YourCallsRecapStrip playedToday={false} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="your-calls-recap-strip"]')).toBeNull();
+
+    // Positive-bid control (2%, -38 pts) and whole-field control (43%, +13 pts).
+    const controlPayload: CallsRecapResponse = {
+      ...SAMPLE_RECAP,
+      checked_count: 4,
+      withheld_count: 2,
+      settled_count: 0,
+      moved_count: 2,
+      items: [
+        {
+          ...SAMPLE_RECAP.items[2],
+          market_id: 9301,
+          outcome_id: 93011,
+          outcome_name: "Yes",
+          title: "Positive bid control question",
+          then_pct: 40,
+          then_display: "40%",
+          now_pct: 2,
+          now_display: "2%",
+          delta_pp: -38,
+          you_picked_pct: 45,
+          href: "/futures/9301",
+        },
+        {
+          ...SAMPLE_RECAP.items[2],
+          market_id: 9302,
+          outcome_id: 93021,
+          outcome_name: "Yes",
+          title: "Whole field control question",
+          then_pct: 30,
+          then_display: "30%",
+          now_pct: 43,
+          now_display: "43%",
+          delta_pp: 13,
+          you_picked_pct: 50,
+          href: "/futures/9302",
+        },
+      ],
+    };
+    await act(async () => {
+      root.render(<YourCallsRecapStrip playedToday={false} preloaded={controlPayload} />);
+    });
+    const posRow = host.querySelector('[data-testid="recap-item-9301"]');
+    expect(posRow?.textContent).toContain("-38 pts");
+    expect(posRow?.textContent).toContain("Then 40%");
+    expect(posRow?.textContent).toContain("Now 2%");
+    expect(host.querySelector('[data-testid="recap-outcome-9301-93011"]')?.textContent).toBe("Yes");
+
+    const wfRow = host.querySelector('[data-testid="recap-item-9302"]');
+    expect(wfRow?.textContent).toContain("+13 pts");
+    expect(wfRow?.textContent).toContain("Then 30%");
+    expect(wfRow?.textContent).toContain("Now 43%");
+    expect(host.querySelector('[data-testid="recap-outcome-9302-93021"]')?.textContent).toBe("Yes");
+  });
+
   test("protocol-relative external href falls back safely to /futures/<id>", async () => {
     const unsafe: CallsRecapResponse = {
       ...SAMPLE_RECAP,
