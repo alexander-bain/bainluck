@@ -1697,6 +1697,10 @@ export interface CrossEventRipple {
   href: string | null;
   source_mark?: CrossEventRippleMark | null;
   phase: string;
+  status?: string | null;
+  settled?: boolean;
+  is_resolved?: boolean;
+  is_winner?: boolean;
   attribution_note?: string;
 }
 
@@ -1721,6 +1725,7 @@ export interface RippleContext {
   shared_conference: string | null;
   withheld_stale_count: number;
   withheld_unmoved_count: number;
+  withheld_settled_count?: number;
   game_price_fresh: boolean;
 }
 
