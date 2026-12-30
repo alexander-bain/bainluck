@@ -24,7 +24,7 @@ import { friendQuestionFrom, pickInWords, questionShareText } from "@/lib/guess/
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
-import { resetVersionsForTests, VERSIONS_STORE } from "@/lib/guess/versions";
+import { AFTER_FIVE_TEST, resetVersionsForTests, VERSIONS_STORE } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -142,13 +142,15 @@ describe("#15273: five cards are a whole game for someone who came from a paid a
     window.localStorage.clear();
     window.sessionStorage.clear();
     resetDailyFunnelAttributionForTests();
-    // This file is about version a of the invitation. `fiveCardInviteVersions15273` has the other two.
+    saveBetCheckAnswer("no");
+    // This file is about version a of the way on and of the invitation.
+    // `afterFiveVersions15273` and `fiveCardInviteVersions15273` have the others.
+    const versionA = { round: DAY, version: "a", owed: [], told: [] };
     resetVersionsForTests();
     window.sessionStorage.setItem(
       VERSIONS_STORE,
-      JSON.stringify({ [INVITE_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
+      JSON.stringify({ [AFTER_FIVE_TEST]: versionA, [INVITE_TEST]: versionA }),
     );
-    saveBetCheckAnswer("no");
     window.scrollTo = jest.fn();
     mockAuth = null;
     fiveCardDayReply = () => reply(200, { day_pt: DAY, streak: 3 });

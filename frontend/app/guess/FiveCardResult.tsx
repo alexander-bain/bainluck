@@ -4,6 +4,7 @@
 // whether that beat random picks, and the other ten as the way onto the leaderboard.
 
 import { stepScore } from "@/lib/guess/engine";
+import { afterFiveVersion } from "@/lib/guess/versions";
 
 import { cardMarkOutcome } from "./CardProgressMarks";
 import { Header } from "./DailyHeader";
@@ -33,6 +34,9 @@ export function fiveCardResult(daily: Daily) {
   const me = game.here[0];
   const { right, cards } = stepScore(pack, me, 0);
   const pureLuck = stepScore(pack, coin, 0).right;
+  // Three ways on from here run at the same time (`lib/guess/versions.ts`).
+  const wayOn = isToday ? afterFiveVersion(pack.id) : "a";
+  const nextFew = Math.min(pack.perRound, total - cards);
 
   return (
     <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="step-end-screen">
@@ -67,7 +71,8 @@ export function fiveCardResult(daily: Daily) {
           </p>
         </section>
 
-        <div className="text-center text-sm text-text-primary">
+        {/* On a short phone, card 6's question takes this line's room, so the share stays above the banner. */}
+        <div className={`text-center text-sm text-text-primary${wayOn === "b" ? " [@media(max-height:599px)]:hidden" : ""}`}>
           <p>
             <span className="font-semibold" data-testid="five-card-played">
               You&apos;ve played {dayPossessive} game.
@@ -86,12 +91,26 @@ export function fiveCardResult(daily: Daily) {
         {/* A double tap on "See your score" must not press any of these. */}
         <FirstMomentShield className="space-y-3 [@media(max-height:599px)]:space-y-2">
         <div>
+          {wayOn === "b" && (
+            <p className="mb-2 text-center text-lg font-black leading-snug text-text-primary [@media(max-height:599px)]:mb-1 [@media(max-height:599px)]:line-clamp-2 [@media(max-height:599px)]:text-base [@media(max-height:599px)]:leading-tight" data-testid="five-card-next-question">
+              {pack.cards[cards].prompt}
+            </p>
+          )}
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
-            Play {total - cards} more to rank
+            {wayOn === "b" ? `Answer card ${cards + 1}` : wayOn === "c" ? `Play ${nextFew} more` : `Play ${total - cards} more to rank`}
           </button>
-          <p className="mt-1 text-center text-sm text-text-primary" data-testid="five-card-rank-note">
-            Finish all {total} to get on {dayPossessive} leaderboard.
-          </p>
+          {wayOn !== "b" && (
+            <p className="mt-1 text-center text-sm text-text-primary" data-testid="five-card-rank-note">
+              {wayOn === "c" ? (
+                <>
+                  Then you get your next score.
+                  <span className="[@media(max-height:599px)]:hidden"> All {total} put you on {dayPossessive} leaderboard.</span>
+                </>
+              ) : (
+                `Finish all ${total} to get on ${dayPossessive} leaderboard.`
+              )}
+            </p>
+          )}
         </div>
 
         <FiveCardShare pack={pack} guesses={me.guesses} right={right} isToday={isToday} isLegacyPack={isLegacyPack} />
