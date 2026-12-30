@@ -682,7 +682,9 @@ class RodeoWriter:
         return int(frozen["market_id"])
 
     def _market(self, frozen: Mapping[str, Any]) -> Any:
-        return self._h2h._build_market_ns(dict(frozen))
+        market = self._h2h._build_market_ns(dict(frozen))
+        market.market_metadata = dict(frozen.get("market_metadata") or {})
+        return market
 
     def prompt(self, frozen: Mapping[str, Any], now: datetime) -> str:
         topic = str(frozen["topic"])
@@ -693,7 +695,7 @@ class RodeoWriter:
             tags={"subtopic": str(frozen.get("llm_sport_category") or topic).lower()},
             now=now,
             event=None,
-            is_cum_ladder=False,
+            is_cum_ladder=bool(frozen.get("is_cum_ladder")),
             outcomes_count=int(frozen.get("outcome_count") or 2),
             feedback_summary="",
         )
@@ -713,24 +715,80 @@ class RodeoWriter:
             **_effort_kwargs(candidate.effort),
         )
 
-    def check(self, raw_text: str, frozen: Mapping[str, Any]) -> Written:
-        parsed = self._h2h._validate_proposal(
-            raw_text=raw_text,
-            market=self._market(frozen),
-            outcome_name=str(frozen["outcome_name"]),
-            outcomes_count=int(frozen.get("outcome_count") or 2),
-            is_cum_ladder=False,
+    def check(self, raw_text: str, frozen: Mapping[str, Any], now: datetime) -> Written:
+        """The gate production puts on a new Rodeo card, then this harness's own checks.
+
+        The first part follows ``guess_rodeo_bank``'s writer pass call for call (a test
+        pins the list of rule families against that file), with no event and with
+        ``now`` as the frozen moment.
+        """
+        from app.utils import guess_rodeo_rules as rules
+        from app.utils.daily_label_set import is_placeholder_card_text
+        from app.utils.guess_review_score_cards import parse_review_sequel_prompt, validate_review_score_card
+        from app.utils.guess_sheet_v3_rules import rodeo_writer_sheet_v3_faults
+
+        market = self._market(frozen)
+        outcome = str(frozen["outcome_name"])
+        count = int(frozen.get("outcome_count") or 2)
+        try:
+            statement, sub, sub_sources, is_skip, skip_reason = self._bank._parse_writer_proposal(raw_text)
+        except Exception as exc:  # noqa: BLE001 - any unreadable answer is the same rejection
+            return Written("rejected", {}, (f"parse_error:{type(exc).__name__}",))
+        if is_skip:
+            return Written("skipped", {}, (), skip_reason or "writer_skipped")
+
+        handed = self._bank._handed_inputs_for_market(
+            market=market, outcome_name=outcome, event=None, outcomes_count=count
         )
-        status = str(parsed.get("status"))
-        fields = {name: parsed[name] for name in ("prompt", "sub") if parsed.get(name) is not None}
-        if status != "written":
-            return Written(status, fields, tuple(parsed.get("faults") or ()), str(parsed.get("skip_reason") or ""))
+        raw_sub = sub
+        if not rules.rodeo_sub_label_faults(sub):
+            sub = rules.ground_rodeo_sub(sub, sub_sources=sub_sources, handed_inputs=handed)
+        sub_faults = rules.machine_sub_faults(sub)
+        if raw_sub.strip() and not sub.strip():
+            sub_faults = ["ungrounded_sub", *[f for f in sub_faults if f != "empty_sub"]]
+        fact_lines = [str(handed["facts"])] if handed.get("facts") else ()
+        faults = (
+            rules.statement_faults(statement, sub, market_name=market.name, outcome_name=outcome)
+            + rules.statement_market_faults(
+                statement,
+                market_name=market.name,
+                outcome_name=outcome,
+                resolution_date=market.resolution_date,
+                event_commence_time=None,
+                edition_year=self._bank._market_edition_year(market, now=now),
+                is_cumulative_date_ladder=bool(frozen.get("is_cum_ladder")),
+                fact_texts=fact_lines,
+            )
+            + rules.writer_context_requirement_faults(statement, sub)
+            + sub_faults
+            + rodeo_writer_sheet_v3_faults(
+                statement, sub, market_name=market.name, outcome_name=outcome, market_rules=market.description or ""
+            )
+        )
+        if parse_review_sequel_prompt(statement) is not None:
+            review_fault = validate_review_score_card(
+                {"kind": "chance", "prompt": statement, "context": sub,
+                 "source": {"market_id": market.id, "outcome_name": outcome}},
+                market_details={market.id: {
+                    "name": market.name, "description": market.description,
+                    "market_metadata": market.market_metadata, "facts": fact_lines,
+                }},
+            )
+            if review_fault:
+                faults.append(review_fault)
+        if is_placeholder_card_text(statement):
+            faults.append("placeholder_statement")
+
+        fields = {"prompt": statement, "sub": sub or raw_sub}
+        if not faults and self._h2h.is_owner_rated_statement(statement):
+            faults.append("already_owner_rated")  # a card the owner has graded is not blind to him
         # The card is a guess: its percent is the answer and is never handed to the
         # reader, so the only percents allowed are those in the market's own wording.
-        source = f"{frozen.get('name') or ''} {frozen.get('description') or ''}"
+        source = f"{market.name} {market.description or ''}"
         faults = [
-            *reader_text_faults([fields["prompt"], fields.get("sub", "")], source_text=source),
-            *self.grounding_faults(fields["prompt"], fields.get("sub", ""), frozen),
+            *faults,
+            *reader_text_faults([statement, sub], source_text=source),
+            *self.grounding_faults(statement, sub, frozen),
         ]
         return Written("rejected" if faults else "written", fields, tuple(faults))
 
@@ -828,7 +886,7 @@ class CardLinesWriter:
             **_effort_kwargs(candidate.effort),
         )
 
-    def check(self, raw_text: str, frozen: Mapping[str, Any]) -> Written:
+    def check(self, raw_text: str, frozen: Mapping[str, Any], now: datetime) -> Written:
         try:
             name_line, second_line = card_lines_writer.parse_card_lines_response(raw_text)
         except Exception as exc:  # noqa: BLE001 - any unreadable answer is the same rejection
@@ -971,7 +1029,7 @@ def run_writers(
                 rows[row_key] = {**base, "status": "error", "detail": f"the registry asked {result.model} instead",
                                  "cost_usd": result.cost_usd}
                 continue
-            written = writer.check(_response_text(result.response) or "{}", frozen)
+            written = writer.check(_response_text(result.response) or "{}", frozen, frozen_at)
             rows[row_key] = {
                 **base,
                 "status": written.status,

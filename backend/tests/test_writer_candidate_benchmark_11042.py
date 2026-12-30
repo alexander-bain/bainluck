@@ -11,6 +11,7 @@ import ast
 import dataclasses
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,15 +25,15 @@ BACKEND = Path(__file__).resolve().parents[1]
 MODULE = BACKEND / "scripts" / "evals" / "writer_candidate_benchmark.py"
 FROZEN_AT = datetime(2021, 1, 5, 12, 0, tzinfo=timezone.utc)
 
-GULLS = "Will the Harbor City Gulls win the 2021 Coastal Cup?"
-OWLS = "Will the Marlow Ridge Owls reach the 2021 Summit Series?"
+GULLS = "Will the Harbor Gulls win the 2021 Coastal Series?"
+OWLS = "Will the Marlow Owls reach the 2021 Summit Series?"
 
 
 def rodeo_input(market_id: int = 9001, name: str = GULLS) -> dict:
     return {
         "market_id": market_id,
         "name": name,
-        "description": "Resolves Yes if the club named in the title wins the 2021 final.",
+        "description": "Resolves Yes if the team named in the title wins the 2021 title.",
         "resolution_date": "2021-06-30T00:00:00+00:00",
         "source": "kalshi",
         "venue_id": f"KXCUP-{market_id}",
@@ -67,8 +68,8 @@ def rodeo_answer(statement: str, sub: str = "This settles by June 30, 2021.") ->
     return json.dumps({"prompt": statement, "sub": sub, "sub_sources": ["resolution_date"]})
 
 
-GOOD_RODEO = rodeo_answer("The Harbor City Gulls win the 2021 Coastal Cup")
-GOOD_LINES = json.dumps({"name_line": "Marlow Ridge Owls to reach the 2021 Summit Series", "second_line": ""})
+GOOD_RODEO = rodeo_answer("The Harbor Gulls win the 2021 Coastal Series")
+GOOD_LINES = json.dumps({"name_line": "Marlow Owls to reach the 2021 Summit Series", "second_line": ""})
 
 
 class StandInClients:
@@ -380,7 +381,7 @@ def test_a_betting_word_a_price_format_or_a_market_called_a_question_is_a_fault(
 @pytest.mark.parametrize(
     "text, source",
     [
-        ("The Gulls win the 2021 Coastal Cup", GULLS),
+        ("The Gulls win the 2021 Coastal Series", GULLS),
         ("The odds favor the Gulls", GULLS),
         ("A best-of-seven series from 2020-2021", GULLS),
         ("Up 1,200 points since March", GULLS),
@@ -400,19 +401,19 @@ def test_a_word_from_the_markets_name_does_not_excuse_a_different_banned_word():
     assert bench.reader_text_faults(["A wager on sports betting"], source_text=source) == ["betting_word:wager"]
 
 
-HANDED = [("Marlow Ridge Owls", 41.0), ("Tessaly Bay Herons", 33.0), ("Quill Harbor Otters", 26.0)]
+HANDED = [("Marlow Owls", 41.0), ("Tessaly Herons", 33.0), ("Quill Otters", 26.0)]
 
 
 @pytest.mark.parametrize(
     "text, faults",
     [
-        ("Marlow Ridge Owls lead at 41%.", []),
-        ("Marlow Ridge Owls lead at 41 percent, Tessaly Bay Herons trail at 33%.", []),
-        ("Marlow Ridge Owls lead at 42%.", ["percent_not_handed:42"]),
-        ("Marlow Ridge Owls lead at 41.5%.", ["percent_not_handed:41.5"]),
-        ("Tessaly Bay Herons sit at 41%.", ["percent_on_wrong_outcome:41"]),
+        ("Marlow Owls lead at 41%.", []),
+        ("Marlow Owls lead at 41 percent, Tessaly Herons trail at 33%.", []),
+        ("Marlow Owls lead at 42%.", ["percent_not_handed:42"]),
+        ("Marlow Owls lead at 41.5%.", ["percent_not_handed:41.5"]),
+        ("Tessaly Herons sit at 41%.", ["percent_on_wrong_outcome:41"]),
         ("Roughly a 40% chance for the field.", ["percent_not_handed:40"]),
-        ("Tessaly Bay Herons trail. Marlow Ridge Owls hold 41%.", []),
+        ("Tessaly Herons trail. Marlow Owls hold 41%.", []),
     ],
 )
 def test_every_percent_is_a_handed_percent_beside_its_own_outcome(text, faults):
@@ -487,7 +488,7 @@ def test_the_benchmark_changes_no_writer_default(budget):
 
 def test_every_candidate_writes_every_input_through_the_writers_own_request(budget):
     clients = StandInClients(lambda payload: GOOD_RODEO)
-    inputs = [rodeo_input(9002, "Will the Quill Harbor Otters win the 2021 Coastal Cup?"), rodeo_input(9001)]
+    inputs = [rodeo_input(9002, "Will the Quill Otters win the 2021 Coastal Series?"), rodeo_input(9001)]
     results = run(bench.RODEO_TASK, inputs, clients, budget)
     candidates = bench.candidates_for(bench.RODEO_TASK)
     assert list(results["rows"]) == [f"{mid}/{c.label}" for mid in (9001, 9002) for c in candidates]
@@ -504,33 +505,98 @@ def test_every_candidate_writes_every_input_through_the_writers_own_request(budg
     assert by_label["replacement"]["model"] == llm_models.REPLACEMENT_MODEL
     assert by_label["replacement"]["response_format"] == {"type": "json_object"}
     prompts = {(p.get("messages") or [{}])[0]["content"] for p in clients.sent[: len(candidates)]}
-    assert len(prompts) == 1 and "Harbor City Gulls" in prompts.pop()
+    assert len(prompts) == 1 and "Harbor Gulls" in prompts.pop()
     assert "January 5, 2021" in clients.sent[0]["messages"][0]["content"]
 
     row = results["rows"]["9001/default"]
     assert row["status"] == "written" and row["faults"] == []
-    assert row["fields"]["prompt"] == "The Harbor City Gulls win the 2021 Coastal Cup"
+    assert row["fields"]["prompt"] == "The Harbor Gulls win the 2021 Coastal Series"
     assert row["cost_usd"] > 0 and row["model"] == default
 
 
-def test_a_statement_about_another_market_or_outcome_is_not_grounded(budget):
-    """The Rodeo writer's own rules pass a well-formed statement about the wrong club."""
-    otters = rodeo_input(9002, "Will the Quill Harbor Otters win the 2021 Coastal Cup?")
+def test_the_rodeo_check_runs_every_rule_family_production_runs_on_a_new_card():
+    """The harness follows production's gate call for call; this fails when that gate gains a family."""
+    bank = (BACKEND / "app" / "utils" / "guess_rodeo_bank.py").read_text()
+    start = bank.index("            faults = (\n                statement_faults(")
+    gate = bank[start : bank.index("            if faults:\n                llm_rejected += 1", start)]
+    called = set(re.findall(r"\b(\w+_faults|validate_review_score_card|is_placeholder_card_text)\b", gate))
+    assert called == {
+        "statement_faults", "statement_market_faults", "writer_context_requirement_faults", "sub_faults",
+        "rodeo_writer_sheet_v3_faults", "validate_review_score_card", "is_placeholder_card_text",
+    }
+    check = ast.get_source_segment(MODULE.read_text(), next(
+        n for n in ast.walk(ast.parse(MODULE.read_text()))
+        if isinstance(n, ast.ClassDef) and n.name == "RodeoWriter"
+    ))
+    for name in called | {"ground_rodeo_sub", "rodeo_sub_label_faults", "machine_sub_faults", "_market_edition_year",
+                          "_handed_inputs_for_market", "_parse_writer_proposal"}:
+        assert name in check, name
+
+
+def test_production_rules_still_apply_to_every_candidate():
     writer = bench.RodeoWriter()
-    wrong_club = writer.check(GOOD_RODEO, otters)
+    city = rodeo_input(9005, "Will the Harbor City Gulls win the 2021 Coastal Cup?")
+    refused = writer.check(rodeo_answer("The Harbor City Gulls win the 2021 Coastal Cup"), city, FROZEN_AT)
+    assert refused.status == "rejected" and refused.faults == ("R13:team_result",)
+    labelled = writer.check(rodeo_answer("The Harbor Gulls win the 2021 Coastal Series", "Coastal Series outcome"),
+                            rodeo_input(), FROZEN_AT)
+    assert labelled.status == "rejected" and labelled.faults
+    skipped = writer.check(json.dumps({"skip": True, "skip_reason": "not a known subject"}), rodeo_input(), FROZEN_AT)
+    assert (skipped.status, skipped.detail, skipped.faults) == ("skipped", "not a known subject", ())
+
+
+@pytest.mark.parametrize(
+    "statement, sub, faults",
+    [
+        ("The Harbor Gulls win the 2021 Coastal Series as a popular bet", None, ("betting_word:bet",)),
+        ("The Harbor Gulls win the 2021 Coastal Series", "Bettors settle this by June 30, 2021.", ("betting_word:bettors",)),
+        ("The Harbor Gulls answer every question and win the 2021 Coastal Series", None,
+         ("market_called_a_question:question",)),
+        ("The Harbor Gulls win the 2021 Coastal Series", "", ("empty_sub",)),
+        ("The Harbor Gulls win the 2021 Coastal Series", "Coastal Series final", ("sub_not_sentence",)),
+    ],
+)
+def test_a_rodeo_answer_is_held_to_the_shared_checks_and_the_second_line_rules(statement, sub, faults):
+    answer = rodeo_answer(statement) if sub is None else rodeo_answer(statement, sub)
+    got = bench.RodeoWriter().check(answer, rodeo_input(), FROZEN_AT)
+    assert (got.status, got.faults) == ("rejected", faults)
+
+
+def test_every_answer_is_checked_as_of_the_frozen_moment(budget, monkeypatch):
+    from app.utils import guess_rodeo_bank
+
+    seen = []
+    monkeypatch.setattr(guess_rodeo_bank, "_market_edition_year", lambda market, now: seen.append(now))
+    run(bench.RODEO_TASK, [rodeo_input()], StandInClients(lambda payload: GOOD_RODEO), budget)
+    assert seen and set(seen) == {FROZEN_AT}
+
+
+def test_a_statement_the_owner_already_graded_is_left_out_of_a_blind_set(monkeypatch):
+    writer = bench.RodeoWriter()
+    assert writer.check(GOOD_RODEO, rodeo_input(), FROZEN_AT).status == "written"
+    monkeypatch.setattr(writer._h2h, "is_owner_rated_statement", lambda statement: True)
+    seen = writer.check(GOOD_RODEO, rodeo_input(), FROZEN_AT)
+    assert (seen.status, seen.faults) == ("rejected", ("already_owner_rated",))
+
+
+def test_a_statement_about_another_market_or_outcome_is_not_grounded(budget):
+    """Production's own gate passes a well-formed statement about the wrong team."""
+    otters = rodeo_input(9002, "Will the Quill Otters win the 2021 Coastal Series?")
+    writer = bench.RodeoWriter()
+    wrong_club = writer.check(GOOD_RODEO, otters, FROZEN_AT)
     assert wrong_club.status == "rejected"
     assert set(wrong_club.faults) == {
         "not_grounded:missing_name:Quill", "not_grounded:missing_name:Otters",
     }
-    wrong_year = writer.check(rodeo_answer("The Quill Harbor Otters win the 2022 Coastal Cup"), otters)
+    wrong_year = writer.check(rodeo_answer("The Quill Otters win the 2022 Coastal Series"), otters, FROZEN_AT)
     assert wrong_year.status == "rejected"  # the writer's own rules already catch an invented year
-    short = rodeo_answer("The Otters win the 2021 Coastal Cup", "The Quill Harbor Otters must win the 2021 final.")
-    assert writer.check(short, otters).status == "written"
+    short = rodeo_answer("The Otters win the 2021 Coastal Series", "The Quill Otters must win the 2021 final.")
+    assert writer.check(short, otters, FROZEN_AT).status == "written"
 
-    field = {**rodeo_input(9003, "Who wins the 2021 Coastal Cup?"), "outcome_name": "Tessaly Bay Herons",
+    field = {**rodeo_input(9003, "Who wins the 2021 Coastal Series?"), "outcome_name": "Tessaly Herons",
              "outcome_count": 6}
-    assert writer.check(rodeo_answer("The Tessaly Bay Herons win the 2021 Coastal Cup"), field).status == "written"
-    other_outcome = writer.check(GOOD_RODEO, field)
+    assert writer.check(rodeo_answer("The Tessaly Herons win the 2021 Coastal Series"), field, FROZEN_AT).status == "written"
+    other_outcome = writer.check(GOOD_RODEO, field, FROZEN_AT)
     assert other_outcome.status == "rejected"
     assert "not_grounded:missing_name:Herons" in other_outcome.faults
 
@@ -538,10 +604,10 @@ def test_a_statement_about_another_market_or_outcome_is_not_grounded(budget):
 def test_the_discover_card_writer_runs_through_its_own_prompt_and_truth_guard(budget):
     def answer(payload):
         if payload["model"] == llm_models.CLAUDE_SONNET_MODEL:
-            return json.dumps({"name_line": "Marlow Ridge Owls to reach the 2022 Summit Series", "second_line": ""})
+            return json.dumps({"name_line": "Marlow Owls to reach the 2022 Summit Series", "second_line": ""})
         if payload["model"] == llm_models.REPLACEMENT_MODEL:
             return json.dumps({
-                "name_line": "Marlow Ridge Owls to reach the 2021 Summit Series",
+                "name_line": "Marlow Owls to reach the 2021 Summit Series",
                 "second_line": "A popular bet at 40% this week.",
             })
         return GOOD_LINES
@@ -595,11 +661,11 @@ def test_answers_from_an_earlier_run_are_kept_and_not_paid_for_again(budget):
     first = StandInClients(lambda payload: GOOD_RODEO)
     earlier = run(bench.RODEO_TASK, [rodeo_input()], first, budget)
     earlier["rows"]["9001/sonnet"] = {**earlier["rows"]["9001/sonnet"], "status": "error"}
-    second = StandInClients(lambda payload: rodeo_answer("The Harbor City Gulls lift the 2021 Coastal Cup"))
+    second = StandInClients(lambda payload: rodeo_answer("The Harbor Gulls lift the 2021 Coastal Series"))
     again = run(bench.RODEO_TASK, [rodeo_input()], second, budget, reuse=earlier["rows"])
     assert [p["model"] for p in second.sent] == [llm_models.CLAUDE_SONNET_MODEL]
     assert again["rows"]["9001/default"] == earlier["rows"]["9001/default"]
-    assert again["rows"]["9001/sonnet"]["fields"]["prompt"].startswith("The Harbor City Gulls lift")
+    assert again["rows"]["9001/sonnet"]["fields"]["prompt"].startswith("The Harbor Gulls lift")
     assert again["inputs_digest"] == earlier["inputs_digest"]
 
 
@@ -607,7 +673,7 @@ def test_the_summary_counts_what_each_candidate_was_asked_and_what_passed(budget
     def answer(payload):
         return GOOD_RODEO if "Gulls" in payload["messages"][0]["content"] else "nothing"
 
-    inputs = [rodeo_input(), rodeo_input(9002, "Will the Quill Harbor Otters win the 2021 Coastal Cup?")]
+    inputs = [rodeo_input(), rodeo_input(9002, "Will the Quill Otters win the 2021 Coastal Series?")]
     summary = bench.summarize(run(bench.RODEO_TASK, inputs, StandInClients(answer), budget))
     assert set(summary) == {c.label for c in bench.candidates_for(bench.RODEO_TASK)}
     for tally in summary.values():
@@ -838,7 +904,7 @@ def test_a_calibrated_judge_grades_only_the_cards_that_passed_the_checks(budget)
     scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
     assert "replacement" not in scores
     assert len(seen) == len(scores) == len(bench.candidates_for(bench.RODEO_TASK)) - 1
-    assert seen[0]["card"]["headline"] == "The Harbor City Gulls win the 2021 Coastal Cup"
+    assert seen[0]["card"]["headline"] == "The Harbor Gulls win the 2021 Coastal Series"
     assert scores["default"] == {
         "judged": 1, "great": 1, "keep": 0, "reject": 0, "not_judged": 0, "use_rate": 1.0,
         "use_rate_interval": scores["default"]["use_rate_interval"],
@@ -867,23 +933,23 @@ def test_a_judge_that_must_stop_leaves_the_rest_unjudged(budget):
 
 
 def paired_results(budget, task=bench.RODEO_TASK, count: int = 6) -> dict:
-    clubs = ["Harbor City Gulls", "Quill Harbor Otters", "Tessaly Bay Herons", "Marlow Ridge Owls",
-             "Pine Hollow Badgers", "Cinder Point Rams"][:count]
+    clubs = ["Harbor Gulls", "Quill Otters", "Tessaly Herons", "Marlow Owls",
+             "Pine Hollow Badgers", "Cinder Rams"][:count]
 
     def answer(payload):
         text = payload["messages"][0]["content"]
         club = next(c for c in clubs if c in text)
         cheaper = payload["model"] != llm_models.default_model_for_task(task) or "output_config" not in payload
         if task == bench.RODEO_TASK:
-            if club == "Cinder Point Rams" and payload["model"] == llm_models.CLAUDE_SONNET_MODEL:
+            if club == "Cinder Rams" and payload["model"] == llm_models.CLAUDE_SONNET_MODEL:
                 return "nothing"
             verb = "lift" if cheaper else "win"
-            return rodeo_answer(f"The {club} {verb} the 2021 Coastal Cup")
+            return rodeo_answer(f"The {club} {verb} the 2021 Coastal Series")
         lead = "set to reach" if cheaper else "to reach"
         return json.dumps({"name_line": f"{club} {lead} the 2021 Summit Series", "second_line": ""})
 
     if task == bench.RODEO_TASK:
-        inputs = [rodeo_input(9001 + i, f"Will the {club} win the 2021 Coastal Cup?") for i, club in enumerate(clubs)]
+        inputs = [rodeo_input(9001 + i, f"Will the {club} win the 2021 Coastal Series?") for i, club in enumerate(clubs)]
     else:
         inputs = [lines_input(7001 + i, f"Will the {club} reach the 2021 Summit Series?") for i, club in enumerate(clubs)]
     return run(task, inputs, StandInClients(answer), budget)
