@@ -37,6 +37,14 @@ export const AFTER_FIVE_VERSIONS = ["a", "b", "c"] as const;
 export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 
 /**
+ * The next rival. a: as it was. b: the five-card score says the crowd is next, and the stop after card
+ * 10 compares the player with everyone's average. Drawn apart from the ways on above, so a visit counts
+ * in both tests. The two are the same on a day with too few games for an average.
+ */
+export const RIVALS_TEST = "after_five_3";
+export const RIVALS_VERSIONS = ["a", "b"] as const;
+
+/**
  * Right after an answer that surprised them (`surprise.ts`), on any of the first five cards.
  * a: "Next card" alone, as it was. b: "Ask a friend" beside it. (`share_1` is the score screen's.)
  */
@@ -141,6 +149,12 @@ function isLooking(): boolean {
     keep();
   }
   return anyAsked() || rows.some((one) => one.out);
+}
+
+/** Whether this tab was opened to look at a version. Reads no storage for anyone who isn't in a test. */
+export function isPreviewTab(): boolean {
+  if (typeof window === "undefined") return false;
+  return drawn === null ? anyAsked() : isLooking();
 }
 
 /** Picks up what this tab drew before a reload. Only an ad visitor's game reads the tab's storage. */

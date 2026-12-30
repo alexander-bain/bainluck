@@ -361,7 +361,12 @@ describe("#15561 — finished unnamed game saves once per group across reloads a
     expect(groupCode).toBeTruthy();
     expect(groups[groupCode]).toHaveLength(1);
     const postsAfterInitialFinish = fetchCalls.filter((c) => c.method === "POST").length;
-    expect(postsAfterInitialFinish).toBe(1);
+    // One save. The other POST adds the ten-card score to the day's average, with nothing about the player.
+    const urls = fetchCalls.filter((c) => c.method === "POST").map((c) => c.url);
+    expect(urls.filter((url) => !url.endsWith("/api/guess/crowd"))).toEqual([
+      expect.stringContaining(`/api/guess/groups/${groupCode}/entries`),
+    ]);
+    expect(postsAfterInitialFinish).toBe(2);
 
     // Strip the held key/group-entry metadata from SavedGame while keeping the finished answers (lost-key simulation).
     // Also rotate the device's default random nickname so recovery cannot depend on matching `Player NNNN`.

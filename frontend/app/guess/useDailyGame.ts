@@ -12,7 +12,16 @@ import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dai
 import { isMetaAdVisit } from "@/lib/metaAdVisit";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
-import { AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, drawVersion, resumeVersions } from "@/lib/guess/versions";
+import { addToCrowd, loadCrowd, rightOfFirstTen, type Crowd } from "@/lib/guess/crowd";
+import {
+  AFTER_FIVE_TEST,
+  AFTER_FIVE_VERSIONS,
+  drawVersion,
+  resumeVersions,
+  RIVALS_TEST,
+  RIVALS_VERSIONS,
+  versionOf,
+} from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
@@ -1681,6 +1690,24 @@ export function useDailyGame({
     total > pack.perRound &&
     stepIsTaps(pack, 0);
   const adFiveCards = adScoreAfterFive && game.index + 1 === pack.perRound;
+  // The version that names the crowd as the next rival. Asked for with card 5, so it is there with the score.
+  const wantsCrowd =
+    adScoreAfterFive &&
+    isToday &&
+    game.index + 1 >= pack.perRound &&
+    versionOf(RIVALS_TEST, RIVALS_VERSIONS, pack.id) === "b";
+  const [loadedCrowd, setLoadedCrowd] = useState<{ day: string; crowd: Crowd | null } | null>(null);
+  const crowd = wantsCrowd && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
+  useEffect(() => {
+    if (!wantsCrowd) return;
+    let current = true;
+    void loadCrowd(pack.id).then((found) => {
+      if (current) setLoadedCrowd({ day: pack.id, crowd: found });
+    });
+    return () => {
+      current = false;
+    };
+  }, [wantsCrowd, pack.id]);
   // From then on, today counts for the streak of whoever is signed in, now or later on (570: A).
   // All fifteen are saved as a finished game instead.
   const adFiveCardsDone =
@@ -2390,10 +2417,16 @@ export function useDailyGame({
         if (firstTime && isMetaAdVisit()) {
           void import("@/lib/metaSignal").then((m) => m.tellMetaCardFivePlayed()).catch(() => {});
         }
+        if (adFiveCards) drawVersion(RIVALS_TEST, RIVALS_VERSIONS, pack.id);
       } else if (game.index === 5 && !isLegacyPack && isToday) {
         recordCardSixForVersions(pack.id);
       } else if (game.index === 9 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_10", { roundKey: pack.id });
+        const right =
+          game.here.length === 1
+            ? rightOfFirstTen(pack, game.here[0].guesses.map((v, c) => (c === game.index ? guess : v)))
+            : null;
+        if (right !== null) addToCrowd(pack.id, right);
       }
       trackGuessStepCardAnswer({
         guess_day: pack.id,
@@ -2422,7 +2455,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [card, draftAt, pack, kept, game.turn, game.here.length, game.index, isLegacyPack, isToday, friendPick]);
+  }, [card, draftAt, pack, kept, game.turn, game.here, game.index, isLegacyPack, isToday, friendPick, adFiveCards]);
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
@@ -5313,7 +5346,7 @@ export function useDailyGame({
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
     setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
-    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, fiveCardStreak, betCheckAnswer, boardGraphsOpen,
+    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, fiveCardStreak, crowd, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,
