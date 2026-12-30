@@ -1555,6 +1555,8 @@ export function useDailyGame({
           };
           gameRef.current = restoredResultsGame;
           setGame(restoredResultsGame);
+          // Still an ad visitor's game after a reload, or its next save would forget that.
+          setAdGame(effectiveLocal.betCheckBeforeCardTwo === true);
           setRefusedBoardName(effectiveLocal.refusedBoardName ?? null);
           const nextPendingJoin = versionMismatch || effectiveLocal.packChanged ? false : visit.needsAddTap;
           pendingJoinBoardRef.current = nextPendingJoin;
