@@ -131,7 +131,11 @@ def _checked(card: Any, as_of: datetime) -> tuple[dict, list[dict], list[dict]]:
         and card["market_ids"]
         and isinstance(review.get("compared_entity_ids"), list)
         and isinstance(review.get("compared_market_ids"), list)
-        and all(isinstance(w.get("unsent_quotes"), list) for w in left_out),
+        and all(
+            isinstance(w.get(held), list)
+            for w in left_out
+            for held in ("unsent_quotes", "market_ids", "outcome_ids")
+        ),
         "malformed",
     )
     _require(columns and all(isinstance(r.get("probabilities"), list) for r in rows), "malformed")
@@ -189,20 +193,21 @@ def _draft(card: dict, rows: list[dict], left_out: list[dict]) -> tuple[dict, di
         note += f"The card shows {len(lines)} of them. "
     note += f"Left out: {said}. No leader is named: one that was left out may lead."
     _require(len(note) <= 600, "text_too_long")
-    # The whole comparison and who it leaves out, and not the rows the card has room
-    # for. A quote that moves is not its identity, and neither is a contender that moves
-    # into or out of the six rows drawn: a review of the comparison is asked for once.
+    # The card's name is the group it was staged from: every contender and every market
+    # of it, the ones left out too. Not the rows the card has room for, not the quotes,
+    # and not who is left out today or why. A contender passes another into the six rows
+    # drawn; two contenders trade reasons when one quote is refreshed and another ages
+    # past twelve hours; a contender is left out in place of another that nobody draws.
+    # Each time the card can read the same, word for word, and each time it is the same
+    # group: a review of it is asked for once. Who was compared, who was left out and
+    # why are kept per contender in the record beside the batch.
     markets = sorted({str(m) for m in card["review"]["compared_market_ids"]})
     contenders = sorted({str(eid) for eid in card["review"]["compared_entity_ids"]})
+    theirs = {str(m) for w in left_out for m in w["market_ids"]}
+    group_markets = sorted({*markets, *theirs})
+    group = sorted({*contenders, *(str(w.get("entity_id")) for w in left_out)})
     draft_id = "cu-staged:" + _digest(
-        [
-            card.get("kind"),
-            card["title"].strip(),
-            columns,
-            markets,
-            contenders,
-            sorted((str(w.get("entity_id")), w["reason"]) for w in left_out),
-        ]
+        [card.get("kind"), card["title"].strip(), columns, group_markets, group]
     )
     draft = {
         "draft_id": draft_id,
@@ -236,8 +241,8 @@ def _draft(card: dict, rows: list[dict], left_out: list[dict]) -> tuple[dict, di
                 "name": w.get("name"),
                 "reason": w["reason"],
                 "unsent_quotes": [str(q) for q in w["unsent_quotes"]],
-                "market_ids": [str(m) for m in w.get("market_ids") or ()],
-                "outcome_ids": [str(o) for o in w.get("outcome_ids") or ()],
+                "market_ids": [str(m) for m in w["market_ids"]],
+                "outcome_ids": [str(o) for o in w["outcome_ids"]],
             }
             for w in left_out
         ],

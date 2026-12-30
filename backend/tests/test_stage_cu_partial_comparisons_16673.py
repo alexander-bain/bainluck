@@ -9,6 +9,7 @@ inbox. Every card here is staged by the real builder from invented markets.
 import asyncio
 import inspect
 import json
+import random
 from copy import deepcopy
 from datetime import timedelta
 
@@ -28,6 +29,8 @@ from tests.test_private_card_drafts_857 import (
 from tests.test_discover_cu_staging_16673 import (
     NOW,
     TEAMS,
+    _eight,
+    _eighth,
     _seven,
     _sixth_and_seventh,
     age,
@@ -42,6 +45,7 @@ from tests.test_discover_cu_staging_16673 import (
 )
 
 OLD = {"last_updated": NOW - timedelta(hours=13)}
+QUOTES = ("current_yes_bid", "current_probability", "current_yes_ask")
 
 
 def staged_ladder():
@@ -319,6 +323,8 @@ _NOT_STAGED_CARDS = {
         lambda c: c["review"].update(compared_market_ids="10"),
         lambda c: c["review"]["withheld"][0].pop("unsent_quotes"),
         lambda c: c["review"]["withheld"][0].update(unsent_quotes=None),
+        lambda c: c["review"]["withheld"][0].update(market_ids=50),
+        lambda c: c["review"]["withheld"][0].pop("outcome_ids"),
         lambda c: c["rows"][0].update(probabilities=[0.5]),
         lambda c: c["rows"][0].update(probabilities=[0.5, None, 0.1]),
         lambda c: c["rows"][0].update(probabilities=[0.5, 1.2, 0.1]),
@@ -413,14 +419,21 @@ def test_a_card_is_known_by_what_it_compares_and_not_by_a_quote_that_moves():
     assert again["batch"]["batch_id"] != one([card])["batch"]["batch_id"]
     assert one([deepcopy(card)])["batch"] == one([card])["batch"]
 
+    # Why a contender was left out is in the record and is not the card's name.
     other_reason = deepcopy(card)
     other_reason["review"]["withheld"][0]["reason"] = "missing_probability"
+    told = one([other_reason])
+    assert told["batch"]["drafts"][0]["draft_id"] == draft_id
+    assert told["batch"]["batch_id"] != one([card])["batch"]["batch_id"]
+    assert told["review"]["drafts"][draft_id]["withheld"][0]["reason"] == "missing_probability"
+    other_left_out = deepcopy(card)
+    other_left_out["review"]["withheld"][0]["entity_id"] = 9
     other_markets = deepcopy(card)
     other_markets["review"]["compared_market_ids"].append("99")
     other_contenders = deepcopy(card)
     other_contenders["review"]["compared"] = 5
     other_contenders["review"]["compared_entity_ids"].append(9)
-    for different in (other_reason, other_markets, other_contenders):
+    for different in (other_left_out, other_markets, other_contenders):
         assert one([different])["batch"]["drafts"][0]["draft_id"] != draft_id
 
 
@@ -486,6 +499,160 @@ def test_the_inbox_refuses_the_same_comparison_after_the_rows_changed(setup):  #
         assert set(state) == saved
 
     asyncio.run(through_the_inbox())
+
+
+def eight_read(minutes, old, blank=()):
+    """Eight contenders, read ``minutes`` after ``NOW`` and exported then. ``old`` gives
+    the age in minutes of a contender's middle quote; ``blank`` those with no middle bid."""
+    as_of = NOW + timedelta(minutes=minutes)
+    rows = [*ladder(), *_sixth_and_seventh(), *_eighth()]
+    for contender, age_in_minutes in old.items():
+        middle = of(rows, contender)[1]["outcomes"][0]
+        middle["last_updated"] = as_of - timedelta(minutes=age_in_minutes)
+    for contender in blank:
+        of(rows, contender)[1]["outcomes"][0]["current_yes_bid"] = None
+    (card,) = build_cu_comparisons(
+        rows, _eight(), TEAMS, as_of=as_of, reserved_market_ids=(), stage_partial=True
+    ).staged
+    return exporter.export([card], as_of=as_of)
+
+
+def two_left_out(minutes, seventh_age, eighth_age):
+    """The seventh's and the eighth's middle bids are blank, their quotes as old as given."""
+    return eight_read(minutes, {7: seventh_age, 8: eighth_age}, blank=(7, 8))
+
+
+def test_a_contender_left_out_in_place_of_another_nobody_draws_is_the_same_card():
+    """The table draws the six highest. The seventh and the eighth are below them: with
+    one stale and the other compared, or the other way round, the card reads the same,
+    word for word. One group, one name; who was compared is in the record."""
+    eighth_out = eight_read(0, {8: 12 * 60 + 1})
+    seventh_out = eight_read(15, {7: 12 * 60 + 1})
+    assert _reasons(eighth_out) == {8: "stale_quote"}
+    assert _reasons(seventh_out) == {7: "stale_quote"}
+    assert seventh_out["batch"] == eighth_out["batch"]
+    (a,), (b,) = eighth_out["review"]["drafts"].values(), seventh_out["review"]["drafts"].values()
+    assert a["compared_entity_ids"] == ["1", "2", "3", "4", "5", "6", "7"]
+    assert b["compared_entity_ids"] == ["1", "2", "3", "4", "5", "6", "8"]
+    assert a["market_ids"] != b["market_ids"] and a["shown_market_ids"] == b["shown_market_ids"]
+    # Both left out: fewer are compared and the note says so. Still the same group.
+    both_out = eight_read(15, {7: 12 * 60 + 1, 8: 12 * 60 + 16})
+    (draft,) = both_out["batch"]["drafts"]
+    assert draft["draft_id"] == eighth_out["batch"]["drafts"][0]["draft_id"]
+    assert draft["card"]["footer_note"].startswith("6 of 8 contenders are compared. Left out: 2 ")
+    assert both_out["batch"]["batch_id"] != eighth_out["batch"]["batch_id"]
+
+
+def _reasons(out):
+    (entry,) = out["review"]["drafts"].values()
+    return {w["entity_id"]: w["reason"] for w in entry["withheld"]}
+
+
+def test_two_contenders_that_trade_reasons_do_not_make_a_second_card(setup):  # noqa: F811
+    """The Checker's second case on #16973. Two contenders are left out, one for a stale
+    quote and one for an incomplete one. A quarter of an hour on, the stale quote has
+    been refreshed (its bid still blank) and the other has aged past twelve hours: the
+    reasons have traded places and the card reads the same, word for word. It is the
+    same draft in the same batch, and the inbox takes it as a retry of the first."""
+    _, state, _ = setup
+    first = two_left_out(0, 12 * 60 + 1, 12 * 60 - 1)
+    swapped = two_left_out(15, 0, 12 * 60 + 14)
+    assert _reasons(first) == {7: "stale_quote", 8: "missing_probability"}
+    assert _reasons(swapped) == {7: "missing_probability", 8: "stale_quote"}
+    assert swapped["batch"] == first["batch"]
+    (draft,) = first["batch"]["drafts"]
+    assert "Left out: 1 with a quote older than twelve hours, 1 with an incomplete quote." in (
+        draft["card"]["footer_note"]
+    )
+    # One of the two reasons changes and the other does not: the note reads differently,
+    # so it is another batch, and still the same comparison under the same name.
+    both_stale = two_left_out(15, 12 * 60 + 16, 12 * 60 + 14)
+    assert _reasons(both_stale) == {7: "stale_quote", 8: "stale_quote"}
+    assert both_stale["batch"]["batch_id"] != first["batch"]["batch_id"]
+    assert both_stale["batch"]["drafts"][0]["draft_id"] == draft["draft_id"]
+    assert both_stale["batch"]["drafts"][0]["card"] != draft["card"]
+
+    async def through_the_inbox():
+        assert (await upload(first["batch"])).status_code == 200
+        async with client("o") as c:
+            graded = await c.post(
+                WRITE,
+                json={
+                    "batch_id": first["batch"]["batch_id"],
+                    "item_key": draft["draft_id"],
+                    "position": 1,
+                    "answer": VALUE[0],
+                    "note": None,
+                },
+            )
+            assert graded.status_code == 200, graded.text
+        saved = set(state)
+        again = await upload(swapped["batch"])
+        assert again.status_code == 200 and again.json() == {
+            "batch_id": first["batch"]["batch_id"],
+            "count": 1,
+        }
+        refused = await upload(both_stale["batch"])
+        assert refused.status_code == 409 and "already imported" in refused.text
+        async with client("o") as c:
+            missing = await c.get(ROOT + "/batch/" + both_stale["batch"]["batch_id"])
+            assert missing.status_code == 404
+        assert set(state) == saved
+
+    asyncio.run(through_the_inbox())
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_whatever_the_quotes_do_one_group_has_one_name(seed):
+    """Asked at random: every price moved, and up to three of the eight contenders left
+    out for a stale quote, a blank bid, a blank ask or a blank probability, read at any
+    minute of an hour. Every card staged from the group goes out under the same name,
+    and two that read the same are the same batch."""
+    rng = random.Random(seed)
+    names, by_text = set(), {}
+    for _ in range(60):
+        as_of = NOW + timedelta(minutes=rng.randrange(60))
+        rows = [*ladder(), *_sixth_and_seventh(), *_eighth()]
+        for contender in range(1, 9):
+            top = rng.randrange(50, 81) / 100
+            for rung, market in enumerate(of(rows, contender)):
+                p = round(top - rung * 0.17, 2)
+                market["outcomes"][0].update(
+                    current_probability=p, current_yes_bid=p - 0.02, current_yes_ask=p + 0.02
+                )
+        for contender in rng.sample(range(1, 9), rng.randrange(1, 4)):
+            leg = rng.choice(of(rows, contender))["outcomes"][0]
+            fault = rng.choice(("stale", *QUOTES))
+            if fault == "stale":
+                leg["last_updated"] = as_of - timedelta(hours=12, minutes=rng.randrange(1, 90))
+            else:
+                leg[fault] = None
+        staged = build_cu_comparisons(
+            rows, _eight(), TEAMS, as_of=as_of, reserved_market_ids=(), stage_partial=True
+        ).staged
+        assert len(staged) == 1
+        out = exporter.export(staged, as_of=as_of)
+        (draft,) = out["batch"]["drafts"]
+        names.add(draft["draft_id"])
+        text = json.dumps(draft["card"], sort_keys=True)
+        assert by_text.setdefault(text, out["batch"]["batch_id"]) == out["batch"]["batch_id"]
+    assert len(names) == 1 and len(by_text) > 30
+    # Another group (the same contenders but one) is another name.
+    assert one([staged_seven()])["batch"]["drafts"][0]["draft_id"] not in names
+
+
+def test_a_podium_is_one_card_whichever_contender_its_fields_leave_out():
+    """Shared fields: the left-out contender's markets are the fields themselves."""
+    ids = set()
+    for option in (2, 3):
+        rows = podium()
+        age(rows[1], 13, option=option)
+        (card,) = stage(rows).staged
+        out = one([card])
+        ids.add(out["batch"]["drafts"][0]["draft_id"])
+        (entry,) = out["review"]["drafts"].values()
+        assert entry["left_out"] == 1 and len(entry["compared_entity_ids"]) == 4
+    assert len(ids) == 1
 
 
 def test_a_blank_bid_is_an_incomplete_quote_and_not_a_contender_with_no_price():
