@@ -203,6 +203,19 @@ describe("#15273: an ad visitor's five-card score, on its own screen or in a bar
     expect(funnel().filter((step) => step === "five_card_result")).toHaveLength(1);
   });
 
+  it("a bar shown by the link's own ?look=b counts nobody, on either side of a share", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(0);
+    await open(`${AD}&look=b`);
+    await playToScore();
+    await click("five-card-bar-open");
+    const share = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "share", { configurable: true, value: share });
+    await click("ask-a-friend-send");
+    Reflect.deleteProperty(navigator, "share");
+    expect(new URL(share.mock.calls[0][0].url).searchParams.get("utm_content")).toBe("five_card_surprise_other");
+    expect(counted()).toEqual([]);
+  });
+
   it("b: time on card 6 counts before and after a look at the score, and the look doesn't", async () => {
     const wait = (seconds: number) => jest.setSystemTime(Date.now() + seconds * 1000);
     jest.spyOn(Math, "random").mockReturnValue(0.9);
