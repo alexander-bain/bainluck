@@ -6,7 +6,7 @@
 import { useState } from "react";
 
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
-import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { dailyFunnelStepCounted, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { FIVE_CARD_OTHER_TAG, fiveCardInvite, INVITE_TEST, INVITE_VERSIONS, type Invite } from "@/lib/guess/fiveCardInvite";
 import { cardToSend } from "@/lib/guess/surprise";
 import type { GamePack } from "@/lib/guess/types";
@@ -63,7 +63,9 @@ export function FiveCardShare({
   const url = questionShareUrl(pack, pick, tag, index);
   const sent = (method: "native_share" | "copy" | "text_message") => {
     recordFunnelStep("G", "invite_sent", { flushImmediately: true });
-    if (isToday) recordDailyFunnelStep("five_card_share", { roundKey: pack.id });
+    if (isToday && dailyFunnelStepCounted("five_card_result", pack.id)) {
+      recordDailyFunnelStep("five_card_share", { roundKey: pack.id });
+    }
     trackGuessLinkShare({
       guess_day: pack.id,
       share_method: method,

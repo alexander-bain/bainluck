@@ -43,6 +43,7 @@ import { BoardErrorBanner } from "./BoardErrors";
 import { AdminHiddenPanel, BlockedNamesUndoStrip } from "./BoardModeration";
 import { tintFor } from "./CardFace";
 import { buildChartData, GameChartsPair } from "./DailyBoard";
+import { BotsResult } from "./BotsResult";
 import { EditionNotices, Header } from "./DailyHeader";
 import { PANEL, PRIMARY, QUIET } from "./playStyles";
 import { PublicBoardPanel } from "./PublicBoardPanel";
@@ -108,7 +109,7 @@ export function dailyResults(daily: Daily) {
     primaryEntryId, myEntryIds, foreignOrPendingJoinedOwner, handleUnhideEntry, handleUnblockName,
     flushDailyAndForecastPending, persistOddlyFunReminder, startReminderSignIn, activeRefusedBoardName,
     commitUnnamedPlayerName, renameUnnamedBoardEntry, renameConflictAndSave, retrySave, voteFun, hashPart,
-    buildChallengeShareUrl, url, boardAdminModeration, boardReport, boardBlock,
+    buildChallengeShareUrl, url, boardAdminModeration, boardReport, boardBlock, bots,
   } = daily;
 
   const final = standings(pack, board, total);
@@ -630,6 +631,8 @@ export function dailyResults(daily: Daily) {
             </div>
           );
         })()}
+
+        {solo && me && <BotsResult pack={pack} mine={totalPoints(pack, me)} bots={bots} />}
 
         {!isLegacyPack && isToday && (
           <p className="text-center text-sm font-semibold text-text-primary" data-testid="daily-next-cards-note">

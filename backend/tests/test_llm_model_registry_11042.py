@@ -365,7 +365,7 @@ def test_five_tasks_are_held_on_the_old_model_and_every_other_one_asks_the_repla
     held = {t for t in others if default_model_for_task(t) == LEGACY_MODEL}
     moved = others - held
     assert held == HELD_ON_THE_OLD_MODEL
-    assert (len(TASKS), len(TASKS) - len(others), len(held), len(moved)) == (34, 5, 5, 24)
+    assert (len(TASKS), len(TASKS) - len(others), len(held), len(moved)) == (35, 6, 5, 24)
     new_shape = {"model": REPLACEMENT_MODEL, "max_completion_tokens": 50, "reasoning_effort": "none", "temperature": 0.2}
     old_shape = {"model": LEGACY_MODEL, "max_tokens": 50, "temperature": 0.2}
 
@@ -513,7 +513,8 @@ def _effort_sent(task, **more):
 
 def test_each_claude_task_asks_for_the_effort_it_asked_for_before():
     """The registry's answer with nothing configured. The second look's "high" used to be
-    a constant beside its two calls (Call 187); the others are their model's own."""
+    a constant beside its two calls (Call 187), and the /guess bot's "low" keeps its night
+    under its cap (#15273); the others are their model's own."""
     claude = {t for t in TASKS if MODELS[default_model_for_task(t)].provider == "anthropic"}
     assert {task: _effort_sent(task) for task in claude} == {
         "fun_scout_sets": None,
@@ -521,9 +522,13 @@ def test_each_claude_task_asks_for_the_effort_it_asked_for_before():
         "guess_daily_second_look": "high",
         "guess_rodeo_writer": "max",
         "discover_card_lines": "max",
+        "guess_bot_play": "low",
     }
     assert llm_models.default_effort_for_task("guess_daily_second_look") == "high"
-    assert {t for t in TASKS if llm_models.default_effort_for_task(t)} == {"guess_daily_second_look"}
+    assert {t for t in TASKS if llm_models.default_effort_for_task(t)} == {
+        "guess_daily_second_look",
+        "guess_bot_play",
+    }
     # No effort is ever sent to a model of the other family.
     assert all(_effort_sent(t) is None for t in set(TASKS) - claude)
 
