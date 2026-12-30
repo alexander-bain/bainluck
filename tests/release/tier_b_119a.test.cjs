@@ -15,7 +15,8 @@ const file = process.env.TIER_B_FILE || path.resolve(__dirname, '../../tools/rel
 const policy = () => require(file);
 const repoRoot = path.resolve(__dirname, '../..');
 
-const APPROVED = [{id: 1, user: {login: 'claude[bot]'}, state: 'APPROVED', commit_id: 'head'}];
+const APPROVED = [{id: 1, user: {login: 'claude[bot]'}, state: 'APPROVED', commit_id: 'head',
+  body: 'Reviewed head head.'}];
 const pr = body => ({number: 7, state: 'open', user: {login: 'author'}, head: {sha: 'head'},
   labels: [{name: 'tier-b'}], body});
 
@@ -200,7 +201,7 @@ test('iOS test targets are not reader-visible; the app and the Watch app are (#1
 
 // ── 235: A (Alex, Wed Nov 18 2026): labelled `not needed`, confirmed by the bot ──
 const CONFIRMED = [{id: 2, user: {login: 'claude[bot]'}, state: 'APPROVED', commit_id: 'head',
-  body: 'Verified the diff.\nLabel confirmed: switched off — GROUPING_V5 is read in feed.py and defaults off.'}];
+  body: 'Reviewed head head. Verified the diff.\nLabel confirmed: switched off — GROUPING_V5 is read in feed.py and defaults off.'}];
 const files = (...names) => names.map(filename => ({filename}));
 
 test('235: A labels are read into one of three categories, and unknown labels stay 119-A', () => {
