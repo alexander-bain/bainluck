@@ -170,6 +170,28 @@ describe("the numbers a reader sees are the ones the collector reads", () => {
   });
 });
 
+describe("a ladder whose amounts share 100, and the page it opens", () => {
+  const ladders = CONTRACT.cards.filter((c) => c.name.startsWith("a ladder whose amounts share 100"));
+  const pageOf = (id: number) => CONTRACT.pages.find((c) => c.page.id === id)!;
+  /** What a card that rounds each chance by itself would say. */
+  const rounded = (chance: number) => `${Math.round((chance * 1000) / 10)}%`;
+
+  test.each(ladders.map((c) => [c.name, c] as const))("%s", (_name, c) => {
+    const data = c.item.data as unknown as FeedFuturesData & { id: number };
+    const page = pageOf(data.id);
+    // Each amount beside its number, as drawn: the numbers alone could be in the wrong rows.
+    const drawn = lines(card(c.item as unknown as FeedItem)).join(" ").replace(/ %/g, "%");
+    const said = c.draws.map((amount) => [amount, drawn.split(`${amount} `)[1]?.match(/^\S*?\d+%/)?.[0]]);
+    expect(Object.fromEntries(said)).toEqual(page.prints);
+    // And the case is one where rounding gives another number, below the three highest.
+    const lower = page.page.outcomes.slice(3) as Array<{ name: string; probability: number }>;
+    const wrong = lower.filter((o) => rounded(o.probability) !== (page.prints as unknown as Prints)[o.name]);
+    expect(wrong.length).toBeGreaterThan(0);
+  });
+
+  test("there are four of them", () => expect(ladders).toHaveLength(4));
+});
+
 describe("the percent served with an answer", () => {
   const top_outcomes = [
     { id: 1, name: "Above 10", probability: 0.795, rendered_percent: 79 },
@@ -186,6 +208,29 @@ describe("the percent served with an answer", () => {
     expect(servedPercentFor({ top_outcomes }, { label: "above 10 ", probability: 0.795 })).toBe(79);
     expect(servedPercentFor({ top_outcomes }, { label: "Above 10", probability: 0.7 })).toBeNull();
     expect(servedPercentFor({ top_outcomes: [] }, { label: "Above 10", probability: 0.795 })).toBeNull();
+  });
+
+  test("is on the board row of an answer below the three highest, which keeps its own", () => {
+    const amount = (label: string, probability: number, rendered_percent?: number | null) => ({ label, probability, rendered_percent });
+    const data = {
+      top_outcomes,
+      discover_card: {
+        distribution_outcomes: [
+          amount("Above 10", 0.795, 78),
+          amount("Above 40", 0.31, 29),
+          amount("Above 50", 0.31, null),
+          amount(" ABOVE 60", 0.045, 4),
+        ],
+      },
+    };
+    const percent = (label: string, probability: number | null) => servedPercentFor(data, { label, probability });
+    expect(percent("Above 10", 0.795)).toBe(79); // its own among the highest comes first
+    expect(percent("Above 40", 0.31)).toBe(29); // then its own row, not the 31 of a higher one
+    expect(percent("Above 50", 0.31)).toBe(31); // a row without one, then a higher answer's
+    expect(percent("Above 60 ", 0.045)).toBe(4);
+    expect(percent("Above 60", 0.055)).toBeNull(); // its price has moved since
+    expect(percent("Above 70", 0.045)).toBeNull(); // another amount's share is not its own
+    expect(percent("Above 60", null)).toBeNull();
   });
 
   test("goes to a race's rows only with the rows themselves, for all of them or none", () => {

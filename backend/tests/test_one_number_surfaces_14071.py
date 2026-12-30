@@ -645,6 +645,32 @@ def test_a_rung_whose_price_has_moved_since_wears_no_served_percent():
     assert [n.text for n in sr.on_a_market_card(card, "card")] == ["79%", "70%"]
 
 
+def test_a_rung_below_the_three_highest_wears_the_share_on_its_own_board_row():
+    top = [{"id": 1, "name": "$30", "probability": 0.12, "rendered_percent": 12}]
+    rungs = [("$30", 0.12), ("$40", 0.12), ("$50", 0.12), ("$60", 0.045), ("$70", 0.5)]
+    board = [("$30", 0.12, 13), ("$40", 0.12, 11), ("$60", 0.045, 4), ("$70", 0.6, 60)]
+    card = {
+        "id": 5,
+        "top_outcomes": top,
+        "discover_card": {
+            "suggested_format": "threshold_heatmap",
+            "field_is_a_race": True,
+            "threshold_points": [{"label": n, "probability": p} for n, p in rungs],
+            "distribution_outcomes": [
+                {"label": n, "probability": p, "rendered_percent": w}
+                for n, p, w in board
+            ],
+        },
+    }
+    assert {n.name: n.text for n in sr.on_a_market_card(card, "card")} == {
+        "$30": "12%",  # its own among the three highest
+        "$40": "11%",  # its own row, at the same price
+        "$50": "12%",  # no row: a highest answer at its price
+        "$60": "4%",  # its own row, where rounding says 5%
+        "$70": "50%",  # its row came with another price
+    }
+
+
 def test_a_races_row_without_its_own_share_rounds_itself():
     """The website never gives a race's row the percent of another answer."""
     top = [
