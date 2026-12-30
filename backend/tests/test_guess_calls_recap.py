@@ -645,6 +645,88 @@ class TestBuildCallsRecapPure:
         assert item["now_display"] == "43%"
         assert item["delta_pp"] == 13
 
+    @pytest.mark.parametrize(
+        "label,yes_prob,yes_bid,yes_ask,no_prob,no_bid,no_ask,expected_withheld,expected_pct,expected_delta",
+        [
+            # Wide empty-book midpoint (withheld) and tight control (allowed)
+            ("empty_book_50_1_99", "0.500000", "0.0100", "0.9900", "0.500000", "0.0100", "0.9900", True, None, None),
+            ("tight_book_50_49_51", "0.500000", "0.4900", "0.5100", "0.500000", "0.4900", "0.5100", False, 50, 10),
+            # Book-contradicted high stored probability (withheld) and aligned control (allowed)
+            ("refuted_65_39_41", "0.650000", "0.3900", "0.4100", "0.350000", "0.5900", "0.6100", True, None, None),
+            ("aligned_65_64_66", "0.650000", "0.6400", "0.6600", "0.350000", "0.3400", "0.3600", False, 65, 25),
+            # Book-contradicted low stored probability (withheld) and aligned control (allowed)
+            ("refuted_15_39_41", "0.150000", "0.3900", "0.4100", "0.850000", "0.5900", "0.6100", True, None, None),
+            ("aligned_15_14_16", "0.150000", "0.1400", "0.1600", "0.850000", "0.8400", "0.8600", False, 15, -25),
+        ],
+    )
+    @pytest.mark.parametrize("reverse_outcomes", [False, True])
+    @pytest.mark.parametrize("inferred_outcome", [False, True])
+    @pytest.mark.parametrize("age_minutes", [15, 360])
+    def test_full_per_leg_price_screen_24_withheld_and_24_controls(
+        self,
+        label,
+        yes_prob,
+        yes_bid,
+        yes_ask,
+        no_prob,
+        no_bid,
+        no_ask,
+        expected_withheld,
+        expected_pct,
+        expected_delta,
+        reverse_outcomes,
+        inferred_outcome,
+        age_minutes,
+    ):
+        updated = NOW - timedelta(minutes=age_minutes)
+        ans = _mk_answer(
+            id=1,
+            market_id=630,
+            outcome_id=None if inferred_outcome else 6301,
+            answer_value=40,
+            guess_value=45,
+        )
+        mkt = _mk_market(630, source="kalshi", status="open", mutually_exclusive=True)
+        pair = [
+            _mk_outcome(
+                6301,
+                630,
+                name="Yes",
+                current_probability=Decimal(yes_prob),
+                current_yes_bid=Decimal(yes_bid),
+                current_yes_ask=Decimal(yes_ask),
+                volume=None,
+                price_changed_at=None,
+                last_updated=updated,
+            ),
+            _mk_outcome(
+                6302,
+                630,
+                name="No",
+                current_probability=Decimal(no_prob),
+                current_yes_bid=Decimal(no_bid),
+                current_yes_ask=Decimal(no_ask),
+                volume=None,
+                price_changed_at=None,
+                last_updated=updated,
+            ),
+        ]
+        if reverse_outcomes:
+            pair.reverse()
+        outcomes = {o["id"]: o for o in pair}
+        res = build_calls_recap([ans], {630: mkt}, outcomes, now=NOW)
+        if expected_withheld:
+            assert res["items"] == [], label
+            assert res["withheld_count"] == 1, label
+            assert res["moved_count"] == 0, label
+        else:
+            assert len(res["items"]) == 1, label
+            item = res["items"][0]
+            assert item["outcome_id"] == 6301, label
+            assert item["now_pct"] == expected_pct, label
+            assert item["now_display"] == f"{expected_pct}%", label
+            assert item["delta_pp"] == expected_delta, label
+
 
 class _SyncAsyncSession:
     def __init__(self, session):
@@ -940,3 +1022,51 @@ async def test_calls_recap_route_enforces_418a_and_whole_field_percent_parity():
     assert by_mid[7104]["now_pct"] == 43
     assert by_mid[7104]["now_display"] == "43%"
     assert by_mid[7104]["delta_pp"] == 13
+
+
+@pytest.mark.asyncio
+async def test_calls_recap_route_withholds_empty_book_and_book_refuted_open_quotes():
+    session = _setup_recap_db()
+    _seed_user(session, 1, "screen_player")
+    recent_day = today_pt() - timedelta(days=1)
+    now_utc = datetime.now(timezone.utc)
+
+    cases = [
+        # (market_id, yes_p, yes_b, yes_a, no_p, no_b, no_a, day_offset)
+        (7201, "0.500000", "0.0100", "0.9900", "0.500000", "0.0100", "0.9900", 0),  # empty book -> withheld
+        (7202, "0.500000", "0.4900", "0.5100", "0.500000", "0.4900", "0.5100", 1),  # tight book -> +10 pts
+        (7203, "0.650000", "0.3900", "0.4100", "0.350000", "0.5900", "0.6100", 2),  # refuted high -> withheld
+        (7204, "0.650000", "0.6400", "0.6600", "0.350000", "0.3400", "0.3600", 3),  # aligned high -> +25 pts
+        (7205, "0.150000", "0.3900", "0.4100", "0.850000", "0.5900", "0.6100", 4),  # refuted low -> withheld
+        (7206, "0.150000", "0.1400", "0.1600", "0.850000", "0.8400", "0.8600", 5),  # aligned low -> -25 pts
+    ]
+    for idx, (mid, yp, yb, ya, np_, nb, na, off) in enumerate(cases, start=1):
+        session.add(FuturesMarket(id=mid, source="kalshi", external_id=f"KX-{mid}", name=f"Screen Case {mid}", status="open", mutually_exclusive=True))
+        session.add_all([
+            FuturesOutcome(id=mid * 10 + 1, market_id=mid, external_id=f"KX-{mid}-Y", name="Yes", current_probability=Decimal(yp), current_yes_bid=Decimal(yb), current_yes_ask=Decimal(ya), is_winner=False, last_updated=now_utc - timedelta(minutes=15)),
+            FuturesOutcome(id=mid * 10 + 2, market_id=mid, external_id=f"KX-{mid}-N", name="No", current_probability=Decimal(np_), current_yes_bid=Decimal(nb), current_yes_ask=Decimal(na), is_winner=False, last_updated=now_utc - timedelta(minutes=15)),
+        ])
+        _seed_game_answer(session, user_id=1, game_id=200 + idx, card_id=f"d-{mid}", market_id=mid, outcome_id=None, day=recent_day - timedelta(days=off), answer_value=40, guess_value=45)
+    session.commit()
+
+    async def _override_db():
+        yield _SyncAsyncSession(session)
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[auth_deps.get_current_user] = lambda: SimpleNamespace(id=1)
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/api/guess/me/calls-recap?limit=6")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["withheld_count"] == 3
+    assert body["moved_count"] == 3
+    by_mid = {item["market_id"]: item for item in body["items"]}
+    assert set(by_mid) == {7202, 7204, 7206}
+    assert by_mid[7202]["now_display"] == "50%" and by_mid[7202]["delta_pp"] == 10
+    assert by_mid[7204]["now_display"] == "65%" and by_mid[7204]["delta_pp"] == 25
+    assert by_mid[7206]["now_display"] == "15%" and by_mid[7206]["delta_pp"] == -25

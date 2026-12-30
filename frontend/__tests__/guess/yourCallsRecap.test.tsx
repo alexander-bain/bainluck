@@ -414,6 +414,70 @@ describe("YourCallsRecapStrip", () => {
     expect(host.querySelector('[data-testid="recap-outcome-9302-93021"]')?.textContent).toBe("Yes");
   });
 
+  test("mounted strip withholds empty-book/refuted empty payloads and displays aligned book controls", async () => {
+    const alignedControls: CallsRecapResponse = {
+      ...SAMPLE_RECAP,
+      checked_count: 6,
+      withheld_count: 3,
+      settled_count: 0,
+      moved_count: 3,
+      items: [
+        {
+          ...SAMPLE_RECAP.items[2],
+          market_id: 9401,
+          outcome_id: 94011,
+          outcome_name: "Yes",
+          title: "Tight midpoint control",
+          then_pct: 40,
+          then_display: "40%",
+          now_pct: 50,
+          now_display: "50%",
+          delta_pp: 10,
+          you_picked_pct: 45,
+          href: "/futures/9401",
+        },
+        {
+          ...SAMPLE_RECAP.items[2],
+          market_id: 9402,
+          outcome_id: 94021,
+          outcome_name: "Yes",
+          title: "Aligned high book control",
+          then_pct: 40,
+          then_display: "40%",
+          now_pct: 65,
+          now_display: "65%",
+          delta_pp: 25,
+          you_picked_pct: 45,
+          href: "/futures/9402",
+        },
+        {
+          ...SAMPLE_RECAP.items[2],
+          market_id: 9403,
+          outcome_id: 94031,
+          outcome_name: "Yes",
+          title: "Aligned low book control",
+          then_pct: 40,
+          then_display: "40%",
+          now_pct: 15,
+          now_display: "15%",
+          delta_pp: -25,
+          you_picked_pct: 45,
+          href: "/futures/9403",
+        },
+      ],
+    };
+    await act(async () => {
+      root.render(<YourCallsRecapStrip playedToday={false} preloaded={alignedControls} />);
+    });
+    expect(host.querySelector('[data-testid="recap-item-9401"]')?.textContent).toContain("+10 pts");
+    expect(host.querySelector('[data-testid="recap-item-9401"]')?.textContent).toContain("Now 50%");
+    expect(host.querySelector('[data-testid="recap-outcome-9401-94011"]')?.textContent).toBe("Yes");
+    expect(host.querySelector('[data-testid="recap-item-9402"]')?.textContent).toContain("+25 pts");
+    expect(host.querySelector('[data-testid="recap-item-9402"]')?.textContent).toContain("Now 65%");
+    expect(host.querySelector('[data-testid="recap-item-9403"]')?.textContent).toContain("-25 pts");
+    expect(host.querySelector('[data-testid="recap-item-9403"]')?.textContent).toContain("Now 15%");
+  });
+
   test("protocol-relative external href falls back safely to /futures/<id>", async () => {
     const unsafe: CallsRecapResponse = {
       ...SAMPLE_RECAP,

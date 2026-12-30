@@ -23,6 +23,7 @@ from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from typing import Any
 
+from app.utils.futures_price_screen import free_per_leg_withheld_outcome_ids
 from app.utils.graded_card import rendered_percent
 from app.utils.guess_served_cards import Target, bank_card_number, true_target
 from app.utils.kit_container_page_builder import _pct_display
@@ -84,6 +85,23 @@ def _get(obj: Any, key: str, default: Any = None) -> Any:
 def _as_attr_view(obj: Any) -> Any:
     if isinstance(obj, Mapping):
         return SimpleNamespace(**obj)
+    return obj
+
+
+def _as_outcome_screen_view(obj: Any) -> Any:
+    if isinstance(obj, Mapping):
+        data = {
+            "id": None,
+            "current_probability": None,
+            "current_yes_bid": None,
+            "current_yes_ask": None,
+            "volume": None,
+            "price_changed_at": None,
+            "resolution_source": None,
+            "is_winner": None,
+        }
+        data.update(obj)
+        return SimpleNamespace(**data)
     return obj
 
 
@@ -193,16 +211,19 @@ def _compute_open_field_allocation(
     now_utc: datetime,
     max_open_quote_age_s: int,
 ) -> tuple[dict[int, int], set[int]]:
-    """Compute whole-field display percents and 418-A withheld IDs for an open market.
+    """Compute whole-field display percents and per-leg withheld IDs for an open market.
 
-    Reuses the detail page's shared helpers (``open_kalshi_yes_bid``,
-    ``mark_kalshi_ask_ceilings``, ``display_field_is_complete``, and
-    ``normalize_display_probs``) before the 5-point recap cutoff is checked.
+    Reuses the detail page's full zero-DB per-leg price screen
+    (``free_per_leg_withheld_outcome_ids``: book-refuted, empty-book midpoint, and
+    Ruling 418-A zero-bid) plus ``mark_kalshi_ask_ceilings``,
+    ``display_field_is_complete``, and ``normalize_display_probs`` before the
+    5-point recap cutoff is checked.
     """
     market_view = _as_attr_view(market)
     source_views: dict[int, Any] = {}
+    screen_views: dict[int, Any] = {}
     rows: list[dict[str, Any]] = []
-    no_bid_ids: set[int] = set()
+    screen_withheld_ids: set[int] = set()
     withheld_ids: set[int] = set()
     stale_ids: set[int] = set()
 
@@ -212,6 +233,20 @@ def _compute_open_field_allocation(
             continue
         o_view = _as_attr_view(outcome)
         source_views[oid] = o_view
+        screen_views[oid] = _as_outcome_screen_view(outcome)
+
+    market_screen_view = SimpleNamespace(
+        source=_get(market, "source"),
+        status=_get(market, "status", "open"),
+        outcomes=list(screen_views.values()),
+    )
+    screen_withheld_ids |= free_per_leg_withheld_outcome_ids(market_screen_view)
+
+    for outcome in market_outcomes:
+        oid = _strict_int(_get(outcome, "id"))
+        if oid is None or oid <= 0:
+            continue
+        o_view = source_views[oid]
         updated_utc = _to_utc(_get(outcome, "last_updated"))
         is_fresh = (
             updated_utc is not None
@@ -224,16 +259,18 @@ def _compute_open_field_allocation(
         bad_prob = prob is None or not (0.0 < prob < 1.0)
         is_no_bid = _is_zero_bid_open_kalshi(market_view, o_view)
         if is_no_bid:
-            no_bid_ids.add(oid)
-            withheld_ids.add(oid)
-        elif bad_prob or not is_fresh:
+            screen_withheld_ids.add(oid)
+        is_screened_out = oid in screen_withheld_ids
+        if is_screened_out or bad_prob or not is_fresh:
             withheld_ids.add(oid)
 
         rows.append(
             {
                 "id": oid,
                 "name": str(_get(outcome, "name") or "").strip(),
-                "probability": None if (is_no_bid or bad_prob or not is_fresh) else prob,
+                "probability": None
+                if (is_screened_out or bad_prob or not is_fresh)
+                else prob,
                 "is_winner": _get(outcome, "is_winner"),
                 "resolution_source": _get(outcome, "resolution_source"),
             }
@@ -267,7 +304,7 @@ def _compute_open_field_allocation(
         pct = row.get("rendered_percent")
         if isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100:
             percents[int(row["id"])] = pct
-    return percents, no_bid_ids
+    return percents, screen_withheld_ids
 
 
 def _build_item(
