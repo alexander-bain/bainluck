@@ -1,0 +1,470 @@
+"""#16355 Slice 3: joined benchmark audit, #16490 Arena guard, provenance & offline CLI.
+
+Uses invented names and historical 2024 timestamps (wall-clock safe under #12252).
+Tests all five deterministic classifications, unanswered pre-seal Arena offer
+contamination (#16490), historical backfill separation, incomplete-trial sealed
+withholding (including readonly-token 403), zero grader PII, auth, and offline
+CLI verification.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(_type, _compiler, **_kw):
+    return "JSON"
+
+from app.main import app
+from app.models.models import (
+    DurableStateSnapshot,
+    RankingGrade,
+    ResearchTrialManifest,
+)
+from app.routes import admin_trial_manifests as route_mod
+from app.routes import admin_utils
+from app.services import get_db
+from app.services.trial_manifests import audit_trial_manifest_benchmark
+from app.utils.trial_manifest_contract import (
+    BENCHMARK_AUDIT_SCHEMA_VERSION,
+    PROVENANCE_HISTORICAL,
+    PROVENANCE_LIVE,
+    anonymize_grader_id,
+    classify_benchmark_item,
+    validate_trial_manifest_input,
+)
+from app.utils.trial_manifest_verifier import (
+    EXIT_COVERAGE_ERROR,
+    EXIT_MALFORMED,
+    EXIT_OK,
+    EXIT_TEMPORAL_ERROR,
+    verify_manifest_bundle,
+)
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+CLI_PATH = BACKEND_DIR / "scripts" / "evals" / "verify_trial_manifest.py"
+
+ADMIN_KEY = "-".join(["admin", "key", "for", "16355", "slice3"])
+READONLY_KEY = "-".join(["readonly", "token", "for", "16355", "slice3", "joined", "audit"])
+assert len(READONLY_KEY) >= admin_utils.READONLY_TOKEN_MIN_LENGTH
+
+SEAL_TS = datetime(2024, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+SEALED_SECRET = "SEALED_ARM_GAMMA_9921"
+GRADER_EMAIL = "private-grader@example.com"
+
+
+class _AsyncAdapter:
+    """Thin async shim around a sync SQLAlchemy SQLite Session."""
+
+    def __init__(self, session: Session):
+        self._s = session
+
+    async def execute(self, stmt, params=None):
+        return self._s.execute(stmt, params or {})
+
+
+def _make_sqlite_session() -> tuple[Session, object]:
+    engine = create_engine("sqlite://")
+    ResearchTrialManifest.__table__.create(engine)
+    RankingGrade.__table__.create(engine)
+    DurableStateSnapshot.__table__.create(engine)
+    return Session(engine), engine
+
+
+def _seed_manifest(
+    session: Session,
+    *,
+    row_id: int = 1,
+    trial_key: str,
+    batch_id: str,
+    item_keys: list[str],
+    is_historical_backfill: bool = False,
+    historical_frozen_at: datetime | None = None,
+) -> ResearchTrialManifest:
+    sealed_payload = {
+        "items": {
+            k: {"item_key": k, "arm": SEALED_SECRET, "score": 0.75}
+            for k in item_keys
+        }
+    }
+    validated = validate_trial_manifest_input(
+        trial_key=trial_key,
+        batch_id=batch_id,
+        snapshot_id="snap-2024-06",
+        item_count=len(item_keys),
+        sealed_payload=sealed_payload,
+        public_metadata={"wave": 3, "surface": "mixed"},
+        is_historical_backfill=is_historical_backfill,
+        historical_frozen_at=historical_frozen_at,
+        created_by="unit_test",
+    )
+    row = ResearchTrialManifest(
+        id=row_id,
+        trial_key=validated.trial_key,
+        batch_id=validated.batch_id,
+        snapshot_id=validated.snapshot_id,
+        schema_version=validated.schema_version,
+        manifest_sha256=validated.manifest_sha256,
+        item_count=validated.item_count,
+        is_historical_backfill=validated.is_historical_backfill,
+        public_metadata=validated.public_metadata,
+        sealed_payload=validated.sealed_payload,
+        frozen_at=SEAL_TS,
+        historical_frozen_at=validated.historical_frozen_at,
+        created_by=validated.created_by,
+    )
+    session.add(row)
+    session.commit()
+    return row
+
+
+def _add_snapshot(session: Session, identity: str, schema: str, payload: dict) -> None:
+    session.add(
+        DurableStateSnapshot(
+            identity=identity,
+            schema_version=schema,
+            generation=1,
+            generated_at=SEAL_TS + timedelta(hours=1),
+            payload=payload,
+            checksum="0" * 64,
+            complete=True,
+            source="unit_test",
+        )
+    )
+
+
+def test_classify_benchmark_item_all_five_and_16490_order():
+    t_before = SEAL_TS - timedelta(minutes=10)
+    t_shown = SEAL_TS + timedelta(minutes=10)
+    t_answer = SEAL_TS + timedelta(minutes=20)
+
+    assert (
+        classify_benchmark_item(
+            is_historical_backfill=True,
+            sealed_at=SEAL_TS,
+            earliest_first_shown_at=t_shown,
+            answered_at=t_answer,
+        )
+        == "historical_backfill"
+    )
+    # #16490: unanswered Arena offer dealt before seal MUST contaminate immediately.
+    assert (
+        classify_benchmark_item(
+            is_historical_backfill=False,
+            sealed_at=SEAL_TS,
+            earliest_first_shown_at=t_before,
+            answered_at=None,
+        )
+        == "pre_seal_contaminated"
+    )
+    # Unanswered with post-seal exposure (or none) stays pending.
+    assert (
+        classify_benchmark_item(
+            is_historical_backfill=False,
+            sealed_at=SEAL_TS,
+            earliest_first_shown_at=t_shown,
+            answered_at=None,
+        )
+        == "pending_unanswered"
+    )
+    # Missing first_shown or untracked Arena deal cannot earn blind credit.
+    assert (
+        classify_benchmark_item(
+            is_historical_backfill=False,
+            sealed_at=SEAL_TS,
+            earliest_first_shown_at=None,
+            answered_at=t_answer,
+        )
+        == "unverified_missing_first_shown"
+    )
+    assert (
+        classify_benchmark_item(
+            is_historical_backfill=False,
+            sealed_at=SEAL_TS,
+            earliest_first_shown_at=t_shown,
+            answered_at=t_answer,
+            untracked_arena_deal=True,
+        )
+        == "unverified_missing_first_shown"
+    )
+    assert (
+        classify_benchmark_item(
+            is_historical_backfill=False,
+            sealed_at=SEAL_TS,
+            earliest_first_shown_at=t_shown,
+            answered_at=t_answer,
+        )
+        == "blind_verified"
+    )
+
+
+@pytest.mark.asyncio
+async def test_audit_joined_benchmark_classic_arena_16490_and_zero_pii():
+    s, _eng = _make_sqlite_session()
+    try:
+        keys = ["k-blind", "k-arena-pre", "k-arena-later", "k-missing-fs", "k-untracked", "k-pending"]
+        _seed_manifest(s, trial_key="rtm-live-mix", batch_id="batch-mix", item_keys=keys)
+
+        # Classic grade for k-blind (valid post-seal first_shown <= answered_at).
+        s.add(
+            RankingGrade(
+                id=1,
+                slate_id="batch-mix",
+                surface="label_private_draft",
+                grader=GRADER_EMAIL,
+                expert=True,
+                position=1,
+                item_key="k-blind",
+                grade="interesting",
+                graded_at=SEAL_TS + timedelta(minutes=30),
+                served_card_json={"first_answered_at": (SEAL_TS + timedelta(minutes=25)).isoformat()},
+            )
+        )
+        # Classic grade for k-arena-later: answered AFTER seal, but Arena dealt it BEFORE seal (#16490).
+        s.add(
+            RankingGrade(
+                id=2,
+                slate_id="batch-mix",
+                surface="label_private_draft",
+                grader="user:77",
+                expert=True,
+                position=2,
+                item_key="k-arena-later",
+                grade="shareable",
+                graded_at=SEAL_TS + timedelta(hours=2),
+            )
+        )
+        # Arena grade for k-missing-fs (no first_shown anywhere).
+        s.add(
+            RankingGrade(
+                id=3,
+                slate_id="duel-1",
+                surface="taste_arena_duel",
+                grader="user:77",
+                expert=True,
+                position=1,
+                item_key="duel-1",
+                grade="interesting",
+                graded_at=SEAL_TS + timedelta(hours=3),
+                served_card_json={
+                    "draft_batch_a": "batch-mix",
+                    "draft_key_a": "k-missing-fs",
+                    "first_answered_at": (SEAL_TS + timedelta(hours=3)).isoformat(),
+                    "user_id": 77,
+                },
+            )
+        )
+        # Classic grade for k-untracked: has Classic first_shown post-seal, but Arena dealt it without timestamp.
+        s.add(
+            RankingGrade(
+                id=4,
+                slate_id="batch-mix",
+                surface="label_private_draft",
+                grader="user:77",
+                expert=True,
+                position=3,
+                item_key="k-untracked",
+                grade="neither",
+                graded_at=SEAL_TS + timedelta(hours=4),
+            )
+        )
+        _add_snapshot(
+            s,
+            "label-drafts-first-shown:77:batch-mix",
+            "private-drafts-first-shown/v1",
+            {
+                "items": {
+                    "k-blind": (SEAL_TS + timedelta(minutes=10)).isoformat(),
+                    "k-untracked": (SEAL_TS + timedelta(minutes=15)).isoformat(),
+                    "k-pending": (SEAL_TS + timedelta(minutes=20)).isoformat(),
+                }
+            },
+        )
+        # Arena profile contains:
+        # 1) unanswered offer for k-arena-pre dealt BEFORE seal (#16490)
+        # 2) offer for k-arena-later dealt BEFORE seal even though answered later in Classic
+        # 3) offered_draft_keys entry for k-untracked with NO timestamp
+        _add_snapshot(
+            s,
+            "taste-arena-profile:77",
+            "taste-arena-profile/v1",
+            {
+                "offered_draft_keys": ["batch-mix:k-untracked"],
+                "served_duels": {
+                    "d-pre": {
+                        "offered_at": (SEAL_TS - timedelta(minutes=5)).isoformat(),
+                        "card_a": {"draft_batch_id": "batch-mix", "draft_item_key": "k-arena-pre"},
+                        "card_b": {"draft_batch_id": "batch-mix", "draft_item_key": "k-arena-later"},
+                    }
+                },
+            },
+        )
+        s.commit()
+
+        audit = await audit_trial_manifest_benchmark(
+            _AsyncAdapter(s),
+            "rtm-live-mix",
+            include_sealed_items=False,
+            allow_incomplete_sealed=False,
+        )
+        assert audit["schema_version"] == BENCHMARK_AUDIT_SCHEMA_VERSION
+        assert audit["provenance_mode"] == PROVENANCE_LIVE
+        assert audit["complete"] is False
+        assert audit["sealed_forecasts_withheld"] is True
+        assert audit["blind_credit_eligible"] == 1
+        assert audit["counts"] == {
+            "blind_verified": 1,
+            "pre_seal_contaminated": 2,
+            "unverified_missing_first_shown": 2,
+            "historical_backfill": 0,
+            "pending_unanswered": 1,
+        }
+        assert audit["items"]["k-blind"]["status"] == "blind_verified"
+        assert audit["items"]["k-arena-pre"]["status"] == "pre_seal_contaminated"
+        assert audit["items"]["k-arena-later"]["status"] == "pre_seal_contaminated"
+        assert audit["items"]["k-missing-fs"]["status"] == "unverified_missing_first_shown"
+        assert audit["items"]["k-untracked"]["status"] == "unverified_missing_first_shown"
+        assert audit["items"]["k-pending"]["status"] == "pending_unanswered"
+
+        # Zero sealed forecasts and zero raw grader PII.
+        rendered = json.dumps(audit)
+        assert SEALED_SECRET not in rendered
+        assert GRADER_EMAIL not in rendered
+        assert "user:77" not in rendered
+        assert anonymize_grader_id("rtm-live-mix", GRADER_EMAIL) in audit["items"]["k-blind"]["anonymized_grader_hashes"]
+
+        # Incomplete trial refuses sealed items for read-only callers, allows full admin.
+        with pytest.raises(PermissionError):
+            await audit_trial_manifest_benchmark(
+                _AsyncAdapter(s),
+                "rtm-live-mix",
+                include_sealed_items=True,
+                allow_incomplete_sealed=False,
+            )
+        admin_audit = await audit_trial_manifest_benchmark(
+            _AsyncAdapter(s),
+            "rtm-live-mix",
+            include_sealed_items=True,
+            allow_incomplete_sealed=True,
+        )
+        assert admin_audit["sealed_forecasts_withheld"] is False
+        assert admin_audit["items"]["k-blind"]["sealed_item"]["arm"] == SEALED_SECRET
+
+        # Offline verifier passes and prints aggregate counts ONLY.
+        report = verify_manifest_bundle(audit)
+        assert report.ok is True
+        assert report.exit_code == EXIT_OK
+        proc = subprocess.run(
+            [sys.executable, str(CLI_PATH), "--input", "-"],
+            input=json.dumps(audit),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert proc.returncode == EXIT_OK, proc.stderr
+        cli_out = json.loads(proc.stdout)
+        assert cli_out["counts"] == audit["counts"]
+        assert SEALED_SECRET not in proc.stdout
+        assert GRADER_EMAIL not in proc.stdout
+
+        # Tampered classification -> EXIT_TEMPORAL_ERROR.
+        tampered = json.loads(json.dumps(audit))
+        tampered["items"]["k-arena-pre"]["status"] = "blind_verified"
+        assert verify_manifest_bundle(tampered).exit_code == EXIT_TEMPORAL_ERROR
+
+        # Tampered aggregate counts -> EXIT_COVERAGE_ERROR.
+        bad_counts = json.loads(json.dumps(audit))
+        bad_counts["counts"]["blind_verified"] = 99
+        assert verify_manifest_bundle(bad_counts).exit_code == EXIT_COVERAGE_ERROR
+
+        # Injected raw PII key -> EXIT_MALFORMED.
+        with_pii = json.loads(json.dumps(audit))
+        with_pii["items"]["k-blind"]["email"] = GRADER_EMAIL
+        assert verify_manifest_bundle(with_pii).exit_code == EXIT_MALFORMED
+    finally:
+        s.close()
+
+
+@pytest.mark.asyncio
+async def test_historical_backfill_never_earns_blind_credit():
+    s, _eng = _make_sqlite_session()
+    try:
+        _seed_manifest(
+            s,
+            trial_key="rtm-hist-only",
+            batch_id="batch-hist",
+            item_keys=["h-1"],
+            is_historical_backfill=True,
+            historical_frozen_at=SEAL_TS - timedelta(days=2),
+        )
+        audit = await audit_trial_manifest_benchmark(_AsyncAdapter(s), "rtm-hist-only")
+        assert audit["provenance_mode"] == PROVENANCE_HISTORICAL
+        assert audit["blind_credit_eligible"] == 0
+        assert audit["counts"]["historical_backfill"] == 1
+        assert audit["counts"]["blind_verified"] == 0
+        assert verify_manifest_bundle(audit).exit_code == EXIT_OK
+        assert verify_manifest_bundle(audit, require_live_provenance=True).exit_code == EXIT_TEMPORAL_ERROR
+    finally:
+        s.close()
+
+
+def test_benchmark_route_auth_and_readonly_incomplete_withholding(monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", ADMIN_KEY)
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", READONLY_KEY)
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+
+    async def _fake_audit(_db, trial_key, *, include_sealed_items=False, allow_incomplete_sealed=False):
+        if include_sealed_items and not allow_incomplete_sealed:
+            raise PermissionError("withheld")
+        return {
+            "schema_version": BENCHMARK_AUDIT_SCHEMA_VERSION,
+            "trial_key": trial_key,
+            "sealed_forecasts_withheld": not include_sealed_items,
+            "counts": {
+                "blind_verified": 1,
+                "pre_seal_contaminated": 0,
+                "unverified_missing_first_shown": 0,
+                "historical_backfill": 0,
+                "pending_unanswered": 1,
+            },
+        }
+
+    monkeypatch.setattr(route_mod, "audit_trial_manifest_benchmark", _fake_audit)
+    try:
+        client = TestClient(app)
+        url = "/api/admin/ranking/evals/manifests/rtm-live-mix/benchmark"
+        # Anonymous rejected 403.
+        assert client.get(url).status_code == 403
+        # Readonly token allowed for unsealed benchmark audit.
+        r_ro = client.get(url, headers={"Authorization": f"Bearer {READONLY_KEY}"})
+        assert r_ro.status_code == 200
+        assert r_ro.headers["cache-control"] == "private, no-store"
+        assert r_ro.json()["sealed_forecasts_withheld"] is True
+        # Readonly token rejected 403 when asking for sealed items on incomplete trial.
+        r_ro_sealed = client.get(
+            url + "?include_sealed_items=true",
+            headers={"Authorization": f"Bearer {READONLY_KEY}"},
+        )
+        assert r_ro_sealed.status_code == 403
+        # Full ADMIN_TOKEN allowed.
+        r_adm = client.get(
+            url + "?include_sealed_items=true",
+            headers={"Authorization": f"Bearer {ADMIN_KEY}"},
+        )
+        assert r_adm.status_code == 200
+        assert r_adm.json()["sealed_forecasts_withheld"] is False
+    finally:
+        app.dependency_overrides.clear()

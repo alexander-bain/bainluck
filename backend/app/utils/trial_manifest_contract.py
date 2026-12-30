@@ -18,6 +18,16 @@ from typing import Any, Mapping
 TABLE_NAME = "research_trial_manifests"
 SCHEMA_VERSION = "research-trial-manifest/v1"
 SUPPORTED_SCHEMA_VERSIONS = frozenset({SCHEMA_VERSION})
+BENCHMARK_AUDIT_SCHEMA_VERSION = "research-trial-benchmark-audit/v1"
+PROVENANCE_LIVE = "db_stamped_live"
+PROVENANCE_HISTORICAL = "historical_backfill"
+BENCHMARK_STATUSES: tuple[str, ...] = (
+    "blind_verified",
+    "pre_seal_contaminated",
+    "unverified_missing_first_shown",
+    "historical_backfill",
+    "pending_unanswered",
+)
 
 TRIAL_KEY_PATTERN = r"^[a-z0-9][a-z0-9_.:-]{1,119}$"
 SHA256_PATTERN = r"^[0-9a-f]{64}$"
@@ -445,8 +455,51 @@ def verify_row_digest(row: Mapping[str, Any]) -> bool:
     return recomputed == stored
 
 
+def provenance_mode_for(is_historical_backfill: bool) -> str:
+    """Explicit provenance label separating live DB stamps from historical backfills."""
+    return PROVENANCE_HISTORICAL if is_historical_backfill else PROVENANCE_LIVE
+
+
+def anonymize_grader_id(trial_key: str, raw_grader: str) -> str:
+    """Stable anonymized grader token scoped to ``trial_key`` (zero raw PII)."""
+    digest = hashlib.sha256(f"{trial_key}:{raw_grader}".encode("utf-8")).hexdigest()
+    return f"grader:{digest[:12]}"
+
+
+def classify_benchmark_item(
+    *,
+    is_historical_backfill: bool,
+    sealed_at: datetime,
+    earliest_first_shown_at: datetime | None,
+    answered_at: datetime | None,
+    untracked_arena_deal: bool = False,
+) -> str:
+    """Deterministically classify one sealed manifest item for blind-credit audits.
+
+    Checks pre-seal exposure BEFORE ``pending_unanswered`` so an unanswered
+    Taste Arena offer dealt on or before ``sealed_at`` contaminates the item
+    immediately (#16490).
+    """
+    if is_historical_backfill:
+        return "historical_backfill"
+    if (earliest_first_shown_at is not None and earliest_first_shown_at <= sealed_at) or (
+        answered_at is not None and answered_at <= sealed_at
+    ):
+        return "pre_seal_contaminated"
+    if answered_at is None:
+        return "pending_unanswered"
+    if (
+        untracked_arena_deal
+        or earliest_first_shown_at is None
+        or earliest_first_shown_at > answered_at
+    ):
+        return "unverified_missing_first_shown"
+    return "blind_verified"
+
+
 def project_unsealed_manifest(row: Mapping[str, Any]) -> dict[str, Any]:
     """Return strictly unsealed metadata — never exposes ``sealed_payload``."""
+    is_hist = bool(row["is_historical_backfill"])
     return {
         "trial_key": row["trial_key"],
         "batch_id": row["batch_id"],
@@ -454,7 +507,8 @@ def project_unsealed_manifest(row: Mapping[str, Any]) -> dict[str, Any]:
         "schema_version": row["schema_version"],
         "item_count": int(row["item_count"]),
         "manifest_sha256": row["manifest_sha256"],
-        "is_historical_backfill": bool(row["is_historical_backfill"]),
+        "is_historical_backfill": is_hist,
+        "provenance_mode": provenance_mode_for(is_hist),
         "frozen_at": format_utc_iso(row.get("frozen_at")),
         "historical_frozen_at": format_utc_iso(row.get("historical_frozen_at")),
         "sealed": True,
