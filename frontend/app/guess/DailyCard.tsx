@@ -4,6 +4,7 @@ import {
   fullPoints,
   guessLabel,
   fullGuess,
+  hasTwoAnswers,
   isTap,
   isValidGuess,
   joinNames,
@@ -113,7 +114,7 @@ export function dailyCard(daily: Daily) {
   const adFirstCard = game.index === 0 && opensOnCard;
   const askedPick = game.index === 0 ? friendPick : null;
   // Four versions of an ad visitor's card 1 run at the same time (`lib/guess/versions.ts`).
-  const look = adFirstCard && adGame && askedPick === null && card.kind === "versus" && answersInOneTap
+  const look = adFirstCard && adGame && askedPick === null && hasTwoAnswers(card) && answersInOneTap
     ? cardOneVersion(pack.id)
     : "a";
   const splitScreen = look === "c" || look === "d";
@@ -145,8 +146,7 @@ export function dailyCard(daily: Daily) {
         className={`font-black leading-tight text-text-primary ${answered ? "text-lg" : card.prompt.length > 36 ? "text-xl" : "text-2xl"}`}
         data-testid="prompt"
       >
-        {card.prompt}
-        {!answered && splitScreen && " Tap one."}
+        {!answered && splitScreen ? `${card.prompt.trim().replace(/([^.?!])$/, "$1.")} Tap one.` : card.prompt}
       </h2>
       {card.sub && !answered && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
       {context && (answered || look === "a") && (
@@ -285,7 +285,7 @@ export function dailyCard(daily: Daily) {
               </p>
             )}
             {cardHead(false)}
-            {splitScreen && card.kind === "versus" ? (
+            {splitScreen && hasTwoAnswers(card) ? (
               <CardOneSplit card={card} onAnswer={answerInOneTap} clover={cloverOnCard} />
             ) : (
               <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} />

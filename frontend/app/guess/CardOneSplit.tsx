@@ -6,7 +6,7 @@
 
 import { useRef } from "react";
 
-import type { VersusCard } from "@/lib/guess/types";
+import type { SideCard, VersusCard } from "@/lib/guess/types";
 
 import PureLuckFace from "./PureLuckFace";
 
@@ -19,13 +19,36 @@ const FIRST_MOMENT_MS = 400;
 // tab bar and the privacy banner, in two.
 const HALF_HEIGHT =
   "min-h-[clamp(8rem,calc((100svh-57px-env(safe-area-inset-bottom)-var(--consent-banner-height,0px)-13rem)/2),15rem)]";
+// A card with one question says it all above the halves, in up to four lines.
+const HALF_HEIGHT_UNDER_A_QUESTION =
+  "min-h-[clamp(8rem,calc((100svh-57px-env(safe-area-inset-bottom)-var(--consent-banner-height,0px)-14.5rem)/2),15rem)]";
+
+interface Half {
+  /** The guess a tap here makes. */
+  place: number;
+  name: string;
+  emoji: string;
+  words: string;
+  small?: string;
+}
+
+function halvesOf(card: SideCard | VersusCard): Half[] {
+  if (card.kind === "versus") {
+    return card.options.map((option, place) => ({ place, name: option.label, emoji: option.emoji, words: option.label }));
+  }
+  // Above stands above Below. The guess each one makes is the card's own.
+  return [
+    { place: 1, name: "More likely than not, above 50 percent", emoji: "⬆️", words: "More likely than not", small: "Above 50%" },
+    { place: 0, name: "Less likely than not, below 50 percent", emoji: "⬇️", words: "Less likely than not", small: "Below 50%" },
+  ];
+}
 
 export default function CardOneSplit({
   card,
   onAnswer,
   clover = false,
 }: {
-  card: VersusCard;
+  card: SideCard | VersusCard;
   onAnswer: (place: number) => void;
   clover?: boolean;
 }) {
@@ -33,23 +56,24 @@ export default function CardOneSplit({
   const upSince = useRef(Date.now());
   return (
     <div className="relative grid overflow-hidden rounded-3xl" data-testid="card-one-split">
-      {card.options.map((option, i) => (
+      {halvesOf(card).map((half, i) => (
         <button
-          key={option.label}
+          key={half.name}
           type="button"
-          aria-label={option.label}
+          aria-label={half.name}
           onClick={() => {
-            if (Math.abs(Date.now() - upSince.current) >= FIRST_MOMENT_MS) onAnswer(i);
+            if (Math.abs(Date.now() - upSince.current) >= FIRST_MOMENT_MS) onAnswer(half.place);
           }}
-          data-testid={`tap-${i}`}
+          data-testid={`tap-${half.place}`}
           className={`flex w-full flex-col items-center justify-center gap-1 px-5 text-center text-white active:brightness-90 ${
             i === 0 ? topRoom : bottomRoom
-          } ${HALF_HEIGHT} ${HALVES[i % HALVES.length]}`}
+          } ${half.small ? HALF_HEIGHT_UNDER_A_QUESTION : HALF_HEIGHT} ${HALVES[i % HALVES.length]}`}
         >
-          <span className={`leading-none ${clover ? "text-4xl" : "text-5xl"}`} aria-hidden="true">
-            {option.emoji}
+          <span className={`leading-none ${clover || half.small ? "text-4xl" : "text-5xl"}`} aria-hidden="true">
+            {half.emoji}
           </span>
-          <span className="text-xl font-black leading-tight text-balance">{option.label}</span>
+          <span className="text-xl font-black leading-tight text-balance">{half.words}</span>
+          {half.small && <span className="text-sm font-bold leading-tight">{half.small}</span>}
         </button>
       ))}
       <span
