@@ -237,9 +237,17 @@ test('the pre-launch recheck stops moved, draft, closed, unlabeled, and already-
     assert.deepEqual((await runRecheck({pr: bad})).outputs, []);
   }
   assert.deepEqual(
-    (await runRecheck({reviews: [{user: {login: 'claude[bot]'}, commit_id: 'head', state: 'APPROVED'}]})).outputs,
+    (await runRecheck({reviews: [{user: {login: 'claude[bot]'}, commit_id: 'head', state: 'APPROVED', body: 'Reviewed head head.'}]})).outputs,
     [],
   );
+  // #16990: a verdict GitHub stamped at this head but that names another commit
+  // (a push landed mid-review), or none, is not a review of this head.
+  for (const body of ['Reviewed commit old.', 'Looks good.', undefined]) {
+    assert.deepEqual(
+      (await runRecheck({reviews: [{user: {login: 'claude[bot]'}, commit_id: 'head', state: 'APPROVED', body}]})).outputs,
+      [['proceed', 'true']],
+    );
+  }
   assert.deepEqual(
     (await runRecheck({reviews: [{user: {login: 'claude[bot]'}, commit_id: 'old', state: 'APPROVED'}]})).outputs,
     [['proceed', 'true']],
@@ -307,7 +315,11 @@ test('unrelated, unsuccessful, incomplete and ambiguous CI cannot invoke review'
 
 test('a submitted exact-head bot verdict suppresses duplicate paid review', async () => {
   for (const state of ['APPROVED', 'CHANGES_REQUESTED']) {
-    assert.deepEqual((await resolve({reviews: [{user: {login: 'claude[bot]'}, commit_id: 'head', state}]})).output, {});
+    assert.deepEqual((await resolve({reviews: [{user: {login: 'claude[bot]'}, commit_id: 'head', state, body: 'Reviewed head head.'}]})).output, {});
+    // #16990: stamped at this head, but its first line names another commit or none.
+    for (const body of ['Reviewed commit old.', 'Looks good.', undefined]) {
+      assert.equal((await resolve({reviews: [{user: {login: 'claude[bot]'}, commit_id: 'head', state, body}]})).output.head, 'head');
+    }
   }
   assert.equal((await resolve({reviews: [{user: {login: 'claude[bot]'}, commit_id: 'old', state: 'APPROVED'}]})).output.head, 'head');
 });

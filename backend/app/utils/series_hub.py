@@ -52,6 +52,12 @@ from app.utils.container_presentation import (
 )
 from app.utils.field_band import _validate_narrative_copy
 from app.utils.postseason_series import PlayoffSeries, certain_to_be_played
+from app.utils.roundup_page_percent import (
+    as_on_their_pages,
+    book_columns,
+    percent_on_its_page,
+    percent_text,
+)
 from app.utils.series_card_labels import relabel_series_card
 from app.utils.series_probability import series_state_label
 
@@ -1006,7 +1012,7 @@ def _format_series_member_market(
     now: Optional[datetime] = None,
 ) -> dict[str, Any]:
     """Normalize a series market or prop/path market into a container member envelope."""
-    card = copy.deepcopy(dict(raw_market))
+    card = copy.deepcopy(as_on_their_pages((raw_market,))[0])
     mid = int(card.get("id") or card.get("market_id") or 0)
     card.setdefault("id", mid)
     card.setdefault("market_id", mid)
@@ -1296,6 +1302,9 @@ def select_series_hub(
     card_rows: list[dict[str, Any]] = []
     for entry in series_member_entries:
         card = entry["card"]
+        # A decided market has a result, not a chance: "100%" is no row for a live card.
+        if card.get("baseline_status") == "settled_preserved":
+            continue
         fam = card.get("series_family")
         outcomes = card.get("outcomes") or ()
         if fam == FAMILY_SERIES_WINNER and outcomes:
@@ -1306,14 +1315,15 @@ def select_series_hub(
                 leader = max(
                     priced_outcomes, key=lambda o: float(o["probability"])
                 )
-                pct = round(float(leader["probability"]) * 100)
+                chance = float(leader["probability"])
+                pct = percent_on_its_page(chance, (card,), str(leader.get("name")).__eq__)
                 card_rows.append(
                     {
                         "market_id": int(entry["id"]),
                         "label": f"Series Winner · {leader.get('name')}",
                         "probability": float(leader["probability"]),
                         "rendered_percent": pct,
-                        "rendered_probability": f"{pct}%",
+                        "rendered_probability": percent_text(chance, pct),
                         "series_family": fam,
                         "distribution_kind": card.get("distribution_kind"),
                         "baseline_kind": leader.get("baseline_kind"),
@@ -1332,14 +1342,15 @@ def select_series_hub(
                 leader = max(
                     priced_outcomes, key=lambda o: float(o["probability"])
                 )
-                pct = round(float(leader["probability"]) * 100)
+                chance = float(leader["probability"])
+                pct = percent_on_its_page(chance, (card,), str(leader.get("name")).__eq__)
                 card_rows.append(
                     {
                         "market_id": int(entry["id"]),
                         "label": f"Exact Score · {leader.get('name')}",
                         "probability": float(leader["probability"]),
                         "rendered_percent": pct,
-                        "rendered_probability": f"{pct}%",
+                        "rendered_probability": percent_text(chance, pct),
                         "series_family": fam,
                         "distribution_kind": card.get("distribution_kind"),
                         "baseline_kind": leader.get("baseline_kind"),
@@ -1356,14 +1367,15 @@ def select_series_hub(
             ]
             if priced_outcomes:
                 rung = priced_outcomes[0]
-                pct = round(float(rung["probability"]) * 100)
+                chance = float(rung["probability"])
+                pct = percent_on_its_page(chance, (card,), str(rung.get("name")).__eq__)
                 card_rows.append(
                     {
                         "market_id": int(entry["id"]),
                         "label": str(rung.get("name") or "Over 2.5 total games"),
                         "probability": float(rung["probability"]),
                         "rendered_percent": pct,
-                        "rendered_probability": f"{pct}%",
+                        "rendered_probability": percent_text(chance, pct),
                         "series_family": fam,
                         "distribution_kind": card.get("distribution_kind"),
                         "baseline_kind": rung.get("baseline_kind"),
@@ -1528,6 +1540,7 @@ async def _load_series_hub_from_db(
                             else None
                         ),
                         "is_winner": getattr(o, "is_winner", None),
+                        **book_columns(mkt, o),
                     }
                 )
             serialized = {
@@ -1539,6 +1552,7 @@ async def _load_series_hub_from_db(
                 "source": getattr(mkt, "source", None),
                 "status": getattr(mkt, "status", None),
                 "event_id": getattr(mkt, "event_id", None),
+                "mutually_exclusive": getattr(mkt, "mutually_exclusive", None),
                 "outcomes": outs,
             }
             ext_upper = str(serialized["external_id"] or "").upper()

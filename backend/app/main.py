@@ -37,6 +37,7 @@ from app.routes import containers, events, search, event_stream, event_publicati
 from app.routes import probability_radar
 from app.routes import guess_bots, guess_crowd, guess_versions
 from app.routes import guess_ad_openers
+from app.routes import guess_live_pulse
 from app.services.database import init_db
 from app.utils import event_hubs, event_relations
 
@@ -452,6 +453,7 @@ app.include_router(guess_versions.router)
 app.include_router(guess_crowd.router)
 app.include_router(guess_bots.router)
 app.include_router(guess_ad_openers.router)
+app.include_router(guess_live_pulse.router)
 app.include_router(funnel.router)
 app.include_router(funnel.admin_router, dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(guess_funnel.router)

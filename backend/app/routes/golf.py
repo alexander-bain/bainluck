@@ -3727,6 +3727,11 @@ async def _attach_pregame(db, tournaments: list[dict], tournament_markets: dict,
         cutoff, basis = _pregame_cutoff(tourn, tourn_markets, redis_client)
         if cutoff is None or cutoff > now:
             continue
+        if basis and basis != "start_date":
+            # #16939: Keep a recorded play start available to the recap even
+            # when no pre-start reading exists yet, while keeping pregame blank.
+            tourn["pregame_as_of"] = cutoff.isoformat()
+            tourn["pregame_cutoff_basis"] = basis
         outcome_ids = [o.id for m in tourn_markets for o in m.outcomes]
         if not outcome_ids:
             continue
@@ -6672,7 +6677,7 @@ async def _load_golf_expectation_context(
                     )
                     .where(
                         FuturesOddsSnapshot.outcome_id.in_(list(oid_to_norm.keys())),
-                        FuturesOddsSnapshot.captured_at <= commence_dt,
+                        FuturesOddsSnapshot.captured_at < commence_dt,
                         FuturesOddsSnapshot.probability.isnot(None),
                     )
                     .order_by(FuturesOddsSnapshot.captured_at.desc())

@@ -17,6 +17,7 @@ Hard rules:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
@@ -82,7 +83,7 @@ def _valid_prob(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     f = float(value)
-    if f != f or f < 0.0 or f > 1.0:
+    if not math.isfinite(f) or f < 0.0 or f > 1.0:
         return None
     return f
 
@@ -397,7 +398,6 @@ def build_hub_story_stack(
         ev for ev in events
         if str(ev.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_") in _DELAYED_STATUSES
     ]
-    active_events = [*live_events, *delayed_events]
     pre_events = [
         ev for ev in events
         if str(ev.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_") in _PRE_STATUSES

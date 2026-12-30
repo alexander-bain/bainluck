@@ -26,6 +26,7 @@ nonisolated struct DailyGameResultGraphPointCall213: Identifiable, Equatable, Se
     let id: String
     let cardIndex: Int
     let value: Double
+    let seriesId: String
     let seriesName: String
     let isPureLuck: Bool
 }
@@ -46,6 +47,7 @@ nonisolated struct DailyGameResultGraphSeriesCall213: Identifiable, Equatable, S
                 id: "points-\(id)-\(idx)",
                 cardIndex: idx,
                 value: Double(pts),
+                seriesId: id,
                 seriesName: name,
                 isPureLuck: isPureLuck
             )
@@ -58,6 +60,7 @@ nonisolated struct DailyGameResultGraphSeriesCall213: Identifiable, Equatable, S
                 id: "chance-\(id)-\(idx)",
                 cardIndex: idx,
                 value: pct,
+                seriesId: id,
                 seriesName: name,
                 isPureLuck: isPureLuck
             )
@@ -255,6 +258,15 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
             )
         ]
 
+        struct PeerCandidate {
+            let id: String
+            let entryId: Int
+            let lowerKey: String
+            let displayName: String
+            let paddedGuesses: [Int?]
+        }
+
+        var peerCandidates: [PeerCandidate] = []
         for entry in groupEntries {
             guard entry.answers.contains(where: { $0 != nil }) else { continue }
             if entry.entryId > 0 && seenEntryIds.contains(entry.entryId) { continue }
@@ -274,7 +286,9 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
                 continue
             }
             let lowerKey = cleanNick.lowercased()
-            if seenLowerNames.contains(lowerKey) {
+            // #16927: when the server gave this row a unique entryId, keep distinct players
+            // who share a display name instead of dropping them via name-only deduplication.
+            if entry.entryId <= 0 && seenLowerNames.contains(lowerKey) {
                 continue
             }
             if entry.entryId > 0 {
@@ -282,14 +296,40 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
             }
             seenLowerNames.insert(lowerKey)
 
+            // Mask any unrevealed answers past `resolvedDone` so partial graphs cannot leak
+            // later results through downstream scoring or win-chance math.
             let paddedFriend: [Int?] = (0..<total).map { idx in
-                idx < entry.answers.count ? entry.answers[idx] : nil
+                idx < resolvedDone && idx < entry.answers.count ? entry.answers[idx] : nil
             }
+            peerCandidates.append(
+                PeerCandidate(
+                    id: "board-\(entry.entryId > 0 ? String(entry.entryId) : lowerKey)",
+                    entryId: entry.entryId,
+                    lowerKey: lowerKey,
+                    displayName: cleanNick,
+                    paddedGuesses: paddedFriend
+                )
+            )
+        }
+
+        // #16927: order peers canonically by stable identity (entryId, then lowercased name)
+        // before assigning colors or breaking prefix ties so partial-progress legend order,
+        // colors, and the 8-line cap are strictly independent of final standings and input order.
+        peerCandidates.sort { a, b in
+            let aHasId = a.entryId > 0
+            let bHasId = b.entryId > 0
+            if aHasId != bHasId { return aHasId }
+            if aHasId && a.entryId != b.entryId { return a.entryId < b.entryId }
+            if a.lowerKey != b.lowerKey { return a.lowerKey < b.lowerKey }
+            return a.id < b.id
+        }
+
+        for peer in peerCandidates {
             people.append(
                 BoardParticipant(
-                    id: "board-\(entry.entryId > 0 ? String(entry.entryId) : lowerKey)",
-                    displayName: cleanNick,
-                    entry: DailyGameWinChanceA9.PlayerEntry(name: cleanNick, guesses: paddedFriend, from: .server),
+                    id: peer.id,
+                    displayName: peer.displayName,
+                    entry: DailyGameWinChanceA9.PlayerEntry(name: peer.displayName, guesses: peer.paddedGuesses, from: .server),
                     colorIndex: people.count,
                     isPureLuck: false,
                     isSelf: false
@@ -331,13 +371,18 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
             runningPointsByBoardIdx.append(running)
         }
 
-        // Website `standings(pack, board, clamped).slice(0, CHART_LINES)`: sort by points at
-        // `resolvedDone` descending, breaking ties by board join order.
+        // Sort by visible-prefix points at `resolvedDone` descending; break ties deterministically
+        // with self first, Pure Luck last, and peers in canonical identity order (never by
+        // input array / final standings order).
         let chartedBoardIndices = board.indices
             .sorted { a, b in
                 let ptsA = runningPointsByBoardIdx[a].last ?? 0
                 let ptsB = runningPointsByBoardIdx[b].last ?? 0
                 if ptsA != ptsB { return ptsA > ptsB }
+                let pA = board[a]
+                let pB = board[b]
+                if pA.isSelf != pB.isSelf { return pA.isSelf }
+                if pA.isPureLuck != pB.isPureLuck { return !pA.isPureLuck }
                 return a < b
             }
             .prefix(maxChartLines)
@@ -578,7 +623,7 @@ struct DailyGameResultGraphsViewCall213: View {
                         LineMark(
                             x: .value("Card", point.cardIndex),
                             y: .value("Value", point.value),
-                            series: .value("Series", point.seriesName)
+                            series: .value("Series", point.seriesId)
                         )
                         .foregroundStyle(lineColor)
                         .lineStyle(
