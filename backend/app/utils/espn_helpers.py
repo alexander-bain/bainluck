@@ -2409,7 +2409,11 @@ async def write_espn_win_probability(session, event, ee, match_method, claimed_e
         snapshot = ESPNSnapshot(
             event_id=event.id,
             home_win_probability=ee.home_win_probability,
-            away_win_probability=1.0 - ee.home_win_probability if ee.home_win_probability else None,
+            away_win_probability=(
+                1.0 - ee.home_win_probability
+                if ee.home_win_probability is not None
+                else None
+            ),
             home_score=ee.home_score,
             away_score=ee.away_score,
             game_clock=_snap_clock,
@@ -2431,7 +2435,11 @@ async def write_espn_win_probability(session, event, ee, match_method, claimed_e
                 event_id=event.id,
                 source="espn",
                 home_win_probability=ee.home_win_probability,
-                away_win_probability=1.0 - ee.home_win_probability if ee.home_win_probability else None,
+                away_win_probability=(
+                    1.0 - ee.home_win_probability
+                    if ee.home_win_probability is not None
+                    else None
+                ),
                 game_state={
                     "clock": _snap_clock,
                     "period": (

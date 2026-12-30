@@ -30,7 +30,10 @@ from app.services.event_registry import (
     _update_fields_by_priority,
     find_or_create_event,
 )
-from app.utils.espn_helpers import create_events_from_unmatched_espn
+from app.utils.espn_helpers import (
+    create_events_from_unmatched_espn,
+    write_espn_win_probability,
+)
 from tests.test_event_registry import _FakeRegistrySession
 
 NCAAF = "americanfootball_ncaaf"
@@ -636,3 +639,105 @@ class TestFirstLiveAttachmentOrientation:
         assert snap.away_win_probability is None
         assert snap.home_score == 7
         assert snap.away_score == 17
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "espn_home_name,espn_away_name,provider_home_prob,"
+        "exp_home_prob,exp_away_prob,exp_home_score,exp_away_score",
+        [
+            # Swapped: provider home (Miami) at 100%, 35-0 -> stored home (Utah) 0%, away 100%, 0-35
+            ("Miami Hurricanes", "Utah Utes", 1.0, 0.0, 1.0, 0, 35),
+            # Aligned: provider home (Utah) at 0%, 0-35 -> stored home (Utah) 0%, away 100%, 0-35
+            ("Utah Utes", "Miami Hurricanes", 0.0, 0.0, 1.0, 0, 35),
+            # Swapped: provider home (Miami) at 0%, 0-35 -> stored home (Utah) 100%, away 0%, 35-0
+            ("Miami Hurricanes", "Utah Utes", 0.0, 1.0, 0.0, 35, 0),
+            # Aligned: provider home (Utah) at 100%, 35-0 -> stored home (Utah) 100%, away 0%, 35-0
+            ("Utah Utes", "Miami Hurricanes", 1.0, 1.0, 0.0, 35, 0),
+        ],
+    )
+    async def test_followup_poll_preserves_exact_zero_and_hundred_percent(
+        self,
+        monkeypatch,
+        espn_home_name,
+        espn_away_name,
+        provider_home_prob,
+        exp_home_prob,
+        exp_away_prob,
+        exp_home_score,
+        exp_away_score,
+    ):
+        """#16899: exact 0.0 home probability keeps away=1.0 on ESPNSnapshot and win_prob_snapshots."""
+        kickoff = datetime.now(timezone.utc) - timedelta(minutes=12)
+        existing = _make_tbd_row(
+            home="Utah Utes",
+            away="Miami Hurricanes",
+            home_team_id=UTAH_TEAM_ID,
+            away_team_id=MIAMI_TEAM_ID,
+            commence_time=kickoff,
+            status="live",
+            espn_id="401999100",
+            external_id=None,
+        )
+        session = _FakeRegistrySession(
+            structured_candidates=[existing],
+            sport_id=SPORT_ID,
+            teams=_make_teams(include_miami=True),
+        )
+        teams_by_name = {
+            "Utah Utes": _make_espn_team("254", "Utah Utes", "Utah", "UTAH"),
+            "Miami Hurricanes": _make_espn_team("2390", "Miami Hurricanes", "Miami", "MIA"),
+        }
+        provider_home_score = 35 if provider_home_prob == 1.0 else 0
+        provider_away_score = 0 if provider_home_prob == 1.0 else 35
+        ee = _make_live_espn_event(
+            home_team=teams_by_name[espn_home_name],
+            away_team=teams_by_name[espn_away_name],
+            kickoff=kickoff,
+            home_win_probability=provider_home_prob,
+            home_score=provider_home_score,
+            away_score=provider_away_score,
+        )
+
+        wp_writes = []
+        wp_snaps = []
+
+        async def _capture_write(
+            sess, event, source, prob, *, publication_writer=None, values=None, trace_inputs=None
+        ):
+            wp_writes.append({"prob": prob, "values": values})
+
+        async def _capture_wp_snapshot(sess, **kwargs):
+            wp_snaps.append(kwargs)
+            return None, False
+
+        monkeypatch.setattr(
+            "app.utils.nonvenue_live_push.write_nonvenue_probability", _capture_write
+        )
+        monkeypatch.setattr(
+            "app.tasks.snapshots._create_or_update_win_prob_snapshot", _capture_wp_snapshot
+        )
+
+        stats: dict = {}
+        changed = await write_espn_win_probability(
+            session, existing, ee, "espn_id", set(), stats
+        )
+
+        assert changed is True
+        assert len(wp_writes) == 1
+        assert wp_writes[0]["prob"] == exp_home_prob
+        assert wp_writes[0]["values"]["espn_win_prob_home"] == exp_home_prob
+
+        snapshots = [obj for obj in session.added if isinstance(obj, ESPNSnapshot)]
+        assert len(snapshots) == 1
+        snap = snapshots[0]
+        assert snap.home_win_probability == exp_home_prob
+        assert snap.away_win_probability == exp_away_prob
+        assert snap.home_score == exp_home_score
+        assert snap.away_score == exp_away_score
+
+        assert len(wp_snaps) == 1
+        wp_snap = wp_snaps[0]
+        assert wp_snap["home_win_probability"] == exp_home_prob
+        assert wp_snap["away_win_probability"] == exp_away_prob
+        assert wp_snap["game_state"]["home_score"] == exp_home_score
+        assert wp_snap["game_state"]["away_score"] == exp_away_score
