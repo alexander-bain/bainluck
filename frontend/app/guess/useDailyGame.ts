@@ -9,6 +9,7 @@ import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
 import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
+import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
 import { AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, drawVersion, resumeVersions } from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
@@ -2532,6 +2533,7 @@ export function useDailyGame({
       }
       if (adFiveCards && isToday) {
         drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
+        drawVersion(INVITE_TEST, INVITE_VERSIONS, pack.id);
         recordDailyFunnelStep("five_card_result", { roundKey: pack.id });
       }
       if (game.index + 1 >= total) {

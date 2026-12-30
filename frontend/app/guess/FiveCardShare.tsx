@@ -7,24 +7,40 @@ import { useState } from "react";
 
 import { trackGuessLinkShare } from "@/lib/guess/analytics";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
-import { FIVE_CARD_SURPRISE_TAG, questionShareText } from "@/lib/guess/oneQuestion";
+import { fiveCardInvite, INVITE_TEST, INVITE_VERSIONS, type Invite } from "@/lib/guess/fiveCardInvite";
 import { cardToSend } from "@/lib/guess/surprise";
 import type { GamePack } from "@/lib/guess/types";
+import { versionOf } from "@/lib/guess/versions";
 import { recordFunnelStep } from "@/lib/funnelCount";
 
 import { AskAFriend, questionShareUrl } from "./OneQuestion";
 import { QUIET } from "./playStyles";
+import { TextAFriend } from "./TextAFriend";
 
-const LEAD_IN = { miss: "Your biggest miss", close: "The closest call" } as const;
+/** The words above the button. A picked card has to show on every phone, so its line does too. */
+const LINE: Record<Invite["look"], (offered: boolean) => string> = {
+  card: () =>
+    "text-center text-sm font-semibold leading-snug text-text-primary [@media(max-height:599px)]:line-clamp-2",
+  // The message as it will look in Messages.
+  text: () =>
+    "line-clamp-2 w-fit max-w-[90%] self-end rounded-2xl rounded-br-sm bg-kit-accent px-3 py-1.5 text-sm leading-snug text-white [@media(max-height:599px)]:py-0",
+  challenge: (offered) =>
+    `text-center text-sm font-semibold leading-snug text-text-primary line-clamp-1 [@media(max-height:599px)]:line-clamp-2 ${
+      offered ? "[@media(max-height:599px)]:hidden" : ""
+    }`,
+};
 
 export function FiveCardShare({
   pack,
   guesses,
+  right,
   isToday,
   isLegacyPack,
 }: {
   pack: GamePack;
   guesses: readonly (number | null)[];
+  /** How many of the five they got. */
+  right: number;
   isToday: boolean;
   isLegacyPack: boolean;
 }) {
@@ -37,35 +53,60 @@ export function FiveCardShare({
   const card = pack.cards[index];
   const pick = guesses[index] ?? null;
   if (pick === null) return null;
-  const leadIn = index === offered.index ? LEAD_IN[offered.why] : `Card ${index + 1}`;
+  // Three ways to ask run at the same time.
+  const version = versionOf(INVITE_TEST, INVITE_VERSIONS, pack.id);
+  const invite = fiveCardInvite({ version, card, pick, index, offered, right, cards: pack.perRound });
+
+  const url = questionShareUrl(pack, pick, invite.tag, index);
+  const sent = (method: "native_share" | "copy" | "text_message") => {
+    recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+    if (isToday) recordDailyFunnelStep("five_card_share", { roundKey: pack.id });
+    trackGuessLinkShare({
+      guess_day: pack.id,
+      share_method: method,
+      share_surface: "step_end",
+      has_group: false,
+      is_legacy_pack: isLegacyPack,
+    });
+  };
 
   return (
-    <div className="space-y-1.5" data-testid="five-card-ask">
-      {/* Two lines at most on a short phone, whatever the card's name: a third puts the button under the privacy banner. */}
-      <p
-        className="text-center text-sm font-semibold leading-snug text-text-primary [@media(max-height:599px)]:line-clamp-2"
-        data-testid="five-card-ask-line"
-      >
-        {leadIn}: {card.short.trim().replace(/[.?!]+$/, "")}.
-        <span className="[@media(max-height:599px)]:hidden"> Would a friend get it?</span>
+    <div className="flex flex-col gap-1.5" data-testid="five-card-ask">
+      {/*
+       * On a short phone everything above the button is two lines high at most, whatever the card's
+       * name: a third puts the button under the privacy banner.
+       */}
+      {invite.look === "challenge" && (
+        <div
+          className={`flex h-9 items-center justify-center gap-4 text-base font-semibold text-text-primary ${
+            picked === null ? "" : "[@media(max-height:599px)]:hidden"
+          }`}
+          data-testid="five-card-challenge"
+        >
+          <span>
+            You <span className="text-2xl font-black">{right}</span>
+          </span>
+          <span className="text-sm text-text-secondary">vs</span>
+          <span>
+            Friend <span className="text-2xl font-black">?</span>
+          </span>
+        </div>
+      )}
+      <p className={LINE[invite.look](picked === null)} data-testid="five-card-ask-line">
+        {invite.line}
+        {invite.extra && <span className="[@media(max-height:599px)]:hidden"> {invite.extra}</span>}
       </p>
-      <AskAFriend
-        key={card.id}
-        label="Ask a friend that one"
-        text={questionShareText(card, pick)}
-        url={questionShareUrl(pack, pick, FIVE_CARD_SURPRISE_TAG, index)}
-        onSent={(method) => {
-          recordFunnelStep("G", "invite_sent", { flushImmediately: true });
-          if (isToday) recordDailyFunnelStep("five_card_share", { roundKey: pack.id });
-          trackGuessLinkShare({
-            guess_day: pack.id,
-            share_method: method,
-            share_surface: "step_end",
-            has_group: false,
-            is_legacy_pack: isLegacyPack,
-          });
-        }}
-      />
+      {invite.look === "text" ? (
+        <TextAFriend
+          key={card.id}
+          otherLabel={invite.button}
+          text={invite.message}
+          url={url}
+          onSent={sent}
+        />
+      ) : (
+        <AskAFriend key={card.id} label={invite.button} text={invite.message} url={url} onSent={sent} />
+      )}
       <button
         type="button"
         className="mx-auto flex min-h-11 items-center px-3 text-sm font-semibold text-text-primary underline"

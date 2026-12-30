@@ -11,6 +11,7 @@ jest.mock("@/hooks", () => ({
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
+import { INVITE_TEST } from "@/lib/guess/fiveCardInvite";
 import { saveFriendAnswer } from "@/lib/guess/friendAnswers";
 import { friendQuestionFrom, pickInWords, questionInWords } from "@/lib/guess/oneQuestion";
 import { GUESS_PACK } from "@/lib/guess/pack";
@@ -18,6 +19,7 @@ import { buildGuessShareMetadata } from "@/lib/guess/sharePreview";
 import { loadGame, saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import { cardToSend, tapGap } from "@/lib/guess/surprise";
 import type { GamePack, TapCard } from "@/lib/guess/types";
+import { resetVersionsForTests, VERSIONS_STORE } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -114,6 +116,12 @@ describe("#15273: sending it, and the friend who opens it", () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     resetDailyFunnelAttributionForTests();
+    // This file is about version a of the invitation. `fiveCardInviteVersions15273` has the other two.
+    resetVersionsForTests();
+    window.sessionStorage.setItem(
+      VERSIONS_STORE,
+      JSON.stringify({ [INVITE_TEST]: { round: DAY, version: "a", owed: [], told: [] } }),
+    );
     window.scrollTo = jest.fn();
     share = jest.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "share", { configurable: true, value: share });
