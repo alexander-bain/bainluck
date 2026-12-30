@@ -4,7 +4,6 @@ import {
   fullPoints,
   guessLabel,
   fullGuess,
-  hasShortQuestion,
   hasTwoAnswers,
   isTap,
   isValidGuess,
@@ -17,6 +16,7 @@ import {
 import type { RoastFaceVote } from "@/lib/guess/api";
 import { recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { shareMessage } from "@/lib/guess/link";
+import { hasShortQuestion } from "@/lib/guess/shortQuestion";
 import { cardOneVersion, cardOneWords } from "@/lib/guess/versions";
 import {
   comparePicks,

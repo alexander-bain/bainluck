@@ -25,9 +25,10 @@ import {
 } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
-import { hasShortQuestion, hasTwoAnswers } from "@/lib/guess/engine";
+import { hasTwoAnswers } from "@/lib/guess/engine";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
+import { hasShortQuestion } from "@/lib/guess/shortQuestion";
 import {
   CARD_ONE_TEST,
   CARD_ONE_VERSIONS,

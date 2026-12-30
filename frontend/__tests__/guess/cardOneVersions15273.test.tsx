@@ -10,8 +10,8 @@ jest.mock("@/hooks", () => ({
 
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
-import { hasShortQuestion } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
+import { hasShortQuestion } from "@/lib/guess/shortQuestion";
 import { loadGame } from "@/lib/guess/storage";
 import type { GamePack, SideCard, VersusCard } from "@/lib/guess/types";
 import {
