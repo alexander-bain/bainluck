@@ -1,0 +1,407 @@
+"""#16554 / #12288: the payload of the #1 / #2 / #3 table, from made-up markets to the page.
+
+Every list goes through the real podium builder, the mapper and each market's own page. The
+cases in ``rank_table_16554.json`` are read by the website's tests too, so both sides keep
+one set of rules. To write that file again: ``REWRITE_RANK_CASES=1 pytest <this file>``.
+"""
+
+import copy
+import json
+import os
+import random
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from app.models.models import FuturesMarket, FuturesOutcome
+from app.routes import futures
+from app.utils import rank_table_payload as mapper
+from app.utils.discover_podium import build_podium_cards
+
+NOW = datetime(2097, 3, 1, 10, 0, tzinfo=UTC)
+END = NOW + timedelta(days=5)
+WORDS = mapper.Words("Songs of the week", "Song", "This week")
+SONGS = ["Night Ferry", "Paper Lanterns", "Slow Orbit", "Glass Harbor", "Kite Weather"]
+CASES = Path(__file__).parent / "fixtures" / "rank_table_16554.json"
+PRICES = (
+    (0.44, 0.285, 0.165, 0.085, 0.045),
+    (0.215, 0.335, 0.225, 0.155, 0.095),
+    (0.125, 0.165, 0.285, 0.265, 0.185),
+)
+
+
+class _AnyDatetime(type(datetime)):
+    def __instancecheck__(cls, value):
+        return isinstance(value, datetime)
+
+
+class _Clock(datetime, metaclass=_AnyDatetime):
+    """The page reads the made-up day, so no calendar date can turn these red."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
+
+
+@pytest.fixture(autouse=True)
+def _made_up_day(monkeypatch):
+    monkeypatch.setattr(futures, "datetime", _Clock)
+    monkeypatch.delenv("NEXT_PUBLIC_RANK_TABLE", raising=False)
+
+
+def _markets(prices=PRICES, names=SONGS, source="polymarket") -> dict[str, dict]:
+    return {
+        str(100 + place): {
+            "id": 100 + place,
+            "name": f"Spotify US weekly song #{place}",
+            "status": "open",
+            "source": source,
+            "category": "music",
+            "market_type": "field",
+            "mutually_exclusive": True,
+            "resolution_date": END,
+            "outcomes": [
+                {
+                    "id": 1000 * place + i,
+                    "name": name,
+                    "current_probability": price,
+                    "last_updated": NOW - timedelta(minutes=10),
+                }
+                for i, (name, price) in enumerate(zip(names, column, strict=True))
+            ],
+        }
+        for place, column in enumerate(prices, start=1)
+    }
+
+
+def _podium(markets: dict[str, dict]) -> dict:
+    (card,) = build_podium_cards(markets.values(), as_of=NOW)["cards"]
+    return card
+
+
+def _build(markets: dict[str, dict], podium: dict | None = None, now=NOW) -> dict:
+    return mapper.build_rank_table(podium or _podium(markets), markets, WORDS, now=now)
+
+
+def _page(market: dict) -> dict[str, tuple[float, int]]:
+    """What the market's own page has, by the name of the answer."""
+    row = FuturesMarket(
+        id=market["id"],
+        name=market["name"],
+        status="open",
+        source=market["source"],
+        external_id=f"made-up-{market['id']}",
+        category="music",
+        mutually_exclusive=True,
+        market_type="field",
+        volume_24h=9000,
+        created_at=NOW - timedelta(days=30),
+        updated_at=NOW,
+        resolution_date=END,
+        outcomes=[
+            FuturesOutcome(
+                id=leg["id"],
+                market_id=market["id"],
+                name=leg["name"],
+                external_id=f"made-up-{leg['id']}",
+                current_probability=leg["current_probability"],
+                current_yes_bid=leg.get("current_yes_bid"),
+                current_yes_ask=leg.get("current_yes_ask"),
+                probability_change_24h=0.0,
+                rank=place,
+                last_updated=NOW,
+            )
+            for place, leg in enumerate(market["outcomes"], start=1)
+        ],
+    )
+    return {
+        out["name"]: (out["probability"], out.get("rendered_percent"))
+        for out in futures._format_market_detail(row, [], set())["outcomes"]
+        if not out.get("kalshi_no_bid")
+    }
+
+
+def _random_prices(rng: random.Random) -> list[list[float]]:
+    """Three lists over the same songs whose raw totals are 90 to 112."""
+    columns = []
+    for place in range(3):
+        weights = [rng.uniform(0.3, 1) / (1 + abs(i - place)) for i in range(5)]
+        total = rng.uniform(0.9, 1.12)
+        columns.append([round(w / sum(weights) * total * 200) / 200 for w in weights])
+    return columns
+
+
+@pytest.mark.parametrize("source", ["polymarket", "kalshi"])
+def test_every_number_is_the_one_on_its_page(source):
+    drawn = shared = 0
+    for seed in range(150):
+        markets = _markets(_random_prices(random.Random(seed)), source=source)
+        if source == "kalshi":
+            for market in markets.values():
+                for leg in market["outcomes"]:
+                    leg["current_yes_bid"] = round(
+                        leg["current_probability"] - 0.005, 4
+                    )
+                    leg["current_yes_ask"] = round(
+                        leg["current_probability"] + 0.005, 4
+                    )
+        cards = build_podium_cards(markets.values(), as_of=NOW)["cards"]
+        if not cards:
+            continue
+        built = _build(markets, cards[0])
+        if built["kind"] != "rank_table":
+            assert built["reason"] in ("total", "favorite")
+            continue
+        drawn += 1
+        pages = [_page(market) for market in markets.values()]
+        for i, (place, page) in enumerate(zip(built["places"], pages, strict=True)):
+            chances = {row["name"]: row["chances"][i] for row in built["rows"]}
+            for name, chance in chances.items():
+                assert (chance["probability"], chance["rendered_percent"]) == page[name]
+            top = place["highest"]
+            assert (top["probability"], top["rendered_percent"]) == max(page.values())
+            raw = markets[place["market_id"]]["outcomes"]
+            shared += any(
+                int(leg["current_probability"] * 100 + 0.5) != page[leg["name"]][1]
+                for leg in raw
+            )
+    assert drawn > 60
+    # The lists do catch a table that rounds each price by itself.
+    assert shared > 100
+
+
+def test_the_highest_chance_may_belong_to_somebody_who_is_not_in_the_table():
+    names = [*SONGS, "Other"]
+    markets = _markets(
+        (
+            (0.4, 0.2, 0.15, 0.1, 0.05, 0.1),
+            (0.05, 0.1, 0.05, 0.05, 0.05, 0.7),
+            (0.15, 0.1, 0.25, 0.2, 0.1, 0.2),
+        ),
+        names,
+    )
+    built = _build(markets)
+    assert "Other" not in [row["name"] for row in built["rows"]]
+    assert built["places"][1]["highest"] == {"probability": 0.7, "rendered_percent": 70}
+    # Its chance is part of the total of that place: 40 more points can't all be true.
+    podium = _podium(markets)
+    for leg, price in zip(
+        markets["102"]["outcomes"], (0.35, 0.3, 0.3, 0.3, 0.2, 0.4), strict=True
+    ):
+        leg["current_probability"] = price
+    assert _build(markets, podium)["reason"] == "total"
+
+
+def test_a_table_is_good_until_its_oldest_reading_is_a_day_old_or_a_market_closes():
+    markets = _markets()
+    read = NOW - timedelta(hours=20)
+    markets["103"]["outcomes"][4]["last_updated"] = read
+    assert _build(markets)["good_until"] == (read + timedelta(days=1)).isoformat()
+    markets["102"]["expiration_time"] = NOW + timedelta(hours=1)
+    assert _build(markets)["good_until"] == (NOW + timedelta(hours=1)).isoformat()
+
+
+def _leg(markets, place=2, answer=1):
+    return markets[str(100 + place)]["outcomes"][answer]
+
+
+def _set(where, **values):
+    where.update(values)
+
+
+#: Each breaks one rule on a list that is fine without the break.
+BROKEN = {
+    "no #2 market": ("places", lambda m, p: m.pop("102")),
+    "#1 and #3 only": (
+        "places",
+        lambda m, p: _set(p, columns=[1, 3], market_ids=["101", "103"]),
+    ),
+    "one market for two places": (
+        "places",
+        lambda m, p: _set(p, market_ids=["101", "102", "102"]),
+    ),
+    "several can take #3": (
+        "places",
+        lambda m, p: _set(m["103"], mutually_exclusive=False),
+    ),
+    "#3 of another week": (
+        "period",
+        lambda m, p: _set(m["103"], resolution_date=END + timedelta(days=7)),
+    ),
+    "one song": ("contenders", lambda m, p: _set(p, rows=p["rows"][:1])),
+    "one song twice": (
+        "contenders",
+        lambda m, p: _set(p["rows"][1], name=" night  FERRY"),
+    ),
+    "a song without a #3 answer": (
+        "chance",
+        lambda m, p: p["rows"][2]["outcome_ids"].pop(),
+    ),
+    "an answer of another market": (
+        "chance",
+        lambda m, p: _set(p["rows"][2], outcome_ids=["1002", "1002", "3002"]),
+    ),
+    "an answer with no chance": (
+        "chance",
+        lambda m, p: _set(_leg(m), current_probability=None),
+    ),
+    "somebody outside the table with no chance": (
+        "chance",
+        lambda m, p: (p["rows"].pop(), _set(_leg(m, 2, 4), current_probability=None)),
+    ),
+    "nobody offers to buy it": (
+        "chance",
+        lambda m, p: (
+            _set(m["102"], source="kalshi"),
+            _set(_leg(m), current_yes_bid=0.0, current_yes_ask=0.4),
+        ),
+    ),
+    "a reading of yesterday": (
+        "stale",
+        lambda m, p: _set(_leg(m), last_updated=NOW - timedelta(days=1)),
+    ),
+    "a reading with no time": ("stale", lambda m, p: _set(_leg(m), last_updated=None)),
+    "a reading from the future": (
+        "stale",
+        lambda m, p: _set(_leg(m), last_updated=NOW + timedelta(minutes=1)),
+    ),
+    "an old reading outside the table": (
+        "stale",
+        lambda m, p: (
+            p["rows"].pop(),
+            _set(_leg(m, 2, 4), last_updated=NOW - timedelta(days=3)),
+        ),
+    ),
+    "a place that is won": ("decided", lambda m, p: _set(_leg(m), is_winner=True)),
+    "a market that is closed": (
+        "decided",
+        lambda m, p: _set(m["103"], status="closed"),
+    ),
+    "a chance of 100%": (
+        "decided",
+        lambda m, p: [
+            _set(leg, current_probability=float(i == 1))
+            for i, leg in enumerate(m["102"]["outcomes"])
+        ],
+    ),
+    "the favorite is left out": ("favorite", lambda m, p: p["rows"].pop(0)),
+    "one song that can't be everywhere": (
+        "total",
+        lambda m, p: [
+            _set(leg, current_probability=0.8 if i == 0 else 0.05)
+            for market in m.values()
+            for i, leg in enumerate(market["outcomes"])
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", BROKEN)
+def test_a_broken_list_goes_back_to_the_first_place_card(name):
+    markets = _markets()
+    podium = _podium(markets)
+    assert _build(markets, podium)["kind"] == "rank_table"
+    reason, change = BROKEN[name]
+    change(markets, podium)
+    assert _build(markets, podium) == {
+        "kind": "ranked_fallback",
+        "market_id": "101",
+        "reason": reason,
+    }
+
+
+def test_two_places_are_a_table_and_the_input_is_left_alone():
+    markets = _markets()
+    podium = _podium(markets)
+    before = copy.deepcopy((markets, podium))
+    built = _build(markets, podium)
+    assert (markets, podium) == before
+    two = {**podium, "columns": [1, 2], "market_ids": ["101", "102"]}
+    two["rows"] = [{**r, "outcome_ids": r["outcome_ids"][:2]} for r in podium["rows"]]
+    assert _build(markets, two)["places"] == built["places"][:2]
+    assert mapper.build_rank_table({}, {}, WORDS, now=NOW)["market_id"] is None
+
+
+def test_the_switch_is_off_until_it_is_set_to_one(monkeypatch):
+    markets = _markets()
+    podium = _podium(markets)
+
+    def served():
+        return mapper.rank_table_or_first_place(podium, markets, WORDS, now=NOW)
+
+    off = {"kind": "ranked_fallback", "market_id": "101", "reason": "off"}
+    assert served() == off
+    for value in ("", "0", "true", "false"):
+        monkeypatch.setenv("NEXT_PUBLIC_RANK_TABLE", value)
+        assert served() == off
+    monkeypatch.setenv("NEXT_PUBLIC_RANK_TABLE", "1")
+    assert served() == _build(markets, podium)
+
+
+def test_nothing_that_is_served_uses_it_yet():
+    app = Path(mapper.__file__).parents[1]
+    users = [
+        path.name
+        for path in app.rglob("*.py")
+        if "rank_table_payload" in path.read_text(encoding="utf-8")
+    ]
+    assert users == []
+
+
+def _cases() -> list[dict]:
+    """Numbers on both sides of every rule, with what the server decides about them."""
+    rng = random.Random(16554)
+    cases = []
+    while len(cases) < 240:
+        size, width = rng.randint(2, 5), rng.randint(2, 3)
+        prices = _random_prices(rng)
+        rows = [
+            [
+                mapper._Chance(prices[place][i], int(prices[place][i] * 100 + 0.5))
+                for place in range(width)
+            ]
+            for i in range(size)
+        ]
+        highest = [max(place) for place in zip(*rows, strict=True)]
+        twist = len(cases) % 8
+        spot = rng.randrange(width)
+        top = highest[spot]
+        if twist == 1:  # somebody outside the table leads
+            highest[spot] = mapper._Chance(
+                round(top[0] + rng.uniform(0.001, 0.3), 4), top[1] + 1
+            )
+        elif twist == 2:  # level, but the other page reads one higher
+            highest[spot] = mapper._Chance(top[0], top[1] + 1)
+        elif twist == 3:
+            highest[spot] = mapper._Chance(0.0, 0)
+        elif twist == 4:
+            highest[spot] = rows[0][spot] = mapper._Chance(1.0, 100)
+        elif twist == 5:  # exactly on the edge of 102, or just over it
+            rest = sum(row[spot][0] for row in rows[1:])
+            edge = mapper._Chance(round(1.02 - rest + rng.choice([0, 0.0001]), 6), 50)
+            if not 0 < edge[0] < 1:
+                continue
+            rows[0][spot] = edge
+            highest[spot] = max(row[spot] for row in rows)
+        try:
+            mapper._check(rows, highest)
+            gap = None
+        except mapper._Gap as found:
+            gap = str(found)
+        cases.append({"rows": rows, "highest": highest, "gap": gap})
+    return cases
+
+
+def test_the_website_reads_the_same_cases():
+    payload = _build(_markets())
+    made = json.loads(json.dumps({"payload": payload, "cases": _cases()}))
+    if os.getenv("REWRITE_RANK_CASES"):
+        lines = ",\n".join(json.dumps(case) for case in made["cases"])
+        CASES.write_text(
+            f'{{"payload": {json.dumps(payload)},\n"cases": [\n{lines}\n]}}\n',
+            encoding="utf-8",
+        )
+    assert json.loads(CASES.read_text(encoding="utf-8")) == made
+    reasons = {case["gap"] for case in made["cases"]}
+    assert reasons == {None, "chance", "decided", "favorite", "total"}
