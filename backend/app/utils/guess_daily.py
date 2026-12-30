@@ -1703,6 +1703,8 @@ def build_daily_pack(
     market_details: Mapping[int, Mapping[str, Any]],
     frozen_at: datetime,
     selected_out: dict[str, list[Mapping[str, Any]]] | None = None,
+    *,
+    fresh_only: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Resolve 15 live cards (5 per step), trying alternate spares on whole-day failure."""
     steps = list(schedule_day.get("steps") or [])
@@ -1716,6 +1718,8 @@ def build_daily_pack(
     step_keys = ("easy", "medium", "hard")
     slots: list[tuple[int, str, int, Mapping[str, Any]]] = []
     spare_pools: list[list[Mapping[str, Any]]] = []
+    recent = set(schedule_day.get("_recent_clusters") or ())
+    clusters: dict[int, frozenset[str]] = {}
     for step_idx, step_key in enumerate(step_keys):
         primaries = list(step_cards.get(step_key) or [])
         if len(primaries) != 5:
@@ -1723,6 +1727,8 @@ def build_daily_pack(
                 f"Expected 5 cards for {day_str} step '{step_key}', got {len(primaries)}."
             )
         spare_pools.append(list(spares.get(step_key) or []))
+        templates = [*primaries, *spare_pools[-1]]
+        clusters.update((id(t), story_clusters(t, market_details)) for t in templates)
         # Fewer than five usable cards can never fill a step. Say so before the search, which
         # would first go through every order of the other steps' spares: hours, with a full
         # stock (#16635).
@@ -1737,7 +1743,8 @@ def build_daily_pack(
                 prev_global_card=None,
             )
             is not None
-            for tmpl in (*primaries, *spare_pools[-1])
+            for tmpl in templates
+            if not fresh_only or clusters[id(tmpl)].isdisjoint(recent)
         )
         if usable < 5:
             raise GuessEditionUnavailableError(
@@ -1750,13 +1757,8 @@ def build_daily_pack(
         id(t): template_family_key(t, market_details)
         for t in chain((slot[3] for slot in slots), *spare_pools)
     }
-    clusters = {
-        id(t): story_clusters(t, market_details)
-        for t in chain((slot[3] for slot in slots), *spare_pools)
-    }
     used_clusters: set[str] = set()
     blocked_clusters: set[str] = set()
-    recent = set(schedule_day.get("_recent_clusters") or ())
     used_families: set[str] = set()
     blocked_families: set[str] = set()
     kept_fours: list[tuple[dict[str, Any], int | None]] = []
@@ -1879,6 +1881,8 @@ def build_daily_pack(
             if s_idx is not None and s_idx in consumed_by_step[step_idx]:
                 continue
             candidate = tmpl if s_idx is None else pool[s_idx]
+            if fresh_only and not clusters[id(candidate)].isdisjoint(recent):
+                continue
             reason = primary_refusals[0] if primary_refusals else "step_fit_rejected"
             if s_idx is not None and not primary_refusals and not clusters[id(tmpl)].isdisjoint(recent):
                 reason = "recent_story_cluster"
@@ -2223,17 +2227,43 @@ def _promote_best_easy_opener(
     return reordered
 
 
-def _has_story_capacity(
-    pool: Iterable[frozenset[str]], taken: set[str], needed: int
-) -> bool:
+def _story_capacity(
+    pool: Iterable[frozenset[str]], taken: set[str], limit: int
+) -> int:
+    """Count distinct options up to the number of remaining slots."""
     occupied = taken.copy()
+    count = 0
     for keys in pool:
         if keys.isdisjoint(occupied):
             occupied.update(keys)
-            needed -= 1
-            if not needed:
-                return True
-    return False
+            count += 1
+            if count == limit:
+                break
+    return count
+
+
+def _fresh_story_needs(
+    later_pools: Sequence[Sequence[frozenset[str]]],
+    taken: set[str],
+    recent: Collection[str],
+) -> list[tuple[list[frozenset[str]], int]]:
+    """Protect up to five fresh choices per later step, even if one step is thin."""
+    if not recent or not later_pools:
+        return []
+    fresh = [[keys for keys in pool if keys.isdisjoint(recent)] for pool in later_pools]
+    if all(len(f) == len(pool) for f, pool in zip(fresh, later_pools)):
+        return []  # The ordinary capacity check already covers every fresh choice.
+    needs = []
+    for pool in fresh:
+        capacity = _story_capacity(pool, taken, 5)
+        if capacity:
+            needs.append((pool, capacity))
+    if len(needs) > 1:
+        # A shared board can fill one position across Medium and Hard.
+        combined = list(chain(*fresh))
+        target = sum(capacity for _, capacity in needs)
+        needs.append((combined, _story_capacity(combined, taken, target)))
+    return needs
 
 
 def _pick_step_primaries(
@@ -2286,13 +2316,15 @@ def _pick_step_primaries(
         range(len(desired_kinds)), key=lambda i: desired_kinds[i] != "side"
     )
 
-    def _leaves_room_for_later_steps(after: set[str]) -> bool:
-        if not later_clusters:
-            return True
-        # Two different steps may both depend on the same last board.
-        return all(_has_story_capacity(later, after, 5) for later in later_clusters) and (
-            len(later_clusters) == 1
-            or _has_story_capacity(chain(*later_clusters), after, 5 * len(later_clusters))
+    later_needs = [(later, 5) for later in later_clusters]
+    if len(later_clusters) > 1:
+        later_needs.append((list(chain(*later_clusters)), 5 * len(later_clusters)))
+    fresh_needs = _fresh_story_needs(later_clusters, used_clusters, recent_clusters)
+
+    def _leaves_room_for_later_steps(after: set[str], *, protect_fresh: bool = True) -> bool:
+        needs = chain(later_needs, fresh_needs) if protect_fresh else later_needs
+        return all(
+            _story_capacity(later, after, needed) == needed for later, needed in needs
         )
 
     for position in positions:
@@ -2367,20 +2399,25 @@ def _pick_step_primaries(
             return None
 
         pick = None
-        if slots <= len(fresh) < len(ranked):
+        if slots <= len(fresh) and (len(fresh) < len(ranked) or fresh_needs):
             pick = _fresh_choice(0, slots, used_clusters, selected_rules, awards_left)
         if pick is None:
             # No all-fresh completion, or no cooling cards to choose between.
             # Preserve the thin-bank fallback and bounded repair at freeze.
-            def _leaves_room(fp: str) -> bool:
+            def _leaves_room(fp: str, protect_fresh: bool) -> bool:
                 after = used_clusters | clusters_by_fp[fp]
                 remaining = (clusters_by_fp[k] for k, _ in eligible if k != fp)
-                if slots > 1 and not _has_story_capacity(remaining, after, slots - 1):
+                if slots > 1 and _story_capacity(remaining, after, slots - 1) < slots - 1:
                     return False
-                return _leaves_room_for_later_steps(after)
+                return _leaves_room_for_later_steps(after, protect_fresh=protect_fresh)
 
-            viable = (item for item in ranked if _leaves_room(item[0]))
-            first = next(viable, ranked[0])
+            viable = (item for item in ranked if _leaves_room(item[0], True))
+            first = next(viable, None)
+            if first is None and fresh_needs:
+                # Even mixed choices here cannot protect all the later steps.
+                viable = (item for item in ranked if _leaves_room(item[0], False))
+                first = next(viable, None)
+            first = first or ranked[0]
             pick = next(
                 (item for item in chain((first,), viable)
                  if not selection_faults((*selected_rules, rules[item[0]]))),
@@ -3054,6 +3091,16 @@ async def _build_stock_pack(
             step for step, cards in picks.items() for card in cards
             if recent and not story_clusters(card, known).isdisjoint(recent)
         ]
+        if repeated:
+            # An event link may appear only at pricing. Withhold recent spares
+            # so a blocked later slot can reopen an earlier choice. Keep the
+            # playable pack if the same batch cannot supply 15 fresh cards.
+            try:
+                built = build_daily_pack(day, entry, known, now, picks, fresh_only=True)
+            except GuessEditionUnavailableError:
+                logger.debug("Daily stock: fresh_batch_insufficient")
+            else:
+                repeated = []
         if best is None or len(repeated) < best_repeats:
             best, best_repeats = built, len(repeated)
             if selected_out is not None:

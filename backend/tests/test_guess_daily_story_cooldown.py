@@ -146,18 +146,18 @@ def test_stock_preserves_the_last_two_openings_for_a_thin_step(monkeypatch, same
     assert len(pack["cards"]) == 15
 
 
+def _pair(card, left, right):
+    template = card(left, "versus")
+    template["topic"] = "t1"
+    template["options"][1] = card(right, "versus")["options"][1]
+    return template
+
+
 @pytest.mark.parametrize("order", ["forward", "reverse", "without_overlap"])
 def test_two_disjoint_fresh_pairs_beat_an_overlap_and_a_recent_pair(monkeypatch, order):
     entry, details, card = _synthetic_day()
     singles = entry["step_cards"]["easy"][1:4]
-
-    def pair(left, right):
-        template = card(left, "versus")
-        template["topic"] = "t1"
-        template["options"][1] = card(right, "versus")["options"][1]
-        return template
-
-    a, b, recent = pair(16, 17), pair(18, 19), pair(20, 21)
+    a, b, recent = _pair(card, 16, 17), _pair(card, 18, 19), _pair(card, 20, 21)
     overlap = dict(a, id="s22", options=[a["options"][0], b["options"][1]])
     entry["step_cards"]["easy"] = [
         *singles, recent, a if order == "without_overlap" else overlap,
@@ -187,6 +187,73 @@ def test_two_disjoint_fresh_pairs_beat_an_overlap_and_a_recent_pair(monkeypatch,
         assert len(pack["cards"]) == 15
         repeats += any(row["market_id"] in {20, 21} for row in sources)
     assert repeats == 0
+
+
+@pytest.mark.parametrize(
+    "case", ["market", "event", "event_at_read", "joint", "independent", "no_spare", "thin"],
+)
+async def test_easy_preserves_the_last_fresh_hard_market_across_stock_reads(monkeypatch, case):
+    older, details, card = _synthetic_day()
+    yesterday = {
+        **older,
+        "step_cards": {
+            step: [card(30 + int(c["id"][1:]), c["kind"]) for c in cards]
+            for step, cards in older["step_cards"].items()
+        },
+        "spares": {},
+    }
+    recent = daily._scheduled_primary_fps(yesterday)
+
+    easy = older["step_cards"]["easy"]
+    hard = older["step_cards"]["hard"]
+    easy[:] = [*easy[1:4], _pair(card, 16, 17), _pair(card, 18, 19)]
+    spare = _pair(card, 20, 21)
+    if case in {"market", "joint", "thin"}:
+        spare["options"][1]["market_id"] = 11
+        details[11]["outcomes"].append(details[21]["outcomes"][1])
+    elif case in {"event", "event_at_read"}:
+        details[11]["event_id"] = details[21]["event_id"] = 90
+        if case == "event":
+            spare["options"][1]["event_id"] = hard[0]["source"]["event_id"] = 90
+    if case == "joint":
+        # Hard can replace slot 11, but only by taking Medium's fifth option.
+        older["spares"]["hard"].append(card(22, "chance"))
+        older["spares"]["hard"][0]["source"]["event_id"] = 91
+        older["step_cards"]["medium"][0]["event_id"] = 91
+    elif case == "thin":
+        # Hard needs one repeat, and losing slot 11 would force a second.
+        hard[-1] = yesterday["step_cards"]["hard"][-1]
+    if case != "no_spare":
+        older["spares"]["easy"].append(spare)
+
+    batches = []
+
+    async def load(db, ids):
+        batches.append(ids)
+        return {mid: details[mid] for mid in ids}
+
+    monkeypatch.setattr(daily, "load_site_market_details", load)
+    monkeypatch.setattr(daily, "is_live_taste_scoring_enabled", lambda: False)
+    monkeypatch.setattr(daily, "_draw_random_games_curve", lambda *_: {})
+    planned_repeats = built_repeats = 0
+    for offset in range(100):
+        day = date(2025, 1, 1) + timedelta(days=offset)
+        schedule = {"days": {
+            (day - timedelta(days=8)).isoformat(): older,
+            (day - timedelta(days=1)).isoformat(): yesterday,
+        }}
+        bank = daily.synthesize_daily_schedule_day(day, schedule)
+        assert bank
+        planned_repeats += len(daily._scheduled_primary_fps(bank) & recent)
+        selected = {}
+        pack, _ = await daily._build_stock_pack(None, day, bank, None, _NOW, selected)
+        assert len(batches) == offset + 1
+        assert len(pack["cards"]) == 15
+        repeats = daily._scheduled_primary_fps({"step_cards": selected}) & recent
+        if case == "thin":
+            assert len(repeats) == 1
+        built_repeats += len(repeats)
+    assert (planned_repeats, built_repeats) == ((100, 100) if case == "thin" else (0, 0))
 
 
 def test_simulated_stock_days_do_not_cool_unplayed_alternatives(monkeypatch):
