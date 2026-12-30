@@ -684,6 +684,31 @@ export function dailyResults(daily: Daily) {
           </section>
         )}
         {(() => {
+          const markGridNode =
+            callSheet && callSheet.marks.length > 0 ? (
+              <div
+                className="mx-auto mt-3 grid max-w-[168px] grid-cols-5 gap-1.5"
+                aria-label="Spoiler-free card marks"
+                data-testid="results-mark-grid"
+              >
+                {callSheet.marks.map((mark, idx) => (
+                  <span
+                    key={idx}
+                    role="img"
+                    aria-label={`Card ${idx + 1}: ${mark === "hit" ? "hit" : mark === "close" ? "close" : "miss"}`}
+                    data-mark={mark}
+                    className={`h-4 w-full rounded-md ${
+                      mark === "hit"
+                        ? "bg-accent-live"
+                        : mark === "close"
+                          ? "bg-accent-warning"
+                          : "border-2 border-surface-border bg-surface-elevated"
+                    }`}
+                  />
+                ))}
+              </div>
+            ) : null;
+
           if (senderEntry && me) {
             const myTotal = totalPoints(pack, me);
             const senderTotal = totalPoints(pack, senderEntry);
@@ -694,7 +719,7 @@ export function dailyResults(daily: Daily) {
                   ? `${senderEntry.name} beat you, ${senderTotal} to ${myTotal}.`
                   : `You and ${senderEntry.name} tied at ${myTotal}.`;
             return (
-              <div className="text-center">
+              <div className="min-h-[176px] text-center" data-testid="results-hero-summary">
                 {myTotal >= senderTotal && (
                   <div className="text-5xl" aria-hidden="true">
                     {myTotal > senderTotal ? "🏆" : "🤝"}
@@ -706,6 +731,17 @@ export function dailyResults(daily: Daily) {
                 <p className="mt-1 text-base text-text-primary" data-testid="results-totals-line">
                   {pureLuckChanceText}
                 </p>
+                {globalStandingPill && (
+                  <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                    <span
+                      className="rounded-full border border-surface-border bg-surface-card px-2.5 py-0.5 text-xs font-black text-text-primary"
+                      data-testid="results-global-rank-pill"
+                    >
+                      {globalStandingPill}
+                    </span>
+                  </div>
+                )}
+                {markGridNode}
               </div>
             );
           }
@@ -772,29 +808,7 @@ export function dailyResults(daily: Daily) {
                     )}
                   </div>
                 )}
-                {callSheet && callSheet.marks.length > 0 && (
-                  <div
-                    className="mx-auto mt-3 grid max-w-[168px] grid-cols-5 gap-1.5"
-                    aria-label="Spoiler-free card marks"
-                    data-testid="results-mark-grid"
-                  >
-                    {callSheet.marks.map((mark, idx) => (
-                      <span
-                        key={idx}
-                        role="img"
-                        aria-label={`Card ${idx + 1}: ${mark === "hit" ? "hit" : mark === "close" ? "close" : "miss"}`}
-                        data-mark={mark}
-                        className={`h-4 w-full rounded-md ${
-                          mark === "hit"
-                            ? "bg-accent-live"
-                            : mark === "close"
-                              ? "bg-accent-warning"
-                              : "border-2 border-surface-border bg-surface-elevated"
-                        }`}
-                      />
-                    ))}
-                  </div>
-                )}
+                {markGridNode}
               </div>
             );
           }
@@ -832,29 +846,7 @@ export function dailyResults(daily: Daily) {
                   </span>
                 </div>
               )}
-              {callSheet && callSheet.marks.length > 0 && (
-                <div
-                  className="mx-auto mt-3 grid max-w-[168px] grid-cols-5 gap-1.5"
-                  aria-label="Spoiler-free card marks"
-                  data-testid="results-mark-grid"
-                >
-                  {callSheet.marks.map((mark, idx) => (
-                    <span
-                      key={idx}
-                      role="img"
-                      aria-label={`Card ${idx + 1}: ${mark === "hit" ? "hit" : mark === "close" ? "close" : "miss"}`}
-                      data-mark={mark}
-                      className={`h-4 w-full rounded-md ${
-                        mark === "hit"
-                          ? "bg-accent-live"
-                          : mark === "close"
-                            ? "bg-accent-warning"
-                            : "border-2 border-surface-border bg-surface-elevated"
-                      }`}
-                    />
-                  ))}
-                </div>
-              )}
+              {markGridNode}
             </div>
           );
         })()}
@@ -922,6 +914,8 @@ export function dailyResults(daily: Daily) {
             </div>
           </section>
         )}
+
+        {/* Beat 2/3 integration slot: reserved for #17007 BotsResult (AI bot rivals after card 15). */}
 
         {!isLegacyPack && effectiveReturnStage === "first_return" && returnSettlementLine && !settledOnHomeThisVisit && (
           <section className={PANEL} data-testid="return-settlement">
@@ -1330,6 +1324,7 @@ export function dailyResults(daily: Daily) {
           );
         })()}
 
+        {/* Beat 4 integration slot: reserved for #17015 LiveCallsPulseCard follow-up once #16988 merges. */}
         {!isLegacyPack && SHOW_WEBSITE_GET_APP_ROW && (
           <ComeBackAskCard
             done={

@@ -470,4 +470,168 @@ describe("Your Call Sheet 15-card results (#15273)", () => {
       }
     }
   });
+
+  test("Checker #8230641155: invited finishers keep #15050 comparison first AND show results-global-rank-pill + all 15 visibly filled marks across sender match modes, score orders, and restored finishes", async () => {
+    const pack = makePack();
+    const chanceIdx = pack.cards.findIndex((c) => c.kind === "chance");
+
+    // Helper building an entry with `correctCount` exact hits (and a close/miss on remaining cards).
+    const makeScoredEntry = (name: string, from: "here" | "link" | "server", correctCount: number, entryId?: number) => {
+      const entry = emptyEntry(pack, name, from);
+      if (entryId) entry.entryId = entryId;
+      pack.cards.forEach((c, idx) => {
+        const right = fullGuess(c);
+        if (idx < correctCount) {
+          entry.guesses[idx] = right;
+        } else if (idx === chanceIdx && c.kind === "chance") {
+          let closePick = right;
+          for (let g = 0; g <= 100; g += 1) {
+            const pts = pointsFor(c, g);
+            if (pts >= 8 && pts < 12) {
+              closePick = g;
+              break;
+            }
+          }
+          entry.guesses[idx] = closePick;
+        } else if (c.kind === "side") {
+          entry.guesses[idx] = right === 1 ? 0 : 1;
+        } else if (c.kind === "versus" || c.kind === "four" || c.kind === "leader") {
+          entry.guesses[idx] = right === 0 ? 1 : 0;
+        } else if (c.kind === "chance") {
+          entry.guesses[idx] = right >= 50 ? 5 : 95;
+        } else {
+          entry.guesses[idx] = 0;
+        }
+      });
+      entry.times = [10, 15, 20];
+      return entry;
+    };
+
+    const cases = [
+      { matchKind: "link", myHits: 14, senderHits: 10, restored: false, expectedHeadline: /^You beat Riley,/ },
+      { matchKind: "link", myHits: 10, senderHits: 10, restored: true, expectedHeadline: /^You and Riley tied at / },
+      { matchKind: "link", myHits: 8, senderHits: 14, restored: false, expectedHeadline: /^Riley beat you,/ },
+      { matchKind: "board_name", myHits: 14, senderHits: 10, restored: true, expectedHeadline: /^You beat Riley,/ },
+      { matchKind: "board_name", myHits: 10, senderHits: 10, restored: false, expectedHeadline: /^You and Riley tied at / },
+      { matchKind: "board_entry_id", myHits: 8, senderHits: 14, restored: true, expectedHeadline: /^Riley beat you,/ },
+    ] as const;
+
+    for (const tc of cases) {
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+
+      const me = makeScoredEntry("You", "here", tc.myHits);
+      const sender = makeScoredEntry(
+        "Riley",
+        tc.matchKind === "link" ? "link" : "server",
+        tc.senderHits,
+        tc.matchKind === "link" ? undefined : 711,
+      );
+      const myPoints = totalPoints(pack, me);
+      const senderPoints = totalPoints(pack, sender);
+      const groupCode = `inv_${tc.matchKind}_${tc.myHits}`;
+
+      const query =
+        tc.matchKind === "board_entry_id"
+          ? `/guess?day=${pack.id}&group=${groupCode}&e=711`
+          : tc.matchKind === "board_name"
+            ? `/guess?day=${pack.id}&group=${groupCode}&n=Riley`
+            : `/guess?day=${pack.id}&group=${groupCode}`;
+      window.history.replaceState({}, "", query);
+
+      saveGame({
+        packId: pack.id,
+        groupCode,
+        boardEntryId: 712,
+        boardEntryKey: "k-712",
+        boardNickname: "Player 7120",
+        linkSenderName: tc.matchKind === "board_name" ? "Riley" : null,
+        linkSenderEntryId: tc.matchKind === "board_entry_id" ? 711 : null,
+        phase: "results",
+        index: pack.cards.length - 1,
+        turn: 0,
+        here: [me],
+        link: tc.matchKind === "link" ? [sender] : [],
+      });
+
+      globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/guess/board")) {
+          return mockJsonResponse(200, {
+            day: pack.id,
+            edition_code: pack.code,
+            steps: pack.steps.map((st) => ({ name: st.name })),
+            page: 1,
+            page_size: 20,
+            total_pages: 1,
+            total_count: 18,
+            entries: [
+              { entry_id: 711, rank: 2, nickname: "Row A", points: senderPoints, is_me: false, is_group: true },
+              { entry_id: 712, rank: 3, nickname: "Row B", points: myPoints, is_me: true, is_group: true },
+            ],
+            me: { entry_id: 712, rank: 3, nickname: "Row B", points: myPoints, is_me: true, is_group: true },
+          });
+        }
+        if (url.includes(`/api/guess/groups/${groupCode}`)) {
+          const entries =
+            tc.matchKind === "link"
+              ? [{ entry_id: 712, nickname: "Player 7120", points: myPoints, answers: me.guesses, step_times: me.times }]
+              : [
+                  { entry_id: 711, nickname: "Riley", points: senderPoints, answers: sender.guesses, step_times: sender.times },
+                  { entry_id: 712, nickname: "Player 7120", points: myPoints, answers: me.guesses, step_times: me.times },
+                ];
+          return mockJsonResponse(200, {
+            group_code: groupCode,
+            day: pack.id,
+            edition_code: pack.code,
+            entries,
+          });
+        }
+        return mockJsonResponse(200, { ok: true });
+      }) as typeof fetch;
+
+      await act(async () => {
+        root!.render(<ChanceGame pack={pack} isLegacyPack={false} isToday={true} initialGroupCode={groupCode} />);
+      });
+      await flushUi(10);
+
+      const winnerEl = host.querySelector('[data-testid="winner"]')!;
+      const totalsEl = host.querySelector('[data-testid="results-totals-line"]')!;
+      const rankPill = host.querySelector('[data-testid="results-global-rank-pill"]')!;
+      const markGrid = host.querySelector('[data-testid="results-mark-grid"]')!;
+
+      // #15050 comparison comes FIRST, followed by available standing and all 15 visibly filled marks.
+      expect(winnerEl.textContent).toMatch(tc.expectedHeadline);
+      expect(rankPill).not.toBeNull();
+      expect(rankPill.textContent).toBe("3rd of 18 today");
+      expect(markGrid).not.toBeNull();
+      expect(Boolean(winnerEl.compareDocumentPosition(rankPill) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+      expect(Boolean(totalsEl.compareDocumentPosition(rankPill) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+      expect(Boolean(rankPill.compareDocumentPosition(markGrid) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+      const marks = Array.from(markGrid.querySelectorAll("[data-mark]"));
+      expect(marks).toHaveLength(15);
+      expect(host.innerHTML).not.toContain("accent-success");
+      for (const el of marks) {
+        const m = el.getAttribute("data-mark");
+        if (m === "hit") expect(el.className).toContain("bg-accent-live");
+        else if (m === "close") expect(el.className).toContain("bg-accent-warning");
+        else expect(el.className).toContain("bg-surface-elevated");
+      }
+
+      // Opening More details preserves hero standing and marks identically.
+      const details = host.querySelector('[data-testid="results-more-details"]') as HTMLDetailsElement;
+      await act(async () => {
+        details.open = true;
+        details.dispatchEvent(new Event("toggle"));
+      });
+      expect(host.querySelector('[data-testid="results-global-rank-pill"]')?.textContent).toBe("3rd of 18 today");
+      expect(host.querySelectorAll('[data-testid="results-mark-grid"] [data-mark]')).toHaveLength(15);
+
+      await act(async () => {
+        root!.unmount();
+      });
+      root = createRoot(host);
+    }
+  });
 });
