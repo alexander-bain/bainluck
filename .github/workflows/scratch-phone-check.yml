@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: after, sha: 1a3e8353d012e920196b4f5ec7e726ef81439479 }
+          - { name: after, sha: 6da54b1d0a6bcd54ea62439e83f3f7a495a70a49 }
     steps:
       - uses: actions/checkout@v6
         with: { path: tools-src, persist-credentials: false }
