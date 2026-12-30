@@ -48,7 +48,7 @@ export function AdOpenerCard({
       <div className="mx-auto max-w-md space-y-2 px-1 pb-4" data-testid="ad-opener">
         <AdVisitorIdentity scoreAfter={pack.cards.length > pack.perRound ? pack.perRound + 1 : null} />
         <section className="mt-2 space-y-2">
-          <h2 className="text-2xl font-black leading-tight text-text-primary" data-testid="prompt">
+          <h2 className="text-xl font-black leading-tight text-text-primary" data-testid="prompt">
             {card.prompt} Tap one.
           </h2>
           <CardOneSplit card={card} onAnswer={answer} />
