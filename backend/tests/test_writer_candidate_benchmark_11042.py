@@ -440,6 +440,92 @@ def test_every_percent_is_a_handed_percent_beside_its_own_outcome(text, faults):
     assert bench.reader_text_faults([text], handed=HANDED) == faults
 
 
+SWAPPED = ["percent_on_wrong_outcome:33", "percent_on_wrong_outcome:41"]
+
+
+@pytest.mark.parametrize(
+    "text, faults",
+    [
+        # the Coordinator's case, both orders, and the valid control in both orders
+        ("Marlow Owls rose to 33% while Tessaly Herons slipped to 41%", SWAPPED),
+        ("Tessaly Herons slipped to 41% while Marlow Owls rose to 33%", SWAPPED),
+        ("Marlow Owls rose to 41% while Tessaly Herons slipped to 33%", []),
+        ("Tessaly Herons slipped to 33% while Marlow Owls rose to 41%", []),
+        # the percent before its outcome
+        ("41% for Marlow Owls and 33% for Tessaly Herons", []),
+        ("33% for Marlow Owls and 41% for Tessaly Herons", SWAPPED),
+        ("Marlow Owls lead at 41%, with 33% for Tessaly Herons", []),
+        # three outcomes
+        ("Marlow Owls hold 41%, Tessaly Herons 33% and Quill Otters 26%", []),
+        ("Marlow Owls hold 41%, Tessaly Herons 26% and Quill Otters 33%",
+         ["percent_on_wrong_outcome:26", "percent_on_wrong_outcome:33", "percent_on_wrong_outcome:41"]),
+        # one percent, several names: fine when it sits beside its own outcome
+        ("Marlow Owls at 41% lead Tessaly Herons and Quill Otters", []),
+        ("Marlow Owls lead Tessaly Herons at 41%", ["percent_on_wrong_outcome:41"]),
+        # a percent that is nobody's stays the other fault
+        ("Marlow Owls rose to 42% while Tessaly Herons slipped to 33%", ["percent_not_handed:42"]),
+        # split into two sentences, each is checked alone
+        ("Marlow Owls rose to 33%. Tessaly Herons slipped to 41%.", SWAPPED),
+    ],
+)
+def test_in_a_line_naming_several_outcomes_each_percent_sits_beside_its_own(text, faults):
+    assert bench.reader_text_faults([text], handed=HANDED) == faults
+
+
+def field_input(market_id: int = 7101) -> dict:
+    return {
+        "data": {
+            "id": market_id,
+            "name": "Who wins the 2021 Summit Series?",
+            "sport_name": "baseball",
+            "market_type": "multi",
+            "resolution_date": "2021-10-01",
+            "top_outcomes": [{"name": name, "rendered_percent": int(pct)} for name, pct in HANDED],
+        },
+        "headline": None,
+        "context_summary": None,
+        "reason": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "second_line",
+    [
+        "Marlow Owls rose to 33% while Tessaly Herons slipped to 41%",
+        "Tessaly Herons slipped to 41% while Marlow Owls rose to 33%",
+    ],
+)
+def test_a_swapped_line_never_reaches_the_judge_or_the_blind_batch(budget, second_line):
+    """Through the real two-line writer checks: only the correct line is scored or paired."""
+    correct = "Marlow Owls rose to 41% while Tessaly Herons slipped to 33%"
+
+    def answer(payload):
+        line = second_line if payload["model"] == llm_models.CLAUDE_SONNET_MODEL else correct
+        return json.dumps({"name_line": "Who wins the 2021 Summit Series?", "second_line": line})
+
+    results = run(bench.CARD_LINES_TASK, [field_input()], StandInClients(answer), budget)
+    swapped = results["rows"]["7101/sonnet"]
+    assert swapped["status"] == "rejected" and swapped["faults"] == SWAPPED
+    assert results["rows"]["7101/default"]["status"] == "written"
+    assert results["rows"]["7101/default"]["fields"]["second_line"] == correct
+
+    judge = spec(task=bench.CARD_LINES_TASK)
+    judged = []
+
+    def grade(item):
+        judged.append(item["card"]["headline"])
+        return "keep"
+
+    scores = bench.score_writers(results, judge=grade, spec=judge, calibration=passing_calibration(judge))
+    assert judged == [correct] and "sonnet" not in scores
+    with pytest.raises(bench.BenchmarkRefused, match="no input has a usable card"):
+        bench.build_pair_manifest(results, challenger="sonnet")
+    public, private = bench.build_pair_manifest(results, challenger="default-low")
+    assert private["pairs"] == 1
+    assert {item["card"]["headline"] for item in public["items"]} == {correct}
+    assert second_line not in json.dumps(public)
+
+
 def test_a_percent_in_the_markets_own_wording_may_be_repeated():
     source = "Will inflation exceed 3.5% in 2021?"
     assert bench.reader_text_faults(["Inflation tops 3.5% in 2021"], source_text=source) == []

@@ -708,6 +708,47 @@ def percents_in(text: str) -> set[float]:
     return {float(match.group(1)) for match in _PERCENT_RE.finditer(str(text or ""))}
 
 
+def _paired_percent_faults(sentence: str, by_name: Mapping[str, float]) -> list[str]:
+    """Percents that cannot each be read beside their own outcome, in a sentence naming several.
+
+    The sentence is read as a row of outcome names and outcome percents in the order
+    they appear. Every percent must sit next to a name in that row (nothing but words
+    between them), no name serving two percents, and be that outcome's own. "A leads at
+    41%, B trails at 33%" and "41% for A and 33% for B" read that way; "A rose to 33%
+    while B slipped to 41%" does not, whichever neighbour each percent is given. A line
+    that cannot be read that way is a fault for every outcome percent in it: a reader
+    cannot tell which number belongs to whom either.
+    """
+    tokens: list[tuple[int, int, str, float]] = []  # start, end, kind, the outcome's percent or the value shown
+    for name in sorted(by_name, key=len, reverse=True):
+        for match in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", sentence, re.IGNORECASE):
+            if not any(match.start() < end and start < match.end() for start, end, _, _ in tokens):
+                tokens.append((match.start(), match.end(), "name", by_name[name]))
+    outcome_values = set(by_name.values())
+    shown: dict[int, str] = {}
+    for match in _PERCENT_RE.finditer(sentence):
+        value = float(match.group(1))
+        if value in outcome_values:
+            tokens.append((match.start(), match.end(), "percent", value))
+            shown[match.start()] = match.group(1)
+    tokens.sort()
+    percents = [i for i, token in enumerate(tokens) if token[2] == "percent"]
+
+    def readable(at: int, used: frozenset[int]) -> bool:
+        if at == len(percents):
+            return True
+        i = percents[at]
+        for j in (i - 1, i + 1):
+            if 0 <= j < len(tokens) and j not in used and tokens[j][2] == "name" and tokens[j][3] == tokens[i][3]:
+                if readable(at + 1, used | {j}):
+                    return True
+        return False
+
+    if readable(0, frozenset()):
+        return []
+    return [f"percent_on_wrong_outcome:{shown[tokens[i][0]]}" for i in percents]
+
+
 def reader_text_faults(
     texts: Sequence[str],
     *,
@@ -721,7 +762,8 @@ def reader_text_faults(
     word, a price format or a word for "question" is a fault when the writer brought
     it in, not when the market's own name carries it. A percent on the card must be a
     handed percent, exactly. Where a sentence names exactly one handed outcome, a
-    percent in it that belongs to another outcome is a fault.
+    percent in it that belongs to another outcome is a fault. Where it names several,
+    every outcome percent must sit beside its own outcome (``_paired_percent_faults``).
     """
     faults: set[str] = set()
     source = str(source_text or "")
@@ -747,6 +789,8 @@ def reader_text_faults(
                     faults.add(f"percent_not_handed:{match.group(1)}")
                 elif len(named) == 1 and value in by_name.values() and by_name[named[0]] != value:
                     faults.add(f"percent_on_wrong_outcome:{match.group(1)}")
+            if len(named) > 1:
+                faults.update(_paired_percent_faults(sentence, by_name))
     return sorted(faults)
 
 
