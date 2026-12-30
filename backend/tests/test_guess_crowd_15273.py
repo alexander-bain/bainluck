@@ -175,7 +175,7 @@ def test_todays_average_from_the_twenty_fifth_player_on(world):
     }
 
 
-def test_the_week_counts_each_finished_game_once_and_takes_the_fuller_list(world):
+def test_the_week_counts_each_finished_game_once_where_a_day_has_no_count(world):
     yesterday, before = TODAY - timedelta(days=1), TODAY - timedelta(days=2)
     world.db.games = {
         # One game sent to two groups, and one that can't be read.
@@ -188,6 +188,18 @@ def test_the_week_counts_each_finished_game_once_and_takes_the_fuller_list(world
     assert crowd(world).json() == {
         "day": "2025-06-15", "cards": 10, "source": "week", "players": 33, "right": 156,
     }
+
+
+def test_a_day_with_a_count_never_reads_the_board(world):
+    # The board can hold a game from a tab opened to look at a version. Here it would be the 25th.
+    yesterday = TODAY - timedelta(days=1)
+    world.db.games = {yesterday: [finished(5, (i, 0, 0)) for i in range(25)]}
+    for _ in range(24):
+        send(world, 5, day=yesterday)
+    assert crowd(world).json()["source"] == "none"
+    send(world, 5, day=yesterday)
+    guess_crowd._reset_caches_for_tests()
+    assert crowd(world).json()["players"] == 25
 
 
 def test_too_few_games_is_no_crowd_and_never_a_made_up_one(world):
