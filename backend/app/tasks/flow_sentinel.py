@@ -268,6 +268,13 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
 # read by its whole words: "WNBA Champion" held "nba champion" letter for letter.
 # And these three are asked exactly ("="): "NFL: 2030 NFC Champion" holds "nfl" and
 # "champion" too, and a conference's board at the head of the page is not the title's.
+# So are the NBA's, baseball's and college basketball's title searches. Read loosely,
+# "nba champion" was met by eleven titles of the catalog copy, as the page prints them:
+# both conferences' boards, "Seed of NBA Champion", "First-Time NBA Champion this
+# Season?", the in-season cup's. And it was not met by "NBA Championship Winner", which
+# is the title's own board. Each wording below is a title one of those boards is printed
+# under; a board printed under another one is a miss that names the title it opened with.
+# Both college tournaments are "march madness", so either one's national title board is.
 #
 # NAMED WITH NO PRICE IS NOT A MISS OF SEARCH (#16893). The night it was filed, "stanford march
 # madness" failed "names:stanford": the board was found and Stanford's line was on it, and
@@ -275,17 +282,28 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
 # not exist. The marker holds when the card names the option; a line with no price is
 # written in the evidence (`noted`) and files nothing.
 # ---------------------------------------------------------------------------
+_NBA_TITLE = "first:=nba champion|=nba championship winner|=nba finals winner|=nba finals champion"
+_MLB_TITLE = (
+    "first:=mlb champion|=mlb world series champion|=world series champion"
+    "|=mlb world series winner|=world series winner|=mlb championship winner"
+)
+_COLLEGE_BASKETBALL_TITLE = (
+    "first:=men's college basketball national champion|=men's college basketball champion"
+    "|=women's college basketball national champion|=women's college basketball champion"
+    "|=college basketball national champion|=college basketball champion"
+    "|=ncaab championship winner|=ncaab national champion|=ncaab champion"
+)
 GOLD_FAMILY: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("stanford march madness", ("market:college basketball champion", "names:stanford",)),
     ("duke march madness", ("market:college basketball champion", "names:duke",)),
     ("stanford final four", ("market:college basketball", "shows",)),
-    ("march madness", ("market:college basketball", "first:college basketball champion",)),
+    ("march madness", ("market:college basketball", _COLLEGE_BASKETBALL_TITLE,)),
     ("final four", ("market:final four",)),
     ("rory mcilroy masters", ("market:masters", "names:mcilroy",)),
     ("scottie scheffler masters", ("market:masters", "names:scheffler",)),
     ("masters", ("concept:event:golf:",)),
     ("rory mcilroy", ("market:mcilroy",)),
-    ("nba finals", ("market:nba", "first:nba champion",)),
+    ("nba finals", ("market:nba", _NBA_TITLE,)),
     ("nba champion", ("market:nba champion",)),
     ("celtics nba finals", ("market:nba", "names:celtics",)),
     ("lakers nba finals", ("market:nba", "names:lakers",)),
@@ -299,11 +317,11 @@ GOLD_FAMILY: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("super bowl halftime", ("market:halftime",)),
     ("who will win the super bowl", ("first:=nfl champion|=nfl super bowl winner",)),
     ("super bowl winner", ("first:=nfl champion|=nfl super bowl winner",)),
-    ("who will win march madness", ("first:college basketball champion",)),
-    ("world series winner", ("first:mlb champion",)),
+    ("who will win march madness", (_COLLEGE_BASKETBALL_TITLE,)),
+    ("world series winner", (_MLB_TITLE,)),
     ("chiefs super bowl", ("market:nfl champion", "names:kansas city",)),
     ("patriots super bowl", ("market:nfl champion", "names:new england",)),
-    ("world series", ("market:world series", "first:mlb champion",)),
+    ("world series", ("market:world series", _MLB_TITLE,)),
     ("dodgers world series", ("market:world series champion", "names:dodgers",)),
     ("yankees world series", ("market:world series champion", "names:yankees",)),
     ("stanley cup", ("market:stanley cup",)),
@@ -524,7 +542,8 @@ def _title_holds_a_wording(title: str, wordings: str) -> bool:
     held = set(_TITLE_WORD.findall(title.lower()))
     said = {word for word in held if not word.isdigit()}
     for wording in wordings.split("|"):
-        words = set(wording.removeprefix("=").split())
+        # Read as the title is, so "men's" is the two words the title's "Men's" is.
+        words = set(_TITLE_WORD.findall(wording))
         if words and words <= held and (not wording.startswith("=") or said <= words):
             return True
     return False

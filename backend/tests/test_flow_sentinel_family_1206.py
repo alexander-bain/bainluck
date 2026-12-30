@@ -242,12 +242,175 @@ def test_the_three_title_checks_are_not_met_by_a_narrower_board_at_the_head_of_t
     assert missed == 3 * 22
 
 
+def _printed(title: str, sport: str | None = None) -> str:
+    """A stored title as the results page prints it (`_futures_card`'s own three steps)."""
+    from app.utils.market_display_name import rewrite_question_colon_display
+    from app.utils.market_label_normalization import rewrite_venue_league_vocabulary
+    from app.utils.plain_total_title import plain_total_title
+
+    return plain_total_title(
+        rewrite_question_colon_display(rewrite_venue_league_vocabulary(title)), sport
+    )
+
+
+# Every board that is not the title's own, as two venues store it. Conference, division,
+# region, MVP, cup, seed and who-reaches-it boards; the women's league beside the men's.
+_NOT_THE_TITLE = {
+    "nba finals": (
+        [
+            "Pro Basketball Eastern Conference Champion",
+            "Pro Basketball Western Conference Champion",
+            "NBA: 2031 Eastern Conference Champion",
+            "NBA: 2031 Western Conference Champion",
+            "Seed of Pro Basketball Champion",
+            "First-Time Pro Basketball Champion this Season?",
+            "9th Straight Different Pro Basketball Champion",
+            "2030 Pro Basketball Cup Champion",
+            "NBA: 2030 NBA Cup Winner",
+            "NBA: 2030 NBA Cup MVP",
+            "Pro Basketball Atlantic Division Winner",
+            "Pro Basketball Pacific Division Winner",
+            "Pro Basketball MVP Winner",
+            "NBA: 2030-31 MVP",
+            "Pro Basketball Finals MVP Winner",
+            "Pro Basketball Eastern Conference Finals MVP Winner",
+            "Pro Basketball Finals Matchup",
+            "Pro Basketball Finals Outcome",
+            "Conference to Win Pro Basketball Finals",
+            "NBA: 2031 Finals Winning Conference",
+            "NBA Playoffs: 2031 Finals Exact Matchup",
+            "NBA Playoffs: Team to advance to Eastern Conference Finals",
+            "Pro Basketball Playoff Qualifiers",
+            "NBA: Team to Make Playoffs",
+            "Pro Basketball Regular Season MVP to Win the Championship",
+            "Pro Basketball Eastern Conference #1 Seed",
+            "Women's Pro Basketball Champion",
+            "WNBA: 2031 Champion",
+            "Women's Pro Basketball Finals Matchup",
+            "Women's Pro Basketball MVP Winner",
+            "WNBA Playoffs: Team to advance to 2031 Finals",
+            "Basketball Champions League: 2031 Champion",
+            "NBA",
+        ],
+        ["2031 Pro Basketball Champion", "NBA: 2031 Champion", "NBA Championship Winner"],
+    ),
+    "world series": (
+        [
+            "Pro Baseball American League Champion",
+            "Pro Baseball National League Champion",
+            "MLB: 2031 American League Champion",
+            "MLB: 2031 National League Champion",
+            "Pro Baseball AL East Division Winner",
+            "Pro Baseball NL West Division Winner",
+            "Pro Baseball World Series MVP Winner",
+            "Pro Baseball MVP Winner",
+            "MLB: 2031 AL MVP",
+            "Pro Baseball World Series Matchup",
+            "MLB Playoffs: Team to advance to 2031 World Series",
+            "Pro Baseball Playoff Qualifiers",
+            "MLB: Team to Make Playoffs",
+            "League to Win the World Series",
+            "Seed of Pro Baseball Champion",
+            "First-Time Pro Baseball Champion this Season?",
+            "College World Series Champion",
+            "Little League World Series Champion",
+            "Switzerland National League Champion",
+            "Pro Baseball · Games Played in the 2031 Season",
+            "World Series",
+        ],
+        ["2031 Pro Baseball Champion", "MLB World Series Champion 2031", "World Series Winner"],
+    ),
+    "march madness": (
+        [
+            "Conference of the DI Men's College Basketball National Champion",
+            "Conference of the DI Women's College Basketball National Champion",
+            "College Basketball Men's Big East Championship Game Qualifiers",
+            "College Basketball Men's Big East Champion",
+            "2031 Men's College Basketball East Region Champion",
+            "Men's College Basketball Tournament: East Region Winner",
+            "Men's College Basketball Tournament: #1 Seeds",
+            "Men's College Basketball Tournament: Top 4 Seeds",
+            "Men's NCAA Tournament Most Outstanding Player Winner",
+            "NCAA Tournament 2031: Team to advance to the Final Four",
+            "NCAA Tournament 2031: Conference With the Most Teams",
+            "Which teams will be a #1 seed in the 2031 NCAA Tournament?",
+            "Harbor State, Marlow and Pier Tech to make the 2031 men's college basketball tournament",
+            "Will Harbor State reach the 2031 NCAA Men's Basketball Final Four?",
+            "College Basketball (M): Undefeated Regular Season",
+            "College Basketball (M): #1 Ranked Team on Mar 1 AP Poll",
+            "NCAA Football: 2031 National Champion",
+            "Men's 2031 College Hockey Champion",
+            "College Basketball",
+        ],
+        [
+            "2031 Men's College Basketball National Champion",
+            "Men's 2031 College Basketball Champion",
+            "NCAAB Championship Winner",
+            "2031 Women's College Basketball National Champion",
+            "Women's 2031 College Basketball Champion",
+        ],
+    ),
+}
+_SAME_TITLE = {"world series winner": "world series", "who will win march madness": "march madness"}
+
+
+@pytest.mark.parametrize("query", [*_NOT_THE_TITLE, *_SAME_TITLE])
+def test_the_other_title_checks_are_not_met_by_a_narrower_board_either(query):
+    """#16893, the three checks #16946 left loose. Every board the search can reach that
+    is not the title's own, as the page prints it, drawn first with the title's board
+    second: the check misses and says which title led. Each of the title's own passes."""
+    narrower, champions = _NOT_THE_TITLE[_SAME_TITLE.get(query, query)]
+    asked = dict(GOLD_FAMILY)[query]
+    (title_check,) = [marker for marker in asked if marker.startswith("first:=")]
+    right = _card(2, _printed(champions[0]))
+    for stored in narrower:
+        wrong = _card(1, _printed(stored))
+        for page in (
+            {"futures": [wrong, right]},
+            {"futures": [right, wrong], "futures_families": [{"headline": wrong, "members": [right]}]},
+        ):
+            assert title_check in family_markers_unmet(page, asked), (stored, wrong["name"])
+            assert family_markers_noted(page, asked) == [
+                f"{title_check}: the page opens with {wrong['name']!r}"
+            ]
+    for stored in champions:
+        own = _card(1, _printed(stored))
+        other = _card(2, _printed(narrower[0]))
+        for page in (
+            {"futures": [own, other]},
+            {"futures": [other, own], "futures_families": [{"headline": own, "members": [other]}]},
+        ):
+            assert title_check not in family_markers_unmet(page, asked), (stored, own["name"])
+            assert family_markers_noted(page, asked) == []
+
+
+def test_the_title_boards_are_printed_under_the_league_and_not_the_venues_word_for_it():
+    """What the sweep above rests on: a venue's "Pro Basketball" is printed "NBA"."""
+    assert _printed("Pro Basketball Eastern Conference Champion") == "NBA Eastern Conference Champion"
+    assert _printed("Women's Pro Basketball Champion") == "WNBA Champion"
+    assert _printed("2031 Pro Baseball Champion") == "2031 MLB Champion"
+    assert _printed("NBA: Team to Make Playoffs") == "NBA: teams to reach the playoffs"
+
+
+def test_a_wording_is_read_into_words_the_way_a_title_is():
+    """ "men's" in a wording is the two words a title's "Men's" is, straight or curly."""
+    marker = "first:=men's hbl champion"
+    for title in ("Men's 2031 HBL Champion", "2031 Men\u2019s HBL Champion", "MEN'S HBL CHAMPION"):
+        assert unmet(marker, page={"futures": [_card(1, title)]}) == [], title
+    for title in ("2031 HBL Champion", "Women's 2031 HBL Champion", "Men's HBL East Champion"):
+        assert unmet(marker, page={"futures": [_card(1, title)]}) == [marker], title
+
+
 def test_the_winner_questions_ask_for_the_winner_board_first():
     asked = dict(GOLD_FAMILY)
     for query in ("who will win the super bowl", "super bowl winner"):
         assert asked[query] == ("first:=nfl champion|=nfl super bowl winner",)
-    assert asked["who will win march madness"] == ("first:college basketball champion",)
-    assert asked["world series winner"] == ("first:mlb champion",)
+    assert asked["who will win march madness"] == (asked["march madness"][1],)
+    assert asked["world series winner"] == (asked["world series"][1],)
+    for query in ("who will win march madness", "world series winner"):
+        (marker,) = asked[query]
+        wordings = marker.removeprefix("first:").split("|")
+        assert len(wordings) > 1 and all(w.startswith("=") for w in wordings), marker
 
 
 def test_the_super_bowls_ad_and_halftime_searches_are_asked():
@@ -265,9 +428,16 @@ def test_the_bare_names_of_the_marquee_championships_ask_for_it_first_too():
     for the four whose board's title was read on the catalog copy."""
     asked = dict(GOLD_FAMILY)
     assert "first:=nfl champion|=nfl super bowl winner" in asked["super bowl"]
-    assert "first:college basketball champion" in asked["march madness"]
-    assert "first:nba champion" in asked["nba finals"]
-    assert "first:mlb champion" in asked["world series"]
+    for query, wording in (
+        ("march madness", "=men's college basketball national champion"),
+        ("nba finals", "=nba champion"),
+        ("world series", "=mlb world series champion"),
+    ):
+        (title_check,) = [marker for marker in asked[query] if marker.startswith("first:")]
+        wordings = title_check.removeprefix("first:").split("|")
+        assert wording in wordings
+        # Not one of them loose: a loose wording is met by a conference's board.
+        assert all(w.startswith("=") for w in wordings), title_check
 
 
 def test_the_named_option_is_read_off_the_market_that_was_meant():
