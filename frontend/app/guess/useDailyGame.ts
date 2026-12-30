@@ -12,6 +12,7 @@ import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dai
 import { isMetaAdVisit } from "@/lib/metaAdVisit";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
+import { loadBots, type BotGame } from "@/lib/guess/bots";
 import { addToCrowd, loadCrowd, rightOfFirstTen, type Crowd } from "@/lib/guess/crowd";
 import {
   AFTER_FIVE_TEST,
@@ -306,6 +307,8 @@ export interface DailyGameProps {
   examples?: readonly GuessFirstScreenExample[] | null;
   showDailyEmailReminder?: boolean;
 }
+
+const NO_BOTS: BotGame[] = [];
 
 export function useDailyGame({
   pack,
@@ -1553,6 +1556,8 @@ export function useDailyGame({
           };
           gameRef.current = restoredResultsGame;
           setGame(restoredResultsGame);
+          // Still an ad visitor's game after a reload, or its next save would forget that.
+          setAdGame(effectiveLocal.betCheckBeforeCardTwo === true);
           setRefusedBoardName(effectiveLocal.refusedBoardName ?? null);
           const nextPendingJoin = versionMismatch || effectiveLocal.packChanged ? false : visit.needsAddTap;
           pendingJoinBoardRef.current = nextPendingJoin;
@@ -1690,14 +1695,20 @@ export function useDailyGame({
     total > pack.perRound &&
     stepIsTaps(pack, 0);
   const adFiveCards = adScoreAfterFive && game.index + 1 === pack.perRound;
-  // The version that names the crowd as the next rival. Asked for with card 5, so it is there with the score.
-  const wantsCrowd =
-    adScoreAfterFive &&
+  // The version with rivals. Both are asked for with card 5, so the crowd is there with the score.
+  const wantsBots =
+    adGame &&
     isToday &&
-    game.index + 1 >= pack.perRound &&
+    !isLegacyPack &&
+    game.here.length === 1 &&
+    (game.phase === "results" || game.index + 1 >= pack.perRound) &&
     versionOf(RIVALS_TEST, RIVALS_VERSIONS, pack.id) === "b";
+  // A finished game is saved in a group of its own, so only the crowd, which comes before that, asks for none.
+  const wantsCrowd = wantsBots && adScoreAfterFive;
   const [loadedCrowd, setLoadedCrowd] = useState<{ day: string; crowd: Crowd | null } | null>(null);
   const crowd = wantsCrowd && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
+  const [loadedBots, setLoadedBots] = useState<{ pack: GamePack; bots: BotGame[] } | null>(null);
+  const bots = wantsBots && loadedBots?.pack === pack ? loadedBots.bots : NO_BOTS;
   useEffect(() => {
     if (!wantsCrowd) return;
     let current = true;
@@ -1708,6 +1719,16 @@ export function useDailyGame({
       current = false;
     };
   }, [wantsCrowd, pack.id]);
+  useEffect(() => {
+    if (!wantsBots) return;
+    let current = true;
+    void loadBots(pack).then((found) => {
+      if (current) setLoadedBots({ pack, bots: found });
+    });
+    return () => {
+      current = false;
+    };
+  }, [wantsBots, pack]);
   // From then on, today counts for the streak of whoever is signed in, now or later on (570: A).
   // All fifteen are saved as a finished game instead.
   const adFiveCardsDone =
@@ -5346,7 +5367,7 @@ export function useDailyGame({
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
     setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
-    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, fiveCardStreak, crowd, betCheckAnswer, boardGraphsOpen,
+    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, fiveCardStreak, crowd, bots, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,
