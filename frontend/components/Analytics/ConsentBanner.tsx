@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useAnalyticsContext } from './AnalyticsProvider';
+import { isMetaAdVisit, noteMetaNoticeShown, rememberMetaAccepted } from '@/lib/metaAdVisit';
 
 /**
  * GDPR/Privacy Consent Banner
@@ -10,7 +11,7 @@ import { useAnalyticsContext } from './AnalyticsProvider';
  * asking users for consent to track analytics.
  *
  * Supports three consent levels:
- * - All: Full tracking including ads (future-proofed)
+ * - All: Analytics, and telling Meta when a visitor from our ads plays card 5
  * - Analytics only: Just analytics, no ad tracking
  * - None: No tracking (still allows site to function)
  */
@@ -18,6 +19,12 @@ export function ConsentBanner() {
   const { showConsentBanner, setConsent, dismissBanner } = useAnalyticsContext();
   const [showDetails, setShowDetails] = useState(false);
   const bannerRef = useRef<HTMLDivElement | null>(null);
+  // The banner only ever draws in the browser, after the first effects.
+  const fromMetaAd = showConsentBanner && isMetaAdVisit();
+
+  useEffect(() => {
+    if (fromMetaAd) noteMetaNoticeShown();
+  }, [fromMetaAd]);
 
   useEffect(() => {
     const root = typeof document !== 'undefined' ? document.documentElement : null;
@@ -65,9 +72,9 @@ export function ConsentBanner() {
             {/* Icon and Text */}
             <div className="min-w-fit max-w-full flex-1">
               <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 sm:mb-2">
-                <span className="text-sm sm:text-xl shrink-0" aria-hidden="true">🍪</span>
-                <h3 className="text-xs sm:text-base font-semibold text-text-primary break-words">
-                  <span className="sm:hidden">Privacy</span>
+                <span className={`text-sm sm:text-xl shrink-0 ${fromMetaAd ? 'hidden sm:inline' : ''}`} aria-hidden="true">🍪</span>
+                <h3 className={`${fromMetaAd ? 'text-[11px]' : 'text-xs'} sm:text-base font-semibold text-text-primary break-words`}>
+                  <span className="sm:hidden">{fromMetaAd ? 'We tell Meta you played' : 'Privacy'}</span>
                   <span className="hidden sm:inline">We value your privacy</span>
                 </h3>
                 <button
@@ -83,6 +90,8 @@ export function ConsentBanner() {
               <p className="text-xs sm:text-sm text-text-secondary leading-relaxed hidden sm:block">
                 We use cookies and similar technologies to understand how you use Bain Luck
                 and improve your experience. You can choose which types of tracking to allow.
+                {fromMetaAd &&
+                  ' You came from one of our ads, so we also tell Meta when you play your fifth card, unless you press Decline.'}
               </p>
               <button
                 type="button"
@@ -109,7 +118,10 @@ export function ConsentBanner() {
                 Analytics only
               </button>
               <button
-                onClick={() => setConsent('all')}
+                onClick={() => {
+                  rememberMetaAccepted();
+                  setConsent('all');
+                }}
                 className="px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-white bg-graphite hover:bg-ink rounded-lg transition-colors"
               >
                 Accept
@@ -153,16 +165,18 @@ export function ConsentBanner() {
                   </p>
                 </div>
 
-                {/* Marketing (future) */}
-                <div className="p-3 bg-charcoal/5 rounded-lg opacity-50">
+                {/* Ads (ruling 924) */}
+                <div className="p-3 bg-charcoal/5 rounded-lg">
                   <div className="flex items-center gap-2 mb-1">
-                    <span className="w-2 h-2 rounded-full bg-purple-500/150"></span>
-                    <span className="text-sm font-medium text-text-primary">Marketing</span>
-                    <span className="text-xs text-text-secondary">(Not currently used)</span>
+                    <span className="w-2 h-2 rounded-full bg-purple-500"></span>
+                    <span className="text-sm font-medium text-text-primary">Ads</span>
                   </div>
                   <p className="text-xs text-text-secondary">
-                    Would be used for personalized content and ads.
-                    We don&apos;t currently use marketing cookies.
+                    If you come from one of our ads on Facebook or Instagram, we tell
+                    Meta when you play your fifth card, so it can show our ads to people
+                    who like to play. Meta&apos;s code also collects your IP address, browser and
+                    device details and the page address, and uses cookies. Decline or
+                    choose Analytics only before then, and it does not load.
                   </p>
                 </div>
 
