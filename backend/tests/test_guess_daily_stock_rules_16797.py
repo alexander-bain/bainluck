@@ -343,6 +343,19 @@ async def test_precheck_counts_the_same_stock_batch_as_freeze(monkeypatch):
     assert counted[0] == "s16"
 
 
+def test_stock_uses_entity_metadata_before_spending_a_spare():
+    entry, details, card = _synthetic_day()
+    details[2]["ticker"] = "NVDA"
+    details[11]["market_metadata"] = {"primary_entity": "Nvidia"}
+    entry["spares"]["hard"].append(card(16, "chance"))
+    assert guess_day_rules.day_rule_faults(entry, details) == ["same_subject_twice:s02,s11"]
+    chosen = guess_daily.synthesize_daily_schedule_day(
+        _NOW.date(), {"days": {"1999-12-31": entry}}, market_details=details
+    )
+    assert chosen and guess_day_rules.day_rule_faults(chosen, details) == []
+    assert [c["source"]["market_id"] for c in chosen["spares"]["hard"]] == [11]
+
+
 def test_stock_rotation_refuses_when_the_bank_cannot_meet_the_rules(stock):
     entry, _ = stock
     entry["spares"] = {}

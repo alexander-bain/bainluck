@@ -4,7 +4,7 @@ import { selfCanonical } from "@/lib/routeMetadata";
 import { defaultShareCard } from "@/lib/shareCard";
 
 const PRIVACY_DESCRIPTION =
-  "You can use Bain Luck without an account. We never sell information about you.";
+  "You can use Bain Luck without an account. See what we keep, who helps us and your choices.";
 const privacyCanonical = selfCanonical("/privacy");
 
 export const metadata: Metadata = {

@@ -852,7 +852,8 @@ def compose_roundup_container(
         if discover_collection_explanations_enabled():
             raw_caption = read_collection_explanation_cached_nowait(producer.slug)
     verified_caption: Optional[dict[str, Any]] = None
-    if raw_caption is not None:
+    bound = isinstance(raw_caption, dict) and "machinery" in raw_caption
+    if raw_caption is not None and not bound:
         from app.utils.grouping_captions import compose_container_caption
 
         caption_members: Sequence[Mapping[str, Any]] = (
@@ -900,6 +901,10 @@ def compose_roundup_container(
         out_payload["destination_href"] = effective_dest_href
     if getattr(members, "paired_metric_set", None) is not None:
         out_payload["paired_metric_set"] = copy.deepcopy(members.paired_metric_set)
+    if bound:
+        from app.utils.machinery_explanation import check_explanation
+
+        check_explanation(out_payload, raw_caption, now=datetime.now(timezone.utc), hub=True)
     return out_payload
 
 
@@ -1114,7 +1119,8 @@ def compose_roundup_feed_item(
 
         if discover_collection_explanations_enabled():
             raw_caption = read_collection_explanation_cached_nowait(producer.slug)
-    if raw_caption is not None:
+    bound = isinstance(raw_caption, dict) and "machinery" in raw_caption
+    if raw_caption is not None and not bound:
         from app.utils.grouping_captions import compose_container_caption
 
         caption_members: Sequence[Mapping[str, Any]] = (
@@ -1136,7 +1142,7 @@ def compose_roundup_feed_item(
                 roundup_contract["machinery_card"]["caption"] = copy.deepcopy(
                     verified_caption
                 )
-    return {
+    feed_payload = {
         "type": "bundle",
         "score": base_score,
         "reason": effective_title,
@@ -1155,6 +1161,11 @@ def compose_roundup_feed_item(
             "roundup": roundup_contract,
         },
     }
+    if bound:
+        from app.utils.machinery_explanation import check_explanation
+
+        check_explanation(feed_payload, raw_caption, now=datetime.now(timezone.utc), hub=False)
+    return feed_payload
 
 
 def _collection_explanations_on() -> bool:
@@ -2611,7 +2622,7 @@ async def _load_last_good_roundup_copy(
         if from_shared:
             _roundup_local_cache[cache_key] = (built_at, fi, cp)
         _record_roundup_live_origin(built_at, producer.slug, cp)
-        return copy.deepcopy(fi), copy.deepcopy(cp), age_s, keep_s
+        return (*_copy_roundup_hit(fi, cp, full=True), age_s, keep_s)
     return None
 
 
@@ -2719,7 +2730,7 @@ async def _singleflight_roundup_build(
             fi, cp, meta_snapshot = await asyncio.shield(shared)
             if outcome_meta is not None and isinstance(meta_snapshot, Mapping):
                 outcome_meta.update(meta_snapshot)
-            return copy.deepcopy(fi), copy.deepcopy(cp)
+            return _copy_roundup_hit(fi, cp, full=True)
         except _RoundupBuildAbandoned:
             continue
 
@@ -2747,7 +2758,7 @@ async def _singleflight_roundup_build(
         shared.set_result((fi, cp, meta_snapshot))
     if outcome_meta is not None and isinstance(meta_snapshot, Mapping):
         outcome_meta.update(meta_snapshot)
-    return copy.deepcopy(fi), copy.deepcopy(cp)
+    return _copy_roundup_hit(fi, cp, full=True)
 
 
 _OMIT_CONTAINER_PAYLOAD_COPY: contextvars.ContextVar[bool] = (
@@ -2755,11 +2766,25 @@ _OMIT_CONTAINER_PAYLOAD_COPY: contextvars.ContextVar[bool] = (
 )
 
 
-def _copy_roundup_hit(fi: Any, cp: Any) -> tuple[Any, Any]:
+def _copy_roundup_hit(fi: Any, cp: Any, *, full: bool = False) -> tuple[Any, Any]:
     """Copy a cached roundup result, omitting deep copy of ``cp`` when only presence is checked."""
-    if _OMIT_CONTAINER_PAYLOAD_COPY.get():
-        return copy.deepcopy(fi), ({} if cp is not None else None)
-    return copy.deepcopy(fi), copy.deepcopy(cp)
+    feed = copy.deepcopy(fi)
+    omit = not full and _OMIT_CONTAINER_PAYLOAD_COPY.get()
+    hub = ({} if cp is not None else None) if omit else copy.deepcopy(cp)
+    # Expiry can occur inside even a fresh cache entry. Recheck only bound
+    # responses and never mutate a shared snapshot on a miss or opt-out.
+    data = feed.get("data") if isinstance(feed, dict) else None
+    contract = data.get("roundup") if isinstance(data, dict) else None
+    card = contract.get("machinery_card") if isinstance(contract, dict) else None
+    if isinstance(card, dict) and "machinery_explanation" in card:
+        from app.utils.machinery_explanation import check_explanation
+
+        check_explanation(feed, None, now=datetime.now(timezone.utc), hub=False)
+    if isinstance(hub, dict) and "machinery_explanation" in hub:
+        from app.utils.machinery_explanation import check_explanation
+
+        check_explanation(hub, None, now=datetime.now(timezone.utc), hub=True)
+    return feed, hub
 
 
 async def evaluate_roundup_producer(

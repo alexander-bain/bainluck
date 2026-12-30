@@ -139,7 +139,15 @@ def main(argv: list[str] | None = None) -> int:
         expected_item_keys=expected_keys,
         require_live_provenance=bool(args.require_live),
     )
-    print(json.dumps(report.to_dict(), sort_keys=True, indent=2))
+    out = report.to_dict()
+    if report.format == "joined_benchmark_audit" and report.ok:
+        # Aggregate counts only on stdout — never emit per-item forecasts or grader IDs.
+        parsed = json.loads(raw_text)
+        out["provenance_mode"] = parsed.get("provenance_mode")
+        out["blind_credit_eligible"] = parsed.get("blind_credit_eligible")
+        out["complete"] = parsed.get("complete")
+        out["counts"] = dict(parsed.get("counts") or {})
+    print(json.dumps(out, sort_keys=True, indent=2))
     return report.exit_code
 
 

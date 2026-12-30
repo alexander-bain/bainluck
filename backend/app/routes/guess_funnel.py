@@ -42,7 +42,8 @@ Privacy & safety invariants:
   opens that link lands on their own row, ``utm_source=share``
   ``utm_content=five_card_surprise`` (``five_card_question`` while it sent card 1
   only, ``five_card`` while it sent the whole game). ``_b`` or ``_c`` on the end says
-  which version of the invitation sent it (``frontend/lib/guess/fiveCardInvite.ts``). For ``_b`` on a
+  which version of the invitation sent it (``frontend/lib/guess/fiveCardInvite.ts``), and ``_other``
+  that the sender was in none, as in a new tab. For ``_b`` on a
   phone, ``five_card_share`` is Messages opening with the text written, since whether it was
   sent stays on the phone: compare the friends who arrive. When it was one of cards 2 to 5
   they answer it before the game, and that answer is their ``card_1``.
