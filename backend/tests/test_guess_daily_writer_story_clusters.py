@@ -92,6 +92,31 @@ def _pools():
     return {"easy": cards[:5], "medium": cards[5:10], "hard": cards[10:]}
 
 
+@pytest.mark.parametrize("leg", [0, 1])
+def test_single_subject_blocks_either_pair_leg_at_validation_and_selection(leg):
+    now = _past_now()
+    pools = _pools()
+    details = _market_details_for_sample(now)
+    first, pair = pools["easy"][:2]
+    details[first["source"]["market_id"]]["primary_entity"] = "Tesla"
+    details[pair["options"][leg]["market_id"]]["ticker"] = "TSLA"
+    reasons = []
+    assert not writer.validate_written_card(
+        pair,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed=now.date().isoformat(),
+        played_fps=set(),
+        used_subject_keys=writer._card_subject_keys(first, details),
+        reasons_out=reasons,
+    )
+    assert reasons == ["duplicate_day_subject"]
+    assert writer._assemble_day_entry(
+        pools, day_pt=now.date(), market_details=details, reference_time=now
+    ) is None
+
+
 @pytest.mark.parametrize("fresh_spare", [True, False])
 def test_cooldown_yields_only_when_the_step_needs_the_card(fresh_spare):
     now = _past_now()

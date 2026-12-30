@@ -17,7 +17,7 @@ import pytest
 
 from app.utils import guess_daily_precheck as precheck
 from app.utils.guess_daily import load_daily_schedule
-from app.utils.guess_day_rules import day_rule_faults
+from app.utils.guess_day_rules import _card_subject_keys, day_rule_faults
 from app.utils.guess_rodeo_rules import has_context_lean_language
 
 BRIEF = Path(__file__).resolve().parents[1] / "data" / "guess" / "writer_brief.md"
@@ -112,6 +112,102 @@ def _slot(day: dict, slot: str) -> dict:
 
 def test_a_day_that_keeps_every_rule_passes(day):
     assert day_rule_faults(day) == []
+
+
+@pytest.mark.parametrize(
+    ("slot", "second"),
+    [
+        ("e2", "Apple's parade"),
+        ("e3", "Apple’s parade ends at noon"),
+        ("m1", "Apple Inc. sponsors a kite race"),
+        ("m2", "Apple"),
+        ("h5", "Apple hosts a picnic"),
+    ],
+)
+def test_single_subject_cannot_return_in_any_kind_or_step(day, slot, second):
+    _slot(day, "e1")["prompt"] = "Will Apple host a puppet show?"
+    card = _slot(day, slot)
+    if card["kind"] in {"versus", "leader"}:
+        card["options"][-1]["outcome_name"] = second
+    else:
+        card["prompt"] = second
+    assert day_rule_faults(day) == [f"same_subject_twice:e1,{slot}"]
+
+
+@pytest.mark.parametrize(
+    "name", ["Nvidia", "Tesla", "Bitcoin", "OpenAI", "SpaceX", "Beyoncé", "Zendaya"]
+)
+def test_initial_possessive_and_selected_source_outcome_match(day, name):
+    _slot(day, "e1")["short"] = f"{name}’s parade"
+    _slot(day, "h5")["source"]["outcome_name"] = name
+    assert day_rule_faults(day) == ["same_subject_twice:e1,h5"]
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        {"name": "Will Apple sponsor the parade?"},
+        {"name": "Apple: next parade"},
+        {"primary_entity": "Apple Inc."},
+        {"market_metadata": {"subject_entity": {"name": "apple"}}},
+        {"ticker": "AAPL"},
+        {"market_metadata": {"ticker": "KXAAPL-30DEC"}},
+    ],
+)
+def test_second_leg_can_name_the_subject_only_in_its_market(day, detail):
+    _slot(day, "e1")["prompt"] = "Apple hosts a kite festival"
+    assert day_rule_faults(day, {701: detail}) == ["same_subject_twice:e1,e2"]
+
+
+@pytest.mark.parametrize(
+    ("title", "ticker"),
+    [
+        ("Google", "NASDAQ:GOOGL"),
+        ("Nvidia", "NVDA-30DEC"),
+        ("Bitcoin", "KXBTC-30DEC"),
+        ("MSFT", "MSFT"),
+    ],
+)
+def test_only_complete_ticker_roots_link_to_the_issuer(day, title, ticker):
+    _slot(day, "e1")["prompt"] = f"{title} sponsors a parade"
+    assert day_rule_faults(day, {915: {"ticker": ticker}}) == ["same_subject_twice:e1,h5"]
+    assert day_rule_faults(day, {915: {"ticker": "KXBTCX-30DEC"}}) == []
+
+
+def test_calendar_verb_unit_and_league_headers_are_never_subjects():
+    text = "Will AI or CPI rise in Q4? Which CEO announces an IPO before January?"
+    assert not _card_subject_keys({"prompt": text, "short": "Over 20 USD on Friday"})
+    assert not _card_subject_keys({"prompt": "Does the NFL MVP play in the Super Bowl?"})
+
+
+def test_unlisted_proper_names_need_mid_sentence_or_entity_evidence(day):
+    _slot(day, "e1")["prompt"] = "Will Norway enter the drawing?"
+    _slot(day, "h5")["prompt"] = "A ferry reaches Norway’s coast"
+    assert day_rule_faults(day) == ["same_subject_twice:e1,h5"]
+    assert _card_subject_keys({"prompt": "The train arrives in Zürich"}) == {"zürich"}
+    for prefix in ("", "An update. ", "Why? ", "Now! ", "Vote: ", "A — ", "A – ", "A - "):
+        assert not _card_subject_keys({"prompt": prefix + "Results arrive soon"})
+
+
+def test_common_headers_and_unselected_outcomes_leave_all_fifteen_slots(day):
+    for slot, text in (
+        ("e1", "Will the bridge reopen on Monday?"),
+        ("e3", "Will the park reopen on Monday?"),
+        ("m1", "Before March the train runs again"),
+        ("m3", "Before March a ship arrives"),
+        ("m4", "Over 50% vote yes in Q1"),
+        ("m5", "Over 50% travel in Q1"),
+        ("h1", "Will U.S. GDP rise after the IPO?"),
+        ("h2", "Will U.S. GDP fall before the IPO?"),
+        ("h3", "Will Robin Birch lead the race?"),
+        ("h4", "Will Robin Grove open the fair?"),
+    ):
+        _slot(day, slot).update(prompt=text, short=text)
+    details = {
+        mid: {"name": "Pro Football: MVP", "outcomes": [{"name": "Apple"}]}
+        for mid in (901, 903)
+    }
+    assert day_rule_faults(day, details) == []
 
 
 @pytest.mark.parametrize(

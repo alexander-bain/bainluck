@@ -11,6 +11,7 @@ kind" is awards shows). Pure: no database, no network, no model.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -508,15 +509,115 @@ def _context_names_partial_options(
     return 0 < matched_options < len(options)
 
 
+_SUBJECT_TICKERS = {
+    "aapl": "apple", "nvda": "nvidia", "tsla": "tesla", "nflx": "netflix",
+    "goog": "alphabet", "googl": "alphabet", "amzn": "amazon", "msft": "microsoft",
+    "dis": "disney", "ntdoy": "nintendo", "spot": "spotify", "adbe": "adobe",
+    "intc": "intel", "qcom": "qualcomm", "orcl": "oracle", "pltr": "palantir",
+    "avgo": "broadcom", "coin": "coinbase", "abnb": "airbnb", "wmt": "walmart",
+    "cost": "costco", "sbux": "starbucks", "nke": "nike", "rddt": "reddit",
+    "btc": "bitcoin", "eth": "ethereum", "sol": "solana", "doge": "dogecoin",
+}
+# A title or a choice starts with a capital even when it isn't a name. Only
+# known names and explicit entity fields can identify a lone word there.
+_KNOWN_SUBJECTS = frozenset({
+    *_SUBJECT_TICKERS.values(),
+    "google", "meta", "openai", "anthropic", "spacex", "tiktok", "amd", "samsung",
+    "uber", "youtube", "instagram", "facebook", "whatsapp", "ripple", "litecoin",
+    "drake", "beyoncé", "zendaya", "rihanna", "adele", "madonna", "cher", "shakira", "eminem",
+})
+_SUBJECT_SKIP = (
+    _SUBJECT_GENERIC_PHRASES
+    | _STOP_WORDS
+    | _OPTION_GENERIC_TOKENS
+    | {
+        "is", "are", "am", "was", "were", "be", "been", "has", "had", "can", "might", "must",
+        "do", "does", "did", "if", "or", "at", "by", "on", "as", "in", "to", "of", "an",
+        "it", "its", "not", "vs", "versus", "up", "down", "out", "off", "none", "unknown",
+        "announce", "announces", "hit", "hits", "get", "gets", "go", "goes", "lead", "leads",
+        "beat", "beats", "pass", "passes", "finish", "finishes", "end", "ends", "rise", "rises",
+        "falls", "become", "becomes", "release", "releases", "launch", "launches",
+        "inc", "incorporated", "corporation", "corp", "company", "co", "ltd", "limited", "llc", "plc",
+        "q1", "q2", "q3", "q4", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept",
+        "oct", "nov", "dec", "mon", "tue", "tues", "wed", "thu", "thurs", "fri", "sat", "sun",
+        "quarter", "day", "days", "week", "weeks", "month", "months", "pm", "et", "pt", "utc",
+        "usd", "eur", "gbp", "mph", "km", "kg", "million", "billion", "trillion", "percent", "points",
+        "gdp", "cpi", "ceo", "ipo", "ai", "us", "u.s", "usa", "u.s.a", "uk", "u.k", "eu", "fed",
+        "mvp", "afc", "nfc", "cfp", "ncaaf", "ncaab", "wncaab", "playoff", "playoffs",
+        "champion", "champions", "trophy", "title",
+    }
+)
+_SUBJECT_HEADERS = frozenset(
+    word for phrase in _SUBJECT_GENERIC_MULTIWORD_PHRASES for word in phrase.split()
+)
+_PROPER_WORD = r"[A-ZÀ-ÖØ-Þ][^\W_]*(?:[.'’-][^\W_]+)*"
+_PROPER_SPAN = re.compile(rf"\b{_PROPER_WORD}(?:\s+{_PROPER_WORD})*\b")
+_CLAUSE_START = re.compile(r"""(?:^|[.?!:—–-])[\s"'“‘(\[]*$""")
+
+
+def _text_subjects(text: str, *, structured: bool = False) -> set[str]:
+    text = unicodedata.normalize("NFC", text)
+    keys: set[str] = set()
+    spans = [(0, text)] if structured else (
+        (m.start(), m.group()) for m in _PROPER_SPAN.finditer(text)
+    )
+    for start, span in spans:
+        parts: list[tuple[int, str]] = []
+        for pos, word in enumerate(span.replace("’", "'").split()):
+            key = word.rstrip(".").casefold().removesuffix("'s")
+            if len(key) < 2 or key in _SUBJECT_SKIP:
+                continue
+            if word.isupper():
+                key = _SUBJECT_TICKERS.get(key, key)
+            if key in _KNOWN_SUBJECTS:
+                keys.add(key)
+            parts.append((pos, key))
+        if len(parts) > 1:
+            # Keep multi-word names atomic. A shared first name isn't a match.
+            name = " ".join(key for _, key in parts)
+            if name not in _SUBJECT_GENERIC_MULTIWORD_PHRASES:
+                keys.add(name)
+        elif parts:
+            pos, key = parts[0]
+            if key not in _SUBJECT_HEADERS and (
+                structured or pos or not _CLAUSE_START.search(text[:start])
+            ):
+                keys.add(key)
+    if "google" in keys:
+        keys.add("alphabet")
+    return keys
+
+
+def _metadata_subjects(detail: Mapping[str, Any]) -> set[str]:
+    keys: set[str] = set()
+    for data in (detail, detail.get("market_metadata")):
+        if not isinstance(data, Mapping):
+            continue
+        for field in ("primary_entity", "subject_entity"):
+            entity = data.get(field)
+            if isinstance(entity, Mapping):
+                entity = entity.get("canonical_name") or entity.get("name")
+            if isinstance(entity, str):
+                keys.update(_text_subjects(entity, structured=True))
+        ticker = data.get("ticker")
+        if isinstance(ticker, str):
+            # Match complete symbol roots only. Shared venue prefixes and
+            # arbitrary series codes aren't company names.
+            root = re.split(r"[-._/]", ticker.rsplit(":", 1)[-1].strip().casefold(), maxsplit=1)[0]
+            root = root.removeprefix("$").removeprefix("kx")
+            if brand := _SUBJECT_TICKERS.get(root):
+                keys.add(brand)
+            elif root in _KNOWN_SUBJECTS:
+                keys.add(root)
+    return keys
+
+
 def _card_subject_keys(
     template: Mapping[str, Any],
     market_details: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> set[str]:
-    """Extract exact >=2-word proper-name subject keys for code-level dedup (8:00 AM PT).
-
-    Single common words never collide here; looser subject/league overlap is
-    checked at the set level by the judge after the day is drafted.
-    """
+    """Identify subjects from selected claims, choices and their referenced markets."""
+    keys: set[str] = set()
     texts: list[str] = [
         str(template.get("prompt") or ""),
         str(template.get("short") or ""),
@@ -535,28 +636,16 @@ def _card_subject_keys(
     if market_details:
         for mid in _referenced_market_ids(template):
             detail = market_details.get(mid)
-            if isinstance(detail, Mapping) and detail.get("name"):
-                raw_mkt_name = str(detail["name"]).strip()
-                # Ignore leading series label before ':' (e.g. "Pro Football: 2027 Champion").
-                if ":" in raw_mkt_name:
-                    raw_mkt_name = raw_mkt_name.split(":", 1)[1].strip()
-                if raw_mkt_name:
-                    texts.append(raw_mkt_name)
-
-    keys: set[str] = set()
-    # Multi-word capitalized proper-name spans only (`\bWord1 Word2...\b`).
-    span_re = re.compile(r"\b[A-Z][A-Za-z0-9'’.-]+(?:\s+[A-Z][A-Za-z0-9'’.-]+)+\b")
-    for txt_item in texts:
-        for raw_span in span_re.findall(txt_item):
-            cleaned = re.sub(r"^the\s+", "", " ".join(raw_span.casefold().split())).strip(" .'’-")
-            if not cleaned or cleaned in _SUBJECT_GENERIC_MULTIWORD_PHRASES:
+            if not isinstance(detail, Mapping):
                 continue
-            parts = [p for p in cleaned.split() if p not in _SUBJECT_GENERIC_PHRASES]
-            if len(parts) < 2:
-                continue
-            norm = " ".join(parts)
-            if len(norm) >= 5 and norm not in _SUBJECT_GENERIC_MULTIWORD_PHRASES:
-                keys.add(norm)
+            keys.update(_metadata_subjects(detail))
+            name = str(detail.get("name") or "")
+            if ":" in name:
+                prefix, name = name.split(":", 1)
+                keys.update(_text_subjects(prefix) & _KNOWN_SUBJECTS)
+            texts.append(name)
+    for text in set(texts):
+        keys.update(_text_subjects(text))
     return keys
 
 
