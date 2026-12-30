@@ -618,6 +618,7 @@ def _card_subject_keys(
 ) -> set[str]:
     """Identify subjects from selected claims, choices and their referenced markets."""
     keys: set[str] = set()
+    selected_outcomes: set[str] = set()
     texts: list[str] = [
         str(template.get("prompt") or ""),
         str(template.get("short") or ""),
@@ -628,11 +629,14 @@ def _card_subject_keys(
                 val = str(opt.get(key) or "").strip()
                 if val and val.casefold() not in _YES_NO_OUTCOMES:
                     texts.append(val)
+                    if key == "outcome_name" and template.get("kind") == "versus":
+                        selected_outcomes.add(val)
     src = template.get("source")
     if isinstance(src, Mapping):
         oname = str(src.get("outcome_name") or "").strip()
         if oname and oname.casefold() not in _YES_NO_OUTCOMES:
             texts.append(oname)
+            selected_outcomes.add(oname)
     if market_details:
         for mid in _referenced_market_ids(template):
             detail = market_details.get(mid)
@@ -645,7 +649,10 @@ def _card_subject_keys(
                 keys.update(_text_subjects(prefix) & _KNOWN_SUBJECTS)
             texts.append(name)
     for text in set(texts):
-        keys.update(_text_subjects(text))
+        # A selected name can stand alone on either leg. Only an exact
+        # proper word gets the entity-field treatment, never a whole claim.
+        exact_name = text in selected_outcomes and re.fullmatch(_PROPER_WORD, text) is not None
+        keys.update(_text_subjects(text, structured=exact_name))
     return keys
 
 

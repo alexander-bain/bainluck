@@ -114,6 +114,39 @@ def test_a_day_that_keeps_every_rule_passes(day):
     assert day_rule_faults(day) == []
 
 
+@pytest.mark.parametrize("leg", [0, 1])
+@pytest.mark.parametrize("source_only", [False, True])
+def test_exact_selected_name_on_either_leg_of_one_market(day, leg, source_only):
+    side = _slot(day, "e1")
+    if not source_only:
+        side.update(prompt="Will Larkvale host the race?", short="Race in Larkvale")
+    side["source"]["outcome_name"] = "Larkvale"
+    pair = _slot(day, "e2")
+    choices = pair["options"]
+    for choice in choices:
+        choice["market_id"] = 700
+    details = {
+        700: {
+            "name": "Which town wins?",
+            "outcomes": [{"name": name} for name in ("Otterfield", "Larkmere", "Larkvale")],
+        },
+        901: {"name": "Where will the race be held?"},
+    }
+    # Neither the other outcome in the market nor a shared prefix counts.
+    assert day_rule_faults(day, details) == []
+    choices[leg].update(outcome_name="Larkvale", label="Larkvale", short="Larkvale")
+    assert day_rule_faults(day, details) == ["same_subject_twice:e1,e2"]
+
+
+@pytest.mark.parametrize("outcome", ["Yes", "Other", "March", "Under", "Larkvale wins"])
+def test_only_an_exact_name_can_bypass_the_sentence_start_filter(day, outcome):
+    _slot(day, "e1")["prompt"] = "The race moves to Larkvale"
+    pair = _slot(day, "e2")
+    pair["options"][0]["outcome_name"] = outcome
+    assert not _card_subject_keys(pair) & {"yes", "other", "march", "under", "larkvale"}
+    assert day_rule_faults(day) == []
+
+
 @pytest.mark.parametrize(
     ("slot", "second"),
     [
