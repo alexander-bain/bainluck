@@ -126,8 +126,41 @@ _INTERMISSION_MARKERS = (
 
 _ACTIVE_PHASES = frozenset({"in_play", "intermission", "delayed"})
 _SETTLED_STATUSES = frozenset({"completed", "final", "resolved", "closed", "settled"})
+_VOIDED_OR_STOPPED_STATUSES = frozenset({
+    "void", "voided", "canceled", "cancelled", "retired", "abandoned", "no_contest",
+})
 _DELAYED_STATUSES = frozenset({"delayed", "suspended", "postponed", "rain_delay", "weather_delay"})
 _LIVE_STATUSES = frozenset({"live", "in_progress", "in-progress", "in_play", "in-play"})
+_WITHHELD_SOURCE_STATES = frozenset({"withheld", "pinned", "stale", "unverified", "none"})
+
+
+def _is_market_settled_or_voided(item: Mapping[str, Any]) -> bool:
+    """True when a connected futures row is settled, graded, voided, or halted.
+
+    Matches Story Composer Slice 3's verified-settlement boundary (#16814) so
+    terminal/voided sibling markets never emit stale open 1-hour movement badges.
+    """
+    status = str(item.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if status in _SETTLED_STATUSES or status in _VOIDED_OR_STOPPED_STATUSES or status in _DELAYED_STATUSES:
+        return True
+    if item.get("settled") is True or item.get("is_resolved") is True:
+        return True
+    return _is_graded_outcome(item)
+
+
+def _is_price_withheld(item: Mapping[str, Any]) -> bool:
+    """True when a connected futures quote is pinned or marked withheld (418-A)."""
+    pinned_block = item.get("live_probability_pinned")
+    if isinstance(pinned_block, Mapping) and bool(pinned_block.get("pinned")):
+        return True
+    sm = item.get("source_mark")
+    if isinstance(sm, Mapping):
+        if sm.get("withheld") is True:
+            return True
+        state = str(sm.get("state") or "").strip().lower()
+        if state in _WITHHELD_SOURCE_STATES:
+            return True
+    return False
 
 
 def _parse_iso_utc(raw: Any) -> datetime | None:
@@ -375,6 +408,7 @@ def build_cross_event_ripples(
         "shared_conference": home_conf if shares_conference else None,
         "withheld_stale_count": 0,
         "withheld_unmoved_count": 0,
+        "withheld_settled_count": 0,
         "game_price_fresh": game_price_fresh,
     }
 
@@ -394,6 +428,12 @@ def build_cross_event_ripples(
     for side, team_name, futures in sides:
         for item in futures:
             if not isinstance(item, Mapping):
+                continue
+            if _is_market_settled_or_voided(item):
+                context["withheld_settled_count"] += 1
+                continue
+            if _is_price_withheld(item):
+                context["withheld_stale_count"] += 1
                 continue
             prob = _safe_prob(item.get("probability"))
             if prob is None:

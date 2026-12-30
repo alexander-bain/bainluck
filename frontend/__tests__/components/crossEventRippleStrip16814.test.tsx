@@ -307,4 +307,53 @@ describe("CrossEventRippleStrip (#16814)", () => {
       host.remove();
     }
   });
+
+  it("suppresses settled, voided, cancelled, pinned, withheld, and non-finite ripples", () => {
+    const valid = SAMPLE_LIVE_COMPOSITION.ripples[0];
+    const filteredHtml = renderHtml(
+      <CrossEventRippleStrip
+        composition={{
+          ...SAMPLE_LIVE_COMPOSITION,
+          ripples: [
+            valid,
+            { ...valid, market_id: 201, label: "Settled Market", status: "resolved" },
+            { ...valid, market_id: 202, label: "Voided Market", status: "voided" },
+            { ...valid, market_id: 203, label: "Cancelled Market", status: "cancelled" },
+            { ...valid, market_id: 204, label: "Settled Flag", settled: true },
+            { ...valid, market_id: 205, label: "Winner Flag", is_winner: true },
+            { ...valid, market_id: 206, label: "Pinned Mark", source_mark: { state: "pinned", label: "Pinned" } },
+            { ...valid, market_id: 207, label: "Withheld Mark", source_mark: { state: "withheld", label: "Withheld" } },
+            { ...valid, market_id: 208, label: "Withheld Bool", source_mark: { state: "quoted", withheld: true } },
+            { ...valid, market_id: 209, label: "NaN Delta", delta_1h_points: Number.NaN },
+          ],
+        }}
+      />
+    );
+    expect(filteredHtml).toContain("Win AFC East");
+    for (const hidden of [
+      "Settled Market",
+      "Voided Market",
+      "Cancelled Market",
+      "Settled Flag",
+      "Winner Flag",
+      "Pinned Mark",
+      "Withheld Mark",
+      "Withheld Bool",
+      "NaN Delta",
+    ]) {
+      expect(filteredHtml).not.toContain(hidden);
+    }
+
+    // Returns empty string when every ripple is suppressed.
+    expect(
+      renderHtml(
+        <CrossEventRippleStrip
+          composition={{
+            ...SAMPLE_LIVE_COMPOSITION,
+            ripples: [{ ...valid, status: "settled" }],
+          }}
+        />
+      )
+    ).toBe("");
+  });
 });

@@ -1252,3 +1252,44 @@ async def test_coverage_loss_8_8_7_and_recovery_8_7_8_stay_quiet_through_route(
     by_oid_p = {r["outcome_id"]: r["delta_1h_points"] for r in comp_partial_move["ripples"]}
     assert by_oid_p[8001] == pytest.approx((now_partial[8001] - base_partial[8001]) * 100.0, abs=0.1)
     assert by_oid_p[8002] == pytest.approx((now_partial[8002] - base_partial[8002]) * 100.0, abs=0.1)
+
+
+def test_ripples_withhold_settled_voided_graded_and_418a_pinned_markets():
+    """#16814: terminal/voided/graded and 418-A pinned/withheld sibling futures never emit open 1h badges."""
+    valid_open = _future(
+        market_id=500,
+        outcome_id=5001,
+        label="Win AFC East",
+        prob=0.62,
+        move_1h=0.045,
+        merge_group="nfl_afc_east_division",
+    )
+    candidates = [
+        valid_open,
+        {**_future(market_id=501, outcome_id=5011, label="Settled Div", prob=0.99, move_1h=0.05, merge_group="nfl_afc_east_division"), "status": "resolved"},
+        {**_future(market_id=502, outcome_id=5021, label="Voided Div", prob=0.50, move_1h=0.08, merge_group="nfl_afc_east_division"), "status": "voided"},
+        {**_future(market_id=503, outcome_id=5031, label="Cancelled Div", prob=0.50, move_1h=0.08, merge_group="nfl_afc_east_division"), "status": "cancelled"},
+        {**_future(market_id=504, outcome_id=5041, label="Postponed Div", prob=0.50, move_1h=0.08, merge_group="nfl_afc_east_division"), "status": "postponed"},
+        {**_future(market_id=505, outcome_id=5051, label="Flagged Settled", prob=0.50, move_1h=0.08, merge_group="nfl_afc_east_division"), "settled": True},
+        {**_future(market_id=506, outcome_id=5061, label="Graded Winner", prob=1.0, move_1h=0.08, merge_group="nfl_afc_east_division"), "is_winner": True},
+        {**_future(market_id=507, outcome_id=5071, label="Graded Source", prob=0.0, move_1h=-0.08, merge_group="nfl_afc_east_division"), "resolution_source": "api_settlement"},
+        {**_future(market_id=508, outcome_id=5081, label="Pinned Market", prob=0.55, move_1h=0.06, merge_group="nfl_afc_east_division"), "live_probability_pinned": {"pinned": True}},
+        {**_future(market_id=509, outcome_id=5091, label="Withheld Mark", prob=0.55, move_1h=0.06, merge_group="nfl_afc_east_division"), "source_mark": {"state": "withheld", "label": "Withheld"}},
+        {**_future(market_id=510, outcome_id=5101, label="Pinned Mark", prob=0.55, move_1h=0.06, merge_group="nfl_afc_east_division"), "source_mark": {"state": "pinned", "label": "Pinned"}},
+        {**_future(market_id=511, outcome_id=5111, label="Withheld Flag", prob=0.55, move_1h=0.06, merge_group="nfl_afc_east_division"), "source_mark": {"state": "quoted", "withheld": True}},
+    ]
+
+    ripples, ctx = build_cross_event_ripples(
+        home_team="Buffalo Bills",
+        away_team="Miami Dolphins",
+        home_futures=candidates,
+        away_futures=[],
+        sport_key="americanfootball_nfl",
+        phase="in_play",
+        game_last_updated=FRESH_GAME,
+        now=FIXED_NOW,
+    )
+
+    assert [r["market_id"] for r in ripples] == [500]
+    assert ctx["withheld_settled_count"] == 7
+    assert ctx["withheld_stale_count"] == 4
