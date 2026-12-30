@@ -46,7 +46,7 @@ export interface RankBoard {
   subject: string;
   places: RankPlace[];
   rows: RankRow[];
-  /** How many contenders the list has, in the table or not. */
+  /** How many contenders the list has, in the table or not. Leave it out when "Other" stands for some of them. */
   contenders?: number;
 }
 
@@ -110,9 +110,12 @@ export function rankBoardGap({ places, rows, contenders }: RankBoard): RankBoard
   const inTable = places.map((_, i) => total(chances.map((row) => row[i])));
   const known = inTable.map((sum, i) => sum + (outside[i] ?? 0));
   if ([...known, ...chances.map(total)].some((sum) => sum > MOST_IN_TOTAL)) return "total";
-  // The others have the rest of a place, and none of them has more than its highest chance.
+  // The contenders outside the table have at least the rest. None of them has more of a place than
+  // its highest chance, and each of them takes one place too.
   const others = (contenders ?? Number.MAX_SAFE_INTEGER) - rows.length;
-  if (inTable.some((sum, i) => sum + others * places[i].highest < LEAST_IN_TOTAL)) return "total";
+  const rest = inTable.map((sum, i) => Math.max(outside[i] ?? 0, LEAST_IN_TOTAL - sum));
+  if (rest.some((chance, i) => chance > others * places[i].highest)) return "total";
+  if (total(rest) > others * MOST_IN_TOTAL) return "total";
   return null;
 }
 
