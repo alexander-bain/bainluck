@@ -15,12 +15,10 @@ function setup(opts: { search?: string; stored?: string; accepted?: boolean; not
   delete (window as unknown as Calls)._fbq;
   window.history.replaceState(null, "", `/guess${opts.search ?? AD}`);
   if (opts.stored) localStorage.setItem("bainluck_consent", opts.stored);
-  /* eslint-disable @typescript-eslint/no-var-requires */
   const visit = require("@/lib/metaAdVisit") as typeof import("@/lib/metaAdVisit");
   if (opts.accepted) visit.rememberMetaAccepted();
   if (opts.notice ?? true) visit.noteMetaNoticeShown();
   return require("@/lib/metaSignal") as typeof import("@/lib/metaSignal");
-  /* eslint-enable @typescript-eslint/no-var-requires */
 }
 const scripts = () => Array.from(document.head.querySelectorAll("script")).map((s) => s.src);
 const browserSays = (key: string, value: unknown) =>
