@@ -359,166 +359,160 @@ describe("Your Call Sheet 15-card results (#15273)", () => {
     expect(host.querySelector('[data-testid="friend-card-play"]')).not.toBeNull();
   });
 
-  test("all-hit (15/15) and mixed games use defined visible fill tokens (bg-accent-live/warning/surface-elevated) in both solo and group layouts", async () => {
+  test("tailwind theme defines mark fill tokens and omits undefined accent.success", () => {
     const colors = (tailwindConfig.theme?.extend?.colors ?? {}) as Record<string, Record<string, string>>;
     expect(colors.accent?.live).toBeTruthy();
     expect(colors.accent?.warning).toBeTruthy();
     expect(colors.surface?.elevated).toBeTruthy();
     expect(colors.kit?.accent).toBeTruthy();
     expect(colors.accent?.success).toBeUndefined();
-
-    const pack = makePack();
-    const chanceIdx = pack.cards.findIndex((c) => c.kind === "chance");
-
-    for (const mode of ["solo", "group"] as const) {
-      for (const variant of ["perfect", "mixed"] as const) {
-        window.localStorage.clear();
-        saveBetCheckAnswer("no");
-        const me =
-          variant === "perfect"
-            ? makePlayer(pack, mode === "solo" ? "You" : "Maya", null)
-            : makePlayer(pack, mode === "solo" ? "You" : "Maya", 1, undefined, chanceIdx);
-        const friend = makePlayer(pack, "Sam", 2, 701);
-        const myPoints = totalPoints(pack, me);
-        const friendPoints = totalPoints(pack, friend);
-        const groupCode = `${mode}_${variant}`;
-
-        saveGame({
-          packId: pack.id,
-          groupCode,
-          boardEntryId: 702,
-          boardEntryKey: "k-702",
-          boardNickname: mode === "solo" ? "Row Two" : "Maya",
-          phase: "results",
-          index: pack.cards.length - 1,
-          turn: 0,
-          here: [me],
-          link: [],
-        });
-
-        globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
-          const url = String(input);
-          if (url.includes("/api/guess/board")) {
-            return mockJsonResponse(200, {
-              day: pack.id,
-              edition_code: pack.code,
-              steps: pack.steps.map((st) => ({ name: st.name })),
-              page: 1,
-              page_size: 20,
-              total_pages: 1,
-              total_count: 10,
-              entries: [
-                { entry_id: 702, rank: 1, nickname: "Row Two", points: myPoints, is_me: true, is_group: mode === "group" },
-              ],
-              me: { entry_id: 702, rank: 1, nickname: "Row Two", points: myPoints, is_me: true, is_group: mode === "group" },
-            });
-          }
-          if (url.includes(`/api/guess/groups/${groupCode}`)) {
-            const entries =
-              mode === "group"
-                ? [
-                    { entry_id: 701, nickname: "Sam", points: friendPoints, answers: friend.guesses, step_times: friend.times },
-                    { entry_id: 702, nickname: "Maya", points: myPoints, answers: me.guesses, step_times: me.times },
-                  ]
-                : [{ entry_id: 702, nickname: "Row Two", points: myPoints, answers: me.guesses, step_times: me.times }];
-            return mockJsonResponse(200, {
-              group_code: groupCode,
-              day: pack.id,
-              edition_code: pack.code,
-              entries,
-            });
-          }
-          return mockJsonResponse(200, { ok: true });
-        }) as typeof fetch;
-
-        await act(async () => {
-          root!.render(<ChanceGame pack={pack} isLegacyPack={false} isToday={true} initialGroupCode={groupCode} />);
-        });
-        await flushUi(10);
-
-        const markNodes = Array.from(host.querySelectorAll('[data-testid="results-mark-grid"] [data-mark]'));
-        expect(markNodes).toHaveLength(15);
-        expect(host.innerHTML).not.toContain("accent-success");
-
-        const hits = markNodes.filter((n) => n.getAttribute("data-mark") === "hit");
-        const closes = markNodes.filter((n) => n.getAttribute("data-mark") === "close");
-        const misses = markNodes.filter((n) => n.getAttribute("data-mark") === "miss");
-
-        if (variant === "perfect") {
-          expect(hits).toHaveLength(15);
-        } else {
-          expect(hits.length).toBeGreaterThan(0);
-          expect(misses.length).toBeGreaterThan(0);
-          expect(closes.length).toBeGreaterThan(0);
-        }
-
-        for (const el of hits) {
-          expect(el.className).toContain("bg-accent-live");
-        }
-        for (const el of closes) {
-          expect(el.className).toContain("bg-accent-warning");
-        }
-        for (const el of misses) {
-          expect(el.className).toContain("border-surface-border");
-          expect(el.className).toContain("bg-surface-elevated");
-        }
-
-        await act(async () => {
-          root!.unmount();
-        });
-        root = createRoot(host);
-      }
-    }
   });
 
-  test("Checker #8230641155: invited finishers keep #15050 comparison first AND show results-global-rank-pill + all 15 visibly filled marks across sender match modes, score orders, and restored finishes", async () => {
-    const pack = makePack();
-    const chanceIdx = pack.cards.findIndex((c) => c.kind === "chance");
+  it.each([
+    { mode: "solo", variant: "perfect" },
+    { mode: "solo", variant: "mixed" },
+    { mode: "group", variant: "perfect" },
+    { mode: "group", variant: "mixed" },
+  ] as const)(
+    "uses defined visible fill tokens (bg-accent-live/warning/surface-elevated) for $mode $variant game",
+    async ({ mode, variant }) => {
+      const pack = makePack();
+      const chanceIdx = pack.cards.findIndex((c) => c.kind === "chance");
 
-    // Helper building an entry with `correctCount` exact hits (and a close/miss on remaining cards).
-    const makeScoredEntry = (name: string, from: "here" | "link" | "server", correctCount: number, entryId?: number) => {
-      const entry = emptyEntry(pack, name, from);
-      if (entryId) entry.entryId = entryId;
-      pack.cards.forEach((c, idx) => {
-        const right = fullGuess(c);
-        if (idx < correctCount) {
-          entry.guesses[idx] = right;
-        } else if (idx === chanceIdx && c.kind === "chance") {
-          let closePick = right;
-          for (let g = 0; g <= 100; g += 1) {
-            const pts = pointsFor(c, g);
-            if (pts >= 8 && pts < 12) {
-              closePick = g;
-              break;
-            }
-          }
-          entry.guesses[idx] = closePick;
-        } else if (c.kind === "side") {
-          entry.guesses[idx] = right === 1 ? 0 : 1;
-        } else if (c.kind === "versus" || c.kind === "four" || c.kind === "leader") {
-          entry.guesses[idx] = right === 0 ? 1 : 0;
-        } else if (c.kind === "chance") {
-          entry.guesses[idx] = right >= 50 ? 5 : 95;
-        } else {
-          entry.guesses[idx] = 0;
-        }
+      const me =
+        variant === "perfect"
+          ? makePlayer(pack, mode === "solo" ? "You" : "Maya", null)
+          : makePlayer(pack, mode === "solo" ? "You" : "Maya", 1, undefined, chanceIdx);
+      const friend = makePlayer(pack, "Sam", 2, 701);
+      const myPoints = totalPoints(pack, me);
+      const friendPoints = totalPoints(pack, friend);
+      const groupCode = `${mode}_${variant}`;
+
+      saveGame({
+        packId: pack.id,
+        groupCode,
+        boardEntryId: 702,
+        boardEntryKey: "k-702",
+        boardNickname: mode === "solo" ? "Row Two" : "Maya",
+        phase: "results",
+        index: pack.cards.length - 1,
+        turn: 0,
+        here: [me],
+        link: [],
       });
-      entry.times = [10, 15, 20];
-      return entry;
-    };
 
-    const cases = [
-      { matchKind: "link", myHits: 14, senderHits: 10, restored: false, expectedHeadline: /^You beat Riley,/ },
-      { matchKind: "link", myHits: 10, senderHits: 10, restored: true, expectedHeadline: /^You and Riley tied at / },
-      { matchKind: "link", myHits: 8, senderHits: 14, restored: false, expectedHeadline: /^Riley beat you,/ },
-      { matchKind: "board_name", myHits: 14, senderHits: 10, restored: true, expectedHeadline: /^You beat Riley,/ },
-      { matchKind: "board_name", myHits: 10, senderHits: 10, restored: false, expectedHeadline: /^You and Riley tied at / },
-      { matchKind: "board_entry_id", myHits: 8, senderHits: 14, restored: true, expectedHeadline: /^Riley beat you,/ },
-    ] as const;
+      globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/guess/board")) {
+          return mockJsonResponse(200, {
+            day: pack.id,
+            edition_code: pack.code,
+            steps: pack.steps.map((st) => ({ name: st.name })),
+            page: 1,
+            page_size: 20,
+            total_pages: 1,
+            total_count: 10,
+            entries: [
+              { entry_id: 702, rank: 1, nickname: "Row Two", points: myPoints, is_me: true, is_group: mode === "group" },
+            ],
+            me: { entry_id: 702, rank: 1, nickname: "Row Two", points: myPoints, is_me: true, is_group: mode === "group" },
+          });
+        }
+        if (url.includes(`/api/guess/groups/${groupCode}`)) {
+          const entries =
+            mode === "group"
+              ? [
+                  { entry_id: 701, nickname: "Sam", points: friendPoints, answers: friend.guesses, step_times: friend.times },
+                  { entry_id: 702, nickname: "Maya", points: myPoints, answers: me.guesses, step_times: me.times },
+                ]
+              : [{ entry_id: 702, nickname: "Row Two", points: myPoints, answers: me.guesses, step_times: me.times }];
+          return mockJsonResponse(200, {
+            group_code: groupCode,
+            day: pack.id,
+            edition_code: pack.code,
+            entries,
+          });
+        }
+        return mockJsonResponse(200, { ok: true });
+      }) as typeof fetch;
 
-    for (const tc of cases) {
-      window.localStorage.clear();
-      saveBetCheckAnswer("no");
+      await act(async () => {
+        root!.render(<ChanceGame pack={pack} isLegacyPack={false} isToday={true} initialGroupCode={groupCode} />);
+      });
+      await flushUi(10);
+
+      const markNodes = Array.from(host.querySelectorAll('[data-testid="results-mark-grid"] [data-mark]'));
+      expect(markNodes).toHaveLength(15);
+      expect(host.innerHTML).not.toContain("accent-success");
+
+      const hits = markNodes.filter((n) => n.getAttribute("data-mark") === "hit");
+      const closes = markNodes.filter((n) => n.getAttribute("data-mark") === "close");
+      const misses = markNodes.filter((n) => n.getAttribute("data-mark") === "miss");
+
+      if (variant === "perfect") {
+        expect(hits).toHaveLength(15);
+      } else {
+        expect(hits.length).toBeGreaterThan(0);
+        expect(misses.length).toBeGreaterThan(0);
+        expect(closes.length).toBeGreaterThan(0);
+      }
+
+      for (const el of hits) {
+        expect(el.className).toContain("bg-accent-live");
+      }
+      for (const el of closes) {
+        expect(el.className).toContain("bg-accent-warning");
+      }
+      for (const el of misses) {
+        expect(el.className).toContain("border-surface-border");
+        expect(el.className).toContain("bg-surface-elevated");
+      }
+    },
+  );
+
+  it.each([
+    { label: "link sender behind (new)", matchKind: "link", myHits: 14, senderHits: 10, restored: false, expectedHeadline: /^You beat Riley,/ },
+    { label: "link sender tied (restored)", matchKind: "link", myHits: 10, senderHits: 10, restored: true, expectedHeadline: /^You and Riley tied at / },
+    { label: "link sender ahead (new)", matchKind: "link", myHits: 8, senderHits: 14, restored: false, expectedHeadline: /^Riley beat you,/ },
+    { label: "board sender by name behind (restored)", matchKind: "board_name", myHits: 14, senderHits: 10, restored: true, expectedHeadline: /^You beat Riley,/ },
+    { label: "board sender by name tied (new)", matchKind: "board_name", myHits: 10, senderHits: 10, restored: false, expectedHeadline: /^You and Riley tied at / },
+    { label: "board sender by entryId ahead (restored)", matchKind: "board_entry_id", myHits: 8, senderHits: 14, restored: true, expectedHeadline: /^Riley beat you,/ },
+  ] as const)(
+    "Checker #8230641155: invited finisher keeps #15050 comparison first and shows standing pill + 15 visibly filled marks ($label)",
+    async (tc) => {
+      const pack = makePack();
+      const chanceIdx = pack.cards.findIndex((c) => c.kind === "chance");
+
+      const makeScoredEntry = (name: string, from: "here" | "link" | "server", correctCount: number, entryId?: number) => {
+        const entry = emptyEntry(pack, name, from);
+        if (entryId) entry.entryId = entryId;
+        pack.cards.forEach((c, idx) => {
+          const right = fullGuess(c);
+          if (idx < correctCount) {
+            entry.guesses[idx] = right;
+          } else if (idx === chanceIdx && c.kind === "chance") {
+            let closePick = right;
+            for (let g = 0; g <= 100; g += 1) {
+              const pts = pointsFor(c, g);
+              if (pts >= 8 && pts < 12) {
+                closePick = g;
+                break;
+              }
+            }
+            entry.guesses[idx] = closePick;
+          } else if (c.kind === "side") {
+            entry.guesses[idx] = right === 1 ? 0 : 1;
+          } else if (c.kind === "versus" || c.kind === "four" || c.kind === "leader") {
+            entry.guesses[idx] = right === 0 ? 1 : 0;
+          } else if (c.kind === "chance") {
+            entry.guesses[idx] = right >= 50 ? 5 : 95;
+          } else {
+            entry.guesses[idx] = 0;
+          }
+        });
+        entry.times = [10, 15, 20];
+        return entry;
+      };
 
       const me = makeScoredEntry("You", "here", tc.myHits);
       const sender = makeScoredEntry(
@@ -627,11 +621,6 @@ describe("Your Call Sheet 15-card results (#15273)", () => {
       });
       expect(host.querySelector('[data-testid="results-global-rank-pill"]')?.textContent).toBe("3rd of 18 today");
       expect(host.querySelectorAll('[data-testid="results-mark-grid"] [data-mark]')).toHaveLength(15);
-
-      await act(async () => {
-        root!.unmount();
-      });
-      root = createRoot(host);
-    }
-  });
+    },
+  );
 });
