@@ -1,0 +1,35 @@
+name: Scratch phone check (never merged)
+on:
+  push:
+    branches: [claude/scratch-phone-check-15273]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: before, sha: eb314ba08b430ae80968f6cd15e0cd11273a06af }
+          - { name: after, sha: 208a30fe5c6a97498f40a4d1784e306b602d242b }
+    steps:
+      - uses: actions/checkout@v6
+        with: { path: tools-src, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { path: site, ref: "${{ matrix.sha }}", persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: "20" }
+      - run: npm ci && npm run build
+        working-directory: site/frontend
+        env: { NEXT_PUBLIC_API_URL: "http://localhost:8000" }
+      - run: npm ci && npx playwright install --with-deps chromium
+        working-directory: tools-src/frontend/e2e
+      - run: |
+          (cd site/frontend && npx next start -p 3199 > /tmp/next.log 2>&1 &)
+          for i in $(seq 40); do curl -sf -o /dev/null http://localhost:3199/privacy && break; sleep 1; done
+          cd tools-src/frontend/e2e && node scripts/scratch-next-clearance.js "$GITHUB_WORKSPACE/out"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "phones-${{ matrix.name }}", path: out, retention-days: 3 }
