@@ -1697,23 +1697,27 @@ export function useDailyGame({
     stepIsTaps(pack, 0);
   const adFiveCards = adScoreAfterFive && game.index + 1 === pack.perRound;
   // The version with rivals. The crowd is asked for with card 5, so it is there with the score.
-  const wantsRivals =
-    adScoreAfterFive &&
+  const hasRivals =
+    adGame &&
     isToday &&
-    game.index + 1 >= pack.perRound &&
+    !isLegacyPack &&
+    game.here.length === 1 &&
+    (game.phase === "results" || game.index + 1 >= pack.perRound) &&
     versionOf(RIVALS_TEST, RIVALS_VERSIONS, pack.id) === "b";
+  // A finished game is saved in a group of its own, so only the crowd, which comes before that, asks for none.
+  const wantsCrowd = hasRivals && adScoreAfterFive;
   const [loadedCrowd, setLoadedCrowd] = useState<{ day: string; crowd: Crowd | null } | null>(null);
-  const crowd = wantsRivals && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
+  const crowd = wantsCrowd && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
   const [loadedBots, setLoadedBots] = useState<{ pack: GamePack; bots: BotGame[] } | null>(null);
   const knownBots = loadedBots?.pack === pack ? loadedBots.bots : NO_BOTS;
   // Someone told yesterday that the bots would play these cards gets their scores, whatever the version.
   const toldOfBots = useMemo(() => isToday && !isLegacyPack && wasToldOfBots(pack.id), [isToday, isLegacyPack, pack.id]);
-  const bots = wantsRivals || toldOfBots ? knownBots : NO_BOTS;
+  const bots = hasRivals || toldOfBots ? knownBots : NO_BOTS;
   // From card 4 on for every ad visitor: their five-card score can say that the bots play the next cards.
-  const wantsBots = toldOfBots || (adScoreAfterFive && isToday && game.index + 2 >= pack.perRound);
+  const wantsBots = hasRivals || toldOfBots || (adScoreAfterFive && isToday && game.index + 2 >= pack.perRound);
   const nextBots = useMemo(() => (adScoreAfterFive ? knownBots.map((bot) => bot.name) : []), [adScoreAfterFive, knownBots]);
   useEffect(() => {
-    if (!wantsRivals) return;
+    if (!wantsCrowd) return;
     let current = true;
     void loadCrowd(pack.id).then((found) => {
       if (current) setLoadedCrowd({ day: pack.id, crowd: found });
@@ -1721,7 +1725,7 @@ export function useDailyGame({
     return () => {
       current = false;
     };
-  }, [wantsRivals, pack.id]);
+  }, [wantsCrowd, pack.id]);
   useEffect(() => {
     if (!wantsBots) return;
     let current = true;
