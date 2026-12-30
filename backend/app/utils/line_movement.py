@@ -386,7 +386,7 @@ def build_llm_prompt(
         team_stats: Dict with home_stats and away_stats dicts (season stats like ppg, opp_ppg)
         scoring_plays: List of scoring play dicts with timestamp, description, team, period, clock, home_score, away_score
 
-    Returns a prompt string ready to send to GPT-4o-mini.
+    Returns a prompt string ready to send to the task's registered model.
     """
     largest_movement = analysis.movements[0] if analysis.movements else None
     if largest_movement:

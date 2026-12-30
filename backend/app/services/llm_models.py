@@ -12,10 +12,13 @@ Three rules, each enforced by ``tests/test_llm_model_registry_11042.py``:
    ``temperature=`` itself, and no model id appears as a string literal anywhere
    else in ``backend/app`` or ``backend/scripts`` Python sources.
 2. **Selection is task-scoped and attended.** ``LLM_MODEL_<TASK>`` overrides one
-   task, ``LLM_MODEL`` overrides all, and with neither set the task keeps today's
-   model. Merging this module changes NO production request: the replacement is
-   enabled by a config var after the frozen-input comparison and a bounded canary
-   (#11042 slice 5), and undone with ``heroku config:unset``.
+   task, ``LLM_MODEL`` overrides all, and with neither set a task asks its
+   registered default. Since 2026-12-30 (Decision 922 C) that default is the
+   replacement for every task without an entry in ``_TASK_DEFAULT_MODEL``; five
+   tasks are held there on the old model until their checks are done. Until the
+   old model's shutdown date, ``LLM_MODEL_<TASK>`` or ``LLM_MODEL`` set to the old
+   id puts a task, or all of them, back on it, and ``heroku config:unset`` undoes
+   that.
 3. **Unknown fails closed.** A configured model with no recorded request shape or
    price raises ``UnsupportedModelError`` — every call site already turns an
    exception into its existing deterministic/no-copy fallback — and a response
@@ -208,13 +211,29 @@ TASKS: dict[str, str] = {
     "enrich_ground_truth": "enrich saved ground-truth records for matching review",
 }
 
-#: Tasks whose default model differs from ``LEGACY_MODEL`` (e.g., Anthropic tasks).
+#: Tasks whose default model is not ``REPLACEMENT_MODEL``: the Anthropic tasks, and the
+#: five the owner holds on ``LEGACY_MODEL`` (Decision 922 C, ruled 2026-12-30). Every
+#: other task asks the replacement by default from that day, ahead of the old model's
+#: 2027-01-14 shutdown. The old model stays in ``MODELS`` so ``LLM_MODEL_<TASK>`` can
+#: put one task back on it until that date.
+#:
+#: The five held tasks keep the old model until their targeted checks are done (due
+#: 2027-01-07): the Dec 14 saved-input comparison found the replacement changing what
+#: a number or a verdict means on the first four, and ``radar_scout_report`` was
+#: registered after that comparison and has none. Releasing one is deleting its line
+#: here, or ``LLM_MODEL_<TASK>`` set to the replacement. Nothing holds past the
+#: shutdown date: ``resolve_model`` moves all five to the replacement on that day.
 _TASK_DEFAULT_MODEL: dict[str, str] = {
     "fun_scout_sets": CLAUDE_SONNET_MODEL,
     "guess_daily_writer": STRONGEST_MODEL,
     "guess_daily_second_look": STRONGEST_MODEL,
     "guess_rodeo_writer": STRONGEST_MODEL,
     "discover_card_lines": STRONGEST_MODEL,
+    "cu_v2": LEGACY_MODEL,
+    "audit_match": LEGACY_MODEL,
+    "oscars_category_preview": LEGACY_MODEL,
+    "oscars_movers_summary": LEGACY_MODEL,
+    "radar_scout_report": LEGACY_MODEL,
 }
 
 
@@ -222,7 +241,7 @@ def default_model_for_task(task: str) -> str:
     """Return the default model registered for ``task``."""
     if task not in TASKS:
         raise UnsupportedModelError(f"unregistered LLM task {task!r}")
-    return _TASK_DEFAULT_MODEL.get(task, LEGACY_MODEL)
+    return _TASK_DEFAULT_MODEL.get(task, REPLACEMENT_MODEL)
 
 #: Pre-registry per-family override, still honoured so an existing deployment
 #: setting keeps its meaning. Neither production app sets it (2026-10-14 read).
