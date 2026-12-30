@@ -114,11 +114,17 @@ def right_of_first_ten(pack: Any, answers: Any) -> Optional[int]:
     return sum(points_for(card, guess) == full_points(card) for card, guess in zip(first, answers))
 
 
-async def _stored_counts(db: AsyncSession, day: date) -> list[int]:
+async def _stored_counts(db: AsyncSession, day: date) -> Optional[list[int]]:
+    """The day's count, or None when that day has none. A count that can't be read ends the request:
+    it is not a day without one, and an average that leaves it out would not be the crowd's."""
     read = await read_snapshot(
         db, snapshot_identity(day), expected_version=SCHEMA_VERSION, max_age_s=float("inf")
     )
-    return counts_of(read.envelope.payload if read.ok and read.envelope is not None else None)
+    if read.missing:
+        return None
+    if not read.ok or read.envelope is None:
+        raise HTTPException(status_code=503, detail="The crowd can't be read right now.")
+    return counts_of(read.envelope.payload)
 
 
 async def _finished_counts(db: AsyncSession, day: date) -> dict[date, list[int]]:
@@ -170,8 +176,8 @@ async def _week_counts(db: AsyncSession, day: date) -> list[int]:
     for back in range(1, WEEK_DAYS + 1):
         earlier = day - timedelta(days=back)
         counts = await _stored_counts(db, earlier)
-        if sum(counts) == 0:
-            counts = finished.get(earlier, counts)
+        if counts is None:
+            counts = finished.get(earlier, [0] * (CARDS + 1))
         week = [a + b for a, b in zip(week, counts)]
     return week
 
@@ -193,7 +199,7 @@ async def get_crowd(
     if held is not None and time.monotonic() < held[0]:
         reply = held[1]
     else:
-        source, counts = "today", await _stored_counts(db, day)
+        source, counts = "today", await _stored_counts(db, day) or []
         if sum(counts) < MIN_PLAYERS:
             source, counts = "week", await _week_counts(db, day)
         if sum(counts) < MIN_PLAYERS:
