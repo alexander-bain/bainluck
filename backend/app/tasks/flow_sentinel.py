@@ -275,6 +275,10 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
 # is the title's own board. Each wording below is a title one of those boards is printed
 # under; a board printed under another one is a miss that names the title it opened with.
 # Both college tournaments are "march madness", so either one's national title board is.
+# Where such a search also asks "market:", it asks it by the same wordings: "market:" says
+# the title's board is on the page, "first:" that it leads. Asked by a word of its own
+# ("market:college basketball"), a page that opened with "NCAAB Championship Winner"
+# missed, and passed once any other card on the page happened to hold those two words.
 #
 # NAMED WITH NO PRICE IS NOT A MISS OF SEARCH (#16893). The night it was filed, "stanford march
 # madness" failed "names:stanford": the board was found and Stanford's line was on it, and
@@ -282,28 +286,31 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
 # not exist. The marker holds when the card names the option; a line with no price is
 # written in the evidence (`noted`) and files nothing.
 # ---------------------------------------------------------------------------
-_NBA_TITLE = "first:=nba champion|=nba championship winner|=nba finals winner|=nba finals champion"
-_MLB_TITLE = (
-    "first:=mlb champion|=mlb world series champion|=world series champion"
+_NBA_BOARDS = "=nba champion|=nba championship winner|=nba finals winner|=nba finals champion"
+_MLB_BOARDS = (
+    "=mlb champion|=mlb world series champion|=world series champion"
     "|=mlb world series winner|=world series winner|=mlb championship winner"
 )
-_COLLEGE_BASKETBALL_TITLE = (
-    "first:=men's college basketball national champion|=men's college basketball champion"
+_COLLEGE_BASKETBALL_BOARDS = (
+    "=men's college basketball national champion|=men's college basketball champion"
     "|=women's college basketball national champion|=women's college basketball champion"
     "|=college basketball national champion|=college basketball champion"
     "|=ncaab championship winner|=ncaab national champion|=ncaab champion"
 )
+_NBA_TITLE = f"first:{_NBA_BOARDS}"
+_MLB_TITLE = f"first:{_MLB_BOARDS}"
+_COLLEGE_BASKETBALL_TITLE = f"first:{_COLLEGE_BASKETBALL_BOARDS}"
 GOLD_FAMILY: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("stanford march madness", ("market:college basketball champion", "names:stanford",)),
     ("duke march madness", ("market:college basketball champion", "names:duke",)),
     ("stanford final four", ("market:college basketball", "shows",)),
-    ("march madness", ("market:college basketball", _COLLEGE_BASKETBALL_TITLE,)),
+    ("march madness", (f"market:{_COLLEGE_BASKETBALL_BOARDS}", _COLLEGE_BASKETBALL_TITLE,)),
     ("final four", ("market:final four",)),
     ("rory mcilroy masters", ("market:masters", "names:mcilroy",)),
     ("scottie scheffler masters", ("market:masters", "names:scheffler",)),
     ("masters", ("concept:event:golf:",)),
     ("rory mcilroy", ("market:mcilroy",)),
-    ("nba finals", ("market:nba", _NBA_TITLE,)),
+    ("nba finals", (f"market:{_NBA_BOARDS}", _NBA_TITLE,)),
     ("nba champion", ("market:nba champion",)),
     ("celtics nba finals", ("market:nba", "names:celtics",)),
     ("lakers nba finals", ("market:nba", "names:lakers",)),
@@ -321,7 +328,7 @@ GOLD_FAMILY: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("world series winner", (_MLB_TITLE,)),
     ("chiefs super bowl", ("market:nfl champion", "names:kansas city",)),
     ("patriots super bowl", ("market:nfl champion", "names:new england",)),
-    ("world series", ("market:world series", _MLB_TITLE,)),
+    ("world series", (f"market:{_MLB_BOARDS}", _MLB_TITLE,)),
     ("dodgers world series", ("market:world series champion", "names:dodgers",)),
     ("yankees world series", ("market:world series champion", "names:yankees",)),
     ("stanley cup", ("market:stanley cup",)),
@@ -560,12 +567,22 @@ def _family_marker_reading(payload: Any, markers: tuple[str, ...]) -> tuple[list
         kind, _, text = marker.partition(":")
         text = text.strip().lower()
         if kind == "market":
-            words = text.split()
-            found = [
-                card
-                for card in _family_market_cards(payload)
-                if words and all(w in str(card.get("name") or "").lower() for w in words)
-            ]
+            cards = _family_market_cards(payload)
+            if text.startswith("=") or "|" in text:
+                # Asked by title, as "first:" is and of any card: the same wordings, so
+                # the two never disagree about which board is the title's.
+                found = [
+                    card
+                    for card in cards
+                    if _title_holds_a_wording(str(card.get("name") or ""), text)
+                ]
+            else:
+                words = text.split()
+                found = [
+                    card
+                    for card in cards
+                    if words and all(w in str(card.get("name") or "").lower() for w in words)
+                ]
             ok = bool(found)
         elif kind == "first":
             # The first market card the page draws, where a "market:" marker takes any card.

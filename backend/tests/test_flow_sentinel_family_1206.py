@@ -369,19 +369,69 @@ def test_the_other_title_checks_are_not_met_by_a_narrower_board_either(query):
             {"futures": [wrong, right]},
             {"futures": [right, wrong], "futures_families": [{"headline": wrong, "members": [right]}]},
         ):
-            assert title_check in family_markers_unmet(page, asked), (stored, wrong["name"])
+            # The title's board is on the page and does not lead: that one check, alone.
+            assert family_markers_unmet(page, asked) == [title_check], (stored, wrong["name"])
             assert family_markers_noted(page, asked) == [
                 f"{title_check}: the page opens with {wrong['name']!r}"
             ]
+        # The title's board is nowhere on the page: everything asked is missed, whatever
+        # words the cards that are there happen to hold (the Checker's case on #16963).
+        for beside in ([], [_card(3, _printed(narrower[0]))], [_card(3, _printed(narrower[-1]))]):
+            assert family_markers_unmet({"futures": [wrong, *beside]}, asked) == list(asked), (
+                stored,
+                [card["name"] for card in beside],
+            )
     for stored in champions:
         own = _card(1, _printed(stored))
-        other = _card(2, _printed(narrower[0]))
-        for page in (
-            {"futures": [own, other]},
-            {"futures": [other, own], "futures_families": [{"headline": own, "members": [other]}]},
-        ):
-            assert title_check not in family_markers_unmet(page, asked), (stored, own["name"])
-            assert family_markers_noted(page, asked) == []
+        for other in (None, *(_card(2, _printed(title)) for title in narrower)):
+            pages = [{"futures": [own, other] if other else [own]}]
+            if other:
+                pages.append(
+                    {
+                        "futures": [other, own],
+                        "futures_families": [{"headline": own, "members": [other]}],
+                    }
+                )
+            for page in pages:
+                # Everything asked is met, with or without a second card and whatever it says.
+                assert family_markers_unmet(page, asked) == [], (stored, other and other["name"])
+                assert family_markers_noted(page, asked) == []
+
+
+def test_a_market_asked_by_title_is_met_by_that_board_anywhere_on_the_page():
+    """A "market:" marker written as "first:" is, with "=" wordings: any card under one of
+    them, and no card that only shares its words. The older form still reads letters."""
+    by_title = "market:=hbl champion|=hbl finals winner"
+    title, east, other = (
+        _card(1, "2031 HBL Finals Winner"),
+        _card(2, "HBL East Champion"),
+        _card(3, "Harbor Cup champion"),
+    )
+    assert unmet(by_title, page={"futures": [other, east, title]}) == []
+    assert unmet(by_title, page={"futures": [east, other]}) == [by_title]
+    assert unmet("market:hbl champion", page={"futures": [east]}) == []
+    assert unmet(by_title, page={"futures": []}) == [by_title]
+    # "names:" is still asked of the cards "market:" found, and of no other.
+    named = {**title, "top_outcomes": [{"name": "Lakehaven", "probability": 0.4}]}
+    elsewhere = {**east, "top_outcomes": [{"name": "Lakehaven", "probability": 0.4}]}
+    assert unmet(by_title, "names:lakehaven", page={"futures": [named, east]}) == []
+    assert unmet(by_title, "names:lakehaven", page={"futures": [title, elsewhere]}) == [
+        "names:lakehaven"
+    ]
+
+
+def test_a_title_search_asks_its_two_checks_by_the_same_wordings():
+    """Where a search asks both, "market:" and "first:" name the same boards."""
+    both = {
+        query: asked
+        for query, asked in GOLD_FAMILY
+        if any(m.startswith("first:=") for m in asked) and any(m.startswith("market:") for m in asked)
+    }
+    assert {"march madness", "nba finals", "world series"} <= set(both)
+    for query, asked in both.items():
+        (first,) = [m for m in asked if m.startswith("first:")]
+        (market,) = [m for m in asked if m.startswith("market:")]
+        assert market.removeprefix("market:") == first.removeprefix("first:"), query
 
 
 def test_the_title_boards_are_printed_under_the_league_and_not_the_venues_word_for_it():
