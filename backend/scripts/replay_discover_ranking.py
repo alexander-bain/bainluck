@@ -66,6 +66,187 @@ from scripts.evaluate_discover_label_gold_set import evaluate_gold_set  # noqa: 
 _SPLIT_SALT = "bainluck-discover-labels-v1"
 
 
+class AmbiguousMultiGraderError(ValueError):
+    """Raised when multiple graders share a market without an explicit reviewer (#16928)."""
+
+
+def _to_utc(dt: "datetime") -> "datetime":
+    return dt.astimezone(timezone.utc) if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _parse_meta_dict(raw_meta: Any) -> tuple[dict[str, Any], bool]:
+    meta_was_str = isinstance(raw_meta, str)
+    if isinstance(raw_meta, dict):
+        return dict(raw_meta), False
+    if meta_was_str and raw_meta.strip():
+        try:
+            parsed = json.loads(raw_meta)
+            if isinstance(parsed, dict):
+                return parsed, True
+        except (TypeError, ValueError):
+            return {}, True
+    return {}, meta_was_str
+
+
+def _row_id_int(row: dict[str, Any]) -> int:
+    for key in ("id", "judgment_id"):
+        val = row.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
+        if isinstance(val, str) and val.strip().isdigit():
+            return int(val.strip())
+    return 0
+
+
+def _reconstruct_row_for_cutoff(
+    row: dict[str, Any], cutoff_utc: "datetime | None"
+) -> tuple[dict[str, Any] | None, "datetime | None", bool]:
+    observed = label_time(row)
+    if observed is None:
+        return None, None, False
+    observed_utc = _to_utc(observed)
+    raw_meta = row.get("label_metadata")
+    meta_dict, meta_was_str = _parse_meta_dict(raw_meta)
+    reconstructed = reconstruct_discover_judgment_as_of(
+        label=str(row.get("label") or ""),
+        created_at=observed_utc,
+        label_metadata=meta_dict,
+        before=cutoff_utc,
+    )
+    if reconstructed is None:
+        return None, observed_utc, True
+    cleaned = dict(row)
+    if "label" in cleaned:
+        cleaned["label"] = reconstructed["label"]
+    if "discover_answer" in cleaned and reconstructed["discover_answer"] is not None:
+        cleaned["discover_answer"] = reconstructed["discover_answer"]
+    if raw_meta is not None:
+        cleaned["label_metadata"] = (
+            json.dumps(reconstructed["label_metadata"], sort_keys=True)
+            if meta_was_str
+            else reconstructed["label_metadata"]
+        )
+    eff = reconstructed.get("effective_at")
+    eff_utc = _to_utc(eff) if isinstance(eff, datetime) else observed_utc
+    return cleaned, eff_utc, True
+
+
+def select_labels_for_replay_with_stats(
+    rows: list[dict[str, Any]],
+    *,
+    reviewer: str | None = None,
+    cutoff: "datetime | None" = None,
+) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
+    """Select one label per market safely across multi-grader historical exports (#16928).
+
+    Rules:
+    - When ``reviewer`` is provided, exclude rows from other graders BEFORE
+      inspecting revisions or cutoffs, and account for every excluded row.
+    - When ``reviewer`` is omitted and more than one distinct grader appears on
+      the same market (whether before or straddling ``cutoff``), raise
+      :class:`AmbiguousMultiGraderError` instead of silently dropping the
+      earlier grader's eligible answer.
+    - Within one ``(market_id, reviewer)`` pair, apply ``cutoff`` reconstruction
+      via ``reconstruct_discover_judgment_as_of`` and break ties deterministically
+      by ``(effective_at_utc, row_id)`` descending so row order never changes output.
+    """
+    reviewer_filter = str(reviewer).strip() if reviewer else None
+    cutoff_utc = _to_utc(cutoff) if cutoff is not None else None
+
+    excluded_other_reviewer = 0
+    excluded_no_time = 0
+    excluded_post_cutoff = 0
+    reviewers_by_market: dict[int, set[str]] = {}
+    filtered_rows: list[tuple[int, dict[str, Any]]] = []
+
+    for row in rows:
+        raw_mid = row.get("market_id")
+        if raw_mid is None:
+            continue
+        mid = int(raw_mid)
+        row_reviewer = str(row.get("reviewer") or "").strip()
+        if reviewer_filter is not None:
+            if row_reviewer != reviewer_filter:
+                excluded_other_reviewer += 1
+                continue
+        else:
+            reviewers_by_market.setdefault(mid, set()).add(row_reviewer)
+        filtered_rows.append((mid, row))
+
+    if reviewer_filter is None:
+        ambiguous = {
+            mid: sorted(revs)
+            for mid, revs in sorted(reviewers_by_market.items())
+            if len(revs) > 1
+        }
+        if ambiguous:
+            preview = ", ".join(
+                f"market {mid} ({'/'.join(r or '<blank>' for r in revs)})"
+                for mid, revs in list(ambiguous.items())[:5]
+            )
+            raise AmbiguousMultiGraderError(
+                "Ambiguous multi-grader labels detected without --reviewer: "
+                f"{preview}. Pass --reviewer <grader> to keep graders separate "
+                "before cutoff reconstruction."
+            )
+
+    best_by_market: dict[int, tuple[tuple[float, int], dict[str, Any]]] = {}
+    for mid, row in filtered_rows:
+        if cutoff_utc is not None:
+            cleaned, eff_utc, had_time = _reconstruct_row_for_cutoff(row, cutoff_utc)
+            if not had_time:
+                excluded_no_time += 1
+                continue
+            if cleaned is None:
+                excluded_post_cutoff += 1
+                continue
+            candidate = cleaned
+            ts = eff_utc.timestamp() if eff_utc is not None else float("-inf")
+        else:
+            observed = label_time(row)
+            if observed is not None:
+                eff_utc = _to_utc(observed)
+                meta_dict, _ = _parse_meta_dict(row.get("label_metadata"))
+                reconstructed = reconstruct_discover_judgment_as_of(
+                    label=str(row.get("label") or ""),
+                    created_at=eff_utc,
+                    label_metadata=meta_dict,
+                    before=None,
+                )
+                eff = reconstructed.get("effective_at") if reconstructed else eff_utc
+                ts = _to_utc(eff).timestamp() if isinstance(eff, datetime) else eff_utc.timestamp()
+            else:
+                ts = float("-inf")
+            candidate = row
+
+        sort_key = (ts, _row_id_int(row))
+        existing = best_by_market.get(mid)
+        if existing is None or sort_key > existing[0]:
+            best_by_market[mid] = (sort_key, candidate)
+
+    labels = {mid: pair[1] for mid, pair in best_by_market.items()}
+    stats = {
+        "reviewer": reviewer_filter,
+        "excluded_other_reviewer": excluded_other_reviewer,
+        "excluded_no_time": excluded_no_time,
+        "excluded_post_cutoff": excluded_post_cutoff,
+        "selected_markets": len(labels),
+    }
+    return labels, stats
+
+
+def select_labels_for_replay(
+    rows: list[dict[str, Any]],
+    *,
+    reviewer: str | None = None,
+    cutoff: "datetime | None" = None,
+) -> dict[int, dict[str, Any]]:
+    labels, _ = select_labels_for_replay_with_stats(
+        rows, reviewer=reviewer, cutoff=cutoff
+    )
+    return labels
+
+
 def label_time(label: dict[str, Any]) -> "datetime | None":
     """Label OBSERVATION time — the only valid split authority for a claim."""
     for key in ("labeled_at", "created_at", "timestamp"):
@@ -541,8 +722,14 @@ async def load_snapshot_from_db(run_id: str | None) -> tuple[str | None, list[di
     return run_id, rows
 
 
-async def load_labels_from_db(days: int) -> dict[int, dict[str, Any]]:
-    from datetime import datetime, timedelta, timezone
+async def load_labels_from_db(
+    days: int,
+    *,
+    reviewer: str | None = None,
+    cutoff: "datetime | None" = None,
+    surface: str | None = None,
+) -> dict[int, dict[str, Any]]:
+    from datetime import timedelta
 
     from app.services.database import async_session_maker
     from scripts.export_discover_labeled_dataset import export_rows
@@ -550,16 +737,15 @@ async def load_labels_from_db(days: int) -> dict[int, dict[str, Any]]:
     since = datetime.now(timezone.utc) - timedelta(days=days)
     async with async_session_maker() as db:
         rows = await export_rows(
-            db, since=since, limit=5000, surface=None, reviewer=None, labels=None
+            db,
+            since=since,
+            limit=5000,
+            surface=surface,
+            reviewer=reviewer,
+            labels=None,
+            before=cutoff,
         )
-    labels: dict[int, dict[str, Any]] = {}
-    for row in rows:
-        market_id = row.get("market_id")
-        if market_id is None:
-            continue
-        # Keep the most recent label per market (export is newest-first).
-        labels.setdefault(int(market_id), row)
-    return labels
+    return select_labels_for_replay(rows, reviewer=reviewer, cutoff=cutoff)
 
 
 def load_rows_from_file(path: str) -> list[dict[str, Any]]:
@@ -572,14 +758,14 @@ def load_rows_from_file(path: str) -> list[dict[str, Any]]:
     return list(data)
 
 
-def load_labels_from_file(path: str) -> dict[int, dict[str, Any]]:
+def load_labels_from_file(
+    path: str,
+    *,
+    reviewer: str | None = None,
+    cutoff: "datetime | None" = None,
+) -> dict[int, dict[str, Any]]:
     rows = load_rows_from_file(path)
-    labels: dict[int, dict[str, Any]] = {}
-    for row in rows:
-        market_id = row.get("market_id")
-        if market_id is not None:
-            labels.setdefault(int(market_id), row)
-    return labels
+    return select_labels_for_replay(rows, reviewer=reviewer, cutoff=cutoff)
 
 
 # --------------------------------------------------------------------------- #
@@ -790,6 +976,13 @@ def main() -> int:
     )
     parser.add_argument("--top-k", type=int, default=20)
     parser.add_argument("--label-days", type=int, default=120)
+    parser.add_argument(
+        "--reviewer",
+        help=(
+            "Select one grader before choosing a revision or applying --cutoff. "
+            "Required when multiple graders share a market (#16928)."
+        ),
+    )
     parser.add_argument("--demo", action="store_true", help="Offline synthetic snapshot")
     parser.add_argument("--json", action="store_true")
     parser.add_argument(
@@ -851,25 +1044,6 @@ def main() -> int:
     else:
         configs = default_configs()
 
-    if args.demo:
-        run_id = "demo"
-        rows = build_demo_snapshot()
-        labels: dict[int, dict[str, Any]] = build_demo_labels()
-    elif args.snapshot_file:
-        run_id = args.snapshot_file
-        rows = load_rows_from_file(args.snapshot_file)
-        labels = load_labels_from_file(args.labels_file) if args.labels_file else {}
-    else:
-        run_id, rows = asyncio.run(load_snapshot_from_db(args.run_id))
-        if not rows:
-            print("No snapshot rows found. Run the snapshot task or pass --demo.")
-            return 1
-        labels = (
-            load_labels_from_file(args.labels_file)
-            if args.labels_file
-            else asyncio.run(load_labels_from_db(args.label_days))
-        )
-
     cutoff = None
     if args.cutoff:
         try:
@@ -883,9 +1057,40 @@ def main() -> int:
                 file=sys.stderr,
             )
 
+    try:
+        if args.demo:
+            run_id = "demo"
+            rows = build_demo_snapshot()
+            labels: dict[int, dict[str, Any]] = build_demo_labels()
+        elif args.snapshot_file:
+            run_id = args.snapshot_file
+            rows = load_rows_from_file(args.snapshot_file)
+            labels = (
+                load_labels_from_file(args.labels_file, reviewer=args.reviewer)
+                if args.labels_file
+                else {}
+            )
+        else:
+            run_id, rows = asyncio.run(load_snapshot_from_db(args.run_id))
+            if not rows:
+                print("No snapshot rows found. Run the snapshot task or pass --demo.")
+                return 1
+            labels = (
+                load_labels_from_file(args.labels_file, reviewer=args.reviewer)
+                if args.labels_file
+                else asyncio.run(
+                    load_labels_from_db(args.label_days, reviewer=args.reviewer)
+                )
+            )
+    except AmbiguousMultiGraderError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
     comparison = compare_configs(
         rows, configs, labels, top_k=args.top_k, split=args.split, cutoff=cutoff
     )
+    if args.reviewer:
+        comparison["reviewer"] = args.reviewer
     comparison["run_id"] = run_id
 
     if args.json:
