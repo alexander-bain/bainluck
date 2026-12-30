@@ -429,6 +429,7 @@ def _fingerprint(payload_pair: dict[str, dict]) -> str:
 PINNED_VERSION_FINGERPRINTS: dict[int, str] = {
     1: "ab37043a6f5824aae734d38201a5f782bf03e224d70a8fb10ba9c1edbb1881f8",
     2: "0aa983f20171d49e5abae6f10109cd85da76e11a8132c5c5775fe9624622a05f",
+    3: "bacfa8137f04512a82bc05969f142a4c645e940495c7347baad077129cb8b571",
 }
 
 

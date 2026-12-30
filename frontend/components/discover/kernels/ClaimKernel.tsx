@@ -12,6 +12,7 @@
 
 import { KernelCard, type KernelState, type KernelGrade } from "./KernelCard";
 import type { AngleValue } from "./AngleBadge";
+import { kernelBarPercent, kernelPercent } from "./kernelPercent";
 
 export interface ClaimKernelProps {
   state: KernelState;
@@ -24,6 +25,8 @@ export interface ClaimKernelProps {
   categoryEmoji: string;
   /** 0–1. The Yes probability. Shown on upcoming/live. */
   probability?: number | null;
+  /** The whole percent served with it, as on the market's page. Absent: rounded here. */
+  renderedPercent?: number | null;
   /** 24h/period movement in POINTS (+up / −down). */
   deltaPoints?: number | null;
   /** Live pill suffix ("R3"). */
@@ -40,11 +43,6 @@ export interface ClaimKernelProps {
   grade?: KernelGrade | null;
 }
 
-function fmtPct(p: number | null | undefined): string | null {
-  if (p == null) return null;
-  return `${Math.round(p * 100)}%`;
-}
-
 function fmtDelta(pts: number | null | undefined): { text: string; up: boolean } | null {
   if (pts == null || Math.abs(pts) < 0.1) return null;
   const up = pts >= 0;
@@ -53,9 +51,9 @@ function fmtDelta(pts: number | null | undefined): { text: string; up: boolean }
 
 export function ClaimKernel(props: ClaimKernelProps) {
   const {
-    state, title, hook, probability, deltaPoints, result, resultSubtitle,
+    state, title, hook, probability, renderedPercent, deltaPoints, result, resultSubtitle,
   } = props;
-  const pct = fmtPct(probability);
+  const pct = kernelPercent(probability, renderedPercent);
   const delta = fmtDelta(deltaPoints);
   const settled = state === "settled";
 
@@ -101,7 +99,7 @@ export function ClaimKernel(props: ClaimKernelProps) {
             <div className="h-[5px] overflow-hidden rounded-full bg-surface-border">
               <div
                 className="h-full rounded-full bg-accent-brand transition-all duration-500"
-                style={{ width: `${Math.round(probability * 100)}%` }}
+                style={{ width: `${kernelBarPercent(probability, renderedPercent)}%` }}
               />
             </div>
           )}

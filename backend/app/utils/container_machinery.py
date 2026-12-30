@@ -2856,11 +2856,24 @@ def _hydrate_market_visual_item(
         )
         # Drop sub-0.5% / >99.5% floor-tick noise when tradeable rows exist so web/iPhone
         # integer % never disagrees with '<1%' / '>99%' boundary formatting on /futures/{id}.
+        from app.utils.collection_explanation_cache import discover_collection_explanations_enabled
+        from app.utils.machinery_explanation import spotlight_shape
+
+        # Preserve the complete set, including endpoint markers, only on
+        # eligible independent spotlights. Never change an existing scale.
+        complete = (
+            discover_collection_explanations_enabled()
+            and market.get("mutually_exclusive") is False
+            and 3 <= len(canonical_rows) == len(raw_outcomes) <= min(4, max_outcomes)
+            and market.get("outcome_count") == len(raw_outcomes)
+            and all(o.get("observed_at") for o in canonical_rows)
+            and spotlight_shape(canonical_rows) is not None
+        )
         non_floor = [
             o for o in canonical_rows if 0.005 <= float(o["probability"]) <= 0.995
         ]
         min_needed = 2 if len(canonical_rows) == 2 else 1
-        valid = non_floor if len(non_floor) >= min_needed else list(canonical_rows)
+        valid = non_floor if not complete and len(non_floor) >= min_needed else list(canonical_rows)
         valid.sort(key=lambda o: (-float(o["probability"]), str(o.get("name") or "").casefold()))
 
         shape_is_yes = (
@@ -2982,9 +2995,13 @@ def _hydrate_market_visual_item(
                 }
                 if isinstance(o.get("source_mark"), Mapping):
                     out_row["source_mark"] = copy.deepcopy(dict(o["source_mark"]))
+                if complete:
+                    out_row["observed_at"] = o["observed_at"]
                 outcomes_out.append(out_row)
             # Direction 228 (#12885): numerical-scale markets run ascending by value, never by probability.
             scale_idx = numerical_scale_order_indices(outcomes_out)
+            if complete and scale_idx is None and spotlight_shape(outcomes_out) in ("first", "last"):
+                scale_idx = list(range(len(outcomes_out)))
             if scale_idx is not None:
                 outcomes_out = [outcomes_out[i] for i in scale_idx]
                 scale_ordered = True
@@ -4469,6 +4486,10 @@ async def _load_snapshot_from_db(
             withheld_by_mid = await withheld_price_outcome_ids_for_markets(
                 db, selected_vt_rows
             )
+            from app.utils.collection_explanation_cache import discover_collection_explanations_enabled
+            from app.utils.source_mark import single_source_observation
+
+            include_evidence = discover_collection_explanations_enabled()
             fleet_newest_by_source: dict[str, Any] = {}
             for fm in selected_vt_rows:
                 unsupported_ids = withheld_by_mid.get(fm.id, set())
@@ -4556,6 +4577,10 @@ async def _load_snapshot_from_db(
                             "image_url": img_by_oid.get(oid),
                             "is_winner": row.get("is_winner", win_by_oid.get(oid)),
                             "last_updated": o_upd_dt.isoformat() if o_upd_dt is not None else None,
+                            **({
+                                "source_mark": row.get("source_mark"),
+                                "observed_at": single_source_observation(row.get("source_mark")),
+                            } if include_evidence and getattr(fm, "mutually_exclusive", True) is False else {}),
                             # A venue can settle one answer No while the row keeps its last price.
                             # Only this says that the price is no chance any more (Call 581).
                             **({"resolution_source": verdict_source} if verdict_source else {}),
@@ -4657,6 +4682,7 @@ async def _load_snapshot_from_db(
                 mpn_by_mid[fm.id] = mpn
                 detail_by_mid[fm.id] = {
                     "top_outcomes": formatted_outs,
+                    "outcome_count": len(fm.outcomes or ()),
                     **(
                         {"division_all_outcomes": division_all_outs}
                         if division_all_outs is not None
@@ -4686,6 +4712,8 @@ async def _load_snapshot_from_db(
                 markets_out.append(pm)
                 continue
             pm["top_outcomes"] = screened_outs
+            if include_evidence and not pm["mutually_exclusive"]:
+                pm["outcome_count"] = detail_by_mid[mid]["outcome_count"]
             if "division_all_outcomes" in detail_by_mid[mid]:
                 pm["_division_all_outcomes"] = detail_by_mid[mid]["division_all_outcomes"]
             pm["newest_outcome_updated_at"] = detail_by_mid[mid]["newest_outcome_updated_at"]

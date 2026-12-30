@@ -31,10 +31,14 @@ from datetime import datetime
 from typing import Any, Iterable, Mapping
 
 from app.utils.trial_manifest_contract import (
+    BENCHMARK_AUDIT_SCHEMA_VERSION,
+    BENCHMARK_STATUSES,
     SHA256_RE,
     ManifestValidationError,
     canonical_manifest_json,
+    classify_benchmark_item,
     parse_utc_datetime,
+    provenance_mode_for,
     validate_sealed_items,
     verify_row_digest,
 )
@@ -220,13 +224,348 @@ def _extract_observation_records(
     return records
 
 
+_FORBIDDEN_BENCHMARK_PII_KEYS = frozenset(
+    {"grader", "email", "user_id", "username", "grader_email", "raw_grader"}
+)
+
+
+def _find_benchmark_pii_keys(value: Any, _path: str = "$") -> list[str]:
+    hits: list[str] = []
+    if isinstance(value, Mapping):
+        for k, v in value.items():
+            key_str = str(k)
+            cur = f"{_path}.{key_str}"
+            if key_str.strip().lower() in _FORBIDDEN_BENCHMARK_PII_KEYS:
+                hits.append(cur)
+            hits.extend(_find_benchmark_pii_keys(v, cur))
+    elif isinstance(value, (list, tuple)):
+        for idx, item in enumerate(value):
+            hits.extend(_find_benchmark_pii_keys(item, f"{_path}[{idx}]"))
+    return hits
+
+
+def verify_joined_benchmark_bundle(
+    bundle: Mapping[str, Any],
+    *,
+    expected_item_keys: Iterable[str] | None = None,
+    require_live_provenance: bool = False,
+) -> VerificationReport:
+    """Verify a ``research-trial-benchmark-audit/v1`` bundle offline without secrets."""
+    fmt = "joined_benchmark_audit"
+    trial_key = bundle.get("trial_key")
+    if not isinstance(trial_key, str) or not trial_key.strip():
+        return _fail(EXIT_MALFORMED, ["Missing or invalid trial_key."], fmt=fmt)
+
+    stored_sha = bundle.get("manifest_sha256")
+    if not isinstance(stored_sha, str) or not SHA256_RE.match(stored_sha):
+        return _fail(
+            EXIT_DIGEST_MISMATCH,
+            ["manifest_sha256 must be a 64-character lowercase hex digest."],
+            fmt=fmt,
+            trial_key=trial_key,
+        )
+
+    is_historical = bundle.get("is_historical_backfill", False)
+    if type(is_historical) is not bool:
+        return _fail(
+            EXIT_MALFORMED,
+            ["is_historical_backfill must be a boolean."],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+        )
+
+    expected_mode = provenance_mode_for(is_historical)
+    if bundle.get("provenance_mode") != expected_mode:
+        return _fail(
+            EXIT_TEMPORAL_ERROR,
+            [f"provenance_mode ({bundle.get('provenance_mode')!r}) must match {expected_mode!r}."],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            is_historical_backfill=is_historical,
+        )
+
+    sealed_dt = parse_utc_datetime(bundle.get("sealed_at"))
+    if sealed_dt is None:
+        return _fail(
+            EXIT_MALFORMED,
+            ["Missing or invalid sealed_at timestamp."],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            is_historical_backfill=is_historical,
+        )
+    sealed_iso = sealed_dt.isoformat()
+
+    raw_count = bundle.get("item_count")
+    items = bundle.get("items")
+    if type(raw_count) is not int or raw_count < 1:
+        return _fail(
+            EXIT_COVERAGE_ERROR,
+            ["item_count must be an integer >= 1."],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            sealed_at=sealed_iso,
+            is_historical_backfill=is_historical,
+        )
+    if not isinstance(items, Mapping) or len(items) != raw_count:
+        actual = len(items) if isinstance(items, Mapping) else None
+        return _fail(
+            EXIT_COVERAGE_ERROR,
+            [f"item_count ({raw_count}) does not match len(items) ({actual})."],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            sealed_at=sealed_iso,
+            item_count=raw_count,
+            is_historical_backfill=is_historical,
+        )
+
+    # Zero grader PII keys allowed anywhere in a benchmark audit bundle.
+    pii_hits = _find_benchmark_pii_keys(items)
+    if pii_hits:
+        return _fail(
+            EXIT_MALFORMED,
+            [f"Forbidden grader PII keys present: {', '.join(pii_hits)}"],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            sealed_at=sealed_iso,
+            item_count=raw_count,
+            is_historical_backfill=is_historical,
+        )
+
+    # If a sealed_payload was embedded, verify its SHA-256 digest too.
+    if "sealed_payload" in bundle:
+        if not isinstance(bundle.get("sealed_payload"), Mapping) or not verify_row_digest(bundle):
+            return _fail(
+                EXIT_DIGEST_MISMATCH,
+                ["Embedded sealed_payload failed SHA-256 verification."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+            )
+
+    req_keys_raw = (
+        expected_item_keys
+        if expected_item_keys is not None
+        else bundle.get("expected_item_keys")
+    )
+    if req_keys_raw is not None:
+        if isinstance(req_keys_raw, (str, bytes)):
+            return _fail(
+                EXIT_MALFORMED,
+                ["expected_item_keys must be a list/set of strings."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+            )
+        expected_set = {str(k).strip() for k in req_keys_raw if str(k).strip()}
+        actual_set = set(items.keys())
+        if expected_set != actual_set:
+            missing = sorted(expected_set - actual_set)
+            extra = sorted(actual_set - expected_set)
+            parts = []
+            if missing:
+                parts.append(f"missing={missing}")
+            if extra:
+                parts.append(f"extra={extra}")
+            return _fail(
+                EXIT_COVERAGE_ERROR,
+                [f"Item coverage mismatch: {', '.join(parts)}"],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+            )
+
+    if require_live_provenance and is_historical:
+        return _fail(
+            EXIT_TEMPORAL_ERROR,
+            ["Historical backfill benchmark bundle cannot satisfy --require-live provenance."],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            sealed_at=sealed_iso,
+            item_count=raw_count,
+            is_historical_backfill=is_historical,
+        )
+
+    recomputed_counts: dict[str, int] = {status: 0 for status in BENCHMARK_STATUSES}
+    for map_key, entry in items.items():
+        if not isinstance(entry, Mapping):
+            return _fail(
+                EXIT_MALFORMED,
+                [f"items[{map_key!r}] must be a JSON object."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+            )
+        inner_key = entry.get("item_key")
+        if inner_key != map_key:
+            return _fail(
+                EXIT_COVERAGE_ERROR,
+                [f"items[{map_key!r}].item_key ({inner_key!r}) must match map key."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+            )
+        shown_raw = entry.get("earliest_first_shown_at")
+        ans_raw = entry.get("answered_at")
+        shown_dt = parse_utc_datetime(shown_raw) if shown_raw is not None else None
+        ans_dt = parse_utc_datetime(ans_raw) if ans_raw is not None else None
+        if shown_raw is not None and shown_dt is None:
+            return _fail(
+                EXIT_MALFORMED,
+                [f"items[{map_key!r}]: invalid earliest_first_shown_at {shown_raw!r}"],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+            )
+        if ans_raw is not None and ans_dt is None:
+            return _fail(
+                EXIT_MALFORMED,
+                [f"items[{map_key!r}]: invalid answered_at {ans_raw!r}"],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+            )
+        untracked = bool(entry.get("untracked_arena_deal", False))
+        raw_gtv = entry.get("grader_timeline_verified", True)
+        if not isinstance(raw_gtv, bool):
+            return _fail(
+                EXIT_MALFORMED,
+                [f"items[{map_key!r}]: grader_timeline_verified must be a boolean."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+                checked_observations=len(items),
+            )
+        expected_status = classify_benchmark_item(
+            is_historical_backfill=is_historical,
+            sealed_at=sealed_dt,
+            earliest_first_shown_at=shown_dt,
+            answered_at=ans_dt,
+            untracked_arena_deal=untracked,
+            grader_timeline_verified=raw_gtv,
+        )
+        claimed_status = entry.get("status")
+        if claimed_status != expected_status:
+            return _fail(
+                EXIT_TEMPORAL_ERROR,
+                [
+                    f"items[{map_key!r}]: claimed status {claimed_status!r} does not match "
+                    f"recomputed status {expected_status!r}."
+                ],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+                checked_observations=len(items),
+            )
+        recomputed_counts[expected_status] += 1
+
+    claimed_counts = bundle.get("counts")
+    if not isinstance(claimed_counts, Mapping) or dict(claimed_counts) != recomputed_counts:
+        return _fail(
+            EXIT_COVERAGE_ERROR,
+            [
+                f"Aggregate counts mismatch: claimed={dict(claimed_counts) if isinstance(claimed_counts, Mapping) else claimed_counts!r} "
+                f"vs recomputed={recomputed_counts!r}."
+            ],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            sealed_at=sealed_iso,
+            item_count=raw_count,
+            is_historical_backfill=is_historical,
+            checked_observations=len(items),
+        )
+
+    expected_complete = all(
+        entry.get("answered_at") is not None for entry in items.values()
+    )
+    if bundle.get("complete") is not expected_complete:
+        return _fail(
+            EXIT_COVERAGE_ERROR,
+            [
+                f"complete ({bundle.get('complete')!r}) must equal {expected_complete} "
+                "(answer coverage across all items)."
+            ],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            sealed_at=sealed_iso,
+            item_count=raw_count,
+            is_historical_backfill=is_historical,
+            checked_observations=len(items),
+        )
+
+    expected_blind_credit = 0 if is_historical else recomputed_counts["blind_verified"]
+    if bundle.get("blind_credit_eligible") != expected_blind_credit:
+        return _fail(
+            EXIT_TEMPORAL_ERROR,
+            [
+                f"blind_credit_eligible ({bundle.get('blind_credit_eligible')!r}) "
+                f"must equal {expected_blind_credit}."
+            ],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            sealed_at=sealed_iso,
+            item_count=raw_count,
+            is_historical_backfill=is_historical,
+            checked_observations=len(items),
+        )
+
+    return VerificationReport(
+        ok=True,
+        exit_code=EXIT_OK,
+        format=fmt,
+        trial_key=trial_key,
+        manifest_sha256=stored_sha,
+        sealed_at=sealed_iso,
+        item_count=raw_count,
+        is_historical_backfill=is_historical,
+        checked_observations=len(items),
+        errors=[],
+    )
+
+
 def verify_manifest_bundle(
     bundle: Any,
     *,
     expected_item_keys: Iterable[str] | None = None,
     require_live_provenance: bool = False,
 ) -> VerificationReport:
-    """Verify an exported or portable manifest bundle offline without secrets."""
+    """Verify an exported, portable, or joined-benchmark manifest bundle offline without secrets."""
     if not isinstance(bundle, Mapping):
         return _fail(EXIT_MALFORMED, ["Bundle root must be a JSON object."])
 
@@ -235,6 +574,13 @@ def verify_manifest_bundle(
         canonical_manifest_json(bundle)
     except ManifestValidationError as exc:
         return _fail(EXIT_MALFORMED, [str(exc)])
+
+    if bundle.get("schema_version") == BENCHMARK_AUDIT_SCHEMA_VERSION:
+        return verify_joined_benchmark_bundle(
+            bundle,
+            expected_item_keys=expected_item_keys,
+            require_live_provenance=require_live_provenance,
+        )
 
     trial_key = bundle.get("trial_key")
     if not isinstance(trial_key, str) or not trial_key.strip():

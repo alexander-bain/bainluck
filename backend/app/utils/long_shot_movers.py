@@ -40,6 +40,13 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
+from app.utils.roundup_page_percent import (
+    as_on_their_pages,
+    book_columns,
+    move_on_its_page,
+    percent_text,
+    whole_percent,
+)
 from app.utils.tonights_games import _parse_dt
 
 __all__ = [
@@ -150,6 +157,36 @@ def _passes_liquidity_guard(market: Mapping[str, Any], min_volume: float) -> boo
         return False
 
 
+def _prior_reading(out: Mapping[str, Any]) -> Any:
+    """The answer's reading a day ago, or the current one less the change since."""
+    for key in ("prior_24h_probability", "probability_24h_ago"):
+        if out.get(key) is not None:
+            return out[key]
+    if out.get("probability") is None or out.get("probability_change_24h") is None:
+        return None
+    try:
+        return float(out["probability"]) - float(out["probability_change_24h"])
+    except (TypeError, ValueError):
+        return None
+
+
+def _answers_a_day_ago(outcomes: Sequence[Any]) -> list[dict[str, Any]]:
+    """Every answer's reading a day ago, or nothing if one is unknown.
+
+    Whether somebody bid on an answer a day ago is not stored here, so a list with an
+    answer that nobody bids on now is not complete either.
+    """
+    answers = [
+        {"id": out.get("id"), "name": out.get("name"), "probability": _prior_reading(out)}
+        for out in outcomes
+        if isinstance(out, Mapping)
+    ]
+    unknown = any(a["probability"] is None for a in answers) or any(
+        isinstance(out, Mapping) and out.get("current_yes_bid") == 0 for out in outcomes
+    )
+    return [] if unknown else answers
+
+
 def _extract_best_mover_from_market(
     market: Mapping[str, Any],
     *,
@@ -189,16 +226,7 @@ def _extract_best_mover_from_market(
         if _FORBIDDEN_COPY_RE.search(out_name):
             continue
         cur_raw = out.get("probability")
-        prior_raw = (
-            out.get("prior_24h_probability")
-            if out.get("prior_24h_probability") is not None
-            else out.get("probability_24h_ago")
-        )
-        if prior_raw is None and cur_raw is not None and out.get("probability_change_24h") is not None:
-            try:
-                prior_raw = float(cur_raw) - float(out["probability_change_24h"])
-            except (TypeError, ValueError):
-                prior_raw = None
+        prior_raw = _prior_reading(out)
         if cur_raw is None or prior_raw is None:
             continue
         try:
@@ -209,8 +237,16 @@ def _extract_best_mover_from_market(
         if not (0.0 < prior_p <= max_prior_prob and min_current_prob <= cur_p < 1.0):
             continue
 
-        prior_pct = int(round(prior_p * 100))
-        cur_pct = int(round(cur_p * 100))
+        move = move_on_its_page(
+            prior_p,
+            cur_p,
+            market,
+            str(out.get("name") or "").__eq__,
+            answers_then=_answers_a_day_ago(outcomes),
+        )
+        if move is None:
+            continue
+        prior_pct, cur_pct = move
         raw_gain_pts = (cur_p - prior_p) * 100.0
         gain_pts = cur_pct - prior_pct
         if raw_gain_pts < (min_gain_points - 1e-9) or gain_pts < min_gain_points:
@@ -291,8 +327,8 @@ def _blend_cross_source_twins(
         prior_p = float(prior_val)
         if not (0.0 < prior_p <= max_prior_prob and min_current_prob <= cur_p < 1.0):
             continue
-        prior_pct = int(round(prior_p * 100))
-        cur_pct = int(round(cur_p * 100))
+        prior_pct = whole_percent(prior_p)
+        cur_pct = whole_percent(cur_p)
         raw_gain_pts = (cur_p - prior_p) * 100.0
         gain_pts = cur_pct - prior_pct
         if raw_gain_pts < (min_gain_points - 1e-9) or gain_pts < min_gain_points:
@@ -336,7 +372,7 @@ def select_long_shot_movers(
 ) -> RoundupMembers | RoundupRefusal:
     effective_now = _coerce_utc(now)
     raw_movers: list[LongShotMover] = []
-    for m in markets:
+    for m in as_on_their_pages(markets):
         mover = _extract_best_mover_from_market(
             m,
             now=effective_now,
@@ -397,8 +433,8 @@ def select_long_shot_movers(
     else:
         card_title = _assert_clean_copy("Long shots waking up")
     context_line = _assert_clean_copy(
-        f"{top.subject} was {top.prior_pct}% yesterday. "
-        f"Now it is {top.current_pct}%, up {top.gain_points} points."
+        f"{top.subject} was {percent_text(top.prior_prob, top.prior_pct)} yesterday. "
+        f"Now it is {percent_text(top.current_prob, top.current_pct)}, up {top.gain_points} points."
     )
     footer = _assert_clean_copy("24-hour move in points.")
 
@@ -413,7 +449,7 @@ def select_long_shot_movers(
                 "probability": round(mv.current_prob, 4),
                 "rendered_percent": mv.current_pct,
                 "delta_points": mv.gain_points,
-                "delta_label": _assert_clean_copy(f"+{mv.gain_points} pts from {mv.prior_pct}%"),
+                "delta_label": _assert_clean_copy(f"+{mv.gain_points} pts from {percent_text(mv.prior_prob, mv.prior_pct)}"),
                 "destination": market_destination(mv.market_id),
             }
         )
@@ -499,6 +535,7 @@ async def produce_long_shot_movers(
         {
             "id": int(m.id),
             "name": m.name,
+            "mutually_exclusive": m.mutually_exclusive,
             "status": m.status,
             "source": m.source,
             "category": m.category,
@@ -513,6 +550,7 @@ async def produce_long_shot_movers(
                     "probability": o.current_probability,
                     "probability_change_24h": o.probability_change_24h,
                     "price_changed_at": o.price_changed_at.isoformat() if o.price_changed_at else None,
+                    **book_columns(m, o),
                 }
                 for o in (m.outcomes or [])
             ],

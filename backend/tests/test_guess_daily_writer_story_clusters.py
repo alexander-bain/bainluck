@@ -92,6 +92,75 @@ def _pools():
     return {"easy": cards[:5], "medium": cards[5:10], "hard": cards[10:]}
 
 
+@pytest.mark.parametrize("leg", [0, 1])
+def test_single_subject_blocks_either_pair_leg_at_validation_and_selection(leg):
+    now = _past_now()
+    pools = _pools()
+    details = _market_details_for_sample(now)
+    first, pair = pools["easy"][:2]
+    details[first["source"]["market_id"]]["primary_entity"] = "Tesla"
+    details[pair["options"][leg]["market_id"]]["ticker"] = "TSLA"
+    reasons = []
+    assert not writer.validate_written_card(
+        pair,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed=now.date().isoformat(),
+        played_fps=set(),
+        used_subject_keys=writer._card_subject_keys(first, details),
+        reasons_out=reasons,
+    )
+    assert reasons == ["duplicate_day_subject"]
+    assert writer._assemble_day_entry(
+        pools, day_pt=now.date(), market_details=details, reference_time=now
+    ) is None
+
+
+@pytest.mark.parametrize("leg", [0, 1])
+def test_writer_checks_both_selected_names_even_when_the_pair_shares_one_market(leg):
+    now = _past_now()
+    pools = _pools()
+    details = _market_details_for_sample(now)
+    first, pair = pools["easy"][:2]
+    first.update(prompt="The race moves to Larkvale", short="Race in Larkvale")
+    pair.update(short="Festival hosts", context="Both towns submitted bids.")
+    mid = pair["options"][0]["market_id"]
+    names = ["Otterfield", "Larkmere"]
+    details[mid] = _detail_for(
+        mid,
+        [("Otterfield", 0.53), ("Larkmere", 0.32), ("Larkvale", 0.15)],
+        name="Where will the festival be held?",
+        stamp=now.isoformat(),
+    )
+    for option, name in zip(pair["options"], names, strict=True):
+        option.update(market_id=mid, outcome_name=name, label=name, short=name)
+
+    def assemble():
+        return writer._assemble_day_entry(
+            pools, day_pt=now.date(), market_details=details, reference_time=now
+        )
+
+    # An unselected third outcome is harmless until it replaces either leg.
+    assert assemble() is not None
+    pair["options"][leg].update(
+        outcome_name="Larkvale", label="Larkvale", short="Larkvale"
+    )
+    reasons = []
+    assert not writer.validate_written_card(
+        pair,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed=now.date().isoformat(),
+        played_fps=set(),
+        used_subject_keys=writer._card_subject_keys(first, details),
+        reasons_out=reasons,
+    )
+    assert reasons == ["duplicate_day_subject"]
+    assert assemble() is None
+
+
 @pytest.mark.parametrize("fresh_spare", [True, False])
 def test_cooldown_yields_only_when_the_step_needs_the_card(fresh_spare):
     now = _past_now()

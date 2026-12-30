@@ -75,7 +75,7 @@
     "box_score": null,
     "cache": {
       "availability": "live",
-      "build_id": "rf-v2",
+      "build_id": "rf-v3",
       "created_at": "2026-10-15T18:00:00+00:00",
       "generation": 3,
       "lifecycle_watermark": null,
@@ -181,6 +181,7 @@
         "game_price_fresh": false,
         "shared_conference": null,
         "shared_division": null,
+        "withheld_settled_count": 0,
         "withheld_stale_count": 4,
         "withheld_unmoved_count": 0
       },
@@ -2585,7 +2586,7 @@
     "box_score": null,
     "cache": {
       "availability": "live",
-      "build_id": "rf-v2",
+      "build_id": "rf-v3",
       "created_at": "2026-10-15T18:00:00+00:00",
       "generation": 3,
       "lifecycle_watermark": null,
@@ -4971,6 +4972,7 @@
         "game_price_fresh": false,
         "shared_conference": null,
         "shared_division": null,
+        "withheld_settled_count": 0,
         "withheld_stale_count": 125,
         "withheld_unmoved_count": 0
       },
@@ -5064,7 +5066,7 @@
     "box_score": null,
     "cache": {
       "availability": "live",
-      "build_id": "rf-v2",
+      "build_id": "rf-v3",
       "created_at": "2026-10-15T18:00:00+00:00",
       "generation": 3,
       "lifecycle_watermark": null,
@@ -7448,6 +7450,7 @@
         "game_price_fresh": false,
         "shared_conference": null,
         "shared_division": null,
+        "withheld_settled_count": 0,
         "withheld_stale_count": 64,
         "withheld_unmoved_count": 0
       },
@@ -9852,7 +9855,7 @@
     "box_score": null,
     "cache": {
       "availability": "live",
-      "build_id": "rf-v2",
+      "build_id": "rf-v3",
       "created_at": "2026-10-15T18:00:00+00:00",
       "generation": 3,
       "lifecycle_watermark": null,
@@ -12238,6 +12241,7 @@
         "game_price_fresh": false,
         "shared_conference": null,
         "shared_division": null,
+        "withheld_settled_count": 0,
         "withheld_stale_count": 125,
         "withheld_unmoved_count": 0
       },
@@ -12293,7 +12297,7 @@
     "box_score": null,
     "cache": {
       "availability": "live",
-      "build_id": "rf-v2",
+      "build_id": "rf-v3",
       "created_at": "2026-10-15T18:00:00+00:00",
       "generation": 3,
       "lifecycle_watermark": null,
@@ -14694,6 +14698,7 @@
         "game_price_fresh": false,
         "shared_conference": null,
         "shared_division": null,
+        "withheld_settled_count": 0,
         "withheld_stale_count": 62,
         "withheld_unmoved_count": 0
       },
