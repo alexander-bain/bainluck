@@ -235,6 +235,19 @@ def staged_report(report, reserved, now):
     )
 
 
+def write_staged(report, now, path):
+    """The staged cards themselves, for `scripts/stage_cu_partial_comparisons.py`.
+
+    They hold titles and names, so they go to a new file the caller names and never
+    into the report, which stays counts and ids only.
+    """
+    from scripts.stage_cu_partial_comparisons import cards_document
+
+    with open(path, "x", encoding="utf-8") as out:
+        # A staged card is plain data already: its times are text as the builder wrote them.
+        json.dump(cards_document(report.staged, now), out, ensure_ascii=False)
+
+
 def replay(
     catalog,
     profiles,
@@ -243,6 +256,7 @@ def replay(
     refresh_windows=False,
     diagnostics=False,
     stage_partial=False,
+    staged_out=None,
 ):
     with ZipFile(io.BytesIO(checked(catalog, CATALOG))) as z:
         now = datetime.fromisoformat(
@@ -312,6 +326,8 @@ def replay(
         )
     if stage_partial:
         detail["review_staging"] = staged_report(report, reserved, now)
+    if staged_out is not None:
+        write_staged(report, now, staged_out)
     return dict(
         **detail,
         **({"window_replay": windows} if refresh_windows else {}),
@@ -366,7 +382,15 @@ if __name__ == "__main__":
         help="Also stage refused groups for review without their stale, unpriced or "
         "inexactly named contenders. Never changes the cards or the baseline",
     )
+    parser.add_argument(
+        "--staged-out",
+        type=Path,
+        help="With --stage-partial: write the staged cards to this new file, for "
+        "scripts/stage_cu_partial_comparisons.py. The report still holds counts only",
+    )
     args = parser.parse_args()
+    if args.staged_out is not None and not args.stage_partial:
+        parser.error("--staged-out needs --stage-partial")
     if args.wave1:
         bindings = wave1(*args.wave1)
     else:
@@ -383,5 +407,6 @@ if __name__ == "__main__":
         refresh_windows=args.refresh_windows,
         diagnostics=args.diagnostics,
         stage_partial=args.stage_partial,
+        staged_out=args.staged_out,
     )
     print(json.dumps(result, sort_keys=True, indent=2))
