@@ -2660,6 +2660,9 @@ struct DailyGameView12619: View {
     /// player opens the scoreboard graph or reaches the between-round graph (`#16927`).
     /// Never blocks gameplay, never shows a loading spinner mid-game, and never reveals
     /// answers past `completedCount` (peers' curves are sliced to `0...completedCount`).
+    /// Allows a single deliberate retry when `groupBoardVM.state` is `.failed` on a fresh
+    /// presentation/task transition (reopening the chart or advancing to step end); the
+    /// `.task(id:)` key excludes `groupBoardVM.state` so failed reads never loop.
     func loadGroupBoardForGraphsIfNeeded16927(forPackId packId: String) async {
         guard !vm.isPracticeReplay,
               let activeGroupCode = activeGroupBoardCode else {
@@ -2668,9 +2671,9 @@ struct DailyGameView12619: View {
         let targetDay = effectiveGroupDay ?? packId
         let needsLoad: Bool = {
             switch groupBoardVM.state {
-            case .idle:
+            case .idle, .failed:
                 return true
-            case .loading, .failed:
+            case .loading:
                 return false
             case .loaded(let board):
                 return board.groupCode != activeGroupCode || board.day != targetDay

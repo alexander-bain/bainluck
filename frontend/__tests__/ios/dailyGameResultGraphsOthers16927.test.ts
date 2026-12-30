@@ -43,5 +43,11 @@ describe("Daily game result graphs keep distinct peers (#16927)", () => {
     expect(loadCalls.length).toBeGreaterThanOrEqual(2);
     expect(viewCode).toMatch(/func loadedOnlyResultGraphBoardStatus16927\(forPackId packId: String\) -> DailyGameResultGraphsGroupState15797/);
     expect(viewCode).toMatch(/func loadGroupBoardForGraphsIfNeeded16927\(forPackId packId: String\) async/);
+    expect(viewCode).toMatch(/case \.idle,\s*\.failed:\s*\n\s*return true/);
+  });
+
+  it("canonicalizes peer order and masks unrevealed answers before assigning colors or breaking prefix ties", () => {
+    expect(graphsCode).toMatch(/idx < resolvedDone && idx < entry\.answers\.count/);
+    expect(graphsCode).toMatch(/peerCandidates\.sort/);
   });
 });

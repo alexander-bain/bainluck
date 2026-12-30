@@ -724,4 +724,335 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
             XCTAssertEqual(line.points.count, 6, "Must slice peer curves strictly to completedCount=5 (no spoiler leak)")
         }
     }
+
+    /// #16927 — Checker finding #1: prefix tie-breaking, color assignment, and 8-line cap must
+    /// be strictly independent of peers' later (unrevealed) results and input standings order.
+    func testPartialGraphOrderColorsAndEightLineCapAreIndependentOfLaterResults16927() {
+        let pack = makeFifteenCardPack()
+        let selfAnswers: [Int?] = [0]
+
+        // (a) Self + 2 finished peers tied on card 1; swap only peers' later results AND input standings order.
+        let highTail: [Int?] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 60, 65, 70, 75, 80]
+        let lowTail: [Int?] = [0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 10, 10, 10, 10, 10]
+        let pairAFirst = [
+            DailyGameGroupBoardEntry12619(entryId: 601, nickname: "Maya", answers: highTail, points: 220, totalTimeSeconds: 40),
+            DailyGameGroupBoardEntry12619(entryId: 602, nickname: "Devon", answers: lowTail, points: 70, totalTimeSeconds: 45),
+        ]
+        let pairBSwapped = [
+            DailyGameGroupBoardEntry12619(entryId: 602, nickname: "Devon", answers: highTail, points: 220, totalTimeSeconds: 40),
+            DailyGameGroupBoardEntry12619(entryId: 601, nickname: "Maya", answers: lowTail, points: 70, totalTimeSeconds: 45),
+        ]
+
+        let modelA = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: selfAnswers,
+            playerName: "Taylor",
+            completedCount: 1,
+            groupEntries: pairAFirst,
+            groupBoardStatus: .loaded
+        )
+        let modelB = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: selfAnswers,
+            playerName: "Taylor",
+            completedCount: 1,
+            groupEntries: pairBSwapped,
+            groupBoardStatus: .loaded
+        )
+
+        XCTAssertEqual(modelA.series.map(\.id), ["self", "board-601", "board-602"])
+        XCTAssertEqual(modelB.series.map(\.id), modelA.series.map(\.id), "Swapping later results/order must not flip legend order")
+        XCTAssertEqual(modelB.series.map(\.colorIndex), modelA.series.map(\.colorIndex), "Swapping later results/order must not flip colors")
+        XCTAssertEqual(modelB.series.map(\.points), modelA.series.map(\.points))
+        XCTAssertEqual(modelB.series.map(\.winChancePct), modelA.series.map(\.winChancePct))
+
+        // (b) Self + 8 peers all tied on card 1 (9 humans > 8-line cap): every pairwise swap of
+        // later results across both input orders must yield identical 8-line selection, order, and colors.
+        let peerSpecs: [(id: Int, name: String)] = [
+            (701, "Aria"), (702, "Bram"), (703, "Cora"), (704, "Dante"),
+            (705, "Elin"), (706, "Finn"), (707, "Gwen"), (708, "Hugo"),
+        ]
+        func makeEightPeers(order: [(id: Int, name: String)], highIds: Set<Int>) -> [DailyGameGroupBoardEntry12619] {
+            order.enumerated().map { idx, spec in
+                let isHigh = highIds.contains(spec.id)
+                return DailyGameGroupBoardEntry12619(
+                    entryId: spec.id,
+                    nickname: spec.name,
+                    answers: isHigh ? highTail : lowTail,
+                    points: isHigh ? (220 - idx) : (70 - idx),
+                    totalTimeSeconds: 40 + idx
+                )
+            }
+        }
+        let baseline = DailyGameResultGraphsModelCall213.build(
+            pack: pack,
+            playerAnswers: selfAnswers,
+            playerName: "Taylor",
+            completedCount: 1,
+            groupEntries: makeEightPeers(order: peerSpecs, highIds: [701]),
+            groupBoardStatus: .loaded
+        )
+        XCTAssertEqual(baseline.series.count, DailyGameResultGraphsModelCall213.maxChartLines)
+        XCTAssertEqual(baseline.series.map(\.id), ["self", "board-701", "board-702", "board-703", "board-704", "board-705", "board-706", "board-707"])
+
+        let reversedOrder = Array(peerSpecs.reversed())
+        for i in 0..<peerSpecs.count {
+            for j in (i + 1)..<peerSpecs.count {
+                let swappedHigh: Set<Int> = [peerSpecs[j].id]
+                for inputOrder in [peerSpecs, reversedOrder] {
+                    let candidate = DailyGameResultGraphsModelCall213.build(
+                        pack: pack,
+                        playerAnswers: selfAnswers,
+                        playerName: "Taylor",
+                        completedCount: 1,
+                        groupEntries: makeEightPeers(order: inputOrder, highIds: swappedHigh),
+                        groupBoardStatus: .loaded
+                    )
+                    XCTAssertEqual(candidate.series.map(\.id), baseline.series.map(\.id), "8-line selection/order leaked later results for swap (\(i),\(j))")
+                    XCTAssertEqual(candidate.series.map(\.colorIndex), baseline.series.map(\.colorIndex), "8-line colors leaked later results for swap (\(i),\(j))")
+                }
+            }
+        }
+    }
+
+    /// #16927 — Checker finding #2: after an initial offline read fails (`.failed`), keeping
+    /// the chart open does NOT loop, while deliberately reopening the in-play chart or advancing
+    /// to step end after connectivity returns triggers a single retry and renders the peers.
+    func testOfflineFailedGroupLoadDoesNotLoopAndRetriesOnReopenOrStepEnd16927() async throws {
+        let today = DailyGameBadge625A.pacificDayString(for: Date())
+        let packBase = makeFifteenCardPack()
+        let pack = DailyGamePack12619(
+            id: today,
+            code: "R16927",
+            asOf: "\(today), 12:00 AM PT",
+            perRound: packBase.perRound,
+            steps: packBase.steps,
+            coinTaps: packBase.coinTaps,
+            coinSliders: packBase.coinSliders,
+            topics: packBase.topics,
+            cards: packBase.cards
+        )
+        let edition = DailyGameEdition12619(
+            day: today,
+            todayDay: today,
+            isToday: true,
+            editionCode: "R16927",
+            frozenAt: "\(today)T08:00:00Z",
+            pack: pack
+        )
+        let groupCode = "retry16927"
+        let peer1Answers: [Int?] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 60, 65, 70, 75, 80]
+        let peer2Answers: [Int?] = [1, 1, 1, 0, 0, 0, 0, 1, 1, 0, 40, 45, 50, 55, 60]
+        let boardResponse = DailyGameGroupBoardResponse12619(
+            day: today,
+            editionCode: "R16927",
+            groupCode: groupCode,
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 801, nickname: "Maya", answers: peer1Answers, points: 185, totalTimeSeconds: 48),
+                DailyGameGroupBoardEntry12619(entryId: 802, nickname: "Devon", answers: peer2Answers, points: 110, totalTimeSeconds: 55),
+            ]
+        )
+
+        final class FlakySource: @unchecked Sendable {
+            private let lock = NSLock()
+            private let response: DailyGameGroupBoardResponse12619
+            private var offline = true
+            private var attempts = 0
+            init(response: DailyGameGroupBoardResponse12619) { self.response = response }
+            func setOnline() { lock.withLock { offline = false } }
+            var count: Int { lock.withLock { attempts } }
+            func load() throws -> DailyGameGroupBoardResponse12619 {
+                let isOffline: Bool = lock.withLock {
+                    attempts += 1
+                    return offline
+                }
+                if isOffline {
+                    throw URLError(.notConnectedToInternet)
+                }
+                return response
+            }
+        }
+
+        // (1) Reopening the in-play graph after offline failure retries once without looping.
+        do {
+            let suite = "Graph16927.RetryInPlay.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            store.saveKeptGroupCode(groupCode)
+            let source = FlakySource(response: boardResponse)
+            let boardVM = DailyGameGroupBoardViewModel12619(
+                loader: { _, _ in try source.load() },
+                snapshotStore: store
+            )
+            let vm = DailyGameViewModel12619(
+                tracker: DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false }),
+                runClockLoop: false
+            )
+            vm.seedForTesting(
+                edition,
+                startAtIndex: 1,
+                answers: [0],
+                phase: .playingCard,
+                secondsRemaining: 12,
+                betCheckCompletedOnDevice: true
+            )
+
+            #if canImport(UIKit)
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+            let viewOpen1 = DailyGameView12619(
+                vm: vm,
+                groupBoardVM: boardVM,
+                groupStore: store,
+                initialShowInPlayGraphsCall218: true
+            )
+            let host1 = hostForMeasurement(viewOpen1.frame(width: 390, height: 844), at: .large)
+            let win1: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            win1.frame = bounds
+            win1.rootViewController = host1
+            win1.isHidden = false
+            win1.makeKeyAndVisible()
+
+            let failDeadline = Date().addingTimeInterval(3.0)
+            while Date() < failDeadline {
+                if case .failed = boardVM.state { break }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            if case .failed = boardVM.state {} else {
+                XCTFail("Expected initial offline read to settle in .failed, got \(boardVM.state)")
+            }
+            // Keep open for 300ms while still offline and verify zero retry loop.
+            for _ in 0..<8 {
+                host1.view.setNeedsLayout()
+                host1.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+                try? await Task.sleep(for: .milliseconds(35))
+            }
+            XCTAssertEqual(source.count, 1, "Failed offline read must NOT loop while chart stays open")
+            win1.isHidden = true
+            win1.rootViewController = nil
+
+            // Restore connectivity and reopen the in-play graph -> retries once and loads peers.
+            source.setOnline()
+            let viewOpen2 = DailyGameView12619(
+                vm: vm,
+                groupBoardVM: boardVM,
+                groupStore: store,
+                initialShowInPlayGraphsCall218: true
+            )
+            let host2 = hostForMeasurement(viewOpen2.frame(width: 390, height: 844), at: .large)
+            let win2: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            win2.frame = bounds
+            win2.rootViewController = host2
+            win2.isHidden = false
+            win2.makeKeyAndVisible()
+
+            let okDeadline = Date().addingTimeInterval(3.0)
+            while Date() < okDeadline {
+                if case .loaded = boardVM.state { break }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            win2.isHidden = true
+            win2.rootViewController = nil
+
+            XCTAssertEqual(source.count, 2, "Reopening chart after connectivity returns must retry exactly once")
+            XCTAssertEqual(viewOpen2.loadedOnlyResultGraphBoardStatus16927(forPackId: today), .loaded)
+            XCTAssertEqual(Set(viewOpen2.activeResultGraphEntries15797(forPackId: today).map(\.nickname)), Set(["Maya", "Devon"]))
+            #endif
+        }
+
+        // (2) Advancing to step end while still offline does not loop; once online, retries once and renders peers.
+        do {
+            let suite = "Graph16927.RetryStepEnd.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            store.saveKeptGroupCode(groupCode)
+            let source = FlakySource(response: boardResponse)
+            let boardVM = DailyGameGroupBoardViewModel12619(
+                loader: { _, _ in try source.load() },
+                snapshotStore: store
+            )
+            // Seed prior offline failure for the same group + day.
+            await boardVM.load(groupCode: groupCode, day: today)
+            if case .failed = boardVM.state {} else {
+                XCTFail("Expected seeded .failed state")
+            }
+            XCTAssertEqual(source.count, 1)
+
+            let vmOffline = DailyGameViewModel12619(
+                tracker: DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false }),
+                runClockLoop: false
+            )
+            vmOffline.seedForTesting(
+                edition,
+                startAtIndex: 5,
+                answers: Array(repeating: 0, count: 5),
+                phase: .stepComplete(0),
+                secondsRemaining: 12,
+                betCheckCompletedOnDevice: true
+            )
+            #if canImport(UIKit)
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+            let viewOffline = DailyGameView12619(
+                vm: vmOffline,
+                groupBoardVM: boardVM,
+                groupStore: store
+            )
+            let hostOffline = hostForMeasurement(viewOffline.frame(width: 390, height: 844), at: .large)
+            let winOffline: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            winOffline.frame = bounds
+            winOffline.rootViewController = hostOffline
+            winOffline.isHidden = false
+            winOffline.makeKeyAndVisible()
+            let offlineDeadline = Date().addingTimeInterval(3.0)
+            while Date() < offlineDeadline {
+                if source.count >= 2 { break }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(source.count, 2, "Advancing to step end after .failed must trigger one retry")
+            for _ in 0..<8 {
+                hostOffline.view.setNeedsLayout()
+                hostOffline.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+                try? await Task.sleep(for: .milliseconds(35))
+            }
+            XCTAssertEqual(source.count, 2, "Staying on step end while offline must NOT loop")
+            winOffline.isHidden = true
+            winOffline.rootViewController = nil
+
+            source.setOnline()
+            let viewOnline = DailyGameView12619(
+                vm: vmOffline,
+                groupBoardVM: boardVM,
+                groupStore: store
+            )
+            let hostOnline = hostForMeasurement(viewOnline.frame(width: 390, height: 844), at: .large)
+            let winOnline: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            winOnline.frame = bounds
+            winOnline.rootViewController = hostOnline
+            winOnline.isHidden = false
+            winOnline.makeKeyAndVisible()
+            let okDeadline = Date().addingTimeInterval(3.0)
+            while Date() < okDeadline {
+                if case .loaded = boardVM.state { break }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            winOnline.isHidden = true
+            winOnline.rootViewController = nil
+
+            XCTAssertEqual(source.count, 3, "Re-entering step end after connectivity returns must retry exactly once")
+            XCTAssertEqual(viewOnline.loadedOnlyResultGraphBoardStatus16927(forPackId: today), .loaded)
+            XCTAssertEqual(Set(viewOnline.activeResultGraphEntries15797(forPackId: today).map(\.nickname)), Set(["Maya", "Devon"]))
+            #endif
+        }
+    }
 }
