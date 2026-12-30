@@ -11,7 +11,7 @@ import { usePlayChances } from "@/hooks/usePlayChances";
 import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
 import { noteFirstDayStage } from "@/lib/guess/firstDayGroup";
-import { AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, drawVersion, resumeVersions } from "@/lib/guess/versions";
+import { AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, afterFiveVersion, drawVersion, resumeVersions } from "@/lib/guess/versions";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
 import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
@@ -1680,6 +1680,9 @@ export function useDailyGame({
     total > pack.perRound &&
     stepIsTaps(pack, 0);
   const adFiveCards = adScoreAfterFive && game.index + 1 === pack.perRound;
+  // Half of them get that score in a bar above card 6 and play straight on (`lib/guess/versions.ts`).
+  const adScoreInBar = adScoreAfterFive && isToday && afterFiveVersion(pack.id) === "b";
+  const adScoreBarUp = adScoreInBar && game.phase === "play" && game.index === pack.perRound;
   // From then on, today counts for the streak of whoever is signed in, now or later on (570: A).
   // All fifteen are saved as a finished game instead.
   const adFiveCardsDone =
@@ -2385,6 +2388,8 @@ export function useDailyGame({
         recordDailyFunnelStep("card_4", { roundKey: pack.id });
       } else if (game.index === 4 && !isLegacyPack && isToday) {
         recordDailyFunnelStep("card_5", { roundKey: pack.id });
+        // Drawn here, because the button under this card's result already says where it leads.
+        if (adFiveCards) drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
       } else if (game.index === 5 && !isLegacyPack && isToday) {
         recordCardSixForVersions(pack.id);
       } else if (game.index === 9 && !isLegacyPack && isToday) {
@@ -2417,7 +2422,7 @@ export function useDailyGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [card, draftAt, pack, kept, game.turn, game.here.length, game.index, isLegacyPack, isToday, friendPick]);
+  }, [card, draftAt, pack, kept, game.turn, game.here.length, game.index, isLegacyPack, isToday, friendPick, adFiveCards]);
 
   const lockIn = useCallback(() => answerCard(draft), [answerCard, draft]);
 
@@ -2532,8 +2537,9 @@ export function useDailyGame({
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
       }
       if (adFiveCards && isToday) {
-        drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
-        drawVersion(INVITE_TEST, INVITE_VERSIONS, pack.id);
+        // The invitation is on the score's own screen. Someone who gets the bar may never open that,
+        // so they stay out of its count.
+        if (!adScoreInBar) drawVersion(INVITE_TEST, INVITE_VERSIONS, pack.id);
         recordDailyFunnelStep("five_card_result", { roundKey: pack.id });
       }
       if (game.index + 1 >= total) {
@@ -2545,13 +2551,23 @@ export function useDailyGame({
       setGame((g) => {
         const here = g.here.map((p, i) => (i === 0 && rating > 0 ? { ...p, ratings: p.ratings.map((v, c) => (c === g.index ? rating : v)) } : p));
         if (g.index + 1 >= total) return { ...g, here, phase: "results" };
-        if ((g.index + 1) % pack.perRound === 0) return { ...g, here, phase: "round" };
+        if ((g.index + 1) % pack.perRound === 0 && !(adFiveCards && adScoreInBar)) return { ...g, here, phase: "round" };
         return { ...g, here, index: g.index + 1, phase: "play", turn: 0 };
       });
       window.scrollTo(0, 0);
     },
-    [game.index, pack.perRound, total, recordAllFifteenFinished, adFiveCards, isToday],
+    [game.index, pack.perRound, total, recordAllFifteenFinished, adFiveCards, adScoreInBar, isToday],
   );
+
+  /** From the bar above card 6 to the five-card score's own screen. Its button leads back to card 6. */
+  const openFiveCardScore = useCallback(() => {
+    if (!adScoreBarUp) return;
+    localInteractionGenRef.current += 1;
+    // The time spent on the score is not time spent on card 6.
+    shownAt.current = { at: "", time: 0 };
+    setGame((g) => ({ ...g, index: pack.perRound - 1, phase: "round", turn: 0 }));
+    window.scrollTo(0, 0);
+  }, [adScoreBarUp, pack.perRound]);
 
   const leaveRound = useCallback(() => {
     localInteractionGenRef.current += 1;
@@ -5308,7 +5324,7 @@ export function useDailyGame({
     dayLabel, dayPossessive, cleanDraftName, total, coin, dailyCheckIn, checkInState, notifyChannelState,
     auth, rememberedSignedIn, hydratedFromAccount, accountSyncError, setAccountSyncError,
     setAccountHydrateTick, accountStreak, myStats, myStatsLoading, myStatsError, refreshMyStats,
-    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, fiveCardStreak, betCheckAnswer, boardGraphsOpen,
+    dailyAccountSyncPending, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, adScoreInBar, adScoreBarUp, fiveCardStreak, betCheckAnswer, boardGraphsOpen,
     setBoardGraphsOpen, handleBetCheck, browserSaved, detailsOpen, setDetailsOpen, inlineLeaderboardOpen,
     setInlineLeaderboardOpen, everyoneTodayRef, liveReturnForecast, effectiveReturnStage,
     returnSettlementLine, chooseReturnSelfForecast, retryReturnForecastSync, acceptReturnAsk,
@@ -5317,7 +5333,7 @@ export function useDailyGame({
     coinOn, board, done, dotOf, boardSkills, rows, stepRows, line, draft, setDraft, ready, answersInOneTap,
     answerInOneTap, myChance, addName,
     firstNameSuggestion, acceptFirstNameSuggestion, start, carryOn, startOver, restartAfterPackChange,
-    playAgain, lockIn, submitRating, submitDownReason, next, leaveRound, isResultOwnerMismatchForCurrentAuth,
+    playAgain, lockIn, submitRating, submitDownReason, next, leaveRound, openFiveCardScore, isResultOwnerMismatchForCurrentAuth,
     submitFinishedPlayers, primaryEntryId, myEntryIds, foreignOrPendingJoinedOwner, handleUnhideEntry,
     handleUnblockName, flushDailyAndForecastPending, persistOddlyFunReminder, startReminderSignIn,
     activeRefusedBoardName, commitUnnamedPlayerName, renameUnnamedBoardEntry, renameConflictAndSave,

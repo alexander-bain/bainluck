@@ -36,6 +36,7 @@ import CardRatingBar from "./CardRatingBar";
 import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
 import { DOTS, GameBoardWithGraphs, HOUSE_DOT } from "./DailyBoard";
 import { FirstMomentShield } from "./FirstMomentShield";
+import { FiveCardScoreBar } from "./FiveCardScoreBar";
 import { AdVisitorIdentity } from "./FirstScreenHero";
 import { AskAFriend, FriendAsk, questionShareUrl } from "./OneQuestion";
 import { GAME_STICKY_CTA_CLASS, PANEL, PRIMARY } from "./playStyles";
@@ -101,7 +102,7 @@ export function withoutClosingMarket(text: string): string {
 export function dailyCard(daily: Daily) {
   const {
     pack, isLegacyPack, isToday, betCheckYesPct, isDesktop, game, canShare, groupCode, boardError,
-    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, betCheckAnswer,
+    returnSelfForecast, dayPossessive, total, returnForecastSyncPending, betCheckUp, adGame, adScoreAfterFive, adFiveCards, adScoreInBar, adScoreBarUp, betCheckAnswer,
     boardGraphsOpen, setBoardGraphsOpen, handleBetCheck, browserSaved, liveReturnForecast,
     effectiveReturnStage, chooseReturnSelfForecast, retryReturnForecastSync, loadBoard, leaveFailedGroup,
     card, step, ownEntryIdSet, visiblePeople, coinOn, board, done, dotOf, boardSkills, rows, line, draft,
@@ -133,7 +134,7 @@ export function dailyCard(daily: Daily) {
     <div>
       {!answered && look === "a" && (
         <div
-          className={`mb-2 flex flex-wrap items-center gap-1.5${adFirstCard ? " [@media(max-height:599px)]:hidden" : ""}`}
+          className={`mb-2 flex flex-wrap items-center gap-1.5${adFirstCard || adScoreBarUp ? " [@media(max-height:599px)]:hidden" : ""}`}
           data-testid="card-head-row"
         >
           <span className="shrink-0 whitespace-nowrap rounded-full bg-text-primary px-2.5 py-1 text-xs font-black uppercase tracking-wide text-white">
@@ -283,6 +284,9 @@ export function dailyCard(daily: Daily) {
             <FriendAsk card={card} pick={askedPick} />
           ) : answersFirst ? (
             <AdVisitorIdentity scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
+          ) : adScoreBarUp ? (
+            // The score in place of the board and the marks, which say the same thing in more room.
+            <FiveCardScoreBar daily={daily} />
           ) : (
             aroundCard
           )}
@@ -367,7 +371,7 @@ export function dailyCard(daily: Daily) {
     const onToToday = askedPick !== null && !isToday;
     const lastOfGame = game.index + 1 >= total;
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
-    const nextWord = lastOfGame ? `See ${dayPossessive} result` : adFiveCards ? "See your score" : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
+    const nextWord = lastOfGame ? `See ${dayPossessive} result` : adFiveCards ? (adScoreInBar ? "Next card" : "See your score") : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
     const answered = visiblePeople.filter((p) => p.guesses[game.index] !== null);
     const note = isTap(card)
       ? tapNote(
