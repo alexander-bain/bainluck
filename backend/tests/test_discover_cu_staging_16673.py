@@ -17,6 +17,7 @@ from app.routes import discover_comparisons as route
 from app.utils import discover_cu_catalog as catalog
 from app.utils import discover_cu_machinery as machinery
 from app.utils.discover_cu_machinery import MAX_AGE, build_cu_comparisons
+from app.utils.discover_llm_view import DISCOVER_LLM_METADATA_KEY
 from app.utils.futures_liveness import MARKET_SHAPE_METADATA_KEY
 from tests.fixtures.visual_comparisons_16554.cu_machinery_replay import staged_report
 from tests.test_discover_cu_machinery_16673 import (
@@ -420,6 +421,32 @@ def test_a_nameless_contenders_unbound_sibling_or_split_curve_still_stops_the_gr
     assert not result.staged and result.staged_rejections == {"split_curve": 2}
 
 
+def monthly(rows):
+    """The same ladder over one month. No table reads the titles of such a period:
+    only the wording check does."""
+    for m in rows:
+        frame = m["market_metadata"][DISCOVER_LLM_METADATA_KEY]["frame"]
+        frame.update(horizon_kind="monthly", window_date="2032-03")
+        m["name"] = m["name"].replace("2032", "in March 2032")
+    return rows
+
+
+def test_a_stale_contenders_title_is_still_read_where_no_table_reads_titles():
+    rows = monthly(named(ladder()))
+    assert build(rows).cards[0]["title"] == "Wins · 2032-03"
+    for m in of(rows, 1):
+        m["name"] = m["name"].replace("wins", "home wins")
+    age(of(rows, 1)[1], 13)
+    for order in _orders(rows, of(rows, 1)):
+        result = stage(order)
+        assert not result.cards and not result.staged
+        assert result.staged_rejections == {"mixed_wording": 1}
+    # Worded as the rest are, the same stale contender is withheld and the rest staged.
+    rows = monthly(named(ladder()))
+    age(of(rows, 1)[1], 13)
+    assert shown(stage(rows).staged[0]) == {2, 3, 4, 5}
+
+
 def test_a_stale_contenders_title_is_still_read_with_the_rest():
     # Stale, and worded differently: staleness does not excuse it from the wording.
     for old, new in (("wins", "home wins"), ("division", "league")):
@@ -592,6 +619,223 @@ def test_stale_only_stages_the_same_card_in_every_order():
             assert len(cards) == 1 and cards != {"[]"}
 
 
+# ------------------------------------ a fault of its own excuses that one check only
+
+
+def two_sided_on(source):
+    """``two_sided(ladder())`` as that venue stores a pair: Polymarket mirrors the book."""
+    rows = two_sided(ladder())
+    for m in rows:
+        m["source"] = source
+        if source == "polymarket":
+            yes, no = m["outcomes"]
+            no.update(
+                current_probability=1 - yes["current_probability"],
+                current_yes_bid=1 - yes["current_yes_ask"],
+                current_yes_ask=1 - yes["current_yes_bid"],
+            )
+    return rows
+
+
+def disagree(m, source):
+    """The No side quoted so the two sides cannot both be right. Each book is still valid."""
+    no = m["outcomes"][1]
+    shift = 0.06 if source == "kalshi" else 0.03
+    for quote in ("current_yes_bid", "current_probability", "current_yes_ask"):
+        no[quote] = round(no[quote] + shift, 4)
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+def test_each_venues_pair_rule_is_met_by_the_invented_pairs(source):
+    rows = two_sided_on(source)
+    assert len(build(rows).cards) == 1
+    disagree(rows[1], source)
+    assert build(rows).group_rejections == {"inconsistent_pair": 1}
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("contender", [1, 2, 3, 4, 5])
+def test_a_fresh_pair_that_disagrees_refuses_the_group_though_another_rung_is_stale(
+    source, contender
+):
+    for stale_at, other_at in permutations(range(3), 2):
+        for side in (0, 1):
+            rows = two_sided_on(source)
+            mine = of(rows, contender)
+            age(mine[stale_at], 13, option=side)
+            disagree(mine[other_at], source)
+            for order in _orders(rows, mine):
+                result = stage(order)
+                assert not result.cards and not result.staged
+                assert result.staged_rejections == {"inconsistent_pair": 1}
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+def test_a_stale_pair_that_disagrees_refuses_the_group(source):
+    # The same market: one side stale, and the two sides do not agree.
+    for side in (0, 1):
+        rows = two_sided_on(source)
+        disagree(rows[4], source)
+        age(rows[4], 13, option=side)
+        for order in (rows, rows[::-1]):
+            result = stage(order)
+            assert not result.staged and result.staged_rejections == {"inconsistent_pair": 1}
+
+
+def _spoil(option, reason, also):
+    """Six points either side of the probability is too wide. A bid above the ask is crossed."""
+    chance = option["current_probability"]
+    low, high = (-0.06, 0.06) if reason == "wide_spread" else (0.01, -0.01)
+    option.update(current_yes_bid=round(chance + low, 4), current_yes_ask=round(chance + high, 4))
+    option.update(also)
+
+
+@pytest.mark.parametrize("reason", ["wide_spread", "bad_book"])
+@pytest.mark.parametrize(
+    "also",
+    [
+        {},
+        {"last_updated": NOW - timedelta(hours=13)},
+        {"current_probability": None},
+        {"last_updated": NOW - timedelta(hours=13), "current_probability": None},
+    ],
+    ids=["fresh", "stale", "unpriced", "stale and unpriced"],
+)
+def test_a_stale_stamp_or_a_missing_probability_hides_no_wide_or_crossed_book(reason, also):
+    for contender in range(1, 6):
+        for rung in range(3):
+            rows = ladder()
+            _spoil(of(rows, contender)[rung]["outcomes"][0], reason, also)
+            for order in (rows, rows[::-1]):
+                result = stage(order)
+                assert not result.cards and not result.staged
+                assert result.staged_rejections == {reason: 1}
+            rows = podium()
+            _spoil(option_of(rows[rung], contender), reason, also)
+            for order in (rows, rows[::-1]):
+                result = stage(order)
+                assert not result.staged and result.staged_rejections == {reason: 1}
+
+
+def test_the_checkers_two_quotes():
+    # The first quote of the ladder is 0.66 / 0.68 / 0.70.
+    for book, reason in (
+        ({"current_yes_bid": 0.60, "current_yes_ask": 0.72}, "wide_spread"),
+        ({"current_yes_bid": 0.78, "current_yes_ask": 0.70}, "bad_book"),
+    ):
+        for also in ({"last_updated": NOW - timedelta(hours=13)}, {"current_probability": None}):
+            rows = ladder()
+            rows[0]["outcomes"][0].update({**book, **also})
+            result = stage(rows)
+            assert not result.staged and result.staged_rejections == {reason: 1}
+
+
+_UNSENT = [
+    ("current_yes_bid",),
+    ("current_probability",),
+    ("current_yes_ask",),
+    ("current_yes_bid", "current_probability"),
+    ("current_probability", "current_yes_ask"),
+    ("current_yes_bid", "current_yes_ask"),
+    ("current_yes_bid", "current_probability", "current_yes_ask"),
+]
+
+
+@pytest.mark.parametrize("unsent", _UNSENT, ids=["+".join(q[8:] for q in u) for u in _UNSENT])
+@pytest.mark.parametrize("stale", [False, True])
+def test_quotes_a_venue_did_not_send_withhold_their_contender_and_nothing_more(unsent, stale):
+    # Whatever is missing, alone or behind a stale stamp, the rest is still staged.
+    for source in ("kalshi", "polymarket"):
+        for side in (0, 1, None):
+            rows = ladder() if side is None else two_sided_on(source)
+            option = rows[7]["outcomes"][side or 0]
+            option.update(dict.fromkeys(unsent))
+            if stale:
+                option["last_updated"] = NOW - timedelta(hours=40)
+            (card,) = stage(rows).staged
+            (left_out,) = card["review"]["withheld"]
+            assert left_out["entity_id"] == 3
+            assert left_out["reason"] == ("stale_quote" if stale else "missing_probability")
+            assert shown(card) == {1, 2, 4, 5}
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("stale", [False, True])
+def test_the_quotes_that_were_sent_must_still_agree_across_the_pair(source, stale):
+    # No probability on either side. The bids and asks that were sent do not add up.
+    for at in (0, 7, 14):
+        rows = two_sided_on(source)
+        disagree(rows[at], source)
+        for option in rows[at]["outcomes"]:
+            option["current_probability"] = None
+            if stale:
+                option["last_updated"] = NOW - timedelta(hours=40)
+        result = stage(rows)
+        assert not result.staged and result.staged_rejections == {"inconsistent_pair": 1}
+
+
+def test_a_stale_contenders_curve_must_still_fall():
+    rows = ladder()
+    mine = of(rows, 2)
+    # Its middle rung is stale, and priced above its lowest one.
+    mine[1]["outcomes"][0].update(
+        current_probability=0.80, current_yes_bid=0.78, current_yes_ask=0.82
+    )
+    age(mine[1], 13)
+    for order in _orders(rows, mine):
+        result = stage(order)
+        assert not result.staged and result.staged_rejections == {"non_monotone": 1}
+    # With an unsent quote there is no curve to ask about, and the rest is staged.
+    mine[1]["outcomes"][0]["current_yes_ask"] = None
+    assert shown(stage(rows).staged[0]) == {1, 3, 4, 5}
+
+
+def test_a_stale_contender_must_still_hold_every_rung():
+    rows = ladder()
+    age(rows[0], 13)
+    del rows[2]
+    for order in (rows, rows[::-1]):
+        result = stage(order)
+        assert not result.staged and result.staged_rejections == {"missing_rung": 1}
+
+
+def test_a_stale_contender_still_takes_its_room_on_the_podium():
+    rows = podium()
+    # One contender is bid above certainty across the three ranks, and one rank is stale.
+    for m, p in zip(rows, (0.45, 0.35, 0.30), strict=True):
+        option_of(m, 1).update(current_probability=p, current_yes_bid=p - 0.02, current_yes_ask=p)
+    assert build(rows).group_rejections == {"impossible_podium": 1}
+    option_of(rows[1], 1)["last_updated"] = NOW - timedelta(hours=13)
+    for order in _orders(rows, rows):
+        result = stage(order)
+        assert not result.staged and result.staged_rejections == {"impossible_podium": 1}
+
+
+def test_nothing_healed_is_ever_shown():
+    # The stamp and the filled quotes exist only to ask the book. No card carries them.
+    rows = two_sided_on("polymarket")
+    rows[7]["outcomes"][0].update(current_probability=None, last_updated=NOW - timedelta(hours=40))
+    age(rows[0], 20)
+    age(rows[4], 3)  # a kept contender's quote, three hours old and fresh
+    before = deepcopy(rows)
+    (card,) = stage(rows).staged
+    assert rows == before
+    assert shown(card) == {2, 4, 5}
+    assert card["oldest_quote"] == (NOW - timedelta(hours=3)).isoformat()
+    assert card["expires_at"] == (NOW + timedelta(hours=9)).isoformat()
+    cells = {str(o["id"]): o for m in rows for o in m["outcomes"]}
+    for row in card["rows"]:
+        for oid, p in zip(row["outcome_ids"], row["probabilities"], strict=True):
+            assert cells[oid]["current_probability"] == p
+    # The podium too: a stale option restamped to ask about it is not on the card.
+    rows = podium()
+    option_of(rows[0], 4)["last_updated"] = NOW - timedelta(hours=30)
+    option_of(rows[2], 1)["last_updated"] = NOW - timedelta(hours=2)
+    (card,) = stage(rows).staged
+    assert shown(card) == {1, 2, 3, 5}
+    assert card["oldest_quote"] == (NOW - timedelta(hours=2)).isoformat()
+
+
 # ---------------------------------------------------------- how much may be withheld
 
 
@@ -728,10 +972,13 @@ def test_an_option_that_matches_no_linked_contender_still_stops_the_field():
 
 
 @pytest.mark.parametrize("twin", [3, 5])
-def test_a_repeated_option_still_stops_the_field(twin):
-    # Whether its twin is a kept option or the stale, withheld one.
+@pytest.mark.parametrize(
+    "fault", [{"last_updated": NOW - timedelta(hours=13)}, {"current_probability": None}]
+)
+def test_a_repeated_option_still_stops_the_field(twin, fault):
+    # Whether its twin is a kept option or the withheld one, stale or unpriced.
     rows = podium()
-    option_of(rows[1], 5)["last_updated"] = NOW - timedelta(hours=13)
+    option_of(rows[1], 5).update(fault)
     assert len(stage(rows).staged) == 1
     option_of(rows[1], 2)["external_id"] = option_of(rows[1], twin)["external_id"]
     result = stage(rows)

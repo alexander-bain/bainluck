@@ -59,6 +59,20 @@ _STALE, _UNPRICED, _INEXACT = "stale_quote", "missing_probability", "inexact_nam
 _WITHHELD_ALONE = {"quote_age": _STALE, "missing_quote": _UNPRICED}
 #: The one reason a card gives for a contender with several, in this order.
 _REASONS = (_STALE, _UNPRICED, _INEXACT)
+_QUOTES = ("current_yes_bid", "current_probability", "current_yes_ask")
+#: The quotes of a claim's Yes and No sides that a venue's book makes add up, as
+#: ``_claim_leg`` reads them. A test holds the two together.
+_PAIRED = {
+    "polymarket": (
+        ("current_probability", "current_probability"),
+        ("current_yes_bid", "current_yes_ask"),
+        ("current_yes_ask", "current_yes_bid"),
+    ),
+    "kalshi": (
+        ("current_yes_bid", "current_yes_bid"),
+        ("current_yes_ask", "current_yes_ask"),
+    ),
+}
 
 
 @dataclass
@@ -856,15 +870,63 @@ def _group_vetoes(groups, rejected, entities):
     return blocked
 
 
+def _sent(value):
+    """Whether the venue sent this quote at all, by the book's own test."""
+    try:
+        _number(value)
+    except Rejected as exc:
+        return str(exc) != "missing_quote"
+    return True
+
+
+def _as_if_priced(leg):
+    """The leg with each quote the venue did not send given its nearest sent neighbour.
+
+    Only to ask the book what else it refuses. Never shown. A valid book has
+    bid <= probability <= ask, so a filled value adds no comparison a valid book could
+    fail: the ones that can fail are between quotes the venue sent. None when it sent
+    no quote at all, and there is nothing to compare.
+    """
+    bid, p, ask = (leg.get(k) if _sent(leg.get(k)) else None for k in _QUOTES)
+    if p is None:
+        p = bid if bid is not None else ask
+    if p is None:
+        return None
+    filled = (p if bid is None else bid, p, p if ask is None else ask)
+    return {**leg, **dict(zip(_QUOTES, filled, strict=True))}
+
+
+def _leg_faults(market, leg, now):
+    """The faults one leg has alone. Anything else the book refuses is raised.
+
+    A fault of its own excuses a leg from that one check and from no other. So each
+    time the book stops on one, the leg is put to it again with that fault set aside:
+    a stale quote as if it had just arrived, an unsent one as ``_as_if_priced``. A wide
+    or crossed book behind a stale stamp or a missing probability still refuses the
+    group.
+    """
+    found, probe = set(), leg
+    while probe is not None:
+        try:
+            _book({**market, "outcomes": [probe]}, now)
+            break
+        except Rejected as exc:
+            reason = _WITHHELD_ALONE.get(str(exc))
+            if reason is None or reason in found:
+                raise
+            found.add(reason)
+            probe = {**probe, "last_updated": now} if reason == _STALE else _as_if_priced(probe)
+    return found
+
+
 def _own_faults(market, now):
-    """The legs of one market that cannot be shown, each with its reason. Empty when
+    """The legs of one market that cannot be shown, each with its reasons. Empty when
     the book passes.
 
     ``_book`` decides, and it stops at the first leg it refuses. So when it stops for a
-    fault a leg has alone, every leg is put to it again by itself: a leg after the
-    stale one may be crossed, settled or too wide, and that refuses the whole group
-    whatever order the legs and markets came in. Only the two faults a leg has alone
-    are returned; anything else is raised as it always was.
+    fault a leg has alone, every leg is put to it again by itself (``_leg_faults``): a
+    leg after the stale one may be crossed, settled or too wide, and that refuses the
+    whole group whatever order the legs and markets came in.
     """
     try:
         _book(market, now)
@@ -876,15 +938,32 @@ def _own_faults(market, now):
     # The book stopped before it had compared every leg's identity with the others.
     ids = [o.get("external_id") for o in legs]
     _require(len(set(ids)) == len(ids), "wrong_outcome")
-    faults = {}
-    for leg in legs:
-        try:
-            _book({**market, "outcomes": [leg]}, now)
-        except Rejected as exc:
-            if str(exc) not in _WITHHELD_ALONE:
-                raise
-            faults[leg["id"]] = _WITHHELD_ALONE[str(exc)]
-    return faults
+    return {leg["id"]: found for leg in legs if (found := _leg_faults(market, leg, now))}
+
+
+def _pair_as_far_as_sent(market):
+    """A two-sided claim with each unsent quote given the value its partner implies.
+
+    Only to ask ``_claim_leg`` whether the two sides agree. Never shown. A filled
+    quote makes its own comparison hold exactly, so the pair can fail only on two
+    quotes the venue did send. The market itself when both sides sent everything.
+    """
+    legs = market["outcomes"]
+    if len(legs) != 2:
+        return market
+    # Which side is Yes does not matter here: each venue's pairing is its own mirror.
+    yes, no = (dict(o) for o in legs)
+    for a, b in _PAIRED[market["source"]]:
+        if _sent(yes.get(a)) and _sent(no.get(b)):
+            continue
+        if _sent(yes.get(a)):
+            no[b] = 1 - _number(yes[a])
+        elif _sent(no.get(b)):
+            yes[a] = 1 - _number(no[b])
+        else:
+            yes[a] = no[b] = Decimal("0.5")
+    sides = {yes["id"]: yes, no["id"]: no}
+    return {**market, "outcomes": [sides[o["id"]] for o in legs]}
 
 
 def _first_reason(reasons):
@@ -897,11 +976,15 @@ def _claims_without_faults(entries, entities, now):
 
     Every market of every contender is read before anyone is left out, the ones of a
     contender already at fault too: a fault that refuses the group must refuse it
-    wherever it sits.
+    wherever it sits. That is each leg's book, and the agreement of each market's two
+    sides wherever both sent a quote.
     """
-    reasons = defaultdict(set)
+    reasons, stale = defaultdict(set), {}
     for market, _level, (eid,) in entries:
-        reasons[eid].update(_own_faults(market, now).values())
+        found = _own_faults(market, now)
+        reasons[eid].update(*found.values())
+        stale[market["id"]] = found
+        _align(_pair_as_far_as_sent(market), [eid], entities)
     # A title either prints its contender's exact name or it does not. Where some of
     # the group's titles do, one that does not is not known to be the same claim.
     named = {
@@ -917,6 +1000,13 @@ def _claims_without_faults(entries, entities, now):
     # The wording is the whole group's. Only a title without its name is excused from
     # it: a stale contender's title is still read with the rest.
     worded = [entry for entry in entries if _INEXACT not in reasons[entry[2][0]]]
+    # And so is everything else, as far as it can be asked: the group as if its stale
+    # quotes were fresh. A contender with an unsent quote has no curve to ask about.
+    fresh = [
+        ({**m, "outcomes": _stamped(m, stale[m["id"]], now)}, level, subjects)
+        for m, level, subjects in worded
+        if _UNPRICED not in reasons[subjects[0]]
+    ]
     faults = {eid: _first_reason(found) for eid, found in reasons.items()}
     kept = [entry for entry in entries if faults[entry[2][0]] is None]
     legs = {
@@ -924,7 +1014,12 @@ def _claims_without_faults(entries, entities, now):
         for eid in faults
     }
     markets = {eid: [m["id"] for m, _, (i,) in entries if i == eid] for eid in faults}
-    return kept, worded, faults, legs, markets
+    return kept, fresh, worded, faults, legs, markets
+
+
+def _stamped(market, faults, now):
+    """The market's legs, a stale one as if it had just arrived. Never shown."""
+    return [{**o, "last_updated": now} if o["id"] in faults else o for o in market["outcomes"]]
 
 
 def _fields_without_faults(entries, entities, now):
@@ -941,21 +1036,35 @@ def _fields_without_faults(entries, entities, now):
             "proved_field_is_one_book",
         )
         by_entity = _align(market, subjects, entities)
-        bound.append((market, level, by_entity))
         found = _own_faults(market, now)
+        bound.append((market, level, by_entity, found))
         for eid, option in by_entity.items():
             legs[eid].append(option["id"])
-            reasons[eid].update({found[option["id"]]} if option["id"] in found else ())
+            reasons[eid].update(found.get(option["id"], ()))
     faults = {eid: _first_reason(found) for eid, found in reasons.items()}
-    kept = [
-        (
-            {**market, "outcomes": [o for eid, o in by_entity.items() if faults[eid] is None]},
-            level,
-            [eid for eid in by_entity if faults[eid] is None],
-        )
-        for market, level, by_entity in bound
-    ]
-    return kept, entries, faults, legs, {eid: [] for eid in faults}
+
+    def without(left_out):
+        return [
+            (
+                {
+                    **market,
+                    "outcomes": [
+                        {**o, "last_updated": now} if o["id"] in found else o
+                        for eid, o in by_entity.items()
+                        if eid not in left_out
+                    ],
+                },
+                level,
+                [eid for eid in by_entity if eid not in left_out],
+            )
+            for market, level, by_entity, found in bound
+        ]
+
+    # What is shown holds no contender at fault, so no leg of it is restamped. The
+    # other pass is the podium as if its stale options were fresh.
+    kept = without({eid for eid, reason in faults.items() if reason is not None})
+    fresh = without({eid for eid, found in reasons.items() if _UNPRICED in found})
+    return kept, fresh, entries, faults, legs, {eid: [] for eid in faults}
 
 
 def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocked_by, veto):
@@ -971,6 +1080,10 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
       contender, withheld or not, stops the group, and so does a split curve or unit;
     * every rung and rank of every contender is read first: a crossed, wide, settled or
       closed market refuses the group wherever it sits and whatever order it came in;
+    * a fault of its own excuses a contender from that one check and from no other. A
+      stale quote is read on as if it were fresh, and an unsent one as far as the
+      quotes that were sent go: a wide or crossed book, two sides that disagree, a
+      curve that does not fall or a podium with no room still refuse the group;
     * the wording is the whole group's too, a stale contender's title included. Only
       a title without its name is excused from it;
     * what is left passes every check a complete group passes, unchanged: the wording,
@@ -987,7 +1100,7 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
     _require(veto in (None, "mixed_wording"), veto)
     fields = entries[0][0]["market_type"] == "field"
     isolate = _fields_without_faults if fields else _claims_without_faults
-    kept, worded, faults, legs, markets = isolate(entries, entities, now)
+    kept, fresh, worded, faults, legs, markets = isolate(entries, entities, now)
     left_out = {eid: reason for eid, reason in faults.items() if reason is not None}
     # A staged card always says who it left out. With nobody at fault there is none.
     _require(left_out, blocked_by)
@@ -997,6 +1110,9 @@ def _stage(key, entries, groups, rejected, entities, now, duplicate_legs, blocke
     for members in (worded, kept):
         again = _group_vetoes({**groups, key: members}, rejected, entities).get(key)
         _require(again is None, again)
+    # The group as if its stale quotes were fresh: a curve that does not fall, a rung
+    # missing, a podium with no room, two sides that disagree. Its table is not kept.
+    _table(key, fresh, entities, now, duplicate_legs)
     card = _table(key, kept, entities, now, duplicate_legs)
     # A contender with no usable price may lead any column. Name no leader.
     card["field_highs"] = [None] * len(card["columns"])
