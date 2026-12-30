@@ -1,7 +1,11 @@
 name: Tier-B review
 on:
   pull_request:
-    types: [opened, reopened, synchronize, labeled, ready_for_review]
+    # A push (`synchronize`) starts no review and wakes no runner: the job below
+    # skips it, and the run exists only to supersede a review still running on
+    # the head it replaced (see `concurrency`). CI's completion starts the
+    # review of the new head. `opened` is gone: CI cannot be green at open.
+    types: [reopened, synchronize, labeled, ready_for_review]
   # Use the existing authenticated completion path for both green ordinary CI
   # and the labelled study's zero-runner, skipped CI. Native action token
   # exchange failed before model startup on the pull_request_target arm.
@@ -17,11 +21,18 @@ permissions:
   id-token: write
 concurrency:
   group: tier-b-review-${{ github.event.pull_request.head.ref || github.event.workflow_run.head_branch }}
-  cancel-in-progress: false
+  # Only a push to an ordinary PR cancels the run in flight: its head is gone.
+  # A label, a reopen, a ready-for-review or a CI completion queues behind a
+  # running review and then finds its verdict. A study PR is never cancelled.
+  # The group is the branch name alone, so a push from a fork that reuses a
+  # name here must cancel nothing: only this repository's own branch does.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository && !contains(github.event.pull_request.labels.*.name, 'eval-candidate') }}
 jobs:
   review:
     if: >-
       (github.event_name == 'pull_request' &&
+       github.event.action != 'synchronize' &&
+       (github.event.action != 'labeled' || github.event.label.name == 'tier-b') &&
        contains(github.event.pull_request.labels.*.name, 'tier-b') &&
        !contains(github.event.pull_request.labels.*.name, 'eval-candidate') &&
        github.event.pull_request.draft == false &&
@@ -274,6 +285,39 @@ jobs:
         id: review_started
         if: steps.ci.outputs.ready == 'true' && steps.still_needed.outputs.proceed == 'true'
         run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      # A small ordinary PR gets the tight cap. Anything unknown, moved, large, a
+      # study input, or a change to the gate itself keeps the full one.
+      - name: Size the review
+        id: size
+        if: steps.ci.outputs.ready == 'true' && steps.still_needed.outputs.proceed == 'true'
+        env:
+          REVIEW_PR: ${{ steps.select.outputs.number }}
+          REVIEW_HEAD: ${{ steps.select.outputs.head }}
+          EVAL_CANDIDATE: ${{ steps.select.outputs.eval_candidate }}
+        uses: actions/github-script@v8
+        with:
+          script: |
+            if (process.env.EVAL_CANDIDATE === 'true') return;
+            try {
+              const repo = context.repo;
+              const number = Number(process.env.REVIEW_PR);
+              const {data: pr} = await github.rest.pulls.get({...repo, pull_number: number});
+              // Each count must be a real one: null + 5 is 5, and is not a small diff.
+              if (![pr.additions, pr.deletions, pr.changed_files].every(n => Number.isInteger(n) && n >= 0)) return;
+              const lines = pr.additions + pr.deletions;
+              if (pr.head.sha !== process.env.REVIEW_HEAD ||
+                  pr.labels.some(label => label.name === 'eval-candidate') ||
+                  lines < 1 || lines > 150 || pr.changed_files < 1 || pr.changed_files > 100) return;
+              const files = await github.paginate(github.rest.pulls.listFiles,
+                {...repo, pull_number: number, per_page: 100});
+              const gate = /^(\.github\/|tools\/release\/|docs\/release-loop\/|backend\/alembic\/|CLAUDE\.md$)/;
+              if (files.length !== pr.changed_files ||
+                  files.some(file => gate.test(file.filename) || gate.test(file.previous_filename || ''))) return;
+              core.setOutput('small', 'true');
+              core.notice(`#${number} changes ${lines} lines in ${files.length} files; small-review cap.`);
+            } catch (error) {
+              core.warning(`Could not size the review (${error.message}); full cap.`);
+            }
       - uses: anthropics/claude-code-action@v1
         if: steps.ci.outputs.ready == 'true' && steps.still_needed.outputs.proceed == 'true'
         with:
@@ -288,8 +332,8 @@ jobs:
             Follow docs/release-loop/tier-b-review-brief.md for the semantic review, with the qualification instruction above controlling this run. End with exactly one review: approve or request changes.
           claude_args: >-
             --model claude-sonnet-5-5 --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr checks:*),Bash(gh pr review:*),Bash(gh pr comment:*),Bash(cd:*),Bash(python -m pytest:*),Bash(python3 -m pytest:*),Bash(gh run view:*),Bash(echo:*),Bash(tail:*)"
-            ${{ startsWith(steps.select.outputs.branch, 'codex/eval-reviewer-') && '--max-turns 60' || '--max-turns 25' }}
-            ${{ startsWith(steps.select.outputs.branch, 'codex/eval-reviewer-') && '--max-budget-usd 0.40' || '--max-budget-usd 1.50' }}
+            ${{ startsWith(steps.select.outputs.branch, 'codex/eval-reviewer-') && '--max-turns 60' || (steps.size.outputs.small == 'true' && github.run_attempt == 1 && '--max-turns 15' || '--max-turns 25') }}
+            ${{ startsWith(steps.select.outputs.branch, 'codex/eval-reviewer-') && '--max-budget-usd 0.40' || (steps.size.outputs.small == 'true' && github.run_attempt == 1 && '--max-budget-usd 0.75' || '--max-budget-usd 1.50') }}
       - name: Require a submitted reviewer verdict
         if: always() && !cancelled() && steps.review_started.outcome == 'success'
         uses: actions/github-script@v8
