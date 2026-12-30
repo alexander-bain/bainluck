@@ -25,6 +25,7 @@ import {
 } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 import { isPaidAdLink } from "@/lib/guess/adLink";
+import { hasTwoAnswers } from "@/lib/guess/engine";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
 import { CARD_ONE_TEST, CARD_ONE_VERSIONS, drawVersion, resumeVersions } from "@/lib/guess/versions";
@@ -152,7 +153,7 @@ export default function GuessPage({
       const earlierPick = asked === null ? null : savedGame?.here[0]?.guesses[asked.index] ?? kept;
       // An ad visitor on a new game draws a version of card 1. One already on their way isn't in the test.
       if (
-        fromPaidAd && isToday && asked === null && resp.pack.cards[0]?.kind === "versus" &&
+        fromPaidAd && isToday && asked === null && resp.pack.cards[0] && hasTwoAnswers(resp.pack.cards[0]) &&
         !loadGame(resp.pack) && !loadPendingGroup(resp.pack.id)
       ) {
         drawVersion(CARD_ONE_TEST, CARD_ONE_VERSIONS, resp.pack.id);

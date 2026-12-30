@@ -13,9 +13,13 @@
 
 import { isPaidAdLink } from "./adLink";
 
-/** Card 1. a: as it was. b: no small text, bigger answers. c: the ad's own split screen. */
+/**
+ * Card 1, for both kinds a day can open on: one question to put above or below 50%, and the more
+ * likely of two. a: as it was. b: no small text, bigger answers. c: the ad's own split screen.
+ * d (added December 30): c with the clover ad's opponent on it. Compare it from its own start.
+ */
 export const CARD_ONE_TEST = "card_one_1";
-export const CARD_ONE_VERSIONS = ["a", "b", "c"] as const;
+export const CARD_ONE_VERSIONS = ["a", "b", "c", "d"] as const;
 export type CardOneVersion = (typeof CARD_ONE_VERSIONS)[number];
 
 /** The way on from the five-card score. a: ten more to rank. b: card 6's question. c: five more. */
