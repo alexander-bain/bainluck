@@ -14,7 +14,7 @@ const P = "The harbor ferry keeps its winter timetable through the end of 2027";
 [side("a1", SHORT, P), side("a2", LONG, P), versus("a3", SHORT), versus("a4", LONG), side("a5", SHORT, P)].forEach((c) => cards.push(c));
 for (let i = 6; i <= 15; i++) cards.push(side(`a${i}`, SHORT, P));
 const packOf = (longFirst) => ({ id: "2026-12-30", code: "zz", asOf: "Dec 30, 2026", perRound: 5, steps: ["Easy", "Medium", "Hard"].map((name) => ({ name, how: "Tap" })), coinTaps: Array(15).fill(1), topics: ["Local"], cards: longFirst ? [cards[1], cards[0], ...cards.slice(2)] : cards });
-const SIZES = [[360, 540], [375, 553], [375, 667], [390, 844]];
+const SIZES = [[360, 540], [375, 553], [375, 667], [375, 704], [390, 844]];
 const read = () => {
   const s = document.querySelector('[data-testid="reveal"]');
   const b = document.querySelector('[data-testid="next-button-sticky"]');
@@ -25,7 +25,7 @@ const read = () => {
   const n = document.querySelector('[data-testid="consent-banner"]');
   const notice = n ? Math.round(n.getBoundingClientRect().height) : 0;
   const floor = n ? n.getBoundingClientRect().top : innerHeight - 57;
-  const v = s.querySelector('[data-testid="reveal-verdict"]'), h = document.querySelector("header"); const lid = h ? h.getBoundingClientRect().bottom : 0; const pr = parts.map((p) => p.getBoundingClientRect()); const pg = (e) => e ? Math.round(e.getBoundingClientRect().top + scrollY) : "-"; const geo = [lid, floor, pg(v), Math.round(Math.min(...pr.map((r) => r.top)) + scrollY), Math.round(Math.max(...pr.map((r) => r.bottom)) + scrollY), pg(b)].join("/"); return { geo, y: Math.round(scrollY), verdict: v ? v.getBoundingClientRect().top >= lid - 1 : null, allRead: pr.every((r) => r.top >= lid - 1 && r.bottom <= floor + 1), covered, position: getComputedStyle(b).position, buttonSeen: br.top < floor - 20 && br.bottom > 57, notice, over: document.documentElement.scrollWidth > innerWidth };
+  const v = s.querySelector('[data-testid="reveal-verdict"]'), h = document.querySelector("header"); const hb = h ? h.getBoundingClientRect().bottom : 0; const bd = document.querySelector('[data-testid="board"]'); const bb = bd ? bd.getBoundingClientRect() : null; const at = v ? v.getBoundingClientRect() : null; const over = at && bb && bb.top < at.bottom - 1 && bb.bottom > at.top + 1; const lid = over ? bb.bottom : hb; const pr = parts.map((p) => p.getBoundingClientRect()); const pg = (e) => e ? Math.round(e.getBoundingClientRect().top + scrollY) : "-"; const geo = [lid, floor, pg(v), Math.round(Math.min(...pr.map((r) => r.top)) + scrollY), Math.round(Math.max(...pr.map((r) => r.bottom)) + scrollY), pg(b)].join("/"); return { geo, y: Math.round(scrollY), verdict: v ? v.getBoundingClientRect().top >= lid - 1 : null, allRead: pr.every((r) => r.top >= lid - 1 && r.bottom <= floor + 1), covered, position: getComputedStyle(b).position, buttonSeen: br.top < floor - 20 && br.bottom > 57, notice, over: document.documentElement.scrollWidth > innerWidth };
 };
 (async () => {
   const browser = await chromium.launch();
@@ -39,8 +39,18 @@ const read = () => {
       return r.fulfill({ status: 404, json: {}, headers: { "access-control-allow-origin": "*" } });
     });
     await page.goto(`${BASE}/guess?utm_source=meta&utm_medium=paid&utm_campaign=livecheck&utm_content=x`);
+    const rotate = async () => {
+      await page.setViewportSize({ width: 844, height: 390 }); await page.waitForTimeout(400);
+      const seen = new Set(); let pin = "";
+      const end = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+      for (let y = 0; y <= end; y += 12) { await page.evaluate((v) => scrollTo(0, v), y); const r = await page.evaluate(read); pin = r.position; r.covered.forEach((c) => seen.add(c)); }
+      await page.setViewportSize({ width: w, height: h }); await page.waitForTimeout(300); await page.evaluate(() => scrollTo(0, 0));
+      return `turned=${[...seen].join("+") || "clear"}/${pin}`;
+    };
     for (let i = 0; i < 4; i++) {
-      await page.locator('[data-testid^="tap-"]').first().click({ timeout: 20000 });
+      await page.locator('[data-testid^="tap-"]').first().waitFor({ timeout: 20000 });
+      if (i > 0) await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      await page.evaluate(() => document.querySelector('[data-testid^="tap-"]').click());
       await page.locator('[data-testid="reveal"]').waitFor();
       if (i === 0) await page.locator('[data-testid="consent-banner"]').waitFor({ timeout: 8000 });
       await page.waitForTimeout(700);
@@ -53,6 +63,7 @@ const read = () => {
       const max = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
       for (let y = 0; y <= max; y += 12) { await page.evaluate((v) => scrollTo(0, v), y); (await page.evaluate(read)).covered.forEach((c) => sweep.add(c)); }
       const reachable = await page.evaluate(() => { const b = document.querySelector('[data-testid="next-button"]').getBoundingClientRect(); const n = document.querySelector('[data-testid="consent-banner"]'); return b.bottom <= (n ? n.getBoundingClientRect().top : innerHeight - 57) + 1; });
+      const turned = i === 1 || i === 3 ? await rotate() : "";
       let after = null;
       if (i === 3) {
         await page.getByRole("button", { name: "Decline" }).click();
@@ -60,7 +71,7 @@ const read = () => {
         after = await page.evaluate(read);
         await page.screenshot({ path: `${OUT}/${w}x${h}-${longFirst ? "L" : "S"}-card${i + 1}-dismissed.png` });
       }
-      rows.push({ size: `${w}x${h}`, set: longFirst ? "L" : "S", card: i + 1, kind: await page.locator('[data-testid="reveal"]').getAttribute("data-kind"), notice: top.notice, onArrival: `${landed.covered.join("+") || "clear"},next=${landed.buttonSeen},read=${landed.allRead},verdict=${landed.verdict},y=${landed.y},geo=${landed.geo}`, atTop: top.covered.join("+") || "clear", anyScroll: [...sweep].join("+") || "clear", pin: top.position, seenAtTop: top.buttonSeen, reachable, sideways: top.over, dismissed: after ? `${after.covered.join("+") || "clear"} ${after.position} seen=${after.buttonSeen}` : "" });
+      rows.push({ size: `${w}x${h}`, set: longFirst ? "L" : "S", card: i + 1, kind: await page.locator('[data-testid="reveal"]').getAttribute("data-kind"), notice: top.notice, onArrival: `${landed.covered.join("+") || "clear"},next=${landed.buttonSeen},read=${landed.allRead},verdict=${landed.verdict},y=${landed.y},geo=${landed.geo}`, atTop: top.covered.join("+") || "clear", anyScroll: [...sweep].join("+") || "clear", pin: top.position, seenAtTop: top.buttonSeen, reachable, sideways: top.over, dismissed: turned + " " + (after ? `${after.covered.join("+") || "clear"} ${after.position} seen=${after.buttonSeen} ${await rotate()}` : "") });
       await page.evaluate(() => scrollTo(0, 0));
       await page.locator('[data-testid="next-button"]').click();
       await page.waitForTimeout(600);
