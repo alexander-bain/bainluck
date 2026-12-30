@@ -28,7 +28,9 @@ Privacy & safety invariants:
   ``question_share`` on one of those rows is a friend passing it on; whoever opens
   that link lands on ``one_question_passed_on``. From an ad visitor it can also be any of the
   first five cards, sent from an answer that had just surprised them: those friends land on
-  ``card_surprise``.
+  ``card_surprise``. An ad's own question, asked before the day's cards, can be sent too: those
+  friends land on ``ask_rival``, or on ``ask_rival_passed_on`` when a friend passed it on. Their
+  ``card_1`` is that question.
   Days stored before these steps existed read as 0.
 - Each stored count also writes one ``daily_funnel_count`` line to the private
   server log with that campaign row's running totals for the Pacific day. It

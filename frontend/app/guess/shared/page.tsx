@@ -1,7 +1,12 @@
 import type { Metadata } from "next";
 
 import { fetchFirstScreenExamples } from "@/lib/guess/examples";
-import { buildGuessShareMetadata, fetchPackForMetadata } from "@/lib/guess/sharePreview";
+import {
+  buildGuessShareMetadata,
+  fetchOpenerForMetadata,
+  fetchPackForMetadata,
+  openerNameFromLink,
+} from "@/lib/guess/sharePreview";
 import GuessPageClient from "../GuessPageClient";
 
 interface GuessSharePageProps {
@@ -10,7 +15,11 @@ interface GuessSharePageProps {
 
 export async function generateMetadata({ searchParams }: GuessSharePageProps): Promise<Metadata> {
   const params = (await searchParams) ?? {};
-  const pack = await fetchPackForMetadata(params.day);
+  const opener = openerNameFromLink(params);
+  const [pack, openerCard] = await Promise.all([
+    fetchPackForMetadata(params.day),
+    opener ? fetchOpenerForMetadata(opener) : null,
+  ]);
   return buildGuessShareMetadata({
     pack,
     rawName: params.n,
@@ -26,6 +35,8 @@ export async function generateMetadata({ searchParams }: GuessSharePageProps): P
     rawUtmContent: params.utm_content,
     rawAsk: params.ask,
     rawCard: params.card,
+    rawOpener: params.opener,
+    openerCard,
   });
 }
 

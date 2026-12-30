@@ -203,11 +203,16 @@ export function dailyFunnelStepCounted(step: DailyFunnelStep, roundKey: string):
  */
 export function recordDailyFunnelStep(
   step: DailyFunnelStep,
-  options: { roundKey?: string; search?: string | null; viewportWidth?: number } = {},
+  options: { roundKey?: string; search?: string | null; viewportWidth?: number; versionStep?: string } = {},
 ): boolean {
   const roundKey = (options.roundKey || "daily").trim() || "daily";
   const dedupKey = `${roundKey}:${step}`;
-  if (firedSteps.has(dedupKey)) return false;
+  if (firedSteps.has(dedupKey)) {
+    // One page can send an ad's question and then a card. The funnel counts that page once, and each
+    // of the two tests still counts its own first send.
+    if (step === "question_share" && inMemoryUtm) countVersionStep(options.versionStep ?? step, roundKey, inMemoryUtm);
+    return false;
+  }
 
   const utm =
     options.search !== undefined
@@ -221,7 +226,8 @@ export function recordDailyFunnelStep(
   firedSteps.add(dedupKey);
   firedStepUtm.set(dedupKey, utmAttributionKey(utm));
   // For a visit that drew a version of a screen. Everyone else has drawn none, so this does nothing.
-  countVersionStep(step, roundKey, utm);
+  // `versionStep` is the name a test counts this step by, where it isn't the funnel's own.
+  countVersionStep(options.versionStep ?? step, roundKey, utm);
 
   if (typeof fetch !== "function") return false;
 

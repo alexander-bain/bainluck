@@ -296,6 +296,8 @@ export interface DailyGameProps {
   autoStartFromDoor?: boolean;
   /** Ad visitors open on card 1 and are told there is no betting, with no bet check (#15273). */
   startedFromAd?: boolean;
+  /** A friend sent this visitor an ad's own question, answered before the day's cards (#15273). */
+  startedFromFriend?: boolean;
   /** The answer to card 1 that a friend sent with it. This visitor opens on that card (#15273). */
   friendPick?: number | null;
   /** Their own answer to one of cards 2 to 5, given from a friend's link before the game (#15273). */
@@ -319,6 +321,7 @@ export function useDailyGame({
   isToday = true,
   autoStartFromDoor = false,
   startedFromAd = false,
+  startedFromFriend = false,
   friendPick = null,
   keptAnswer = null,
   initialGroupError = null,
@@ -328,7 +331,7 @@ export function useDailyGame({
   examples,
   showDailyEmailReminder = SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
 }: DailyGameProps) {
-  const fromFriend = friendPick !== null || keptAnswer !== null;
+  const fromFriend = startedFromFriend || friendPick !== null || keptAnswer !== null;
   const isDesktop = useIsDesktopGuess();
   const boardVisibilityNotice = isLegacyPack
     ? null
