@@ -8,8 +8,9 @@ After card 10 a player is compared with the average of everyone who got that far
 - The average is always worked out from real games. Until ``MIN_PLAYERS`` people have got to
   card 10 that day it is the past week's, and the reply says which one it is. With too few
   games in the week too there is no average at all.
-- A day from before this count existed, or with a thin one, is read from its finished games
-  (``guess_group_entries``) instead, each game once, as the public board does.
+- A day from before this count existed is read from its finished games (``guess_group_entries``)
+  instead, each game once, as the public board does. A day with a count never is: the board also
+  holds games finished in a tab opened to look at a version, and nothing on them says so.
 - The row lives in the existing ``durable_snapshots`` table. Each stored count writes one
   ``guess_crowd_count`` line with the day's totals to the private server log.
 """
@@ -168,10 +169,10 @@ async def _week_counts(db: AsyncSession, day: date) -> list[int]:
     week = [0] * (CARDS + 1)
     for back in range(1, WEEK_DAYS + 1):
         earlier = day - timedelta(days=back)
-        stored = await _stored_counts(db, earlier)
-        # Everyone who finished also got to card 10, so the longer list is the fuller one.
-        fuller = max(stored, finished.get(earlier, [0] * (CARDS + 1)), key=sum)
-        week = [a + b for a, b in zip(week, fuller)]
+        counts = await _stored_counts(db, earlier)
+        if sum(counts) == 0:
+            counts = finished.get(earlier, counts)
+        week = [a + b for a, b in zip(week, counts)]
     return week
 
 
