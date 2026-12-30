@@ -13,9 +13,12 @@
 
 import { isPaidAdLink } from "./adLink";
 
-/** Card 1. a: as it was. b: no small text, bigger answers. c: the ad's own split screen. */
+/**
+ * Card 1. a: as it was. b: no small text, bigger answers. c: the ad's own split screen.
+ * d (added December 30): c with the clover ad's opponent on it. Compare it from its own start.
+ */
 export const CARD_ONE_TEST = "card_one_1";
-export const CARD_ONE_VERSIONS = ["a", "b", "c"] as const;
+export const CARD_ONE_VERSIONS = ["a", "b", "c", "d"] as const;
 export type CardOneVersion = (typeof CARD_ONE_VERSIONS)[number];
 
 export const VERSIONS_STORE = "bl_guess_versions";

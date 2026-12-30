@@ -112,10 +112,13 @@ export function dailyCard(daily: Daily) {
   const opensOnCard = adGame || friendGame;
   const adFirstCard = game.index === 0 && opensOnCard;
   const askedPick = game.index === 0 ? friendPick : null;
-  // Three versions of an ad visitor's card 1 run at the same time (`lib/guess/versions.ts`).
+  // Four versions of an ad visitor's card 1 run at the same time (`lib/guess/versions.ts`).
   const look = adFirstCard && adGame && askedPick === null && card.kind === "versus" && answersInOneTap
     ? cardOneVersion(pack.id)
     : "a";
+  const splitScreen = look === "c" || look === "d";
+  // The clover only plays against one or two people, and its line counts the cards to the score.
+  const cloverOnCard = look === "d" && coinOn && adScoreAfterFive;
   const firstCardContext = game.index === 0 ? withoutMarketWord(card.context) : card.context;
   const context = game.index === 0 && adGame ? withoutClosingMarket(firstCardContext) : firstCardContext;
   // The play screen has to fit a phone with the answer in view above the Lock in
@@ -143,7 +146,7 @@ export function dailyCard(daily: Daily) {
         data-testid="prompt"
       >
         {card.prompt}
-        {!answered && look === "c" && " Tap one."}
+        {!answered && splitScreen && " Tap one."}
       </h2>
       {card.sub && !answered && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
       {context && (answered || look === "a") && (
@@ -269,11 +272,11 @@ export function dailyCard(daily: Daily) {
           {askedPick !== null ? (
             <FriendAsk card={card} pick={askedPick} />
           ) : answersFirst ? (
-            <AdVisitorIdentity scoreAfter={adScoreAfterFive ? pack.perRound : null} />
+            <AdVisitorIdentity scoreAfter={adScoreAfterFive ? pack.perRound : null} clover={cloverOnCard} />
           ) : (
             aroundCard
           )}
-          <section className={look === "c" ? "mt-2 space-y-2" : `${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
+          <section className={splitScreen ? "mt-2 space-y-2" : `${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
             {game.index === 0 && game.here.length >= 2 && (
               <p className="rounded-2xl bg-surface-elevated px-3 py-2 text-sm font-bold text-text-primary" data-testid="pass-phone-notice">
                 {isDesktop
@@ -282,13 +285,13 @@ export function dailyCard(daily: Daily) {
               </p>
             )}
             {cardHead(false)}
-            {look === "c" && card.kind === "versus" ? (
-              <CardOneSplit card={card} onAnswer={answerInOneTap} />
+            {splitScreen && card.kind === "versus" ? (
+              <CardOneSplit card={card} onAnswer={answerInOneTap} clover={cloverOnCard} />
             ) : (
               <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={answersInOneTap ? answerInOneTap : setDraft} big={look === "b"} />
             )}
           </section>
-          {look === "c" ? null : answersInOneTap ? (
+          {splitScreen ? null : answersInOneTap ? (
             <p className="mt-3 text-center text-base font-bold text-text-primary" data-testid="one-tap-hint">
               Tap your answer
             </p>

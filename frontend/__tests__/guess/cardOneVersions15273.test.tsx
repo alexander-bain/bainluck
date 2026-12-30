@@ -40,7 +40,7 @@ function sent(): { version: string; steps: string[]; [key: string]: unknown }[] 
     .mock.calls.filter(([input]) => String(input).includes("/api/guess/versions/step"))
     .map(([, init]) => JSON.parse(String(init?.body)));
 }
-/** 0 draws a, 0.4 draws b, 0.9 draws c. */
+/** 0 draws a, 0.4 draws b, 0.6 draws c, 0.9 draws d. */
 const draw = (roll: number) => jest.spyOn(Math, "random").mockReturnValue(roll);
 
 beforeEach(() => {
@@ -62,7 +62,7 @@ afterEach(() => {
 
 describe("#15273: versions of a screen", () => {
   it("draws every version, keeps one through a reload and counts each step once", async () => {
-    for (const [roll, version] of [[0, "a"], [0.4, "b"], [0.9, "c"]] as const) {
+    for (const [roll, version] of [[0, "a"], [0.4, "b"], [0.9, "d"], [0.6, "c"]] as const) {
       window.sessionStorage.clear();
       resetVersionsForTests();
       draw(roll);
@@ -110,7 +110,7 @@ describe("#15273: versions of a screen", () => {
   });
 
   it("holds the version for the page when the browser keeps nothing", async () => {
-    draw(0.9);
+    draw(0.6);
     jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new Error("blocked");
     });
@@ -189,7 +189,7 @@ describe("#15273: versions of a screen", () => {
   });
 });
 
-describe("#15273: three versions of an ad visitor's card 1", () => {
+describe("#15273: four versions of an ad visitor's card 1", () => {
   const versus = GUESS_PACK.cards.find((card) => card.kind === "versus");
   if (!versus || versus.kind !== "versus") throw new Error("The set has no card of two");
   const others = GUESS_PACK.cards.filter((card) => card !== versus);
@@ -258,10 +258,12 @@ describe("#15273: three versions of an ad visitor's card 1", () => {
   });
 
   it("c is the ad's split screen, where each half is an answer", async () => {
-    draw(0.9);
+    draw(0.6);
     await open(`/guess${AD}`);
     expect(find("ad-visitor-identity")).not.toBeNull();
     expect(find("prompt")?.textContent).toBe(`${versus.prompt} Tap one.`);
+    expect(find("between-halves")?.textContent).toBe("OR");
+    expect(find("identity-word")?.textContent).toBe("5 quick guesses, then your score");
     expect(find("card-one-split")?.querySelectorAll("button")).toHaveLength(2);
     expect(find("tap-0")?.getAttribute("aria-label")).toBe(versus.options[0].label);
 
@@ -278,6 +280,21 @@ describe("#15273: three versions of an ad visitor's card 1", () => {
     await act(async () => find("next-button")?.click());
     expect(find("card-one-split")).toBeNull();
     expect(find("no-betting-note")).not.toBeNull();
+  });
+
+  it("d is the split screen with the ad's clover to beat on it", async () => {
+    draw(0.9);
+    await open(`/guess${AD}`);
+    expect(find("ad-visitor-identity")).not.toBeNull();
+    expect(find("identity-word")?.textContent).toBe("Beat this clover in 5 guesses");
+    expect(find("prompt")?.textContent).toBe(`${versus.prompt} Tap one.`);
+    expect(find("between-halves")?.querySelector("[data-pose]")?.getAttribute("data-pose")).toBe("picking");
+    expect(find("card-one-split")?.querySelectorAll("button")).toHaveLength(2);
+
+    jest.setSystemTime(Date.now() + 1000);
+    await tap(1);
+    expect(find("reveal")).not.toBeNull();
+    expect(sent().map((message) => [message.version, ...message.steps])).toEqual([["d", "landing"], ["d", "card_1"]]);
   });
 
   it("counts on for a game reopened without the ad's link in the same tab", async () => {
