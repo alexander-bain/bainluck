@@ -125,6 +125,10 @@ describe("#15273: three invitations on an ad visitor's five-card score, shown at
     expect(find("ask-a-friend-send")?.textContent).toBe(button);
     expect(counted()).toEqual([[version, "five_card_result"]]);
     expect(find("five-card-challenge")?.textContent ?? null).toBe(version === "c" ? "You 3vsFriend ?" : null);
+    // Text cut to a number of lines shows the top of the next one if the same element is padded below.
+    const cut = [...find("five-card-result")!.querySelectorAll('[class*="line-clamp-"]')];
+    expect(cut.length).toBeGreaterThan(0);
+    for (const el of cut) expect(el.getAttribute("class")).not.toMatch(/(^|\s|:)(p|py|pb)-(?!0(\s|$))/);
 
     await click("ask-a-friend-send");
     await settle(() => counted().length > 1);

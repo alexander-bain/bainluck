@@ -21,9 +21,10 @@ import { TextAFriend } from "./TextAFriend";
 const LINE: Record<Invite["look"], (offered: boolean) => string> = {
   card: () =>
     "text-center text-sm font-semibold leading-snug text-text-primary [@media(max-height:599px)]:line-clamp-2",
-  // The message as it will look in Messages.
+  // The message as it will look in Messages. Its two-line limit is on the words inside: on the
+  // bubble itself, the top of a third line shows in the padding.
   text: () =>
-    "line-clamp-2 w-fit max-w-[90%] self-end rounded-2xl rounded-br-sm bg-kit-accent px-3 py-1.5 text-sm leading-snug text-white [@media(max-height:599px)]:py-0",
+    "w-fit max-w-[90%] self-end rounded-2xl rounded-br-sm bg-kit-accent px-3 py-1.5 text-sm leading-snug text-white [@media(max-height:599px)]:py-0",
   challenge: (offered) =>
     `text-center text-sm font-semibold leading-snug text-text-primary line-clamp-1 [@media(max-height:599px)]:line-clamp-2 ${
       offered ? "[@media(max-height:599px)]:hidden" : ""
@@ -93,7 +94,7 @@ export function FiveCardShare({
         </div>
       )}
       <p className={LINE[invite.look](picked === null)} data-testid="five-card-ask-line">
-        {invite.line}
+        {invite.look === "text" ? <span className="line-clamp-2">{invite.line}</span> : invite.line}
         {invite.extra && <span className="[@media(max-height:599px)]:hidden"> {invite.extra}</span>}
       </p>
       {invite.look === "text" ? (
