@@ -203,6 +203,16 @@ export function noteFirstDayStage(stage: FirstDayStage, now: Date = new Date()):
   }
 }
 
+/** Whether today is the first day of a browser that is in a group, so that its return tomorrow can be counted. */
+export function isFirstDay(now: Date = new Date()): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return readGroup()?.day === pacificTodayString(now);
+  } catch {
+    return false;
+  }
+}
+
 /** Keeps which five-card score this browser had on its first day, so that a return can say so. */
 export function noteFirstDayTomorrow(version: string | null, now: Date = new Date()): void {
   if (typeof window === "undefined" || (version !== "a" && version !== "b")) return;

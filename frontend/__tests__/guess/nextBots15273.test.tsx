@@ -12,7 +12,7 @@ import GuessPageClient from "@/app/guess/GuessPageClient";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
 import { fullGuess } from "@/lib/guess/engine";
 import { FIRST_DAY_GROUP_STORE, noteGameOpened, resetFirstDayGroupForTests } from "@/lib/guess/firstDayGroup";
-import { BOTS_NEXT_STORE, nextBotsLine } from "@/lib/guess/nextBots";
+import { BOTS_NEXT_STORE, keepNextBots, nextBotsLine, wasToldOfBots } from "@/lib/guess/nextBots";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
@@ -134,7 +134,7 @@ describe("#15273: the AI bots as a reason to come back", () => {
 
   test.each([
     [0, "a", null, null],
-    [0.9, "b", LINE, NEXT],
+    [0.9, "b", LINE, JSON.stringify([NEXT])],
   ])("a roll of %s shows version %s, and its return says so", async (roll, version, words, told) => {
     jest.spyOn(Math, "random").mockReturnValue(roll);
     await open(AD);
@@ -165,7 +165,7 @@ describe("#15273: the AI bots as a reason to come back", () => {
   });
 
   test("whoever was told the day before gets the bots' scores, without an ad's link", async () => {
-    window.localStorage.setItem(BOTS_NEXT_STORE, DAY);
+    window.localStorage.setItem(BOTS_NEXT_STORE, JSON.stringify([DAY]));
     await open("/guess?from=start");
     await playFive();
     expect(line()).toBeNull();
@@ -177,11 +177,35 @@ describe("#15273: the AI bots as a reason to come back", () => {
   });
 
   test("anyone else on an ordinary visit never asks for the bots", async () => {
-    window.localStorage.setItem(BOTS_NEXT_STORE, "2025-11-17");
+    window.localStorage.setItem(BOTS_NEXT_STORE, JSON.stringify(["2025-11-17"]));
     await open("/guess?from=start");
     await playFive();
     expect(botDays()).toEqual([]);
     expect(line()).toBeNull();
+  });
+
+  test("a browser that first played earlier is in neither half, so each half's score screens match its returns", async () => {
+    window.localStorage.setItem(
+      FIRST_DAY_GROUP_STORE,
+      JSON.stringify({ day: "2025-11-17", tags: {}, reached: "card_5", told: "card_5", returned: true }),
+    );
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
+    await open(AD);
+    await playFive();
+    expect(find("five-card-score")).not.toBeNull();
+    expect(line()).toBeNull();
+    expect(counted()).toEqual([]);
+  });
+
+  test("being told of the next game doesn't take away what was told of this one", () => {
+    keepNextBots("2025-11-17");
+    keepNextBots(DAY);
+    keepNextBots(DAY);
+    expect([DAY, NEXT, "2025-11-17"].map(wasToldOfBots)).toEqual([true, true, false]);
+    window.localStorage.setItem(BOTS_NEXT_STORE, "not a list");
+    expect(wasToldOfBots(DAY)).toBe(false);
+    keepNextBots(DAY);
+    expect(wasToldOfBots(NEXT)).toBe(true);
   });
 
   test("the line names who plays next, and stops when the next game is out", () => {

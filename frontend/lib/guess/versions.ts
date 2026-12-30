@@ -45,7 +45,8 @@ export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 export const RIVALS_TEST = "after_five_4";
 export const RIVALS_VERSIONS = ["a", "b"] as const;
 
-/** The five-card score. a: as it was. b: it says that the AI bots play the next cards overnight. */
+/** The five-card score. a: as it was. b: it says that the AI bots play the next cards overnight.
+ * Drawn only on a browser's first day (`firstDayGroup.ts`), which is what the returns are counted for. */
 export const TOMORROW_TEST = "tomorrow_1";
 export const TOMORROW_VERSIONS = ["a", "b"] as const;
 

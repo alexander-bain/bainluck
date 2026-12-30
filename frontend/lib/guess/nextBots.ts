@@ -6,7 +6,8 @@
  * bots that played today's cards and nothing about the next ones.
  *
  * Whoever read it has the bots' scores in their results the next day, in any version, so that the line
- * stays true. That day is kept in this browser and is never sent.
+ * stays true. That day is kept in this browser, beside today's if it was told of that too, and is
+ * never sent.
  */
 
 import { nextGameWhen, remindDay } from "./remindDay";
@@ -25,12 +26,18 @@ export function nextBotsLine(gameDay: string, names: readonly string[], cards: n
   return `Pure Luck and ${who} play the next ${cards} cards overnight. Come back ${nextGameWhen(day, now)} and see if you can beat them.`;
 }
 
-/** This browser was told about the game after this one. */
+function daysTold(): string[] {
+  const kept: unknown = JSON.parse(window.localStorage.getItem(BOTS_NEXT_STORE) ?? "[]");
+  return Array.isArray(kept) ? kept.filter((day): day is string => typeof day === "string") : [];
+}
+
+/** This browser was told about the game after this one. What it was told about this one still holds. */
 export function keepNextBots(gameDay: string): void {
   try {
     if (!isDay(gameDay)) return;
     const next = new Date(Date.parse(`${gameDay}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
-    window.localStorage.setItem(BOTS_NEXT_STORE, next);
+    const today = wasToldOfBots(gameDay) ? [gameDay] : [];
+    window.localStorage.setItem(BOTS_NEXT_STORE, JSON.stringify([...today, next]));
   } catch {
     // Storage is blocked: the next day's results are the usual ones.
   }
@@ -39,7 +46,7 @@ export function keepNextBots(gameDay: string): void {
 /** Whether this browser was told, the day before, that the bots would play this day's cards. */
 export function wasToldOfBots(gameDay: string): boolean {
   try {
-    return typeof window !== "undefined" && window.localStorage.getItem(BOTS_NEXT_STORE) === gameDay;
+    return typeof window !== "undefined" && daysTold().includes(gameDay);
   } catch {
     return false;
   }

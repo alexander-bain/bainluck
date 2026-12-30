@@ -23,7 +23,8 @@ odds of coming back.
   an ad, or the ad's page reopened. The rest came back without a new tap.
 - ``back_tomorrow_a`` and ``back_tomorrow_b`` are the returns of browsers whose five-card score
   left out or had the line about the AI bots playing the next cards. ``guess_versions.py``
-  counts how many had each (test ``tomorrow_1``).
+  counts how many had each (test ``tomorrow_1``), and draws only browsers on their first day,
+  so its ``five_card_result`` is what these are divided by.
 - Both halves are stored under the first day, so one row holds a rate's two halves. A first day
   is closed once the Pacific day after it is over.
 - Each stored count writes one ``guess_first_day_group`` line with the row's running

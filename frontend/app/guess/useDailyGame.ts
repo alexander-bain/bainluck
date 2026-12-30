@@ -10,7 +10,7 @@ import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
 import { usePlayChances } from "@/hooks/usePlayChances";
 import { recordCardSixForVersions, recordDailyFunnelStep } from "@/lib/guess/dailyFunnelAttribution";
 import { INVITE_TEST, INVITE_VERSIONS } from "@/lib/guess/fiveCardInvite";
-import { noteFirstDayStage, noteFirstDayTomorrow } from "@/lib/guess/firstDayGroup";
+import { isFirstDay, noteFirstDayStage, noteFirstDayTomorrow } from "@/lib/guess/firstDayGroup";
 import { loadBots, type BotGame } from "@/lib/guess/bots";
 import { nextBotsLine, wasToldOfBots } from "@/lib/guess/nextBots";
 import { addToCrowd, loadCrowd, rightOfFirstTen, type Crowd } from "@/lib/guess/crowd";
@@ -2592,8 +2592,10 @@ export function useDailyGame({
       if (adFiveCards && isToday) {
         drawVersion(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, pack.id);
         drawVersion(INVITE_TEST, INVITE_VERSIONS, pack.id);
-        // Only when there is something to say, so that both halves could have seen it.
-        if (nextBotsLine(pack.id, nextBots, total) !== null) {
+        // Only when there is something to say, so that both halves could have seen it, and only on a
+        // browser's first day, the one day whose return is counted. So each version's score screens
+        // are what its returns are divided by.
+        if (isFirstDay() && nextBotsLine(pack.id, nextBots, total) !== null) {
           drawVersion(TOMORROW_TEST, TOMORROW_VERSIONS, pack.id);
           noteFirstDayTomorrow(countedVersion(TOMORROW_TEST, pack.id));
         }
