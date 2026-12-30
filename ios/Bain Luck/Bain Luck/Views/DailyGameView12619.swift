@@ -73,6 +73,8 @@ struct DailyGameView12619: View {
     @State private var moreDetailsExpanded15642 = false
     @State private var inlineLeaderboardExpandedOverride: Bool? = nil
     @State private var yourCardsExpanded15642 = false
+    @State private var shareMode15273: DailyGameShareMode = .allFifteen
+    @State private var selectedSingleCardIsTwist15273 = false
     @State private var comeBackAskDismissed15642: Bool
     @State private var comeBackAskAcceptedInSession15642 = false
     @State private var selectedMarketId15642: Int?
@@ -2023,11 +2025,33 @@ struct DailyGameView12619: View {
                     }
 
                     if vm.isShowingTodaysDaily {
-                        Text(DailyGameCopy12619.hoursUntilNextDailyCards())
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(DS.textPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("dailyGame12619.nextCardsHoursLine")
+                        if dynamicTypeSize.isAccessibilitySize {
+                            Text(DailyGameCopy12619.hoursUntilNextDailyCards())
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DS.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("dailyGame12619.nextCardsHoursLine")
+                            if !vm.isPracticeReplay {
+                                heroGlobalRankPillSlot15273
+                                    .padding(.top, 2)
+                            }
+                        } else {
+                            HStack(alignment: .center, spacing: 8) {
+                                Text(DailyGameCopy12619.hoursUntilNextDailyCards())
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(DS.textPrimary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                    .accessibilityIdentifier("dailyGame12619.nextCardsHoursLine")
+                                Spacer(minLength: 4)
+                                if !vm.isPracticeReplay {
+                                    heroGlobalRankPillSlot15273
+                                }
+                            }
+                        }
+                    } else if !vm.isPracticeReplay {
+                        heroGlobalRankPillSlot15273
+                            .padding(.top, 2)
                     }
                 }
                 .onAppear {
@@ -2131,8 +2155,8 @@ struct DailyGameView12619: View {
                     .stroke(DS.border, lineWidth: 1.5)
             )
 
-            // 2. Send to a friend — primary CTA right below the headline.
-            sendChallengeHeroCard
+            // 2. Call Sheet highlights + dual-mode share hero right below the headline.
+            sendChallengeHeroCard(pack: pack)
 
             if challengeShareFailed {
                 Text("The challenge couldn’t be sent. Try sending it again.")
@@ -2591,8 +2615,58 @@ struct DailyGameView12619: View {
         )
     }
 
-    private var sendChallengeHeroCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    @ViewBuilder
+    private var heroGlobalRankPillSlot15273: some View {
+        let livePillText: String? = {
+            guard case .loaded(let board) = publicBoardVM.state,
+                  let me = verifiedPublicBoardMe555(in: board) else {
+                return nil
+            }
+            return DailyGameCallHighlights.globalRankPillText(
+                rank: me.rank,
+                totalCount: board.totalCount,
+                isToday: vm.isShowingTodaysDaily
+            )
+        }()
+
+        ZStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing) {
+            Text("#12 of 48 · Top 25%")
+                .font(.caption.weight(.bold).monospacedDigit())
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .hidden()
+                .accessibilityHidden(true)
+
+            if let livePillText {
+                Text(livePillText)
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(DS.blueReadable)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .minimumScaleFactor(0.75)
+                    .fixedSize(horizontal: dynamicTypeSize.isAccessibilitySize ? false : true, vertical: true)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(DS.surface)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(DS.blueReadable.opacity(0.35), lineWidth: 1)
+                    )
+                    .accessibilityLabel(livePillText)
+                    .accessibilityIdentifier("dailyGame12619.heroGlobalRankPill")
+            }
+        }
+    }
+
+    private func sendChallengeHeroCard(pack: DailyGamePack12619) -> some View {
+        let highlights = DailyGameCallHighlights.compute(pack: pack, answers: vm.answers)
+        let hasDistinctTwist: Bool = {
+            guard let s = highlights.sharpestCall, let t = highlights.biggestTwist else { return false }
+            return s.id != t.id
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
             Text(DailyGameCopy12619.challengeHeading(score: vm.totalPoints))
                 .font(.headline.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
@@ -2601,7 +2675,81 @@ struct DailyGameView12619: View {
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
-            if sendNameAskOrigin15642 == .hero {
+
+            if let sharpest = highlights.sharpestCall {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Your Call Sheet")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    callHighlightRow15273(
+                        badge: "Your sharpest call",
+                        highlight: sharpest,
+                        accent: DS.greenReadable,
+                        accessibilityId: "dailyGame12619.callHighlights.sharpest"
+                    )
+
+                    if hasDistinctTwist, let twist = highlights.biggestTwist {
+                        Divider().overlay(DS.border)
+                        callHighlightRow15273(
+                            badge: highlights.isPerfectRun ? "Closest call" : "Biggest twist",
+                            highlight: twist,
+                            accent: highlights.isPerfectRun ? DS.blueReadable : DS.amber,
+                            accessibilityId: "dailyGame12619.callHighlights.twist"
+                        )
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DS.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(DS.border, lineWidth: 1)
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dailyGame12619.callHighlights")
+
+                shareModeToggle15273
+            }
+
+            if shareMode15273 == .singleCard, let sharpest = highlights.sharpestCall {
+                let twistLabel = highlights.isPerfectRun ? "Closest call" : "Biggest twist"
+                let chosenHighlight: DailyGameCallHighlightCard = (
+                    selectedSingleCardIsTwist15273 ? highlights.biggestTwist : sharpest
+                ) ?? sharpest
+
+                if hasDistinctTwist {
+                    singleCardChoiceRow15273(twistLabel: twistLabel)
+                }
+
+                Button {
+                    let dayPT = currentBoardDayPT ?? pack.id
+                    AnalyticsService.trackGuessResultsTap(
+                        guessDay: dayPT,
+                        tapTarget: "share_single_card",
+                        hasGroup: activeGroupBoardCode != nil,
+                        isLegacyPack: false
+                    )
+                    let text = DailyGameCallHighlights.singleCardShareText(
+                        highlight: chosenHighlight,
+                        day: dayPT
+                    )
+                    pendingShareItem = DailyGameShareItem12619(text: text, dayPT: dayPT)
+                } label: {
+                    Text("Send this card")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(DS.textOnAccent)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(DS.blueReadable)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("dailyGame12619.sendSingleCardButton")
+            } else if sendNameAskOrigin15642 == .hero {
                 sendNameAskInlineCard15642
             } else {
                 challengeShareControl(fillWidth: true, origin: .hero)
@@ -2612,7 +2760,161 @@ struct DailyGameView12619: View {
         .background(DS.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(DS.border, lineWidth: 1))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame12619.challengeHero")
+    }
+
+    @ViewBuilder
+    private func callHighlightRow15273(
+        badge: String,
+        highlight: DailyGameCallHighlightCard,
+        accent: Color,
+        accessibilityId: String
+    ) -> some View {
+        let metaLine = "Your call: \(highlight.yourCallDisplay) · World: \(highlight.worldDisplay) · \(highlight.points) pts"
+        VStack(alignment: .leading, spacing: 3) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(badge)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(highlight.card.prompt)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(metaLine)
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(badge)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Text("\(highlight.points) pts")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(DS.textPrimary)
+                }
+                Text(highlight.card.prompt)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Your call: \(highlight.yourCallDisplay) · World: \(highlight.worldDisplay)")
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(accessibilityId)
+    }
+
+    @ViewBuilder
+    private var shareModeToggle15273: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 6) {
+                shareModeButton15273(
+                    mode: .allFifteen,
+                    title: "Challenge on all 15",
+                    accessibilityId: "dailyGame12619.shareMode.allFifteen"
+                )
+                shareModeButton15273(
+                    mode: .singleCard,
+                    title: "Send this card",
+                    accessibilityId: "dailyGame12619.shareMode.singleCard"
+                )
+            }
+        } else {
+            HStack(spacing: 6) {
+                shareModeButton15273(
+                    mode: .allFifteen,
+                    title: "Challenge on all 15",
+                    accessibilityId: "dailyGame12619.shareMode.allFifteen"
+                )
+                shareModeButton15273(
+                    mode: .singleCard,
+                    title: "Send this card",
+                    accessibilityId: "dailyGame12619.shareMode.singleCard"
+                )
+            }
+        }
+    }
+
+    private func shareModeButton15273(
+        mode: DailyGameShareMode,
+        title: String,
+        accessibilityId: String
+    ) -> some View {
+        let isSelected = shareMode15273 == mode
+        return Button {
+            shareMode15273 = mode
+        } label: {
+            Text(title)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(isSelected ? DS.textOnAccent : DS.textPrimary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(isSelected ? DS.textPrimary : DS.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(isSelected ? DS.textPrimary : DS.border, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .accessibilityIdentifier(accessibilityId)
+    }
+
+    @ViewBuilder
+    private func singleCardChoiceRow15273(twistLabel: String) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 6) {
+                singleCardChoicePill15273(isTwist: false, title: "Your sharpest call")
+                singleCardChoicePill15273(isTwist: true, title: twistLabel)
+            }
+        } else {
+            HStack(spacing: 6) {
+                singleCardChoicePill15273(isTwist: false, title: "Your sharpest call")
+                singleCardChoicePill15273(isTwist: true, title: twistLabel)
+            }
+        }
+    }
+
+    private func singleCardChoicePill15273(isTwist: Bool, title: String) -> some View {
+        let isSelected = selectedSingleCardIsTwist15273 == isTwist
+        return Button {
+            selectedSingleCardIsTwist15273 = isTwist
+        } label: {
+            Text(title)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(isSelected ? DS.blueReadable : DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(isSelected ? DS.blueReadable.opacity(0.12) : DS.surface)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(isSelected ? DS.blueReadable : DS.border, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .accessibilityIdentifier(
+            isTwist
+                ? "dailyGame12619.singleCardChoice.twist"
+                : "dailyGame12619.singleCardChoice.sharpest"
+        )
     }
 
     private var resolvedGroupHumanEntryIds: Set<Int> {
