@@ -48,6 +48,9 @@ async def get_bots(
         )
         if read.ok and read.envelope is not None:
             games = games_for(read.envelope.payload, cards)
+        elif not read.missing:
+            # A failed read is not a day without bots, and must not be kept as one for minutes.
+            raise HTTPException(status_code=503, detail="The bots' games can't be read right now.")
     response.headers["Cache-Control"] = f"public, max-age={REPLY_TTL_S}"
     return {
         "day": day.isoformat(),
