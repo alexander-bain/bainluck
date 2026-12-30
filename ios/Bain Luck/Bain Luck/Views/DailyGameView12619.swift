@@ -2252,6 +2252,21 @@ struct DailyGameView12619: View {
                     await refreshStatsSlot15642(pack: pack, force: false)
                 }
 
+            if !showGroupBoardCard,
+               let activeGroupCode = activeGroupBoardCode,
+               let reportDay = effectiveGroupDay ?? currentBoardDayPT,
+               boardReportController.hasConfirmedReport(
+                   board: .group,
+                   groupCode: activeGroupCode,
+                   day: reportDay
+               ) {
+                Text(DailyGameCopy12619.boardReportConfirmed)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dailyGame12619.groupBoard.reportConfirmed")
+            }
+
             if !fullOverlap && effectiveInlineLeaderboardExpanded {
                 DailyGamePublicBoardCard12619(
                     vm: publicBoardVM,
@@ -2285,6 +2300,26 @@ struct DailyGameView12619: View {
                     allowServerMeWithoutExplicitId: vm.restoredAccountGame == nil
                 )
                 .id("dailyGame12619.everyoneTodayAnchor")
+            }
+
+            if !showGroupBoardCard, activeGroupBoardCode != nil {
+                DailyGameJoinFriendBoardSection12619(
+                    vm: groupBoardVM,
+                    onJoin: { rawInput in
+                        await joinFriendBoard(rawInput: rawInput, pack: pack)
+                    },
+                    isDisabled: isPostingFinishedScore || isPreparingChallenge || groupBoardVM.isSubmitting || boardPostPackChangedMessage != nil
+                )
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DS.cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(DS.border, lineWidth: 1)
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dailyGame12619.soloJoinFriendCard")
             }
 
             unnamedBoardRenameSlot858A(pack: pack, summaryDayHoldSlotKey: summaryDayHoldSlotKey)

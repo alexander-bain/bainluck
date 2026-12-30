@@ -522,4 +522,139 @@ final class DailyGameFinishedLeaderboardHierarchyTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Checker #8224800706: solo join-friend input & report confirmation persistence
+
+    func testSoloSavedGroupKeepsJoinFriendInputAndSubmitAccessible() async throws {
+        let edition = try makeEdition()
+        let (defaults, suite) = makeDefaults("SoloJoin")
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        store.saveBoardName("Maya")
+        store.saveKeptGroupCode("solo16981j")
+        store.recordSubmitted(groupCode: "solo16981j", dayPT: edition.day, nickname: "Maya", entryId: 101)
+
+        let selfOnly = [
+            DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 186, stepPoints: [40, 60, 86], stepLabels: ["40", "60", "86"], totalTimeSeconds: 30)
+        ]
+        let groupVM = DailyGameGroupBoardViewModel12619(loader: { code, _ in
+            DailyGameGroupBoardResponse12619(day: edition.day, editionCode: edition.editionCode, groupCode: code, entries: selfOnly)
+        })
+        let pubResponse = makePublicBoard(edition: edition)
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubResponse })
+        await groupVM.load(groupCode: "solo16981j", day: edition.day)
+        await pubVM.load(day: edition.day, page: 1, entryId: 101)
+
+        let gameVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        gameVM.seedForTesting(edition, startAtIndex: 2, answers: [0, 1, 64], phase: .finished)
+
+        let hosted = mount(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: gameVM,
+                    isSignedIn: false,
+                    playerName: "Maya",
+                    groupCode: "solo16981j",
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM
+                )
+            },
+            size: .large
+        )
+        defer { hosted.tearDown() }
+
+        let ready = await pumpUntil(hosted) {
+            let map = rectsById(in: hosted.host.view)
+            return map["dailyGame.publicBoardCard"] != nil && map["dailyGame12619.groupBoard.joinInput"] != nil && map["dailyGame12619.groupBoard.joinSubmit"] != nil
+        }
+        XCTAssertTrue(ready, "Solo saved group must keep Paste friend's link or code and Join accessible")
+        let map = rectsById(in: hosted.host.view)
+        XCTAssertNil(map["dailyGame12619.groupBoard"], "Lonely 1-person Your group card must remain suppressed")
+        let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hosted.host).joined(separator: " | ")
+        XCTAssertTrue(strings.contains(DailyGameCopy12619.boardJoinHeading), "Expected join heading: \(strings)")
+        XCTAssertTrue(strings.contains(DailyGameCopy12619.boardJoinCTA), "Expected Join button: \(strings)")
+    }
+
+    func testReportDroppingTwoPlayerGroupToOneKeepsReportedAndHiddenConfirmation() async throws {
+        let edition = try makeEdition()
+        let (defaults, suite) = makeDefaults("ReportCollapse")
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        store.saveBoardName("Maya")
+        store.saveKeptGroupCode("crew16981r")
+        store.recordSubmitted(groupCode: "crew16981r", dayPT: edition.day, nickname: "Maya", entryId: 101)
+
+        let reportStore = DailyGameBoardReportedStore15010(defaults: defaults)
+        let blockedStore = DailyGameBoardBlockedNamesStore15642(defaults: defaults)
+        let reportController = DailyGameBoardReportController15010(
+            store: reportStore,
+            blockedStore: blockedStore,
+            submitter: { entryId, req in
+                DailyGameGuessEntryReportResponse15642(
+                    status: "reported",
+                    entryId: entryId,
+                    day: req.day
+                )
+            }
+        )
+
+        let twoHumans = [
+            DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 186, stepPoints: [40, 60, 86], stepLabels: ["40", "60", "86"], totalTimeSeconds: 30),
+            DailyGameGroupBoardEntry12619(entryId: 202, nickname: "Devon", points: 200, stepPoints: [40, 60, 100], stepLabels: ["40", "60", "100"], totalTimeSeconds: 28),
+        ]
+        let groupVM = DailyGameGroupBoardViewModel12619(loader: { code, _ in
+            DailyGameGroupBoardResponse12619(day: edition.day, editionCode: edition.editionCode, groupCode: code, entries: twoHumans)
+        })
+        let pubResponse = makePublicBoard(edition: edition)
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubResponse })
+        await groupVM.load(groupCode: "crew16981r", day: edition.day)
+        await pubVM.load(day: edition.day, page: 1, entryId: 101)
+
+        let gameVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        gameVM.seedForTesting(edition, startAtIndex: 2, answers: [0, 1, 64], phase: .finished)
+
+        let hosted = mount(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: gameVM,
+                    isSignedIn: false,
+                    playerName: "Maya",
+                    groupCode: "crew16981r",
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM,
+                    boardReportController: reportController
+                )
+            },
+            size: .large
+        )
+        defer { hosted.tearDown() }
+
+        let initialReady = await pumpUntil(hosted) {
+            rectsById(in: hosted.host.view)["dailyGame12619.groupBoard"] != nil
+        }
+        XCTAssertTrue(initialReady, "2-player group must initially render Your group")
+
+        await reportController.submitReport(
+            day: edition.day,
+            board: .group,
+            groupCode: "crew16981r",
+            entryId: 202
+        )
+
+        let collapsedWithConfirmation = await pumpUntil(hosted) {
+            let map = rectsById(in: hosted.host.view)
+            return map["dailyGame12619.groupBoard"] == nil
+                && map["dailyGame.publicBoardCard"] != nil
+                && map["dailyGame12619.groupBoard.reportConfirmed"] != nil
+        }
+        XCTAssertTrue(collapsedWithConfirmation, "Reporting the other player in a 2-player group must hide Your group, expand Everyone today, and keep Reported and hidden.")
+        let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hosted.host).joined(separator: " | ")
+        XCTAssertTrue(strings.contains(DailyGameCopy12619.boardReportConfirmed), "Expected Reported and hidden confirmation: \(strings)")
+    }
 }
