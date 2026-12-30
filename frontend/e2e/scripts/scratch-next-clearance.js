@@ -25,7 +25,7 @@ const read = () => {
   const n = document.querySelector('[data-testid="consent-banner"]');
   const notice = n ? Math.round(n.getBoundingClientRect().height) : 0;
   const floor = n ? n.getBoundingClientRect().top : innerHeight - 57;
-  const v = s.querySelector('[data-testid="reveal-verdict"]'), h = document.querySelector("header"); const lid = h ? h.getBoundingClientRect().bottom : 0; const pr = parts.map((p) => p.getBoundingClientRect()); return { y: Math.round(scrollY), verdict: v ? v.getBoundingClientRect().top >= lid - 1 : null, allRead: pr.every((r) => r.top >= lid - 1 && r.bottom <= floor + 1), covered, position: getComputedStyle(b).position, buttonSeen: br.top < floor - 20 && br.bottom > 57, notice, over: document.documentElement.scrollWidth > innerWidth };
+  const v = s.querySelector('[data-testid="reveal-verdict"]'), h = document.querySelector("header"); const lid = h ? h.getBoundingClientRect().bottom : 0; const pr = parts.map((p) => p.getBoundingClientRect()); const pg = (e) => e ? Math.round(e.getBoundingClientRect().top + scrollY) : "-"; const geo = [lid, floor, pg(v), Math.round(Math.min(...pr.map((r) => r.top)) + scrollY), Math.round(Math.max(...pr.map((r) => r.bottom)) + scrollY), pg(b)].join("/"); return { geo, y: Math.round(scrollY), verdict: v ? v.getBoundingClientRect().top >= lid - 1 : null, allRead: pr.every((r) => r.top >= lid - 1 && r.bottom <= floor + 1), covered, position: getComputedStyle(b).position, buttonSeen: br.top < floor - 20 && br.bottom > 57, notice, over: document.documentElement.scrollWidth > innerWidth };
 };
 (async () => {
   const browser = await chromium.launch();
@@ -60,7 +60,7 @@ const read = () => {
         after = await page.evaluate(read);
         await page.screenshot({ path: `${OUT}/${w}x${h}-${longFirst ? "L" : "S"}-card${i + 1}-dismissed.png` });
       }
-      rows.push({ size: `${w}x${h}`, set: longFirst ? "L" : "S", card: i + 1, kind: await page.locator('[data-testid="reveal"]').getAttribute("data-kind"), notice: top.notice, onArrival: `${landed.covered.join("+") || "clear"},next=${landed.buttonSeen},read=${landed.allRead},verdict=${landed.verdict},y=${landed.y}`, atTop: top.covered.join("+") || "clear", anyScroll: [...sweep].join("+") || "clear", pin: top.position, seenAtTop: top.buttonSeen, reachable, sideways: top.over, dismissed: after ? `${after.covered.join("+") || "clear"} ${after.position} seen=${after.buttonSeen}` : "" });
+      rows.push({ size: `${w}x${h}`, set: longFirst ? "L" : "S", card: i + 1, kind: await page.locator('[data-testid="reveal"]').getAttribute("data-kind"), notice: top.notice, onArrival: `${landed.covered.join("+") || "clear"},next=${landed.buttonSeen},read=${landed.allRead},verdict=${landed.verdict},y=${landed.y},geo=${landed.geo}`, atTop: top.covered.join("+") || "clear", anyScroll: [...sweep].join("+") || "clear", pin: top.position, seenAtTop: top.buttonSeen, reachable, sideways: top.over, dismissed: after ? `${after.covered.join("+") || "clear"} ${after.position} seen=${after.buttonSeen}` : "" });
       await page.evaluate(() => scrollTo(0, 0));
       await page.locator('[data-testid="next-button"]').click();
       await page.waitForTimeout(600);
