@@ -19,7 +19,7 @@
 // so a group can see whether it was smarter than its members.
 
 import { sha256Hex } from "../sha256";
-import type { GamePack, PackCard, PlayerEntry, TapCard } from "./types";
+import type { GamePack, PackCard, PlayerEntry, SideCard, TapCard, VersusCard } from "./types";
 
 /** What a slider pays for dead on. */
 export const FULL_POINTS = 20;
@@ -47,6 +47,11 @@ export function duoParts(guess: number): [number, number] {
 /** True for a card answered with one tap. */
 export function isTap(card: PackCard): card is TapCard {
   return card.kind === "side" || card.kind === "versus" || card.kind === "four" || card.kind === "leader";
+}
+
+/** The two kinds a day can open on: above or below 50%, and the more likely of two. */
+export function hasTwoAnswers(card: PackCard): card is SideCard | VersusCard {
+  return card.kind === "side" || card.kind === "versus";
 }
 
 /** How many things there are to tap on a tap card. */

@@ -25,6 +25,7 @@ import { hasEverFinishedAnyDaily, hasPlayedTodayGame, pacificTodayPackId } from 
 import { fetchMyGuessGames } from "@/lib/guess/sync";
 
 import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "../FirstScreenHero";
+import YourCallsRecapStrip from "../YourCallsRecapStrip";
 import KnownForRodeoEntrance from "./KnownForRodeoEntrance";
 
 import usePacificDay from "@/hooks/usePacificGuessDay";
@@ -225,6 +226,8 @@ export default function StartPageClient({
           <span className="mt-1 block text-base text-text-secondary">{TOGETHER_WAY.line}</span>
         </Link>
       ) : null}
+
+      <YourCallsRecapStrip playedToday={playedToday} />
     </div>
   );
 

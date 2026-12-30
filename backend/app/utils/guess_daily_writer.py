@@ -55,6 +55,7 @@ from app.utils.guess_daily import (
     build_daily_pack,
     load_daily_schedule,
     leader_prompt_is_valid,
+    recent_story_clusters,
     resolve_card_from_markets,
     today_pt,
     versus_prompt_is_valid,
@@ -83,6 +84,7 @@ from app.utils.guess_sheet_v3_pairings import (
     validate_sheet_v3_pair_card,
 )
 from app.utils.guess_sheet_v3_rules import daily_writer_sheet_v3_faults
+from app.utils.guess_story_clusters import story_clusters
 from app.utils.sport_keys import sport_family_key
 from app.utils.league_classification import is_not_promoted_league
 
@@ -291,6 +293,21 @@ def template_content_fingerprint(template: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
 
+class _PlayedFingerprints(dict[str, Optional[date]]):
+    """Keep temporary story preferences out of the permanent claim blacklist."""
+
+    recent_clusters: frozenset[str] = frozenset()
+
+
+def _recent_keys(
+    played_fps: Mapping[str, Any] | set[str] | None,
+    recent_clusters: set[str] | frozenset[str],
+) -> set[str] | frozenset[str]:
+    if isinstance(played_fps, _PlayedFingerprints):
+        return recent_clusters | played_fps.recent_clusters
+    return recent_clusters
+
+
 async def collect_all_played_fingerprints(
     db: AsyncSession,
     target_day: date,
@@ -298,7 +315,7 @@ async def collect_all_played_fingerprints(
     schedule: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Optional[date]]:
     """Map every previously played claim/template fingerprint to its most recent `day_pt`."""
-    played_last_seen: dict[str, Optional[date]] = {}
+    played_last_seen = _PlayedFingerprints()
 
     def _record(fp: str, seen_day: Optional[date]) -> None:
         if not fp:
@@ -346,6 +363,9 @@ async def collect_all_played_fingerprints(
             elif cid.startswith("w_") and len(cid) >= 16:
                 _record(cid.split("_", 2)[2].split("_", 1)[0], edition.day_pt)
 
+    played_last_seen.recent_clusters = frozenset(
+        await recent_story_clusters(db, target_day, sched, editions)
+    )
     return played_last_seen
 
 
@@ -3740,12 +3760,14 @@ def validate_written_card(
     allowed_candidate_outcomes: Optional[Mapping[int, set[str]]] = None,
     used_market_ids: Optional[set[int]] = None,
     used_subject_keys: Optional[set[str]] = None,
+    recent_clusters: set[str] | frozenset[str] = frozenset(),
+    allow_recent: bool = False,
     reasons_out: Optional[list[str]] = None,
     reserved_stories: Optional[Any] = None,
     approved_pairs: Optional[frozenset[tuple[int, int]] | set[tuple[int, int]]] = None,
     enforce_pairing_groups: bool = False,
 ) -> bool:
-    """Return True iff `template` passes zero-repeat, truth-grounding, copy, lean, subject, and live market checks."""
+    """Validate a primary, or a reserve with only the prior-days cooldown relaxed."""
     template = _normalize_versus_options_market_id(template)
 
     def _reject(reason: str) -> bool:
@@ -3892,11 +3914,25 @@ def validate_written_card(
         subj_keys = _card_subject_keys(template, market_details)
         if subj_keys & used_subject_keys:
             return _reject("duplicate_day_subject")
+    if used_market_ids:
+        keys = story_clusters(template, market_details)
+        if any(
+            not keys.isdisjoint(story_clusters({"market_id": mid}, market_details))
+            for mid in used_market_ids
+        ):
+            return _reject("duplicate_day_cluster")
 
     claim_fp = card_claim_fingerprint(template)
     tmpl_fp = template_content_fingerprint(template)
     if claim_fp in played_fps or tmpl_fp in played_fps:
         return _reject("already_played_card")
+    recent_clusters = _recent_keys(played_fps, recent_clusters)
+    if (
+        not allow_recent
+        and recent_clusters
+        and not story_clusters(template, market_details).isdisjoint(recent_clusters)
+    ):
+        return _reject("recent_story_cluster")
 
     if kind == "chance":
         high_err = validate_roast_line(
@@ -4062,6 +4098,7 @@ def _assemble_day_entry(
     max_daily_pairs: Optional[int] = None,
     approved_pairs: Optional[frozenset[tuple[int, int]]] = None,
     lead_card_id: Optional[str] = None,
+    recent_clusters: set[str] | frozenset[str] = frozenset(),
 ) -> Optional[dict[str, Any]]:
     """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants.
 
@@ -4078,34 +4115,41 @@ def _assemble_day_entry(
     }
     great_ids = {cid for cid, (ids, _) in pairs.items() if ids in (approved_pairs or ())}
     two_worlds_ids = {cid for cid, (_, two_worlds) in pairs.items() if two_worlds}
-    for wanted_ids, leads in (
+    preferences = (
         ({lead_card_id} if lead_card_id else set(), True),
         (great_ids & two_worlds_ids, True),
         (great_ids, False),
         (two_worlds_ids - great_ids, True),
-    ):
-        if wanted_ids:
+    )
+    # A short step must not lift the cooldown on another step. Start with
+    # fresh mains wherever five are available. If topic or pack constraints
+    # prevent that, retry with recent stories last and all hard checks intact.
+    fresh_steps: set[str] = set()
+    if recent_clusters:
+        for step, cards in validated_by_step.items():
+            fresh = sum(story_clusters(c, market_details).isdisjoint(recent_clusters) for c in cards)
+            if 5 <= fresh < len(cards):
+                fresh_steps.add(step)
+    for protected in ((fresh_steps, set()) if fresh_steps else (set(),)):
+        for wanted_ids, leads in (*preferences, (None, False)):
+            if wanted_ids is not None and not wanted_ids:
+                continue
             entry = _build_day_entry(
                 validated_by_step,
                 day_pt=day_pt,
                 market_details=market_details,
                 reference_time=reference_time,
+                failure_out=failure_out if wanted_ids is None and not protected else None,
                 avoid_main_market_ids=avoid_main_market_ids,
                 max_daily_pairs=max_daily_pairs,
-                wanted_pair_ids=frozenset(wanted_ids),
+                wanted_pair_ids=frozenset(wanted_ids or ()),
                 pair_leads=leads,
+                recent_clusters=recent_clusters,
+                fresh_steps=protected,
             )
             if entry is not None:
                 return entry
-    return _build_day_entry(
-        validated_by_step,
-        day_pt=day_pt,
-        market_details=market_details,
-        reference_time=reference_time,
-        failure_out=failure_out,
-        avoid_main_market_ids=avoid_main_market_ids,
-        max_daily_pairs=max_daily_pairs,
-    )
+    return None
 
 
 def _build_day_entry(
@@ -4119,6 +4163,8 @@ def _build_day_entry(
     max_daily_pairs: Optional[int] = None,
     wanted_pair_ids: frozenset[str] = frozenset(),
     pair_leads: bool = False,
+    recent_clusters: set[str] | frozenset[str] = frozenset(),
+    fresh_steps: set[str] | frozenset[str] = frozenset(),
 ) -> Optional[dict[str, Any]]:
     """Build one set. With ``wanted_pair_ids``, one of those pairs is in the finished set, and is
     card 1 when ``pair_leads``; None when the set can't hold it.
@@ -4129,11 +4175,15 @@ def _build_day_entry(
         step_key: [copy.deepcopy(c) for c in validated_by_step.get(step_key) or ()]
         for step_key in ("easy", "medium", "hard")
     }
+    clusters = {id(c): story_clusters(c, market_details) for pool in pools.values() for c in pool}
+    cooling = {key for key, tags in clusters.items() if not tags.isdisjoint(recent_clusters)}
+    reserve_only_ids = {id(c) for step in fresh_steps for c in pools[step] if id(c) in cooling}
     for step_key in ("easy", "medium", "hard"):
         eligible_primary_count = sum(
             1
             for c in pools[step_key]
             if not (avoid_main_set and any(mid in avoid_main_set for mid in _referenced_market_ids(c)))
+            and id(c) not in reserve_only_ids
         )
         if eligible_primary_count < 5:
             if failure_out is not None:
@@ -4147,12 +4197,15 @@ def _build_day_entry(
     used_claim_fps: set[str] = set()
     used_market_ids: set[int] = set()
     used_subject_keys: set[str] = set()
+    used_clusters: set[str] = set()
     families = {id(c): template_family_key(c, market_details) for pool in pools.values() for c in pool}
     used_families: set[str] = set()
     selected_cross_market_pairs = 0
     topic_counts = {t: 0 for t in ALLOWED_TOPICS}
 
     def _cand_is_fresh(cand: Mapping[str, Any], allowed_kinds: set[str]) -> bool:
+        if clusters[id(cand)] & used_clusters or id(cand) in reserve_only_ids:
+            return False
         if families[id(cand)] in used_families or card_claim_fingerprint(cand) in used_claim_fps:
             return False
         if cand.get("kind") not in allowed_kinds:
@@ -4206,6 +4259,7 @@ def _build_day_entry(
             candidates.sort(
                 key=lambda c: (
                     0 if topic_counts.get(str(c.get("topic")), 0) < 3 else 1,
+                    id(c) in cooling,
                     topic_counts.get(str(c.get("topic")), 0) - min_tc,
                     -round(score_daily_card_taste(c), 4) if taste_enabled else 0.0,
                     str(c.get("id") or ""),
@@ -4216,6 +4270,7 @@ def _build_day_entry(
                 used_families.add(family)
             used_claim_fps.add(card_claim_fingerprint(pick))
             used_market_ids.update(_referenced_market_ids(pick))
+            used_clusters.update(clusters[id(pick)])
             used_subject_keys.update(_card_subject_keys(pick, market_details))
             if _cross_market_pair_ids(pick) is not None:
                 selected_cross_market_pairs += 1
@@ -4230,6 +4285,7 @@ def _build_day_entry(
     # Reserve families across the whole set. A spare must not block its
     # own promotion when we check it against the primaries below.
     reserved_families = used_families.copy()
+    reserved_clusters = used_clusters.copy()
     total_pairs_in_set = selected_cross_market_pairs
     for step_key in ("easy", "medium", "hard"):
         prim_fps = {card_claim_fingerprint(c) for c in chosen_primaries[step_key]}
@@ -4238,8 +4294,10 @@ def _build_day_entry(
             for c in pools[step_key]
             if c.get("kind") in STEP_DESIRED_KINDS[step_key]
             and families[id(c)] not in reserved_families
+            and clusters[id(c)].isdisjoint(reserved_clusters)
             and card_claim_fingerprint(c) not in prim_fps
         ]
+        eligible.sort(key=lambda c: id(c) in cooling)
         # Spend scarce pair slots on uncovered topics before duplicating other coverage.
         floor = floor_topics.get(step_key, ())
         if floor:
@@ -4250,7 +4308,7 @@ def _build_day_entry(
             eligible = _prioritize_spare_topics(eligible, priority)
         kept_spares: list[dict[str, Any]] = []
         for c in eligible:
-            if families[id(c)] in reserved_families:
+            if families[id(c)] in reserved_families or clusters[id(c)] & reserved_clusters:
                 continue
             if max_daily_pairs is not None and _cross_market_pair_ids(c) is not None:
                 if total_pairs_in_set >= max_daily_pairs:
@@ -4258,6 +4316,7 @@ def _build_day_entry(
                 total_pairs_in_set += 1
             if family := families[id(c)]:
                 reserved_families.add(family)
+            reserved_clusters.update(clusters[id(c)])
             kept_spares.append(c)
         spares_out[step_key] = kept_spares
 
@@ -4285,6 +4344,7 @@ def _build_day_entry(
             market_details=market_details,
             reference_time=reference_time,
             card_score=score_daily_card_taste if taste_enabled else None,
+            skip_spares=reserve_only_ids,
         )
         if arranged is None:
             return None
@@ -4421,6 +4481,7 @@ def _entry_holding_pair(
     market_details: Mapping[int, Mapping[str, Any]],
     reference_time: datetime,
     card_score: Optional[Callable[[Mapping[str, Any]], float]],
+    skip_spares: set[int] | frozenset[int] = frozenset(),
 ) -> Optional[dict[str, Any]]:
     """Arrange the easy step so the finished set keeps ``pair_id``, or None when nothing does.
 
@@ -4433,6 +4494,8 @@ def _entry_holding_pair(
     spares = entry["spares"]["easy"]
     lineups = [(chosen, spares)]
     for slot, spare in product(range(len(chosen)), range(len(spares))):
+        if id(spares[spare]) in skip_spares:
+            continue
         if str(chosen[slot]["id"]) != pair_id:
             lineups.append(
                 (
@@ -4808,6 +4871,12 @@ def _detail_end_date_iso(detail: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def _cooling(mid: int, detail: Any, recent_clusters: set[str] | frozenset[str]) -> bool:
+    return bool(recent_clusters) and not recent_clusters.isdisjoint(
+        story_clusters({"market_id": mid}, {mid: detail})
+    )
+
+
 def filter_candidate_pool_for_day(
     candidates: Sequence[Mapping[str, Any]],
     *,
@@ -4815,6 +4884,7 @@ def filter_candidate_pool_for_day(
     target_day: date,
     reference_time: datetime,
     played_fps: Optional[Mapping[str, Any] | set[str]] = None,
+    recent_clusters: set[str] | frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Keep only candidates + exact outcomes that pass the pack validator for `target_day`.
 
@@ -4955,6 +5025,9 @@ def filter_candidate_pool_for_day(
         cand_out["end"] = _detail_end_date_iso(detail)
         cand_out["o"] = [[name, pct] for name, pct in valid_outcomes[:8]]
         filtered.append(cand_out)
+    recent_clusters = _recent_keys(played_fps, recent_clusters)
+    if recent_clusters:
+        filtered.sort(key=lambda c: _cooling(c["id"], market_details[c["id"]], recent_clusters))
     return filtered
 
 
@@ -5028,6 +5101,7 @@ async def load_candidate_markets_for_writer(
     per_kind_limit: int = DAILY_WRITER_PER_KIND_LIMIT,
     played_fps: Optional[Mapping[str, Any] | set[str]] = None,
     only_market_ids: Optional[set[int]] = None,
+    recent_clusters: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
     """Load kind-diverse, maturity-ordered, validator-verified candidate markets for `target_day`."""
     if only_market_ids is not None and not only_market_ids:
@@ -5036,6 +5110,7 @@ async def load_candidate_markets_for_writer(
     from app.utils.guess_daily import load_site_market_details
 
     fun_ids = await load_fun_flagged_market_ids(db)
+    recent_clusters = _recent_keys(played_fps, recent_clusters)
 
     ref_utc = reference_time if reference_time.tzinfo is not None else reference_time.replace(tzinfo=timezone.utc)
     effective_day = target_day or (today_pt(ref_utc) + timedelta(days=1))
@@ -5113,6 +5188,9 @@ async def load_candidate_markets_for_writer(
                     select(
                         FuturesMarket.id.label("id"),
                         FuturesMarket.name.label("name"),
+                        FuturesMarket.event_id,
+                        FuturesMarket.group_id,
+                        FuturesMarket.external_id,
                         FuturesMarket.llm_sport_category.label("llm_sport_category"),
                         FuturesMarket.category.label("category"),
                         FuturesMarket.market_type.label("market_type"),
@@ -5144,6 +5222,9 @@ async def load_candidate_markets_for_writer(
             select(
                 FuturesMarket.id.label("id"),
                 FuturesMarket.name.label("name"),
+                FuturesMarket.event_id,
+                FuturesMarket.group_id,
+                FuturesMarket.external_id,
                 FuturesMarket.llm_sport_category.label("llm_sport_category"),
                 FuturesMarket.category.label("category"),
                 FuturesMarket.market_type.label("market_type"),
@@ -5191,6 +5272,9 @@ async def load_candidate_markets_for_writer(
                         select(
                             FuturesMarket.id.label("id"),
                             FuturesMarket.name.label("name"),
+                            FuturesMarket.event_id,
+                            FuturesMarket.group_id,
+                            FuturesMarket.external_id,
                             FuturesMarket.llm_sport_category.label("llm_sport_category"),
                             FuturesMarket.category.label("category"),
                             FuturesMarket.market_type.label("market_type"),
@@ -5302,6 +5386,7 @@ async def load_candidate_markets_for_writer(
                     pre_by_topic[topic].append(kind_map[rk][pos])
         pre_by_topic[topic].sort(
             key=lambda pair: (
+                _cooling(int(pair[0].id), pair[0], recent_clusters),
                 0 if int(pair[0].id) in fun_ids else 1,
                 -score_daily_candidate_salience(
                     str(getattr(pair[0], "name", "") or ""),
@@ -5360,6 +5445,9 @@ async def load_candidate_markets_for_writer(
                     "description": row_desc,
                     "market_metadata": row_meta,
                     "rules": row_rules,
+                    "event_id": getattr(r, "event_id", None),
+                    "group_id": getattr(r, "group_id", None),
+                    "external_id": getattr(r, "external_id", None),
                 }
                 stub: dict[str, Any] = {
                     "id": mid,
@@ -5391,6 +5479,9 @@ async def load_candidate_markets_for_writer(
             detail_row = batch_details.get(mid)
             if not isinstance(detail_row, dict):
                 continue
+            for field in ("event_id", "group_id", "external_id"):
+                if extra[field] is not None and detail_row.get(field) is None:
+                    detail_row[field] = extra[field]
             if extra.get("description") and not detail_row.get("description"):
                 detail_row["description"] = extra["description"]
             if extra.get("market_metadata") and not detail_row.get("market_metadata"):
@@ -5416,6 +5507,7 @@ async def load_candidate_markets_for_writer(
             target_day=effective_day,
             reference_time=ref_utc,
             played_fps=played_set,
+            recent_clusters=recent_clusters,
         )
         for cand in verified_batch:
             topic = str(cand.get("t") or "")
@@ -5439,6 +5531,7 @@ async def load_candidate_markets_for_writer(
                     per_topic[topic].append(kind_map[rk][pos])
         per_topic[topic].sort(
             key=lambda c: (
+                _cooling(c["id"], details[c["id"]], recent_clusters),
                 0 if int(c["id"]) in fun_ids else 1,
                 -score_daily_candidate_salience(
                     str(c.get("q") or c.get("name") or ""),
@@ -6108,6 +6201,7 @@ def _build_choose_messages(
     enforce_pairing_groups: bool = False,
     market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
     spare_topics_needed: Mapping[str, Sequence[str]] | None = None,
+    cooling_ids: set[int] | frozenset[int] = frozenset(),
 ) -> list[dict[str, str]]:
     """Build Stage-1 `choose` prompt asking ONLY for the day's planned markets (Call 187)."""
     step_list = [s for s in steps if s in ("easy", "medium", "hard")]
@@ -6135,6 +6229,13 @@ def _build_choose_messages(
         "steps_needed": {s: int(per_step_count) for s in step_list},
         "candidates": list(candidates),
     }
+    fresh_candidates = [c for c in candidates if c["id"] not in cooling_ids]
+    if len(fresh_candidates) != len(candidates):
+        system_prompt += (
+            "\n5. Reserve cooldown_market_ids for a step or topic you cannot fill otherwise."
+            " Never repeat a competition across venues or sets of choices."
+        )
+        user_payload["cooldown_market_ids"] = [c["id"] for c in candidates if c["id"] in cooling_ids]
     if spare_topics_needed:
         user_payload["spare_topics_needed"] = {
             step: list(spare_topics_needed[step])
@@ -6153,7 +6254,7 @@ def _build_choose_messages(
 
     if is_live_taste_scoring_enabled() and "easy" in step_list:
         pair_suggestions = suggest_daily_relational_versus_pairs(
-            candidates,
+            fresh_candidates,
             approved_pairs=approved_pairs,
             max_pairs=8,
             require_sheet_v3_relation=enforce_pairing_groups,
@@ -6396,6 +6497,7 @@ async def write_guess_daily_day(
     enforce_pairing_groups: bool = False,
     require_owner_pair_approval: bool = False,
     lead_card: Optional[Mapping[str, Any]] = None,
+    recent_clusters: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets.
 
@@ -6447,16 +6549,20 @@ async def write_guess_daily_day(
             seen_refused_fb.add(sig)
             refused_cards_feedback.append({"step": step_key, "market_ids": list(mids), "reason": reason})
 
+    recent_clusters = _recent_keys(played_fps, recent_clusters)
     lead_card_id: Optional[str] = None
     if lead_card is not None:
         lead = {**copy.deepcopy(dict(lead_card)), "id": f"w_e_{template_content_fingerprint(lead_card)}"}
-        lead_card_id = lead["id"]
-        lead_market_ids = set(_referenced_market_ids(lead))
         validated_by_step["easy"].append(lead)
         accepted_fps.update({card_claim_fingerprint(lead), template_content_fingerprint(lead)})
-        accepted_market_ids.update(lead_market_ids)
-        accepted_subject_keys.update(_card_subject_keys(lead, market_details))
-        candidates = [c for c in candidates if int(c["id"]) not in lead_market_ids]
+        # A recent opener remains a reserve. Its other leg must not claim
+        # a fresh market that could complete an entirely fresh set.
+        if story_clusters(lead, market_details).isdisjoint(recent_clusters):
+            lead_card_id = lead["id"]
+            lead_market_ids = set(_referenced_market_ids(lead))
+            accepted_market_ids.update(lead_market_ids)
+            accepted_subject_keys.update(_card_subject_keys(lead, market_details))
+            candidates = [c for c in candidates if int(c["id"]) not in lead_market_ids]
 
     candidates = filter_candidate_pool_for_day(
         candidates,
@@ -6464,6 +6570,7 @@ async def write_guess_daily_day(
         target_day=target_day,
         reference_time=reference_time,
         played_fps=accepted_fps,
+        recent_clusters=recent_clusters,
     )
     if reserved_stories is not None:
         from app.utils.oddly_fun_spoiler_guard import template_conflicts_with_reservation
@@ -6482,6 +6589,9 @@ async def write_guess_daily_day(
             is None
         ]
     candidates_by_id: dict[int, Mapping[str, Any]] = {int(c["id"]): c for c in candidates}
+    cooling_ids = {
+        mid for mid in candidates_by_id if _cooling(mid, market_details[mid], recent_clusters)
+    }
     avoid_main_set: set[int] = {int(mid) for mid in (avoid_main_market_ids or ())}
     avoid_main_candidates_excluded = (
         sum(1 for cid in candidates_by_id if cid in avoid_main_set) if avoid_main_set else 0
@@ -6631,6 +6741,7 @@ async def write_guess_daily_day(
         choose_msgs = _build_choose_messages(
             target_day=target_day,
             candidates=pool_for_choose,
+            cooling_ids=cooling_ids,
             steps=steps_to_plan,
             per_step_count=per_step_count,
             spare_topics_needed=spare_topics_needed,
@@ -6704,7 +6815,7 @@ async def write_guess_daily_day(
             if any(extracted_plan.values()) and not day_pair_is_settled:
                 extracted_plan = _plan_great_pair_first(
                     extracted_plan,
-                    candidates=pool_for_choose,
+                    candidates=[c for c in pool_for_choose if c["id"] not in cooling_ids],
                     approved_pairs=ranking_approved_pairs,
                     market_details=market_details,
                 )
@@ -6775,6 +6886,7 @@ async def write_guess_daily_day(
                 max_daily_pairs=effective_max_daily_pairs,
                 approved_pairs=ranking_approved_pairs,
                 lead_card_id=lead_card_id,
+                recent_clusters=recent_clusters,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -6794,6 +6906,7 @@ async def write_guess_daily_day(
                 max_daily_pairs=effective_max_daily_pairs,
                 approved_pairs=ranking_approved_pairs,
                 lead_card_id=lead_card_id,
+                recent_clusters=recent_clusters,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -6931,6 +7044,7 @@ async def write_guess_daily_day(
                         max_daily_pairs=effective_max_daily_pairs,
                         approved_pairs=ranking_approved_pairs,
                         lead_card_id=lead_card_id,
+                        recent_clusters=recent_clusters,
                     )
                     if day_entry is not None:
                         built_day_entry = day_entry
@@ -6961,6 +7075,11 @@ async def write_guess_daily_day(
                 )
 
         step_was_between_cards_cutoff = target_step in truncated_between_cards_steps
+        if cooling_ids:
+            step_candidates.sort(key=lambda c: c["id"] in cooling_ids)
+            step_plan_entries.sort(
+                key=lambda e: not cooling_ids.isdisjoint(_plan_entry_market_ids(e))
+            )
         step_existing = len(validated_by_step[target_step])
         if step_was_between_cards_cutoff or step_existing > 0:
             needed_count = max(1, needed[target_step])
@@ -7055,6 +7174,12 @@ async def write_guess_daily_day(
             call_elapsed=time.monotonic() - call_started,
         )
         extracted_cards = _extract_json_cards(content)
+        if recent_clusters:
+            # Give fresh cards first claim on a market or subject even when
+            # the response starts with a cross-market pair on cooldown.
+            extracted_cards.sort(
+                key=lambda c: not story_clusters(c, market_details).isdisjoint(recent_clusters)
+            )
         cutoff_reason: Optional[str] = None
         if truncated:
             truncated_calls += 1
@@ -7145,6 +7270,8 @@ async def write_guess_daily_day(
                     allowed_candidate_outcomes=allowed_candidate_outcomes,
                     used_market_ids=batch_seen_market_ids,
                     used_subject_keys=batch_seen_subjects,
+                    recent_clusters=recent_clusters,
+                    allow_recent=True,  # Validate reserves too. Assembly tries fresh mains first.
                     reasons_out=reasons,
                     reserved_stories=reserved_stories,
                     approved_pairs=validation_approved_pairs,
@@ -7194,6 +7321,8 @@ async def write_guess_daily_day(
                         allowed_candidate_outcomes=allowed_candidate_outcomes,
                         used_market_ids=batch_seen_market_ids,
                         used_subject_keys=batch_seen_subjects,
+                        recent_clusters=recent_clusters,
+                        allow_recent=True,
                         reasons_out=reasons,
                         reserved_stories=reserved_stories,
                         approved_pairs=validation_approved_pairs,
@@ -7371,6 +7500,7 @@ async def write_guess_daily_day(
                 max_daily_pairs=effective_max_daily_pairs,
                 approved_pairs=ranking_approved_pairs,
                 lead_card_id=lead_card_id,
+                recent_clusters=recent_clusters,
             )
             if candidate_day is not None and second_look_enabled and second_look_client is not None and not day_subject_overlap_checked:
                 day_subject_overlap_checked = True
@@ -7433,6 +7563,7 @@ async def write_guess_daily_day(
                             max_daily_pairs=effective_max_daily_pairs,
                             approved_pairs=ranking_approved_pairs,
                             lead_card_id=lead_card_id,
+                            recent_clusters=recent_clusters,
                         )
             if candidate_day is not None:
                 built_day_entry = candidate_day
@@ -7460,6 +7591,7 @@ async def write_guess_daily_day(
         max_daily_pairs=max_daily_pairs,
         approved_pairs=ranking_approved_pairs,
         lead_card_id=lead_card_id,
+        recent_clusters=recent_clusters,
     )
     if day_entry is None and built_day_entry is not None:
         day_entry = built_day_entry
