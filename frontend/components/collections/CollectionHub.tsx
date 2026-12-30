@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import MachineryExplanation from "./MachineryExplanation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CollectionWeekNavigation } from "./CollectionWeekNavigation";
 import { CollectionMemberCard } from "./CollectionMemberCard";
@@ -550,6 +551,17 @@ export default function CollectionHub({
       </div>
       {/* #12233 / #16555: zero-number commentary with live-order freshness check */}
       {(() => {
+        if (shown?.machineryExplanation != null) {
+          const block = shown.sections[0]?.visualBlock;
+          if (!allowMachineryBlocks || shown.sections.length !== 1 || !block) return null;
+          return <MachineryExplanation
+            hub
+            saved={shown.machineryExplanation}
+            slug={shown.storedSlug ?? shown.slug}
+            visual={{ ...patchMachineryVisualBlock(block, pricedByKey) }}
+            items={shown.members.map(member => priced(member).item)}
+          />;
+        }
         const cap = shown?.caption;
         if (!cap) return null;
         if (isDiscoverCollectionExplanationsEnabled() && cap.order) {

@@ -152,6 +152,7 @@ export interface CollectionHub {
   theme: { totalCount: number; nextCursor: string | null; inventoryComplete: boolean; revisionMoved: boolean } | null;
   subtitle?: string | null;
   caption?: CollectionCaption | null;
+  machineryExplanation?: unknown;
   pin?: CollectionPin | null;
   pairedMetricSet?: import("@/lib/discover/visualForms").PairedMetricSet | null;
   relatedSummary?: { count: number; unclassifiedCount: number };
@@ -628,6 +629,8 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
     .filter((s) => s.members.length > 0 || s.visualBlock?.form_id === "leader_bars");
   return { ...base, members, related, children, parent: admittedParent, moreSets: admittedMoreSets, theme, family, relatedSummary, dek: family ? familyDek[family] ?? null : null,
     subtitle: text(row.subtitle) ? row.subtitle : null, caption: admittedCaption, pin: admittedPin, pairedMetricSet: admittedPairedSet,
+    ...(isRoundup && !partial && row.machinery_explanation != null
+      ? { machineryExplanation: row.machinery_explanation } : {}),
     ...(weekLeaders ? { weekLeaders } : {}),
     sections: keptSections,
     note: partial ? (slug === "midterms-2026" || isRoundup ? "Some markets aren't available right now." : "Some games or markets aren't available right now.") : !members.length && !children.length && !keptSections.some((s) => s.visualBlock?.form_id === "leader_bars") ? "No markets are available right now." : null };
