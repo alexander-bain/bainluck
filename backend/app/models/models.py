@@ -4769,9 +4769,14 @@ class ResearchTrialManifest(Base):
         Boolean, nullable=False, default=False, server_default=text("false")
     )
     public_metadata: Mapped[dict] = mapped_column(
-        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
     )
-    sealed_payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    sealed_payload: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
     frozen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -4784,14 +4789,6 @@ class ResearchTrialManifest(Base):
 
     __table_args__ = (
         UniqueConstraint("trial_key", name="uq_research_trial_manifests_trial_key"),
-        CheckConstraint(
-            "trial_key ~ '^[a-z0-9][a-z0-9_.:-]{1,119}$'",
-            name="ck_rtm_trial_key_fmt",
-        ),
-        CheckConstraint(
-            "manifest_sha256 ~ '^[0-9a-f]{64}$'",
-            name="ck_rtm_sha256_hex",
-        ),
         CheckConstraint("item_count >= 1", name="ck_rtm_item_count_pos"),
         CheckConstraint(
             "(is_historical_backfill = false AND historical_frozen_at IS NULL) "
@@ -4816,9 +4813,21 @@ def _install_trial_manifest_triggers(target, connection, **kw) -> None:
         CREATE_TRUNCATE_IMMUTABILITY_TRIGGER_SQL,
         DROP_ROW_IMMUTABILITY_TRIGGER_SQL,
         DROP_TRUNCATE_IMMUTABILITY_TRIGGER_SQL,
+        SHA256_PATTERN,
+        TABLE_NAME,
+        TRIAL_KEY_PATTERN,
     )
 
+    # PostgreSQL-only regex CHECK constraints (SQLite lacks `~`, so ORM
+    # Base.metadata.create_all stays portable while PG enforces identical rules
+    # to the Alembic migration).
     for sql in (
+        f"ALTER TABLE {TABLE_NAME} DROP CONSTRAINT IF EXISTS ck_rtm_trial_key_fmt",
+        f"ALTER TABLE {TABLE_NAME} ADD CONSTRAINT ck_rtm_trial_key_fmt "
+        f"CHECK (trial_key ~ '{TRIAL_KEY_PATTERN}')",
+        f"ALTER TABLE {TABLE_NAME} DROP CONSTRAINT IF EXISTS ck_rtm_sha256_hex",
+        f"ALTER TABLE {TABLE_NAME} ADD CONSTRAINT ck_rtm_sha256_hex "
+        f"CHECK (manifest_sha256 ~ '{SHA256_PATTERN}')",
         CREATE_ROW_IMMUTABILITY_FN_SQL,
         DROP_ROW_IMMUTABILITY_TRIGGER_SQL,
         CREATE_ROW_IMMUTABILITY_TRIGGER_SQL,
