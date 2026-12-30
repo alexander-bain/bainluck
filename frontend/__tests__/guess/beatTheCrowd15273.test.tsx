@@ -1,0 +1,191 @@
+/** @jest-environment jsdom */
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+import GuessPageClient from "@/app/guess/GuessPageClient";
+import { addToCrowd, crowdAverageLine, crowdVerdict, CROWD_SENT_KEY, loadCrowd, rightOfFirstTen } from "@/lib/guess/crowd";
+import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
+import { fullGuess } from "@/lib/guess/engine";
+import { GUESS_PACK } from "@/lib/guess/pack";
+import { saveBetCheckAnswer } from "@/lib/guess/storage";
+import type { GamePack } from "@/lib/guess/types";
+import { resetVersionsForTests, RIVALS_TEST } from "@/lib/guess/versions";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const DAY = "2025-11-18";
+const PACK: GamePack = { ...GUESS_PACK, id: DAY, code: "crowd1" };
+const AD = "/guess?utm_source=meta&utm_medium=paid_social&utm_campaign=made_up&utm_content=ad_a";
+/** Always the first answer: how many of the first ten that gets. */
+const RIGHT = PACK.cards.slice(0, 10).filter((card) => fullGuess(card) === 0).length;
+
+describe("#15273: the crowd is the rival after card 10", () => {
+  const realFetch = globalThis.fetch;
+  const realScrollTo = window.scrollTo;
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot> | null = null;
+  let crowd: unknown;
+  const find = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+  const text = (testId: string) => find(testId)?.textContent ?? null;
+
+  async function settle(done: () => boolean): Promise<void> {
+    for (let i = 0; i < 35 && !done(); i++) {
+      await act(async () => {
+        for (let turn = 0; turn < 4; turn++) await Promise.resolve();
+      });
+    }
+  }
+
+  async function click(testId: string): Promise<void> {
+    const el = find(testId);
+    if (!el) throw new Error(`Nothing to click: ${testId}`);
+    jest.setSystemTime(Date.now() + 1000);
+    await act(async () => el.click());
+    jest.setSystemTime(Date.now() + 1000);
+  }
+
+  async function open(address: string): Promise<void> {
+    window.history.replaceState(null, "", address);
+    root = createRoot(host);
+    await act(async () => root?.render(<GuessPageClient />));
+    await settle(() => ["card", "guess-home-container"].some((id) => find(id) !== null));
+  }
+
+  async function playFive(): Promise<void> {
+    for (let i = 0; i < 5; i++) {
+      await click("tap-0");
+      if (find("lock-button")) await click("lock-button");
+      await click("next-button");
+    }
+  }
+
+  const calls = (part: string, method?: string) =>
+    jest
+      .mocked(globalThis.fetch)
+      .mock.calls.filter(([input, init]) => String(input).includes(part) && (init?.method ?? "GET") === (method ?? "GET"));
+  const sent = () => calls("/api/guess/crowd", "POST").map(([, init]) => JSON.parse(String(init?.body)));
+  const counted = () =>
+    calls("/api/guess/versions/step", "POST")
+      .map(([, init]) => JSON.parse(String(init?.body)))
+      .filter((message) => message.test === RIVALS_TEST)
+      .map((message) => [message.version, ...message.steps]);
+
+  beforeEach(() => {
+    jest.useFakeTimers({
+      doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setTimeout", "clearTimeout", "queueMicrotask"],
+      now: new Date(`${DAY}T19:00:00Z`),
+    });
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    resetVersionsForTests();
+    resetDailyFunnelAttributionForTests();
+    saveBetCheckAnswer("no");
+    window.scrollTo = jest.fn();
+    crowd = { day: DAY, cards: 10, source: "week", players: 90, average: 0.5 };
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.includes("/api/guess/today")
+        ? { day: DAY, today_day: DAY, is_today: true, edition_code: PACK.code, pack: PACK }
+        : url.includes("/api/guess/crowd")
+          ? crowd
+          : { entries: [] };
+      return { ok: true, status: 200, json: async () => body } as unknown as Response;
+    }) as typeof fetch;
+    host = document.body.appendChild(document.createElement("div"));
+  });
+
+  afterEach(async () => {
+    if (root) await act(async () => root?.unmount());
+    root = null;
+    host.remove();
+    globalThis.fetch = realFetch;
+    window.scrollTo = realScrollTo;
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", "/");
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
+
+  test("version b names the crowd at five and compares with it at ten", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
+    await open(AD);
+    await playFive();
+    await settle(() => find("five-card-next-rival") !== null);
+    expect(text("five-card-next-rival")).toBe("Can you beat the crowd? See after card 10.");
+    expect(find("five-card-rank-note")).toBeNull();
+    expect(sent()).toEqual([]);
+
+    await click("round-button");
+    await playFive();
+    expect(text("crowd-score")).toBe(`You got ${RIGHT} of 10`);
+    expect(text("crowd-verdict")).toBe(crowdVerdict(RIGHT, { source: "week", average: 0.5 }));
+    expect(text("crowd-average")).toBe("Over the past week, people got 0.5 of 10 on average.");
+    expect(text("round-button")).toBe("Play 5 more");
+    expect(text("crowd-rank-note")).toBe("All 15 put you on today's leaderboard.");
+    expect(sent()).toEqual([{ day: DAY, cards: 10, right: RIGHT }]);
+    await settle(() => counted().flat().includes("card_10"));
+    expect(counted().every(([version]) => version === "b")).toBe(true);
+    expect(counted().flatMap(([, ...steps]) => steps)).toEqual(["five_card_result", "card_6", "card_10"]);
+
+    await click("round-button");
+    expect(text("prompt")).toBe(PACK.cards[10].prompt);
+  });
+
+  test("version a sees no crowd and still adds to it", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(0);
+    await open(AD);
+    await playFive();
+    expect(find("five-card-next-rival")).toBeNull();
+    await click("round-button");
+    await playFive();
+    expect(find("crowd-result")).toBeNull();
+    expect(find("step-headline")).not.toBeNull();
+    expect(calls("/api/guess/crowd")).toEqual([]);
+    expect(sent()).toHaveLength(1);
+  });
+
+  test("with too few games there is no crowd, and both stops stay as they were", async () => {
+    crowd = { day: DAY, cards: 10, source: "none", players: 0, average: null };
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
+    await open(AD);
+    await playFive();
+    await settle(() => calls("/api/guess/crowd").length > 0);
+    expect(find("five-card-next-rival")).toBeNull();
+    expect(find("five-card-rank-note")).not.toBeNull();
+    await click("round-button");
+    await playFive();
+    expect(find("crowd-result")).toBeNull();
+    expect(find("step-headline")).not.toBeNull();
+  });
+
+  test("a day is added once in a browser, with nothing but the day and the number", () => {
+    addToCrowd(DAY, 4);
+    addToCrowd(DAY, 9);
+    expect(sent()).toEqual([{ day: DAY, cards: 10, right: 4 }]);
+    expect(calls("/api/guess/crowd", "POST")[0][1]?.credentials).toBe("omit");
+    expect(window.localStorage.getItem(CROWD_SENT_KEY)).toBe(DAY);
+  });
+
+  test("the words follow the numbers, and today's average is never called the week's", () => {
+    const today = { source: "today", average: 5.4 } as const;
+    expect([5, 6].map((right) => crowdVerdict(right, today))).toEqual(["The crowd is ahead of you.", "You beat the crowd!"]);
+    expect(crowdVerdict(5, { source: "week", average: 5 })).toBe("You tied the crowd.");
+    expect(crowdAverageLine(today)).toBe("Today, people get 5.4 of 10 on average.");
+  });
+
+  test("a score out of ten needs ten answered tap cards, and a failed load is no crowd", async () => {
+    const all = PACK.cards.map((card) => fullGuess(card));
+    expect(rightOfFirstTen(PACK, all)).toBe(10);
+    expect(rightOfFirstTen(PACK, all.slice(0, 9))).toBeNull();
+    expect(rightOfFirstTen({ ...PACK, cards: PACK.cards.slice(5) }, all.slice(5))).toBeNull();
+    jest.mocked(globalThis.fetch).mockRejectedValueOnce(new Error("offline"));
+    expect(await loadCrowd(DAY)).toBeNull();
+  });
+});

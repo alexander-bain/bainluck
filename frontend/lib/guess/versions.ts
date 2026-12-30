@@ -36,6 +36,14 @@ export const AFTER_FIVE_TEST = "after_five_1";
 export const AFTER_FIVE_VERSIONS = ["a", "b", "c"] as const;
 export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 
+/**
+ * The next rival. a: as it was. b: the five-card score says the crowd is next, and the stop after card
+ * 10 compares the player with everyone's average. Drawn apart from the ways on above, so a visit counts
+ * in both tests. The two are the same on a day with too few games for an average.
+ */
+export const RIVALS_TEST = "after_five_3";
+export const RIVALS_VERSIONS = ["a", "b"] as const;
+
 export const VERSIONS_STORE = "bl_guess_versions";
 
 /** The steps a version is compared on. The server refuses any other. */

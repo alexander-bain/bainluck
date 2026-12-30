@@ -3,6 +3,7 @@
 // For someone who came from a paid ad, five cards are the day's game (#15273): how many they got,
 // whether that beat random picks, and the other ten as the way onto the leaderboard.
 
+import { CROWD_CARDS } from "@/lib/guess/crowd";
 import { stepScore } from "@/lib/guess/engine";
 import { afterFiveVersion } from "@/lib/guess/versions";
 
@@ -28,7 +29,7 @@ export function pureLuckLine(mine: number, pureLuck: number): string {
  */
 export function fiveCardResult(daily: Daily) {
   const {
-    pack, isLegacyPack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak,
+    pack, isLegacyPack, isToday, game, coin, total, leaveRound, dayPossessive, fiveCardStreak, crowd,
   } = daily;
 
   const me = game.here[0];
@@ -99,7 +100,15 @@ export function fiveCardResult(daily: Daily) {
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
             {wayOn === "b" ? `Answer card ${cards + 1}` : wayOn === "c" ? `Play ${nextFew} more` : `Play ${total - cards} more to rank`}
           </button>
-          {wayOn !== "b" && (
+          {crowd ? (
+            // On a short phone card 6's question has taken this line's room.
+            <p
+              className={`mt-1 text-center text-sm font-semibold text-text-primary${wayOn === "b" ? " [@media(max-height:599px)]:hidden" : ""}`}
+              data-testid="five-card-next-rival"
+            >
+              Can you beat the crowd? See after card {CROWD_CARDS}.
+            </p>
+          ) : wayOn !== "b" && (
             <p className="mt-1 text-center text-sm text-text-primary" data-testid="five-card-rank-note">
               {wayOn === "c" ? (
                 <>
