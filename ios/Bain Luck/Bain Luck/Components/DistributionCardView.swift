@@ -109,6 +109,22 @@ struct DistributionCardView: View {
         DistributionBoardOrder.listedRows(outcomes, order: data.discoverCard?.distributionOrder)
     }
 
+    /// The chance each listed row prints, in drawing order. Internal so a test reads what
+    /// the card draws.
+    var drawnPercents: [String] { listedRows.map { percentLabel($0.outcome) } }
+
+    private func percentLabel(_ outcome: FeedDiscoverDistributionOutcome) -> String {
+        guard let probability = outcome.probability, probability > 0 else { return absentProbabilityMarker }
+        return formatProbability(probability, renderedPercent: percent(outcome))
+    }
+
+    /// The server sends a one-winner board's percents with its rows. A board of dates has them
+    /// elsewhere in the same answer.
+    private func percent(_ outcome: FeedDiscoverDistributionOutcome) -> Int? {
+        outcome.renderedPercent
+            ?? DiscoverOptionPercent14071.of(outcome.label, at: outcome.probability, in: data)
+    }
+
     private var isSeveralCanHappen: Bool {
         SeveralCanHappenCard14561.isSeveralCanHappen(data)
     }
@@ -425,7 +441,7 @@ struct DistributionCardView: View {
         let barColor: Color = DistributionTeamBar14888.hex(for: outcome.art, scheme: colorScheme)
             .map { Color(hex: $0) } ?? cardBarColor
         let rowWeight: Font.Weight = (isLeader && !isSeveralCanHappen) ? .bold : .semibold
-        let pctLabel = probability > 0 ? formatProbability(probability, renderedPercent: outcome.renderedPercent) : absentProbabilityMarker
+        let pctLabel = percentLabel(outcome)
 
         HStack(alignment: isAX ? .firstTextBaseline : .center, spacing: 8) {
             // Rank number
@@ -467,7 +483,7 @@ struct DistributionCardView: View {
                            let srcMark = SourceMarkButton(
                             outcome.sourceMark,
                             number: outcome.sourceMark?.state == .settled ? nil : outcome.probability,
-                            renderedPercent: outcome.sourceMark?.state == .settled ? nil : outcome.renderedPercent,
+                            renderedPercent: outcome.sourceMark?.state == .settled ? nil : percent(outcome),
                             subject: outcome.label,
                             numberSize: rowLabelSize12312,
                             compactRow: true
@@ -533,7 +549,7 @@ struct DistributionCardView: View {
                         if let srcMark = SourceMarkButton(
                             outcome.sourceMark,
                             number: outcome.sourceMark?.state == .settled ? nil : outcome.probability,
-                            renderedPercent: outcome.sourceMark?.state == .settled ? nil : outcome.renderedPercent,
+                            renderedPercent: outcome.sourceMark?.state == .settled ? nil : percent(outcome),
                             subject: outcome.label,
                             numberSize: rowLabelSize12312,
                             compactRow: true
