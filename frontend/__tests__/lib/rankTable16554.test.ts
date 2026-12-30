@@ -83,6 +83,11 @@ describe("a board that is not complete is not drawn (#16554)", () => {
     ["a place that somebody outside the table has already won", "decided", (b) => { b.places[2].highest = 1; }],
     ["the favorite for #1 left out", "favorite", (b) => { b.places[0].highest = 0.47; }],
     ["a place with more than 100% in it", "total", (b) => { b.rows[0].chances[0] = chance(0.43); b.rows[2].chances[0] = chance(0.43); }],
+    ["a place with more than 100% in it, once the one who leads it from outside the table counts", "total", (b) => { b.rows[0].chances[2] = chance(0.3); b.rows[1].chances[2] = chance(0.29); b.places[2].highest = 0.31; }],
+    ["everybody in the table, and still a place with a part missing", "total", (b) => { b.contenders = 3; }],
+    ["one more contender than in the table, who can't have all of the missing part", "total", (b) => { b.contenders = 4; }],
+    ["a place where every chance came as 0", "total", (b) => { b.contenders = undefined; b.places[2].highest = 0; b.rows.forEach((row) => { row.chances[2] = chance(0); }); }],
+    ["everybody in the table, and still somebody outside it who leads a place", "total", (b) => { b.contenders = 3; b.rows[0].chances = [chance(0.45), chance(0.35), chance(0.2)]; b.rows[1].chances = [chance(0.46), chance(0.3), chance(0.24)]; b.rows[2].chances = [chance(0.09), chance(0.35), chance(0.24)]; b.places[0].highest = 0.46; b.places[1].highest = 0.35; b.places[2].highest = 0.32; }],
     ["a contender with more than 100% over the places", "total", (b) => { b.rows[0].chances = [chance(0.4), chance(0.32), chance(0.31)]; }],
   ];
 
@@ -96,6 +101,30 @@ describe("a board that is not complete is not drawn (#16554)", () => {
   it("a point or two of rounding is not a mistake", () => {
     const rounded = broken((b) => { b.rows[1].chances = [chance(0.61), chance(0.3), chance(0.11)]; b.places[0].highest = 0.61; });
     expect(rankBoardGap(rounded)).toBeNull();
+  });
+
+  it("two more contenders than in the table may just have the missing part", () => {
+    expect(rankBoardGap(broken((b) => { b.contenders = 5; }))).toBeNull();
+  });
+
+  // Six of seven contenders. The seventh has the highest chance of #3, so it takes a part of #3 too.
+  it.each([
+    [0.21, null],
+    [0.22, null],
+    [0.23, null],
+    [0.24, "total"],
+    [0.26, "total"],
+    [0.3, "total"],
+  ])("#3 has 79%% in the table and %d outside it: %s", (outside, gap) => {
+    const first = [0.28, 0.22, 0.17, 0.12, 0.1, 0.07];
+    const second = [0.1, 0.24, 0.18, 0.12, 0.16, 0.12];
+    const third = [0.1, 0.12, 0.14, 0.16, 0.13, 0.14];
+    const six = broken((b) => {
+      b.contenders = 7;
+      b.places.forEach((place, i) => { place.highest = [0.28, 0.24, outside][i]; });
+      b.rows = first.map((_, i) => ({ name: `Song ${"ABCDEF"[i]}`, chances: [chance(first[i]), chance(second[i]), chance(third[i])] }));
+    });
+    expect(rankBoardGap(six)).toBe(gap);
   });
 
   it("two songs may share a name", () => {
@@ -138,6 +167,20 @@ describe("the mark for the highest chance of a place (#16554)", () => {
     const outside = broken((b) => { b.places[2].highest = 0.27; });
     expect(marked(outside).map((row) => row[2])).toEqual([false, false, false]);
     expect(rankTable(outside)!.elsewhere).toEqual([{ label: "#3", highest: "27%" }]);
+    // The server sent 23 for 23.6% in the table, so 24.49% outside it reads higher.
+    const byAPoint = broken((b) => { b.places[2].highest = 0.2449; b.rows[2].chances[2] = chance(0.236, 23); });
+    expect(marked(byAPoint).map((row) => row[2])).toEqual([false, false, false]);
+    expect(rankTable(byAPoint)!.elsewhere).toEqual([{ label: "#3", highest: "24%" }]);
+  });
+
+  it("is on the highest number in the table when the one outside does not print a higher one", () => {
+    const sameNumber = broken((b) => { b.places[2].highest = 0.244; });
+    expect(marked(sameNumber).map((row) => row[2])).toEqual([false, false, true]);
+    expect(rankTable(sameNumber)!.elsewhere).toEqual([]);
+    // The server sent 25 for the one in the table. The one outside reads 24.
+    const lowerNumber = broken((b) => { b.places[2].highest = 0.2449; b.rows[2].chances[2] = chance(0.24, 25); });
+    expect(marked(lowerNumber).map((row) => row[2])).toEqual([false, false, true]);
+    expect(rankTable(lowerNumber)!.elsewhere).toEqual([]);
   });
 
   it("is on both when two print the same highest number", () => {
@@ -151,6 +194,12 @@ describe("the mark for the highest chance of a place (#16554)", () => {
     expect(marked(short).map((row) => row[0])).toEqual([true, false, false]);
   });
 
+  it("survives a server that sent a lower number than the shared rounding gives", () => {
+    const sent = broken((b) => { b.rows[1].chances[0] = chance(0.435, 43); b.places[0].highest = 0.435; });
+    expect(marked(sent).map((row) => row[0])).toEqual([true, false, false]);
+    expect(rankTable(sent)!.elsewhere).toEqual([]);
+  });
+
   it("does not trust a highest chance that is lower than one in the table", () => {
     const old = broken((b) => { b.places[1].highest = 0.2; });
     expect(marked(old).map((row) => row[1])).toEqual([false, true, false]);
@@ -160,7 +209,14 @@ describe("the mark for the highest chance of a place (#16554)", () => {
 describe("how much of the list the table shows (#16554)", () => {
   it("says how many contenders there are when it knows", () => {
     expect(rankTable(board())!.shown).toBe("3 of 8, by chance of #1");
-    expect(rankTable(broken((b) => { b.contenders = 3; }))!.shown).toBe("All 3, by chance of #1");
+    const everybody = broken((b) => {
+      b.contenders = 3;
+      b.places.forEach((place, i) => { place.highest = [0.5, 0.4, 0.5][i]; });
+      b.rows[0].chances = [chance(0.3), chance(0.4), chance(0.3)];
+      b.rows[1].chances = [chance(0.5), chance(0.31), chance(0.2)];
+      b.rows[2].chances = [chance(0.18), chance(0.3), chance(0.5)];
+    });
+    expect(rankTable(everybody)!.shown).toBe("All 3, by chance of #1");
     expect(rankTable(broken((b) => { b.contenders = undefined; }))!.shown).toBe("Listed by chance of #1");
   });
 });

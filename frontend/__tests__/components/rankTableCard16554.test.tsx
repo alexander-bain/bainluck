@@ -48,11 +48,11 @@ describe("the rank table card (#16554)", () => {
     expect(named(table)).toBe("Songs of the week");
     expect(words(all('thead th[scope="col"]'))).toEqual(["Song", "#1 market", "#2 market", "#3 market"]);
     expect(all("tbody tr").map((row) => words(all('th[scope="row"], td', row)))).toEqual([
-      ["Paper LanternsInes Merrow", "43%, highest", "21%", "12%"],
-      ["Night FerryThe Calders", "31%", "28%, highest", "15%"],
-      ["Slow OrbitTamsin Row", "9%", "18%", "22%"],
-      ["Glass HarborJuno Vale", "6%", "11%", "17%"],
-      ["Kite WeatherMoss & Dane", "4%", "8%", "13%"],
+      ["Paper LanternsInes Merrow", "43%, highest", "21%", "10%"],
+      ["Night FerryThe Calders", "31%", "28%, highest", "13%"],
+      ["Slow OrbitTamsin Row", "9%", "18%", "18%"],
+      ["Glass HarborJuno Vale", "6%", "11%", "14%"],
+      ["Kite WeatherMoss & Dane", "4%", "8%", "9%"],
     ]);
   });
 

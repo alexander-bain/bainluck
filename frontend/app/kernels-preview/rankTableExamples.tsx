@@ -30,11 +30,11 @@ export const SONGS: RankBoard = {
   contenders: 20,
   places: places("This week", 990101, 0.43, 0.28, 0.24),
   rows: [
-    { name: "Paper Lanterns", detail: "Ines Merrow", chances: chances(0.43, 0.21, 0.12) },
-    { name: "Night Ferry", detail: "The Calders", chances: chances(0.31, 0.28, 0.15) },
-    { name: "Slow Orbit", detail: "Tamsin Row", chances: chances(0.09, 0.18, 0.22) },
-    { name: "Glass Harbor", detail: "Juno Vale", chances: chances(0.06, 0.11, 0.17) },
-    { name: "Kite Weather", detail: "Moss & Dane", chances: chances(0.04, 0.08, 0.13) },
+    { name: "Paper Lanterns", detail: "Ines Merrow", chances: chances(0.43, 0.21, 0.1) },
+    { name: "Night Ferry", detail: "The Calders", chances: chances(0.31, 0.28, 0.13) },
+    { name: "Slow Orbit", detail: "Tamsin Row", chances: chances(0.09, 0.18, 0.18) },
+    { name: "Glass Harbor", detail: "Juno Vale", chances: chances(0.06, 0.11, 0.14) },
+    { name: "Kite Weather", detail: "Moss & Dane", chances: chances(0.04, 0.08, 0.09) },
   ],
 };
 
