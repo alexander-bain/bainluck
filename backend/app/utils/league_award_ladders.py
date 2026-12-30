@@ -34,7 +34,11 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
-from app.utils.roundup_page_percent import percent_on_its_page, percent_text
+from app.utils.roundup_page_percent import (
+    book_columns,
+    percent_on_its_page,
+    percent_text,
+)
 
 __all__ = [
     "CANDIDATE_NBA_AWARD_LADDERS_PATH",
@@ -552,6 +556,7 @@ async def produce_league_award_ladders(
                         if getattr(o, "current_probability", None) is not None
                         else getattr(o, "probability", None)
                     ),
+                    **book_columns(m, o),
                 }
                 for o in (m.outcomes or [])
             ],

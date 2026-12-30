@@ -34,7 +34,11 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
-from app.utils.roundup_page_percent import percent_on_its_page, percent_text
+from app.utils.roundup_page_percent import (
+    book_columns,
+    percent_on_its_page,
+    percent_text,
+)
 
 __all__ = [
     "CANDIDATE_HEADLINERS_AND_HOSTS_PATH",
@@ -477,7 +481,12 @@ async def produce_headliners_and_hosts(
             "volume_24h": m.volume_24h,
             "updated_at": m.updated_at.isoformat() if m.updated_at else None,
             "outcomes": [
-                {"id": int(o.id), "name": o.name, "probability": o.current_probability}
+                {
+                    "id": int(o.id),
+                    "name": o.name,
+                    "probability": o.current_probability,
+                    **book_columns(m, o),
+                }
                 for o in (m.outcomes or [])
             ],
         }

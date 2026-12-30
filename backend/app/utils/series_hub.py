@@ -52,7 +52,11 @@ from app.utils.container_presentation import (
 )
 from app.utils.field_band import _validate_narrative_copy
 from app.utils.postseason_series import PlayoffSeries, certain_to_be_played
-from app.utils.roundup_page_percent import percent_on_its_page, percent_text
+from app.utils.roundup_page_percent import (
+    book_columns,
+    percent_on_its_page,
+    percent_text,
+)
 from app.utils.series_card_labels import relabel_series_card
 from app.utils.series_probability import series_state_label
 
@@ -1535,6 +1539,7 @@ async def _load_series_hub_from_db(
                             else None
                         ),
                         "is_winner": getattr(o, "is_winner", None),
+                        **book_columns(mkt, o),
                     }
                 )
             serialized = {

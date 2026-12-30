@@ -39,7 +39,11 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
-from app.utils.roundup_page_percent import percent_on_its_page, percent_text
+from app.utils.roundup_page_percent import (
+    book_columns,
+    percent_on_its_page,
+    percent_text,
+)
 
 __all__ = [
     "CANDIDATE_BIG_MOVERS_TODAY_PATH",
@@ -470,6 +474,7 @@ async def produce_big_movers_today(
                     "name": o.name,
                     "probability": o.current_probability,
                     "movement": o.probability_change_24h,
+                    **book_columns(m, o),
                 }
                 for o in (m.outcomes or [])
             ],

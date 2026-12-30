@@ -37,7 +37,7 @@ from app.utils.lopsided_group_guard import (
     repair_lopsided_group,
 )
 from app.utils.odds_math import devig_consensus
-from app.utils.roundup_page_percent import percent_on_its_page
+from app.utils.roundup_page_percent import book_columns, move_on_its_page
 
 if TYPE_CHECKING:
     from app.utils.roundup_containers import (
@@ -68,6 +68,7 @@ MIN_ROWS: int = int(_KIND_DEFINITION["min_rows"])
 MAX_ROWS: int = int(_KIND_DEFINITION["max_rows"])
 
 TRANSIENT_REVERSION_WINDOW_SECONDS = 3600
+_SNAPSHOT_BUCKET = timedelta(minutes=15)
 # Window-specific freshness ceiling for the latest reading so stale series cannot qualify:
 # - today (24h): 3h covers one 2h Kalshi + 1h Polymarket poll cycle with lag buffer (<=12.5% of day)
 # - this_week (168h): 6h covers three poll cycles without serving day-old prices (~3.6% of week)
@@ -276,6 +277,8 @@ class _ParsedObservation:
     de_vigged: Optional[bool]
     valid_until: Optional[datetime] = None
     reverted_within_1h: bool = False
+    #: Every answer of the market at this time, when they are all known.
+    answers: tuple[Mapping[str, Any], ...] = ()
 
 
 def _parse_observation(
@@ -311,6 +314,7 @@ def _parse_observation(
         de_vigged=de_vigged,
         valid_until=valid_until,
         reverted_within_1h=reverted,
+        answers=tuple(raw.get("outcomes") or ()),
     )
 
 
@@ -934,17 +938,19 @@ def select_biggest_movers(
                 continue
 
             start_obs, now_obs = resolved
-            start_pct = rendered_percent(start_obs.probability)
             # The percent that the market's own page prints, while the page still shows this
-            # reading. The earlier reading is on no page any more and is rounded as usual.
-            now_pct = percent_on_its_page(
+            # reading, and the earlier one on the same scale. Without that there is no move.
+            move = move_on_its_page(
+                start_obs.probability,
                 now_obs.probability,
-                (raw_market,),
+                raw_market,
                 str(raw_market.get("outcome_name") or "").__eq__,
+                answers_then=start_obs.answers,
             )
-            if start_pct is None:
-                trap_counts["missing_window_start_observation"] += 1
+            if move is None:
+                trap_counts["basis_or_source_changed"] += 1
                 continue
+            start_pct, now_pct = move
             if not 0 < rendered_percent(now_obs.probability) < 100 or not 0 < now_pct < 100:
                 trap_counts["settled_or_closed"] += 1
                 continue
@@ -1245,6 +1251,41 @@ def select_biggest_movers(
     )
 
 
+def _answers_at(
+    bucket: datetime,
+    book: str,
+    outcomes: Sequence[Any],
+    snapshots_by_outcome: Mapping[int, Sequence[Any]],
+) -> list[dict[str, Any]]:
+    """Every answer as this venue priced it at the time, or nothing if one is unknown.
+
+    A price that did not change is stored once, with the time until which it held.
+    """
+    answers = []
+    for out in outcomes:
+        held = [
+            (cap, snap)
+            for snap in snapshots_by_outcome.get(int(out.id), ())
+            if str(getattr(snap, "bookmaker", "") or "").strip().lower() == book
+            and (cap := _parse_utc(getattr(snap, "captured_at", None))) is not None
+            and cap < bucket + _SNAPSHOT_BUCKET
+            and (_parse_utc(getattr(snap, "valid_until", None)) or cap) >= bucket
+        ]
+        if not held:
+            return []
+        snap = max(held, key=lambda pair: pair[0])[1]
+        answers.append(
+            {
+                "id": int(out.id),
+                "name": getattr(out, "name", None),
+                "probability": _valid_probability(getattr(snap, "probability", None)),
+                "current_yes_bid": getattr(snap, "yes_bid", None),
+                "current_yes_ask": getattr(snap, "yes_ask", None),
+            }
+        )
+    return answers
+
+
 def _snapshot_series_for_market(
     market: Any,
     outcomes: Sequence[Any],
@@ -1357,6 +1398,11 @@ def _snapshot_series_for_market(
                 "is_vigged": False,
                 "de_vigged": True,
                 "valid_until": raw_valid_until.get(bucket_ts),
+                "outcomes": (
+                    _answers_at(bucket_ts, already_norm[0], outcomes, snapshots_by_outcome)
+                    if len(sorted_books) == 1 and already_norm
+                    else ()
+                ),
             }
         )
 
@@ -1662,6 +1708,7 @@ async def _load_db_inputs(
                     "event_id": ev_id,
                     "event_status": ev.get("status") if ev else None,
                     "status": mkt.status,
+                    "source": mkt.source,
                     "settled_at": mkt.settled_at,
                     "mutually_exclusive": getattr(mkt, "mutually_exclusive", None),
                     "prices_withheld": bool(
@@ -1682,6 +1729,7 @@ async def _load_db_inputs(
                             "is_winner": o.is_winner,
                             "resolution_source": o.resolution_source,
                             "team_id": _safe_int(getattr(o, "team_id", None)),
+                            **book_columns(mkt, o),
                         }
                         for o in outcomes
                         if (oid := _safe_int(getattr(o, "id", None))) is not None

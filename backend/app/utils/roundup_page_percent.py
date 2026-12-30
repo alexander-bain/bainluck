@@ -12,11 +12,16 @@ way, a half up, and never with Python's ``round()``, which takes a half to the e
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 from app.utils.graded_card import rendered_duel_percents, rendered_percent
-from app.utils.outcome_display import normalize_display_probs
+from app.utils.outcome_display import (
+    mark_kalshi_ask_ceilings,
+    normalize_display_probs,
+    open_kalshi_yes_bid,
+)
 
 #: Stored prices have six decimals. Two readings closer than this are one price.
 _SAME_PRICE = 5e-7
@@ -51,6 +56,79 @@ class PagePrice(NamedTuple):
     percent: int
 
 
+def book_columns(market: Any, outcome: Any) -> dict[str, float]:
+    """The bid and ask that decide whether the page gives this stored answer a share.
+
+    An open Kalshi answer that nobody bids on has a share of zero, also when it has no
+    price. Without its bid it looks like an answer whose price is unknown, and the page's
+    rule then leaves the other answers as they are.
+    """
+    bid = _chance(open_kalshi_yes_bid(market, outcome))
+    if bid is None:
+        return {}
+    ask = _chance(getattr(outcome, "current_yes_ask", None))
+    book = {"current_yes_bid": bid}
+    return book if ask is None else {**book, "current_yes_ask": ask}
+
+
+def _rows_of(market: Mapping[str, Any], answers: Iterable[Any]) -> list[dict]:
+    """The answers as the page prepares them for its rule, unpriced ones included."""
+    listing = SimpleNamespace(source=market.get("source"), status=market.get("status"))
+    rows = []
+    for place, answer in enumerate(answers):
+        if not isinstance(answer, Mapping):
+            continue
+        row = {
+            "id": place,
+            **answer,
+            "probability": _chance(answer.get("probability")),
+            "rendered_percent": None,
+        }
+        book = SimpleNamespace(
+            current_yes_bid=_chance(answer.get("current_yes_bid")),
+            current_yes_ask=_chance(answer.get("current_yes_ask")),
+            is_winner=answer.get("is_winner"),
+            resolution_source=answer.get("resolution_source"),
+        )
+        mark_kalshi_ask_ceilings(listing, [row], {row["id"]: book})
+        rows.append(row)
+    return rows
+
+
+def _price_in(
+    probability: float,
+    market: Mapping[str, Any],
+    is_the_answer: Callable[[str], bool],
+) -> tuple[bool, PagePrice | None]:
+    """Whether the market prices this answer so, and its share of 100 if it has one."""
+    listed = market.get("outcomes")
+    answers = listed or market.get("top_outcomes") or ()
+    rows = _rows_of(market, answers)
+    answer = next(
+        (
+            row
+            for row in rows
+            if row["probability"] is not None
+            and abs(row["probability"] - probability) < _SAME_PRICE
+            and is_the_answer(str(row.get("name") or ""))
+        ),
+        None,
+    )
+    if answer is None:
+        return False, None
+    # A short list, or one with an answer of unknown price, is never scaled up to 100.
+    normalize_display_probs(
+        rows,
+        mutually_exclusive=market.get("mutually_exclusive") is True,
+        field_complete=bool(listed) and len(rows) == len(answers),
+        question=str(market.get("name") or market.get("title") or "") or None,
+    )
+    shared = answer.get("rendered_percent")
+    if shared is None:
+        return True, None
+    return True, PagePrice(float(answer["probability"]), int(shared))
+
+
 def price_on_its_page(
     probability: float,
     markets: Iterable[Mapping[str, Any]],
@@ -63,37 +141,44 @@ def price_on_its_page(
     no page.
     """
     for market in markets:
-        listed = market.get("outcomes")
-        answers = listed or market.get("top_outcomes") or ()
-        rows = [
-            {**row, "probability": price, "rendered_percent": None}
-            for row in answers
-            if isinstance(row, Mapping)
-            and (price := _chance(row.get("probability"))) is not None
-        ]
-        answer = next(
-            (
-                row
-                for row in rows
-                if abs(row["probability"] - probability) < _SAME_PRICE
-                and is_the_answer(str(row.get("name") or ""))
-            ),
-            None,
-        )
-        if answer is None:
-            continue
-        # A short list, or one with an unpriced answer, is never scaled up to 100.
-        normalize_display_probs(
-            rows,
-            mutually_exclusive=market.get("mutually_exclusive") is True,
-            field_complete=bool(listed) and len(rows) == len(answers),
-            question=str(market.get("name") or market.get("title") or "") or None,
-        )
-        shared = answer.get("rendered_percent")
+        found, shared = _price_in(probability, market, is_the_answer)
         if shared is not None:
-            return PagePrice(float(answer["probability"]), int(shared))
-        break
+            return shared
+        if found:
+            break
     return PagePrice(probability, whole_percent(probability))
+
+
+class Move(NamedTuple):
+    then: int
+    now: int
+
+
+def move_on_its_page(
+    then: float,
+    now: float,
+    market: Mapping[str, Any],
+    is_the_answer: Callable[[str], bool],
+    *,
+    answers_then: Sequence[Mapping[str, Any]] | None = None,
+) -> Move | None:
+    """Two readings of an answer as percents of one kind, or ``None`` when they are not.
+
+    A share of 100 and a plain reading are two scales: from 55 in a list of 131 to 61 in a
+    list of 124 is up 7 in shares (42 to 49), and never 55 to 49. While the page prints the
+    reading itself, both ends are readings. When it prints a share, the earlier end has to
+    be a share too, which takes every answer's earlier reading (``answers_then``). Two
+    shares that move against the readings say nothing about this answer.
+    """
+    percent = percent_on_its_page(now, (market,), is_the_answer)
+    if abs(percent - now * 100) < 1:
+        return Move(whole_percent(then), percent)
+    if not answers_then:
+        return None
+    _, earlier = _price_in(then, {**market, "outcomes": answers_then}, is_the_answer)
+    if earlier is None or (percent - earlier.percent) * (now - then) < 0:
+        return None
+    return Move(earlier.percent, percent)
 
 
 def percent_on_its_page(
