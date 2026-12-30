@@ -56,7 +56,12 @@ FACTORY_NOTES = APP.parents[1] / "scripts" / "factory" / "notes.py"
 BEFORE_SHUTDOWN = date(2026, 12, 1)
 SHUTDOWN = date(2027, 1, 14)
 
-_ENV = ("LLM_MODEL", "DISCOVER_LLM_MODEL", *(f"LLM_MODEL_{t.upper()}" for t in TASKS))
+_ENV = (
+    "LLM_MODEL",
+    "DISCOVER_LLM_MODEL",
+    *(f"LLM_MODEL_{t.upper()}" for t in TASKS),
+    *(f"LLM_EFFORT_{t.upper()}" for t in TASKS),
+)
 
 
 @pytest.fixture(autouse=True)
@@ -274,8 +279,9 @@ def test_with_no_config_every_task_keeps_todays_model_and_request_shape():
         expected = {"model": expected_model, "max_tokens": 50}
         if spec.supports_sampling:
             expected["temperature"] = 0
-        if spec.effort is not None:
-            expected["output_config"] = {"effort": spec.effort}
+        effort = llm_models.default_effort_for_task(task) or spec.effort
+        if effort is not None:
+            expected["output_config"] = {"effort": effort}
         assert chat_request_kwargs(task, max_output_tokens=50, temperature=0, today=BEFORE_SHUTDOWN) == expected
     assert default_model_for_task("fun_scout_sets") == CLAUDE_SONNET_MODEL
     assert default_model_for_task("guess_rodeo_writer") == STRONGEST_MODEL
@@ -414,6 +420,203 @@ def test_missing_or_malformed_usage_is_unknown_not_free(usage):
 
 def test_an_unpriced_model_has_unknown_cost():
     assert estimate_cost_usd("gpt-9-unpriced", _Usage(10, 10)) is None
+
+
+# --------------------------------------------------------------------------
+# Effort: one place per task, a variable per task, and unknown refuses
+# --------------------------------------------------------------------------
+
+_SHAPE = dict(max_output_tokens=50, temperature=0, today=BEFORE_SHUTDOWN)
+
+
+def _effort_sent(task, **more):
+    return (chat_request_kwargs(task, **{**_SHAPE, **more}).get("output_config") or {}).get("effort")
+
+
+def test_each_claude_task_asks_for_the_effort_it_asked_for_before():
+    """The registry's answer with nothing configured. The second look's "high" used to be
+    a constant beside its two calls (Call 187); the others are their model's own."""
+    claude = {t for t in TASKS if MODELS[default_model_for_task(t)].provider == "anthropic"}
+    assert {task: _effort_sent(task) for task in claude} == {
+        "fun_scout_sets": None,
+        "guess_daily_writer": "max",
+        "guess_daily_second_look": "high",
+        "guess_rodeo_writer": "max",
+        "discover_card_lines": "max",
+    }
+    assert llm_models.default_effort_for_task("guess_daily_second_look") == "high"
+    assert {t for t in TASKS if llm_models.default_effort_for_task(t)} == {"guess_daily_second_look"}
+    # No effort is ever sent to a model of the other family.
+    assert all(_effort_sent(t) is None for t in set(TASKS) - claude)
+
+
+@pytest.mark.parametrize("effort", sorted(llm_models.VALID_ANTHROPIC_EFFORTS))
+def test_a_tasks_effort_variable_changes_that_task_and_no_other(monkeypatch, effort):
+    monkeypatch.setenv("LLM_EFFORT_GUESS_DAILY_SECOND_LOOK", f" {effort} ")
+    assert _effort_sent("guess_daily_second_look") == effort
+    assert _effort_sent("guess_rodeo_writer") == "max"
+    assert _effort_sent("discover_card_lines") == "max"
+    assert _effort_sent("fun_scout_sets") is None
+    monkeypatch.setenv("LLM_EFFORT_FUN_SCOUT_SETS", effort)  # a model with no effort of its own
+    assert _effort_sent("fun_scout_sets") == effort
+
+
+@pytest.mark.parametrize("value", ["ultra", "MAX", "none", "0", "high,low", "minimal"])
+def test_an_unknown_effort_refuses_the_call(monkeypatch, value):
+    monkeypatch.setenv("LLM_EFFORT_GUESS_RODEO_WRITER", value)
+    with pytest.raises(UnsupportedModelError):
+        chat_request_kwargs("guess_rodeo_writer", **_SHAPE)
+    with pytest.raises(UnsupportedModelError):
+        llm_models.effort_for_task("guess_rodeo_writer", STRONGEST_MODEL)
+    # Another task is not refused by it.
+    assert _effort_sent("discover_card_lines") == "max"
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_effort_variable_is_not_set(monkeypatch, blank):
+    monkeypatch.setenv("LLM_EFFORT_GUESS_DAILY_SECOND_LOOK", blank)
+    assert _effort_sent("guess_daily_second_look") == "high"
+
+
+def test_an_effort_for_a_task_on_the_other_family_refuses(monkeypatch):
+    """An effort means nothing to a Chat Completions model: refusing is louder than
+    dropping it, and the variable is the operator's mistake to see."""
+    monkeypatch.setenv("LLM_EFFORT_HOOKS", "low")
+    with pytest.raises(UnsupportedModelError):
+        chat_request_kwargs("hooks", **_SHAPE)
+    # The same holds when a Claude task is moved to the other family with its variable left set.
+    monkeypatch.setenv("LLM_EFFORT_GUESS_DAILY_SECOND_LOOK", "medium")
+    monkeypatch.setenv("LLM_MODEL_GUESS_DAILY_SECOND_LOOK", REPLACEMENT_MODEL)
+    with pytest.raises(UnsupportedModelError):
+        chat_request_kwargs("guess_daily_second_look", **_SHAPE)
+    # Without the variable the moved task sends no effort, as before: its registered
+    # "high" is for a Claude model and is not handed to either Chat Completions shape.
+    monkeypatch.delenv("LLM_EFFORT_GUESS_DAILY_SECOND_LOOK")
+    for other in (REPLACEMENT_MODEL, LEGACY_MODEL):
+        monkeypatch.setenv("LLM_MODEL_GUESS_DAILY_SECOND_LOOK", other)
+        assert "output_config" not in chat_request_kwargs("guess_daily_second_look", **_SHAPE)
+        assert llm_models.effort_for_task("guess_daily_second_look", other) is None
+
+
+def test_a_call_that_names_its_own_effort_is_not_changed_by_the_variable(monkeypatch):
+    """The Daily writer passes its own (high, then medium after a cut-off). That ladder is
+    the call's choice, so the variable does not flatten it; passing None still sends none."""
+    monkeypatch.setenv("LLM_EFFORT_GUESS_DAILY_WRITER", "low")
+    assert _effort_sent("guess_daily_writer", effort_override="high") == "high"
+    assert _effort_sent("guess_daily_writer", effort_override="medium") == "medium"
+    assert _effort_sent("guess_daily_writer", effort_override=None) is None
+    assert _effort_sent("guess_daily_writer") == "low"
+    with pytest.raises(UnsupportedModelError):
+        _effort_sent("guess_daily_writer", effort_override="ultra")
+
+
+def test_the_effort_lookup_refuses_what_the_registry_does_not_know():
+    with pytest.raises(UnsupportedModelError):
+        llm_models.effort_for_task("not_a_task", STRONGEST_MODEL)
+    with pytest.raises(UnsupportedModelError):
+        llm_models.effort_for_task("hooks", "claude-unrecorded-9")
+    with pytest.raises(UnsupportedModelError):
+        llm_models.default_effort_for_task("not_a_task")
+
+
+def test_the_second_looks_two_calls_leave_their_effort_to_the_registry():
+    """Both of the Daily's verification calls name the task and no effort, so the
+    registry's answer (and the task's variable) is what is sent and what is logged."""
+    source = (APP / "utils" / "guess_daily_writer.py").read_text()
+    calls = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call) and _entry_task(node) == "guess_daily_second_look"
+        and isinstance(node.func, ast.Name) and node.func.id == "complete_chat_detailed"
+    ]
+    assert len(calls) == 2
+    assert all("effort_override" not in {kw.arg for kw in call.keywords} for call in calls)
+    assert source.count('effort=effort_for_task("guess_daily_second_look", chat_res.model)') == 2
+
+
+# --------------------------------------------------------------------------
+# The small Claude model: selectable, priced at both list rates, nobody's default
+# --------------------------------------------------------------------------
+
+
+def test_the_small_claude_model_can_be_selected_and_is_nobodys_default(monkeypatch):
+    haiku = llm_models.CLAUDE_HAIKU_MODEL
+    spec = MODELS[haiku]
+    assert (spec.provider, spec.reasoning, spec.supports_sampling, spec.effort) == (
+        "anthropic", False, False, None,
+    )
+    assert spec.shutdown is None
+    assert haiku not in {default_model_for_task(task) for task in TASKS}
+    monkeypatch.setenv("LLM_MODEL_HOOKS", haiku)
+    # No sampling arguments and no effort: the provider's own default applies.
+    assert chat_request_kwargs("hooks", max_output_tokens=150, temperature=0.7, today=BEFORE_SHUTDOWN) == {
+        "model": haiku, "max_tokens": 150,
+    }
+    assert resolve_model("classify", today=BEFORE_SHUTDOWN) == default_model_for_task("classify")  # one task only
+    monkeypatch.setenv("LLM_EFFORT_HOOKS", "low")
+    assert _effort_sent("hooks") == "low"
+    # An offline run names it directly, with or without an effort.
+    assert chat_request_kwargs("cu_v2", model_override=haiku, **_SHAPE) == {"model": haiku, "max_tokens": 50}
+    assert _effort_sent("cu_v2", model_override=haiku, effort_override="high") == "high"
+
+
+def _claude_usage(input_tokens, output_tokens, **cache):
+    return SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens, **cache)
+
+
+def test_the_small_claude_model_is_priced_at_the_rate_for_its_prompts_size():
+    haiku = llm_models.CLAUDE_HAIKU_MODEL
+    cost = lambda *a, **k: estimate_cost_usd(haiku, _claude_usage(*a, **k))  # noqa: E731
+    # Up to 100,000 prompt tokens: $0.10 in, $0.50 out. One token more: $0.50 and $2.50.
+    assert cost(100_000, 1_000) == pytest.approx((100_000 * 0.10 + 1_000 * 0.50) / 1e6)
+    assert cost(100_001, 1_000) == pytest.approx((100_001 * 0.50 + 1_000 * 2.50) / 1e6)
+    assert cost(1_000_000, 1_000_000) == pytest.approx(3.00)
+    assert cost(1_000, 1_000_000) == pytest.approx(0.5001)
+    # Cached prompt tokens count toward the line, at their own multiples of the rate.
+    assert cost(1_000, 100, cache_read_input_tokens=99_000) == pytest.approx(
+        (1_000 * 0.10 + 99_000 * 0.10 * 0.10 + 100 * 0.50) / 1e6
+    )
+    assert cost(1_000, 100, cache_read_input_tokens=99_001) == pytest.approx(
+        (1_000 * 0.50 + 99_001 * 0.10 * 0.50 + 100 * 2.50) / 1e6
+    )
+    assert cost(1_000, 100, cache_creation_input_tokens=99_001) == pytest.approx(
+        (1_000 * 0.50 + 99_001 * 1.25 * 0.50 + 100 * 2.50) / 1e6
+    )
+    assert cost(None, 10) is None and cost(10, 10, cache_read_input_tokens=-1) is None
+
+
+def test_a_reservation_for_a_long_prompt_uses_the_long_rate():
+    """The bound is taken before the call, from the prompt's bytes. It may not undercount."""
+    haiku = llm_models.CLAUDE_HAIKU_MODEL
+    short = [{"role": "user", "content": "x" * 1_000}]
+    long = [{"role": "user", "content": "x" * 100_000}]
+    for messages, (rate_in, rate_out) in ((short, (0.10, 0.50)), (long, (0.50, 2.50))):
+        prompt = llm_models.prompt_tokens_upper_bound(messages)
+        assert llm_models.cost_upper_bound_usd(haiku, messages, 2_000) == pytest.approx(
+            (prompt * rate_in + 2_000 * rate_out) / 1e6
+        )
+    assert llm_models.prompt_tokens_upper_bound(long) > 100_000
+
+
+def test_a_model_with_one_rate_is_priced_as_before_at_any_size():
+    for model in (LEGACY_MODEL, REPLACEMENT_MODEL, CLAUDE_SONNET_MODEL, CLAUDE_OPUS_MODEL, STRONGEST_MODEL):
+        spec = MODELS[model]
+        assert spec.long_prompt_over is None
+        for size in (1, 100_000, 100_001, 5_000_000):
+            assert spec.rates_for_prompt(size) == (spec.input_per_m, spec.output_per_m)
+    assert estimate_cost_usd(STRONGEST_MODEL, _claude_usage(2_000_000, 1_000)) == pytest.approx(
+        (2_000_000 * 8.0 + 1_000 * 40.0) / 1e6
+    )
+
+
+def test_a_long_prompt_line_with_no_long_rate_refuses_rather_than_guessing():
+    spec = llm_models.ModelSpec(
+        model="claude-half-recorded", reasoning=False, input_per_m=1.0, output_per_m=2.0,
+        provider="anthropic", long_prompt_over=10,
+    )
+    assert spec.rates_for_prompt(10) == (1.0, 2.0)
+    with pytest.raises(UnsupportedModelError):
+        spec.rates_for_prompt(11)
 
 
 # --------------------------------------------------------------------------

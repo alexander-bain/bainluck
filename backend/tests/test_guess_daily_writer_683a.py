@@ -113,12 +113,14 @@ def test_writer_and_second_look_default_to_strongest_and_budget_683a():
     assert WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS == 32_000
     assert SECOND_LOOK_MAX_OUTPUT_TOKENS == 16_000
 
-    for task_name in ("guess_daily_writer", "guess_daily_second_look"):
+    # The second look has sent "high" since Call 187, from a constant beside its calls.
+    # The registry now answers what is sent (#11042); the writer's own default is the model's.
+    for task_name, effort in (("guess_daily_writer", "max"), ("guess_daily_second_look", "high")):
         req = chat_request_kwargs(task_name, max_output_tokens=24_000, temperature=0.4, today=date(2025, 6, 15))
         assert req == {
             "model": STRONGEST_MODEL,
             "max_tokens": 24_000,
-            "output_config": {"effort": "max"},
+            "output_config": {"effort": effort},
         }
         assert "temperature" not in req
 

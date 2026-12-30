@@ -274,7 +274,22 @@ test('native cap, trusted policy, exact checkout and CI skip are wired in the wo
   assert.match(review, /--model claude-sonnet-5-5/);
   assert.match(review, /--max-turns 60/);
   assert.match(review, /startsWith\(steps.select.outputs.branch, 'codex\/eval-reviewer-'\) && '--max-budget-usd 0\.40'/);
-  assert.match(review, /cancel-in-progress: false/);
+  // A study run is never cancelled in flight (75-A), and neither is any review by a
+  // label, a reopen or a CI completion. Run, not read: only a push to an ordinary PR
+  // supersedes the review of the head it replaced (#11042).
+  const cancel = review.match(/^  cancel-in-progress: \$\{\{ (.+) \}\}$/m)?.[1];
+  assert.ok(cancel, 'cancel-in-progress is one expression');
+  const cancels = (event_name, action, labels) => Boolean(new Function('github', 'contains', `return (${
+    cancel.replaceAll('github.event.pull_request.labels.*.name', 'github.event.pull_request.labels.map(l => l.name)')})`)(
+    {event_name, event: {action, ...(labels && {pull_request: {labels: labels.map(name => ({name}))}})}},
+    (list, value) => list.includes(value)));
+  assert.equal(cancels('pull_request', 'synchronize', ['tier-b', 'eval-candidate']), false);
+  assert.equal(cancels('pull_request', 'synchronize', ['eval-candidate']), false);
+  assert.equal(cancels('workflow_run', 'completed'), false);
+  for (const action of ['labeled', 'reopened', 'ready_for_review', 'opened']) {
+    assert.equal(cancels('pull_request', action, ['tier-b']), false, action);
+  }
+  assert.equal(cancels('pull_request', 'synchronize', ['tier-b']), true);
   assert.match(ci, /change-scope:\n(?:\s+#.*\n)*\s+if:.*!contains\(github.event.pull_request.labels\.\*\.name, 'eval-candidate'\)/);
   assert.match(ci, /search-recall:\n\s+needs:.*\n\s+if:.*!contains\(github.event.pull_request.labels\.\*\.name, 'eval-candidate'\)/);
 });
