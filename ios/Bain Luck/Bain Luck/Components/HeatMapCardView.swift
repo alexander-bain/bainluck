@@ -46,7 +46,8 @@ struct HeatMapCardView: View {
         ).map { point in
             HeatMapCell(
                 label: compactThresholdLabel(point.label),
-                probability: point.probability ?? 0
+                probability: point.probability ?? 0,
+                percent: DiscoverOptionPercent14071.of(point.label, at: point.probability, in: data)
             )
         }
     }
@@ -54,6 +55,9 @@ struct HeatMapCardView: View {
     /// The labels of the cells the card draws, in order. Internal so the guard
     /// reads what the card draws, not only the helper it calls.
     var drawnLabels: [String] { cells.map(\.label) }
+
+    /// The chance each drawn cell prints, in the same order.
+    var drawnPercents: [String] { cells.map { $0.number + "%" } }
 
     private var overflowCount: Int {
         max(0, sortedPoints.count - maxCells)
@@ -298,13 +302,9 @@ struct HeatMapCardView: View {
 
     @ViewBuilder
     private func cellView(_ cell: HeatMapCell) -> some View {
-        let parts = DiscoverRoundupCardModel.probabilityParts(
-            probability: cell.probability,
-            renderedPercent: nil
-        )
         let color = cellTextColor(cell.probability)
         (
-            Text("\(parts.marker ?? "")\(parts.digits)")
+            Text(cell.number)
                 .font(.system(size: 14, weight: .bold, design: .monospaced))
                 .foregroundColor(color)
             +
@@ -319,10 +319,6 @@ struct HeatMapCardView: View {
 
     @ViewBuilder
     private func accessibilityCellRow(_ cell: HeatMapCell) -> some View {
-        let parts = DiscoverRoundupCardModel.probabilityParts(
-            probability: cell.probability,
-            renderedPercent: nil
-        )
         let color: Color = cell.probability >= 0.50 ? .white : DS.textPrimary
         HStack(spacing: 8) {
             Text(cell.label)
@@ -331,7 +327,7 @@ struct HeatMapCardView: View {
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            Text("\(parts.marker ?? "")\(parts.digits)%")
+            Text("\(cell.number)%")
                 .font(.caption.weight(.bold).monospacedDigit())
                 .foregroundColor(color)
                 .lineLimit(1)
@@ -538,6 +534,16 @@ private func heatMapResolutionInstant(_ raw: String?) -> Date? {
 private struct HeatMapCell {
     let label: String
     let probability: Double
+    let percent: Int?
+
+    /// The number the cell prints. Its "%" is drawn beside it.
+    var number: String {
+        let parts = DiscoverRoundupCardModel.probabilityParts(
+            probability: probability,
+            renderedPercent: percent
+        )
+        return (parts.marker ?? "") + parts.digits
+    }
 }
 
 // MARK: - Previews
