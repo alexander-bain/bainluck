@@ -36,6 +36,14 @@ export const AFTER_FIVE_TEST = "after_five_1";
 export const AFTER_FIVE_VERSIONS = ["a", "b", "c"] as const;
 export type AfterFiveVersion = (typeof AFTER_FIVE_VERSIONS)[number];
 
+/**
+ * Right after an answer that surprised them (`surprise.ts`), on any of the first five cards.
+ * a: "Next card" alone, as it was. b: "Ask a friend" beside it. (`share_1` is the score screen's.)
+ */
+export const SURPRISE_SEND_TEST = "share_2";
+export const SURPRISE_SEND_VERSIONS = ["a", "b"] as const;
+export type SurpriseSendVersion = (typeof SURPRISE_SEND_VERSIONS)[number];
+
 export const VERSIONS_STORE = "bl_guess_versions";
 
 /** The steps a version is compared on. The server refuses any other. */
@@ -51,7 +59,15 @@ const COUNTED = new Set([
   "card_6",
   "card_10",
   "card_15_finish",
+  "surprise",
+  "question_share",
 ]);
+
+/** Steps that only one test counts, so another test's messages never carry them. */
+const COUNTED_BY: Record<string, string> = {
+  surprise: SURPRISE_SEND_TEST,
+  question_share: SURPRISE_SEND_TEST,
+};
 
 interface AdTags {
   utm_source: string;
@@ -154,6 +170,8 @@ export function versionOf<V extends string>(test: string, versions: readonly V[]
 export const cardOneVersion = (round: string): CardOneVersion => versionOf(CARD_ONE_TEST, CARD_ONE_VERSIONS, round);
 export const cardOneWords = (round: string): CardOneWordsVersion =>
   versionOf(CARD_ONE_WORDS_TEST, CARD_ONE_WORDS_VERSIONS, round);
+export const surpriseSendVersion = (round: string): SurpriseSendVersion =>
+  versionOf(SURPRISE_SEND_TEST, SURPRISE_SEND_VERSIONS, round);
 export const afterFiveVersion = (round: string): AfterFiveVersion => versionOf(AFTER_FIVE_TEST, AFTER_FIVE_VERSIONS, round);
 
 /**
@@ -164,7 +182,8 @@ export const afterFiveVersion = (round: string): AfterFiveVersion => versionOf(A
 export function countVersionStep(step: string, round: string, tags: AdTags): void {
   // Nothing drawn or picked up: not an ad visitor's game, so the tab's storage isn't touched.
   if (drawn === null || !COUNTED.has(step) || isLooking()) return;
-  const rows = Object.entries(all()).filter(([, one]) => one.round === round);
+  const only = COUNTED_BY[step];
+  const rows = Object.entries(all()).filter(([test, one]) => one.round === round && (!only || only === test));
   const first = rows.find(([, one]) => one.tags)?.[1].tags ?? {
     utm_source: tags.utm_source,
     utm_content: tags.utm_content,

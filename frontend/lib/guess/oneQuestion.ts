@@ -17,6 +17,8 @@ export const ONE_QUESTION_TAG = "one_question";
  * While that screen offered only card 1 its links said `five_card_question`.
  */
 export const FIVE_CARD_SURPRISE_TAG = "five_card_surprise";
+/** One of the first five from an ad visitor, sent from the answer that had just surprised them. */
+export const CARD_SURPRISE_TAG = "card_surprise";
 /** The same, for a friend who opened an earlier day's question and went on to today's game. */
 export const ONE_QUESTION_NEXT_TAG = "one_question_next";
 

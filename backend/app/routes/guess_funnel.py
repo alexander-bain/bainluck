@@ -26,7 +26,9 @@ Privacy & safety invariants:
   Friends who open that link land on ``utm_source=share utm_content=one_question``,
   or on ``one_question_back`` when they had already answered that card. A
   ``question_share`` on one of those rows is a friend passing it on; whoever opens
-  that link lands on ``one_question_passed_on``.
+  that link lands on ``one_question_passed_on``. From an ad visitor it can also be any of the
+  first five cards, sent from an answer that had just surprised them: those friends land on
+  ``card_surprise``.
   Days stored before these steps existed read as 0.
 - Each stored count also writes one ``daily_funnel_count`` line to the private
   server log with that campaign row's running totals for the Pacific day. It
