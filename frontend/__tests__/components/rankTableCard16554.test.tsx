@@ -65,14 +65,16 @@ describe("the rank table card (#16554)", () => {
     ]);
   });
 
-  it("says which period it is about, how much of the list it shows, and whose chance is not in it", () => {
+  it("says which period it is about, how it is ordered, and which highest chance is not in it", () => {
     draw(<RankTableCard board={SONGS} />);
     const [card] = all("article");
     expect(named(card)).toBe("Songs of the week");
     expect(words(all("p", card))).toEqual([
       "This week · Chance of each place",
-      "5 of 20, by chance of #1 · The highest chance of #3, 24%, is not in this table",
+      "Listed by chance of #1 · The highest chance of #3, 24%, is not in this table",
     ]);
+    draw(<RankTableCard board={MODELS} />);
+    expect(words(all("p"))).toEqual(["End of January · Chance of each place", "Listed by chance of #1"]);
   });
 
   it("marks the highest chance of a place with more than a color", () => {

@@ -27,7 +27,6 @@ function Initials({ of }: { of: string }) {
 export const SONGS: RankBoard = {
   title: "Songs of the week",
   subject: "Song",
-  contenders: 20,
   places: places("This week", 990101, 0.43, 0.28, 0.24),
   rows: [
     { name: "Paper Lanterns", detail: "Ines Merrow", chances: chances(0.43, 0.21, 0.1) },
@@ -41,12 +40,11 @@ export const SONGS: RankBoard = {
 export const SHOWS: RankBoard = {
   title: "Most watched shows",
   subject: "Show",
-  contenders: 10,
-  places: places("This week", 990201, 0.58, 0.34, 0.27),
+  places: places("This week", 990201, 0.6, 0.34, 0.27),
   rows: [
-    { name: "The Long Thaw", art: <Initials of="LT" />, chances: chances(0.58, 0.22, 0.09) },
-    { name: "The Unusually Quiet Winter on Harbor Street", art: <Initials of="QW" />, chances: chances(0.21, 0.34, 0.18) },
-    { name: "Second Kitchen", art: <Initials of="SK" />, chances: chances(0.11, 0.19, 0.27) },
+    { name: "The Long Thaw", art: <Initials of="LT" />, chances: chances(0.6, 0.22, 0.09) },
+    { name: "The Unusually Quiet Winter on Harbor Street", art: <Initials of="QW" />, chances: chances(0.24, 0.34, 0.18) },
+    { name: "Second Kitchen", art: <Initials of="SK" />, chances: chances(0.14, 0.19, 0.27) },
     { name: "Low Tide", art: <Initials of="LO" />, chances: chances(0.004, 0.12, 0.19) },
   ],
 };
@@ -54,7 +52,6 @@ export const SHOWS: RankBoard = {
 export const MODELS: RankBoard = {
   title: "Best AI models",
   subject: "Model",
-  contenders: 12,
   places: places("End of January", 990301, 0.47, 0.33, 0.34),
   rows: [
     { name: "Juniper 4", detail: "Lab North", chances: chances(0.47, 0.33, 0.12) },
@@ -67,7 +64,6 @@ export const MODELS: RankBoard = {
 export const STANDINGS: RankBoard = {
   title: "Harbor Division",
   subject: "Team",
-  contenders: 5,
   places: places("Final standings", 990401, 0.62, 0.41, 0.38),
   rows: [
     { name: "Ashfern Otters", detail: "11–4", art: <Initials of="AO" />, chances: chances(0.62, 0.25, 0.09) },

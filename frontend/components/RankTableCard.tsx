@@ -2,8 +2,8 @@
  * #16554: who finishes #1, #2 and #3 on one list, side by side.
  *
  * `rankTable` decides whether the board is complete. When it is not, this draws no part of it, only
- * `otherwise`: the card that the surface already has for #1. The card names no source and no time;
- * a surface that shows them puts them around it.
+ * `otherwise`: the card that the surface already has for #1. The card names no source, no time and
+ * no number of contenders; a surface that shows them puts them around it.
  */
 
 import { ArrowUpRight } from "lucide-react";
@@ -93,7 +93,7 @@ export default function RankTableCard({ board, otherwise = null }: { board: Rank
       </div>
 
       <p className="mt-2 text-xs leading-relaxed text-text-secondary">
-        {table.shown}
+        Listed by chance of #1
         {table.elsewhere.map(({ label, highest }) => ` · The highest chance of ${label}, ${highest}, is not in this table`)}
       </p>
     </article>

@@ -365,8 +365,8 @@ function RankTableSection() {
     <section aria-label="Rank table" className="mt-14">
       <div className="text-sm font-semibold text-text-primary">Rank table · #1, #2, #3</div>
       <p className="mt-1 max-w-[760px] text-sm leading-relaxed text-text-secondary">
-        One market for each place on one list. Every name and number here is made up. When a place, a contender or a
-        chance is missing, the ordinary card for #1 stays, as in the last example.
+        One market for each place on one list. Every name and number here is made up. When a place, the favorite for #1
+        or a chance is missing, the ordinary card for #1 stays, as in the last example.
       </p>
       {/* On a phone the cards are as wide as in Discover. */}
       <div className="-mx-6 mt-3.5 grid items-start gap-3 sm:mx-0 [grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr))]">
