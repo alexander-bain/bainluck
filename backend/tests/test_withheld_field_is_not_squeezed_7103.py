@@ -216,8 +216,15 @@ def test_the_two_surfaces_gate_on_the_same_rule():
 
     from app.routes import futures as futures_route
 
-    for module in (futures_route, lf):
-        src = inspect.getsource(module)
-        assert "field_complete=prices_withheld == 0" in src, (
-            f"{module.__name__} must gate the squeeze on its own withheld count"
+    # #14071: the rule itself moved. The page had already stopped counting a fresh
+    # zero bid as a hole (`display_field_is_complete`), and this guard went on
+    # passing on a comment that still quoted the old line. Both serializers are
+    # asked for the call now, and for handing its answer to both steps.
+    for serializer in (futures_route._format_market_detail, lf._serialize_outcomes):
+        src = inspect.getsource(serializer)
+        assert "display_field_is_complete(" in src, (
+            f"{serializer.__name__} must ask the shared rule whether its field is complete"
+        )
+        assert src.count("field_complete=field_complete") >= 2, (
+            f"{serializer.__name__} must gate the comparison and the squeeze on that answer"
         )
