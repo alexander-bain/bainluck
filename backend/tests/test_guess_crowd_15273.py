@@ -39,9 +39,12 @@ class _Store:
         self.misses = 0
         self.read_status = None
         self.write_status = None
+        self.unreadable = set()
 
     async def read(self, _db, identity, **_kwargs):
         envelope = self.held.get(identity)
+        if identity in self.unreadable:
+            return EnvelopeRead(status="unavailable", tier="durable")
         status = self.read_status or ("ok" if envelope else "missing")
         return EnvelopeRead(status=status, tier="durable", envelope=envelope)
 
@@ -200,6 +203,16 @@ def test_a_day_with_a_count_never_reads_the_board(world):
     send(world, 5, day=yesterday)
     guess_crowd._reset_caches_for_tests()
     assert crowd(world).json()["players"] == 25
+
+
+@pytest.mark.parametrize("back", [0, 1, 7])
+def test_a_count_that_cannot_be_read_is_no_crowd_and_is_not_held(world, back):
+    day = TODAY - timedelta(days=back)
+    world.db.games = {TODAY - timedelta(days=n): [finished(5, (i, 0, 0)) for i in range(25)] for n in (1, 7)}
+    world.store.unreadable = {guess_crowd.snapshot_identity(day)}
+    assert crowd(world).status_code == 503
+    world.store.unreadable = set()
+    assert crowd(world).json()["players"] == 50
 
 
 def test_too_few_games_is_no_crowd_and_never_a_made_up_one(world):
