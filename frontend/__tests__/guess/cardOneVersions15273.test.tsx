@@ -263,7 +263,7 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
     expect(find("ad-visitor-identity")).not.toBeNull();
     expect(find("prompt")?.textContent).toBe(`${versus.prompt} Tap one.`);
     expect(find("between-halves")?.textContent).toBe("OR");
-    expect(find("identity-word")?.textContent).toBe("5 quick guesses, then your score");
+    expect(find("identity-row-guessing-game")?.textContent).toBe("5 quick guesses, then your score");
     expect(find("card-one-split")?.querySelectorAll("button")).toHaveLength(2);
     expect(find("tap-0")?.getAttribute("aria-label")).toBe(versus.options[0].label);
 
@@ -286,7 +286,7 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
     draw(0.9);
     await open(`/guess${AD}`);
     expect(find("ad-visitor-identity")).not.toBeNull();
-    expect(find("identity-word")?.textContent).toBe("Beat this clover in 5 guesses");
+    expect(find("identity-row-guessing-game")?.textContent).toBe("Beat this clover in 5 guesses");
     expect(find("prompt")?.textContent).toBe(`${versus.prompt} Tap one.`);
     expect(find("between-halves")?.querySelector("[data-pose]")?.getAttribute("data-pose")).toBe("picking");
     expect(find("card-one-split")?.querySelectorAll("button")).toHaveLength(2);

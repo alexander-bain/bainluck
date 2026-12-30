@@ -223,22 +223,6 @@ body {
   }
 }
 
-/* #15273: the clover between the two halves of an ad visitor's card 1 leans to one, then the other. */
-@keyframes clover-picks {
-  0%, 40%, 100% { transform: translateY(-5px) rotate(-10deg); }
-  50%, 90% { transform: translateY(5px) rotate(10deg); }
-}
-
-.clover-picks {
-  animation: clover-picks 2.4s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .clover-picks {
-    animation: none;
-  }
-}
-
 /* Probability transition */
 .probability-transition {
   transition: width var(--transition-probability);
@@ -299,6 +283,22 @@ body {
     transparent 80%);
   background-size: 200% 100%;
   animation: gold-shimmer 3s ease-in-out infinite;
+}
+
+/* #15273: the clover between the two halves of an ad visitor's card 1 leans to one, then the other. */
+@keyframes clover-picks {
+  0%, 40%, 100% { transform: translateY(-5px) rotate(-10deg); }
+  50%, 90% { transform: translateY(5px) rotate(10deg); }
+}
+
+.clover-picks {
+  animation: clover-picks 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .clover-picks {
+    animation: none;
+  }
 }
 
 /* Modal animations */
