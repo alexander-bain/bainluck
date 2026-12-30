@@ -1693,28 +1693,39 @@ export function useDailyGame({
     stepIsTaps(pack, 0);
   const adFiveCards = adScoreAfterFive && game.index + 1 === pack.perRound;
   // The version with rivals. Both are asked for with card 5, so the crowd is there with the score.
-  const wantsRivals =
-    adScoreAfterFive &&
+  const wantsBots =
+    adGame &&
     isToday &&
-    game.index + 1 >= pack.perRound &&
+    !isLegacyPack &&
+    game.here.length === 1 &&
+    (game.phase === "results" || game.index + 1 >= pack.perRound) &&
     versionOf(RIVALS_TEST, RIVALS_VERSIONS, pack.id) === "b";
+  // A finished game is saved in a group of its own, so only the crowd, which comes before that, asks for none.
+  const wantsCrowd = wantsBots && adScoreAfterFive;
   const [loadedCrowd, setLoadedCrowd] = useState<{ day: string; crowd: Crowd | null } | null>(null);
-  const crowd = wantsRivals && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
+  const crowd = wantsCrowd && loadedCrowd?.day === pack.id ? loadedCrowd.crowd : null;
   const [loadedBots, setLoadedBots] = useState<{ pack: GamePack; bots: BotGame[] } | null>(null);
-  const bots = wantsRivals && loadedBots?.pack === pack ? loadedBots.bots : NO_BOTS;
+  const bots = wantsBots && loadedBots?.pack === pack ? loadedBots.bots : NO_BOTS;
   useEffect(() => {
-    if (!wantsRivals) return;
+    if (!wantsCrowd) return;
     let current = true;
     void loadCrowd(pack.id).then((found) => {
       if (current) setLoadedCrowd({ day: pack.id, crowd: found });
     });
+    return () => {
+      current = false;
+    };
+  }, [wantsCrowd, pack.id]);
+  useEffect(() => {
+    if (!wantsBots) return;
+    let current = true;
     void loadBots(pack).then((found) => {
       if (current) setLoadedBots({ pack, bots: found });
     });
     return () => {
       current = false;
     };
-  }, [wantsRivals, pack]);
+  }, [wantsBots, pack]);
   // From then on, today counts for the streak of whoever is signed in, now or later on (570: A).
   // All fifteen are saved as a finished game instead.
   const adFiveCardsDone =
