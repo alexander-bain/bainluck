@@ -175,10 +175,77 @@ def test_first_reads_a_title_by_its_whole_words():
     assert unmet("first:champ", page={"futures": [_card(1, "HBL Champion")]}) == ["first:champ"]
 
 
+def test_an_exact_wording_is_met_only_by_a_title_that_says_nothing_more():
+    """#16893. "HBL: 2031 East Champion" holds "hbl champion" and is a conference's
+    board. Written "=", a wording takes a title with no other word but its year."""
+    marker = "first:=hbl champion|=hbl harbor bowl winner"
+    for title in ("2031 HBL Champion", "HBL: 2031 Champion", "HBL Harbor Bowl Winner", "hbl champion?"):
+        assert unmet(marker, page={"futures": [_card(1, title)]}) == [], title
+    for title in (
+        "HBL: 2031 East Champion",
+        "HBL: 2031 West Champion",
+        "HBL: East North Champion",
+        "HBL: 2031 Champion Winning Conference",
+        "Harbor Bowl LXV MVP Winner",
+        "HBL Harbor Bowl Coin Toss Winner",
+        "WHBL: 2031 Champion",
+        "HBL Champion Coach",
+        "HBL",
+        "2031",
+        "",
+    ):
+        assert unmet(marker, page={"futures": [_card(1, title)]}) == [marker], title
+    # one wording exact and one not: each is read its own way
+    mixed = "first:=hbl champion|harbor bowl"
+    assert unmet(mixed, page={"futures": [_card(1, "Harbor Bowl LXV MVP Winner")]}) == []
+    assert unmet(mixed, page={"futures": [_card(1, "HBL: 2031 East Champion")]}) == [mixed]
+    # without "=" a wording is read as it always was
+    loose = "first:hbl champion"
+    assert unmet(loose, page={"futures": [_card(1, "HBL: 2031 East Champion")]}) == []
+    assert unmet("first:=", page={"futures": [_card(1, "2031")]}) == ["first:="]
+    assert family_markers_noted({"futures": [_card(1, "HBL: 2031 East Champion")]}, (marker,)) == [
+        f"{marker}: the page opens with 'HBL: 2031 East Champion'"
+    ]
+
+
+def test_the_three_title_checks_are_not_met_by_a_narrower_board_at_the_head_of_the_page():
+    """#16893 (Checker). Every board the title's search can reach that is not the
+    champion's, as the page prints it, at the head of the page with the champion's
+    board second: none meets a title check. Both of the champion's titles do."""
+    from app.utils.market_label_normalization import rewrite_venue_league_vocabulary
+
+    asked = dict(GOLD_FAMILY)
+    narrower = [
+        *[f"Will Brand {i} run an Ad during Super Bowl LXV?" for i in range(8)],
+        *[f"Will Person {i} attend Super Bowl LXV?" for i in range(6)],
+        "Super Bowl LXV MVP Winner",
+        "Pro Football: 2030 NFC Champion",
+        "Pro Football: 2030 AFC Champion",
+        "Super Bowl LXV Coin Toss Winner",
+        "Pro Football Championship MVP?",
+        "Pro Football: AFC North Champion",
+        "Pro Football: 2027 Champion Winning Conference",
+        "NFL Conference Championship Qualifiers",
+    ]
+    champions = ["2027 Pro Football Champion", "Pro Football: 2027 Champion", "NFL Super Bowl Winner"]
+    printed = [rewrite_venue_league_vocabulary(title) for title in narrower]
+    assert "NFL: 2030 NFC Champion" in printed and "NFL: 2030 AFC Champion" in printed
+    missed = 0
+    for query in ("super bowl", "who will win the super bowl", "super bowl winner"):
+        for title in printed:
+            page = {"futures": [_card(1, title), _card(2, "NFL Super Bowl Winner")]}
+            assert family_markers_unmet(page, asked[query]) == list(asked[query]), (query, title)
+            missed += 1
+        for title in champions:
+            page = {"futures": [_card(1, rewrite_venue_league_vocabulary(title))]}
+            assert family_markers_unmet(page, asked[query]) == [], (query, title)
+    assert missed == 3 * 22
+
+
 def test_the_winner_questions_ask_for_the_winner_board_first():
     asked = dict(GOLD_FAMILY)
     for query in ("who will win the super bowl", "super bowl winner"):
-        assert asked[query] == ("first:nfl champion|nfl super bowl winner",)
+        assert asked[query] == ("first:=nfl champion|=nfl super bowl winner",)
     assert asked["who will win march madness"] == ("first:college basketball champion",)
     assert asked["world series winner"] == ("first:mlb champion",)
 
@@ -197,7 +264,7 @@ def test_the_bare_names_of_the_marquee_championships_ask_for_it_first_too():
     """Ruled by the owner: "super bowl" alone opens with the champion's board. Asked nightly
     for the four whose board's title was read on the catalog copy."""
     asked = dict(GOLD_FAMILY)
-    assert "first:nfl champion|nfl super bowl winner" in asked["super bowl"]
+    assert "first:=nfl champion|=nfl super bowl winner" in asked["super bowl"]
     assert "first:college basketball champion" in asked["march madness"]
     assert "first:nba champion" in asked["nba finals"]
     assert "first:mlb champion" in asked["world series"]
@@ -410,7 +477,8 @@ def page_meeting(markers):
         if kind == "market":
             page["futures"].append(card(text))
         elif kind == "first":
-            page["futures"].insert(0, card(text))
+            # the title of its first wording: "=a b|c d" is met by a card titled "a b"
+            page["futures"].insert(0, card(text.split("|")[0].removeprefix("=")))
         elif kind == "names":
             page["futures"][-1]["matched_outcome"] = {"name": text, "probability": 0.02}
         elif kind == "team":
@@ -470,12 +538,14 @@ async def test_a_miss_on_the_first_market_names_the_market_that_led():
     assert result["failures"] == [
         {
             "query": "super bowl",
-            "detail": "'super bowl' does not show: first:nfl champion|nfl super bowl winner "
-            "(first:nfl champion|nfl super bowl winner: the page opens with 'Harbor Bowl coin toss')",
+            "detail": "'super bowl' does not show: first:=nfl champion|=nfl super bowl winner "
+            "(first:=nfl champion|=nfl super bowl winner: the page opens with 'Harbor Bowl coin toss')",
         }
     ]
     [read] = [r for r in result["evidence"]["per_entity"] if r["query"] == "super bowl"]
-    assert read["noted"] == ["first:nfl champion|nfl super bowl winner: the page opens with 'Harbor Bowl coin toss'"]
+    assert read["noted"] == [
+        "first:=nfl champion|=nfl super bowl winner: the page opens with 'Harbor Bowl coin toss'"
+    ]
 
 
 async def test_an_option_named_with_no_price_files_nothing_and_is_in_the_evidence():

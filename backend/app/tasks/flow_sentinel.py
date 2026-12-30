@@ -242,7 +242,8 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
 #   (query, markers): every marker must hold.
 #     "market:<words>"  a market card whose title holds every word
 #     "first:<words>"   the title of the FIRST market card the page draws holds every word,
-#                       as whole words; "a b|c d" is met by either wording
+#                       as whole words; "a b|c d" is met by either wording, and "=a b" only
+#                       by a title with no other word but a number (its year)
 #     "names:<text>"    ...and that card names this option: `matched_outcome`, or the
 #                       option the card leads with. Follows a "market:" marker.
 #     "team:<text>"     the first team card's name holds the text
@@ -265,6 +266,8 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
 # NFL Champion", and it is what the page opens with while the reviewed board is not
 # current. Either title is the champion's board, so "first:" takes either. A title is
 # read by its whole words: "WNBA Champion" held "nba champion" letter for letter.
+# And these three are asked exactly ("="): "NFL: 2030 NFC Champion" holds "nfl" and
+# "champion" too, and a conference's board at the head of the page is not the title's.
 #
 # NAMED WITH NO PRICE IS NOT A MISS OF SEARCH (#16893). The night it was filed, "stanford march
 # madness" failed "names:stanford": the board was found and Stanford's line was on it, and
@@ -289,13 +292,13 @@ GOLD_FAMILY: tuple[tuple[str, tuple[str, ...]], ...] = (
     # A winner question opens with the board that says who wins (#14073), not with the
     # ad, halftime and attendance markets that only hold the event's name. The bare name
     # of a marquee championship asks for its winner too (ruled 2026-12-27).
-    ("super bowl", ("first:nfl champion|nfl super bowl winner",)),
+    ("super bowl", ("first:=nfl champion|=nfl super bowl winner",)),
     # Its ad and halftime markets, which no venue titles the way a fan types them.
     ("super bowl ads", ("shows",)),
     ("super bowl commercials", ("shows",)),
     ("super bowl halftime", ("market:halftime",)),
-    ("who will win the super bowl", ("first:nfl champion|nfl super bowl winner",)),
-    ("super bowl winner", ("first:nfl champion|nfl super bowl winner",)),
+    ("who will win the super bowl", ("first:=nfl champion|=nfl super bowl winner",)),
+    ("super bowl winner", ("first:=nfl champion|=nfl super bowl winner",)),
     ("who will win march madness", ("first:college basketball champion",)),
     ("world series winner", ("first:mlb champion",)),
     ("chiefs super bowl", ("market:nfl champion", "names:kansas city",)),
@@ -512,12 +515,19 @@ _TITLE_WORD = re.compile(r"[^\W_]+")
 
 
 def _title_holds_a_wording(title: str, wordings: str) -> bool:
-    """One of the "|"-separated wordings has every word among the title's whole words."""
+    """One of the "|"-separated wordings has every word among the title's whole words.
+
+    A wording written "=a b" is met only by a title that says nothing more: every
+    word of the title that is not a number is one of the wording's. "NFL: 2030 NFC
+    Champion" holds "nfl champion" and is a conference's board, not the title's.
+    """
     held = set(_TITLE_WORD.findall(title.lower()))
-    return any(
-        bool(words) and set(words) <= held
-        for words in (wording.split() for wording in wordings.split("|"))
-    )
+    said = {word for word in held if not word.isdigit()}
+    for wording in wordings.split("|"):
+        words = set(wording.removeprefix("=").split())
+        if words and words <= held and (not wording.startswith("=") or said <= words):
+            return True
+    return False
 
 
 def _family_marker_reading(payload: Any, markers: tuple[str, ...]) -> tuple[list[str], list[str]]:
