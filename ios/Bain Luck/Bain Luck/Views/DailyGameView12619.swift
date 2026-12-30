@@ -36,6 +36,7 @@ struct DailyGameView12619: View {
     private let comeBackDismissStore: DailyGameComeBackDismissStore15642
     private let initialNotificationsAuthorized: Bool?
     private let initialMorningReminderEnabled: Bool?
+    private let friendCardLink15273: DailyFriendCardLink15273?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.followManager295A) private var followManager
@@ -169,7 +170,8 @@ struct DailyGameView12619: View {
         initialReminderSchedulingFailed: Bool = false,
         initialMoreDetailsExpanded15642: Bool = false,
         initialYourCardsExpanded15642: Bool = false,
-        initialComeBackReminderDismissed15642: Bool? = nil
+        initialComeBackReminderDismissed15642: Bool? = nil,
+        friendCardLink15273: DailyFriendCardLink15273? = nil
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -200,6 +202,7 @@ struct DailyGameView12619: View {
         self.onExploreDiscover = onExploreDiscover
         self.initialNotificationsAuthorized = initialNotificationsAuthorized
         self.initialMorningReminderEnabled = initialMorningReminderEnabled
+        self.friendCardLink15273 = friendCardLink15273
         self._notificationsAuthorizedState = State(initialValue: initialNotificationsAuthorized ?? false)
         self._morningReminderEnabledState = State(initialValue: initialMorningReminderEnabled ?? morningReminder.isEnabled)
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
@@ -1624,6 +1627,30 @@ struct DailyGameView12619: View {
                 }
             }
 
+            if let friendLink = friendCardLink15273,
+               let myGuess = reveal.guess,
+               friendLink.day == (vm.edition?.day ?? pack.id),
+               friendLink.cardIndex == vm.currentIndex,
+               DailyGameScoring12619.isTap(card),
+               DailyGameScoring12619.isValidGuess(card, guess: friendLink.ask) {
+                let friendSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: friendLink.ask)
+                let compareLine = DailyFriendCardLink15273.comparePicks(
+                    mine: myGuess,
+                    friend: friendLink.ask,
+                    right: DailyGameScoring12619.fullGuess(card)
+                )
+                Text("Friend said \(friendSummary). \(compareLine)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DS.blueReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DS.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .accessibilityIdentifier("dailyGame12619.friendCardComparison")
+            }
+
             if vm.canAdvanceCurrentReveal {
                 Button {
                     vm.advanceAfterReveal()
@@ -2696,10 +2723,12 @@ struct DailyGameView12619: View {
 
     private func sendChallengeHeroCard(pack: DailyGamePack12619) -> some View {
         let highlights = DailyGameCallHighlights.compute(pack: pack, answers: vm.answers)
+        let shareableSingleCards = DailyGameCallHighlights.shareableSingleCardHighlights(pack: pack, answers: vm.answers)
         let hasDistinctTwist: Bool = {
             guard let s = highlights.sharpestCall, let t = highlights.biggestTwist else { return false }
             return s.id != t.id
         }()
+        let activeShareMode: DailyGameShareMode = shareableSingleCards.isEmpty ? .allFifteen : shareMode15273
 
         return VStack(alignment: .leading, spacing: 10) {
             Text(DailyGameCopy12619.challengeHeading(score: vm.totalPoints))
@@ -2746,17 +2775,22 @@ struct DailyGameView12619: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dailyGame12619.callHighlights")
 
-                shareModeToggle15273
+                if !shareableSingleCards.isEmpty {
+                    shareModeToggle15273
+                }
             }
 
-            if shareMode15273 == .singleCard, let sharpest = highlights.sharpestCall {
-                let twistLabel = highlights.isPerfectRun ? "Closest call" : "Biggest twist"
+            if activeShareMode == .singleCard, let firstShareable = shareableSingleCards.first {
+                let secondShareable = shareableSingleCards.count >= 2 ? shareableSingleCards[1] : nil
                 let chosenHighlight: DailyGameCallHighlightCard = (
-                    selectedSingleCardIsTwist15273 ? highlights.biggestTwist : sharpest
-                ) ?? sharpest
+                    selectedSingleCardIsTwist15273 ? secondShareable : firstShareable
+                ) ?? firstShareable
 
-                if hasDistinctTwist {
-                    singleCardChoiceRow15273(twistLabel: twistLabel)
+                if let secondShareable {
+                    singleCardChoiceRow15273(
+                        firstLabel: "Card \(firstShareable.cardIndex + 1): \(firstShareable.card.short)",
+                        secondLabel: "Card \(secondShareable.cardIndex + 1): \(secondShareable.card.short)"
+                    )
                 }
 
                 Button {
@@ -2910,16 +2944,16 @@ struct DailyGameView12619: View {
     }
 
     @ViewBuilder
-    private func singleCardChoiceRow15273(twistLabel: String) -> some View {
+    private func singleCardChoiceRow15273(firstLabel: String, secondLabel: String) -> some View {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(spacing: 6) {
-                singleCardChoicePill15273(isTwist: false, title: "Your sharpest call")
-                singleCardChoicePill15273(isTwist: true, title: twistLabel)
+                singleCardChoicePill15273(isTwist: false, title: firstLabel)
+                singleCardChoicePill15273(isTwist: true, title: secondLabel)
             }
         } else {
             HStack(spacing: 6) {
-                singleCardChoicePill15273(isTwist: false, title: "Your sharpest call")
-                singleCardChoicePill15273(isTwist: true, title: twistLabel)
+                singleCardChoicePill15273(isTwist: false, title: firstLabel)
+                singleCardChoicePill15273(isTwist: true, title: secondLabel)
             }
         }
     }
@@ -6570,7 +6604,8 @@ struct DailyGameTabHost12619: View {
             onExploreDiscover: {
                 navCoordinator.playDoorPath = []
                 navCoordinator.selectedTab = .discover
-            }
+            },
+            friendCardLink15273: groupCode == nil ? navCoordinator.pendingDailyFriendCardLink15273 : nil
         )
     }
 

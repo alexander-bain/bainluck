@@ -145,10 +145,91 @@ nonisolated struct DailyGameCallHighlights: Equatable, Sendable {
         return isToday ? "#\(rank) of \(totalCount) today" : "#\(rank) of \(totalCount)"
     }
 
-    /// Canonical outgoing single-card share URL (`https://www.bainluck.com/guess?day=...&c=...&ask=...`).
-    /// Does not include any group code or world-answer spoiler.
+    /// Web and native single-card friend pages currently support tap cards 1 through 5
+    /// (`frontend/lib/guess/oneQuestion.ts`: `readCardNumber` `^[1-5]$` + `isTap`).
+    static let supportedSingleCardNumbers = 1...5
+
+    /// True when the receiving web/iOS single-card page can open and compare `card` at `cardIndex`.
+    static func isSingleCardShareSupported(card: DailyGameCard12619, cardIndex: Int) -> Bool {
+        supportedSingleCardNumbers.contains(cardIndex + 1) && DailyGameScoring12619.isTap(card)
+    }
+
+    /// Up to two distinct highlights that the receiving web/iOS single-card page can actually open.
+    /// Keeps the overall Call Sheet highlights across all 15 cards while restricting `"Send this card"`
+    /// choices strictly to supported tap cards in positions 1...5.
+    static func shareableSingleCardHighlights(
+        pack: DailyGamePack12619,
+        answers: [Int?]
+    ) -> [DailyGameCallHighlightCard] {
+        var candidates: [DailyGameCallHighlightCard] = []
+        let limit = min(supportedSingleCardNumbers.upperBound, pack.cards.count)
+        for idx in 0..<limit {
+            let card = pack.cards[idx]
+            guard isSingleCardShareSupported(card: card, cardIndex: idx),
+                  idx < answers.count,
+                  DailyGameScoring12619.isValidGuess(card, guess: answers[idx]),
+                  let validGuess = answers[idx] else {
+                continue
+            }
+            candidates.append(
+                DailyGameCallHighlightCard(
+                    id: card.id,
+                    cardIndex: idx,
+                    card: card,
+                    guess: validGuess,
+                    points: DailyGameScoring12619.pointsFor(card, guess: validGuess),
+                    maxPoints: DailyGameScoring12619.fullPoints(card),
+                    miss: highlightMiss(for: card, guess: validGuess),
+                    hardnessScore: hardnessScore(for: card),
+                    yourCallDisplay: yourCallDisplayLabel(for: card, guess: validGuess),
+                    worldDisplay: worldDisplayLabel(for: card)
+                )
+            )
+        }
+        guard !candidates.isEmpty else { return [] }
+
+        let overall = compute(pack: pack, answers: answers)
+        var picked: [DailyGameCallHighlightCard] = []
+        if let sharpest = overall.sharpestCall,
+           let match = candidates.first(where: { $0.id == sharpest.id }) {
+            picked.append(match)
+        }
+        if let twist = overall.biggestTwist,
+           let match = candidates.first(where: { $0.id == twist.id }),
+           !picked.contains(where: { $0.id == match.id }) {
+            picked.append(match)
+        }
+
+        if picked.isEmpty {
+            let best = candidates.sorted { a, b in
+                if a.points != b.points { return a.points > b.points }
+                if a.miss != b.miss { return a.miss < b.miss }
+                if a.hardnessScore != b.hardnessScore { return a.hardnessScore > b.hardnessScore }
+                return a.cardIndex < b.cardIndex
+            }[0]
+            picked.append(best)
+        }
+        if picked.count == 1 {
+            let remaining = candidates.filter { $0.id != picked[0].id }
+            if let second = remaining.sorted(by: { a, b in
+                if a.miss != b.miss { return a.miss > b.miss }
+                if a.points != b.points { return a.points < b.points }
+                if a.hardnessScore != b.hardnessScore { return a.hardnessScore > b.hardnessScore }
+                return a.cardIndex < b.cardIndex
+            }).first {
+                picked.append(second)
+            }
+        }
+        return picked
+    }
+
+    /// Canonical outgoing single-card share URL
+    /// (`https://www.bainluck.com/guess?day=...&card=<1..5>&c=...&ask=...`).
+    /// Emits `card=<1-based index>` so `frontend/lib/guess/oneQuestion.ts` and the native app
+    /// open the exact selected card instead of defaulting to card 1.
     static func singleCardShareURL(
         card: DailyGameCard12619,
+        cardIndex: Int,
         guess: Int?,
         day: String?
     ) -> URL {
@@ -156,6 +237,9 @@ nonisolated struct DailyGameCallHighlights: Equatable, Sendable {
         let trimmedDay = day?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let trimmedDay, !trimmedDay.isEmpty {
             params.append(("day", trimmedDay))
+        }
+        if supportedSingleCardNumbers.contains(cardIndex + 1) {
+            params.append(("card", String(cardIndex + 1)))
         }
         params.append(("c", card.id))
         if let guess, DailyGameScoring12619.isValidGuess(card, guess: guess) {
@@ -179,7 +263,12 @@ nonisolated struct DailyGameCallHighlights: Equatable, Sendable {
         highlight: DailyGameCallHighlightCard,
         day: String?
     ) -> String {
-        let url = singleCardShareURL(card: highlight.card, guess: highlight.guess, day: day)
+        let url = singleCardShareURL(
+            card: highlight.card,
+            cardIndex: highlight.cardIndex,
+            guess: highlight.guess,
+            day: day
+        )
         return "\(highlight.card.prompt) My call: \(highlight.yourCallDisplay). What is your call?\n\(url.absoluteString)"
     }
 

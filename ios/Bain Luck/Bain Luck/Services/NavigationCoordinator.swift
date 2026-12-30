@@ -2,6 +2,69 @@ import Combine
 import Foundation
 import SwiftUI
 
+/// Parsed `/guess?day=YYYY-MM-DD&card=<1..5>&ask=<0..9>` single-card friend link (`#15273`),
+/// mirroring `frontend/lib/guess/oneQuestion.ts` (`readCardNumber`, `readAsk`, `comparePicks`).
+nonisolated struct DailyFriendCardLink15273: Equatable, Sendable, Hashable {
+    let day: String
+    let cardNumber: Int
+    let cardIndex: Int
+    let ask: Int
+
+    private static let isoDayRegex = try! NSRegularExpression(pattern: "^\\d{4}-\\d{2}-\\d{2}$")
+
+    static func parse(queryItems: [URLQueryItem]?) -> DailyFriendCardLink15273? {
+        guard let queryItems, !queryItems.isEmpty else { return nil }
+        if let rawGroup = queryItems.first(where: { $0.name == "group" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawGroup.isEmpty {
+            return nil
+        }
+        guard let rawDay = queryItems.first(where: { $0.name == "day" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              isoDayRegex.firstMatch(in: rawDay, range: NSRange(location: 0, length: rawDay.utf16.count)) != nil else {
+            return nil
+        }
+        guard let rawAsk = queryItems.first(where: { $0.name == "ask" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              rawAsk.count == 1,
+              let askScalar = rawAsk.unicodeScalars.first,
+              ("0"..."9").contains(askScalar),
+              let ask = Int(rawAsk) else {
+            return nil
+        }
+        let rawCard = queryItems.first(where: { $0.name == "card" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cardNumber: Int
+        if rawCard == nil || rawCard?.isEmpty == true {
+            cardNumber = 1
+        } else if let rawCard, rawCard.count == 1, let card = Int(rawCard),
+                  DailyGameCallHighlights.supportedSingleCardNumbers.contains(card) {
+            cardNumber = card
+        } else {
+            return nil
+        }
+        return DailyFriendCardLink15273(
+            day: rawDay,
+            cardNumber: cardNumber,
+            cardIndex: cardNumber - 1,
+            ask: ask
+        )
+    }
+
+    static func comparePicks(mine: Int, friend: Int, right: Int) -> String {
+        if mine == friend {
+            return mine == right ? "You and your friend both got it." : "You and your friend both missed it."
+        }
+        if mine == right {
+            return "You got it. Your friend didn't."
+        }
+        if friend == right {
+            return "Your friend got this one."
+        }
+        return "Neither of you got it."
+    }
+}
+
 /// Tab identifiers for programmatic tab switching.
 enum AppTab: Int, Hashable {
     case feed = 0
@@ -87,6 +150,7 @@ final class NavigationCoordinator: ObservableObject {
     )
     @Published var activeDailyGameGroupCode: String?
     @Published var linkedEarlierBoard: DailyGameGroupBoardLogic12619.EarlierBoard?
+    @Published var pendingDailyFriendCardLink15273: DailyFriendCardLink15273?
     @Published var playDoorPath: [PlayDoorRoute14973] = []
     @Published var showBugReport = false
     @Published var liveGameTitle: String = "Bain Luck"
@@ -504,6 +568,7 @@ final class NavigationCoordinator: ObservableObject {
                 case "showdown":
                     linkedEarlierBoard = nil
                     activeDailyGameGroupCode = nil
+                    pendingDailyFriendCardLink15273 = nil
                     if let roundCode = ShowdownLinkURL15350.roundCode(from: url) {
                         playDoorPath = [.showdownLink(roundCode: roundCode)]
                     } else {
@@ -515,6 +580,7 @@ final class NavigationCoordinator: ObservableObject {
                 case "rodeo", "known-for-rodeo":
                     linkedEarlierBoard = nil
                     activeDailyGameGroupCode = nil
+                    pendingDailyFriendCardLink15273 = nil
                     playDoorPath = [.rodeo]
                     pendingRoute = nil
                     selectedTab = .play
@@ -522,6 +588,7 @@ final class NavigationCoordinator: ObservableObject {
                 case "start":
                     linkedEarlierBoard = nil
                     activeDailyGameGroupCode = nil
+                    pendingDailyFriendCardLink15273 = nil
                     playDoorPath = []
                     pendingRoute = nil
                     selectedTab = .play
@@ -539,6 +606,9 @@ final class NavigationCoordinator: ObservableObject {
             )
             activeDailyGameGroupCode = linkedEarlierBoard == nil &&
                 DailyGameGroupBoardLogic12619.isValidGroupCode(rawGroup) ? rawGroup : nil
+            pendingDailyFriendCardLink15273 = (linkedEarlierBoard == nil && activeDailyGameGroupCode == nil)
+                ? DailyFriendCardLink15273.parse(queryItems: queryItems)
+                : nil
             playDoorPath = (linkedEarlierBoard == nil && activeDailyGameGroupCode == nil) ? [.daily] : []
             pendingRoute = nil
             selectedTab = .play

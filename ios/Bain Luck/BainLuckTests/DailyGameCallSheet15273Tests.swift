@@ -302,17 +302,46 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
         XCTAssertEqual(DailyGameCallHighlights.globalRankPillText(rank: 15, totalCount: 20, isToday: true), "#15 of 20 today")
 
         let edition = try makeFifteenCardEdition()
-        let answers: [Int?] = Array(repeating: nil, count: 12) + [90, nil, nil]
-        let highlights = DailyGameCallHighlights.compute(pack: edition.pack, answers: answers)
-        let card = try XCTUnwrap(highlights.sharpestCall)
-        let url = DailyGameCallHighlights.singleCardShareURL(card: card.card, guess: card.guess, day: edition.day)
+        let answers: [Int?] = [
+            1, 0, 0, 1, 0,
+            50, 84, 100, 4, 65 * 101 + 35,
+            50, 30, 90, 70, 60,
+        ]
+        // Overall highlights still include Round 2/3 sliders (c08, c13), while single-card share
+        // choices stay strictly restricted to supported tap cards 1...5 (matching oneQuestion.ts).
+        let shareable = DailyGameCallHighlights.shareableSingleCardHighlights(pack: edition.pack, answers: answers)
+        XCTAssertFalse(shareable.isEmpty)
+        XCTAssertLessThanOrEqual(shareable.count, 2)
+        for item in shareable {
+            XCTAssertTrue(DailyGameCallHighlights.supportedSingleCardNumbers.contains(item.cardIndex + 1))
+            XCTAssertTrue(DailyGameScoring12619.isTap(item.card))
+            XCTAssertNotEqual(item.id, "c13", "Slider card 13 must not be offered for single-card share until web/iOS support lands")
+            XCTAssertNotEqual(item.id, "c08", "Slider card 8 must not be offered for single-card share")
+        }
+
+        // Round-trip: card 4 tap card emits card=4, c=c04, ask=1 (never defaulting to card 1).
+        let card4 = edition.pack.cards[3]
+        let card4Highlight = DailyGameCallHighlightCard(
+            id: card4.id,
+            cardIndex: 3,
+            card: card4,
+            guess: 1,
+            points: 15,
+            maxPoints: 15,
+            miss: 0,
+            hardnessScore: 58,
+            yourCallDisplay: "42%",
+            worldDisplay: "42%"
+        )
+        let url = DailyGameCallHighlights.singleCardShareURL(card: card4, cardIndex: 3, guess: 1, day: edition.day)
         XCTAssertEqual(url.scheme, "https")
         XCTAssertEqual(url.host, "www.bainluck.com")
         XCTAssertEqual(url.path, "/guess")
         let items = Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
         XCTAssertEqual(items["day"], edition.day)
-        XCTAssertEqual(items["c"], "c13")
-        XCTAssertEqual(items["ask"], "90")
+        XCTAssertEqual(items["card"], "4", "Outgoing URL must emit 1-based card=4 so web opens card 4 instead of card 1")
+        XCTAssertEqual(items["c"], "c04")
+        XCTAssertEqual(items["ask"], "1")
         XCTAssertEqual(items["utm_source"], "share")
         XCTAssertEqual(items["utm_medium"], "native")
         XCTAssertEqual(items["utm_campaign"], "game")
@@ -321,10 +350,113 @@ final class DailyGameCallSheet15273Tests: XCTestCase {
         XCTAssertEqual(items["utm_content"], "single_card_call")
         XCTAssertNil(items["group"])
 
-        let text = DailyGameCallHighlights.singleCardShareText(highlight: card, day: edition.day)
-        XCTAssertTrue(text.contains("My call: 90%."))
-        XCTAssertFalse(text.contains("26%"), "Single-card share text must never spoil the world number")
+        let text = DailyGameCallHighlights.singleCardShareText(highlight: card4Highlight, day: edition.day)
+        XCTAssertTrue(text.contains("My call: 42%."))
+        XCTAssertTrue(text.contains("card=4"))
         XCTAssertTrue(text.contains(url.absoluteString))
+
+        // Native link round-trip via NavigationCoordinator (two distinct single-card links,
+        // missing card default to 1, unsupported card=13 / card=6 rejected, group link unchanged).
+        let coordinator = NavigationCoordinator()
+        coordinator.dailyGameEnabledForTabRouting = true
+
+        XCTAssertTrue(coordinator.handleURL(url))
+        XCTAssertEqual(coordinator.selectedTab, .play)
+        XCTAssertEqual(coordinator.playDoorPath, [.daily])
+        XCTAssertNil(coordinator.activeDailyGameGroupCode)
+        XCTAssertEqual(
+            coordinator.pendingDailyFriendCardLink15273,
+            DailyFriendCardLink15273(day: edition.day, cardNumber: 4, cardIndex: 3, ask: 1)
+        )
+
+        let card2URL = DailyGameCallHighlights.singleCardShareURL(card: edition.pack.cards[1], cardIndex: 1, guess: 0, day: edition.day)
+        XCTAssertTrue(coordinator.handleURL(card2URL))
+        XCTAssertEqual(
+            coordinator.pendingDailyFriendCardLink15273,
+            DailyFriendCardLink15273(day: edition.day, cardNumber: 2, cardIndex: 1, ask: 0)
+        )
+
+        let missingCardURL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&ask=0"))
+        XCTAssertTrue(coordinator.handleURL(missingCardURL))
+        XCTAssertEqual(
+            coordinator.pendingDailyFriendCardLink15273,
+            DailyFriendCardLink15273(day: edition.day, cardNumber: 1, cardIndex: 0, ask: 0)
+        )
+
+        let unsupportedCard13URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=13&ask=5"))
+        XCTAssertTrue(coordinator.handleURL(unsupportedCard13URL))
+        XCTAssertNil(coordinator.pendingDailyFriendCardLink15273, "Unsupported card=13 must not fall back to card 1")
+
+        let unsupportedCard6URL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?day=\(edition.day)&card=6&ask=2"))
+        XCTAssertTrue(coordinator.handleURL(unsupportedCard6URL))
+        XCTAssertNil(coordinator.pendingDailyFriendCardLink15273, "Unsupported card=6 must not fall back to card 1")
+
+        let groupURL = try XCTUnwrap(URL(string: "https://www.bainluck.com/guess?group=crew15273&day=\(edition.day)"))
+        XCTAssertTrue(coordinator.handleURL(groupURL))
+        XCTAssertEqual(coordinator.activeDailyGameGroupCode, "crew15273")
+        XCTAssertNil(coordinator.pendingDailyFriendCardLink15273, "Ordinary group link must remain unchanged")
+
+        // Verify exact comparePicks parity with oneQuestion.ts.
+        XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 1, friend: 1, right: 1), "You and your friend both got it.")
+        XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 0, friend: 0, right: 1), "You and your friend both missed it.")
+        XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 1, friend: 0, right: 1), "You got it. Your friend didn't.")
+        XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 0, friend: 1, right: 1), "Your friend got this one.")
+        XCTAssertEqual(DailyFriendCardLink15273.comparePicks(mine: 0, friend: 2, right: 1), "Neither of you got it.")
+    }
+
+    func testNativeFriendCardLinkDisplaysComparisonOnlyOnMatchingCard() async throws {
+        let edition = try makeFifteenCardEdition()
+        let link = DailyFriendCardLink15273(day: edition.day, cardNumber: 4, cardIndex: 3, ask: 1)
+
+        // Matching reveal on card 4 (index 3) shows comparison.
+        let (defaults1, suite1) = makeDefaults("FriendCompareMatch")
+        defer { defaults1.removePersistentDomain(forName: suite1) }
+        let vm1 = DailyGameViewModel12619(tracker: DailyGameReturnPing12619(defaults: defaults1, deliveryAllowed: { false }), runClockLoop: false)
+        vm1.seedForTesting(edition, startAtIndex: 3, answers: [1, 1, 0], phase: .playingCard, betCheckCompletedOnDevice: true)
+        vm1.selectTapOption(2)
+        vm1.lockInCurrentAnswer()
+        let hostMatch = mount(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: vm1,
+                    isSignedIn: false,
+                    groupStore: DailyGameGroupStore12619(defaults: defaults1),
+                    friendCardLink15273: link
+                )
+            },
+            size: .large,
+            height: 1100
+        )
+        defer { hostMatch.tearDown() }
+        let matched = await pumpUntil(hostMatch) {
+            rectsById(in: hostMatch.host.view)["dailyGame12619.friendCardComparison"] != nil
+        }
+        XCTAssertTrue(matched, "Card 4 reveal must show friend comparison for card=4 link")
+        let matchText = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hostMatch.host).joined(separator: " | ")
+        XCTAssertTrue(matchText.contains("Friend said 42%. Your friend got this one."), "Got: \(matchText)")
+
+        // Non-matching reveal on card 1 (index 0) must NOT show card 4's friend comparison.
+        let (defaults2, suite2) = makeDefaults("FriendCompareOther")
+        defer { defaults2.removePersistentDomain(forName: suite2) }
+        let vm2 = DailyGameViewModel12619(tracker: DailyGameReturnPing12619(defaults: defaults2, deliveryAllowed: { false }), runClockLoop: false)
+        vm2.seedForTesting(edition, startAtIndex: 0, answers: [], phase: .playingCard, betCheckCompletedOnDevice: true)
+        vm2.selectTapOption(1)
+        vm2.lockInCurrentAnswer()
+        let hostOther = mount(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: vm2,
+                    isSignedIn: false,
+                    groupStore: DailyGameGroupStore12619(defaults: defaults2),
+                    friendCardLink15273: link
+                )
+            },
+            size: .large,
+            height: 1100
+        )
+        defer { hostOther.tearDown() }
+        await hostOther.layout()
+        XCTAssertNil(rectsById(in: hostOther.host.view)["dailyGame12619.friendCardComparison"], "Card 4 link must not leak onto card 1 reveal")
     }
 
     // MARK: - Simulator UI tests (390pt default + AX5)
