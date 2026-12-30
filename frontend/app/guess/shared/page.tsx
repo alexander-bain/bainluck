@@ -36,6 +36,7 @@ export async function generateMetadata({ searchParams }: GuessSharePageProps): P
     rawAsk: params.ask,
     rawCard: params.card,
     rawOpener: params.opener,
+    rawFive: params.five,
     openerCard,
   });
 }

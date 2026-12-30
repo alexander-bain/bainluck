@@ -30,7 +30,8 @@ Privacy & safety invariants:
   first five cards, sent from an answer that had just surprised them: those friends land on
   ``card_surprise``. An ad's own question, asked before the day's cards, can be sent too: those
   friends land on ``ask_rival``, or on ``ask_rival_passed_on`` when a friend passed it on. Their
-  ``card_1`` is that question.
+  ``card_1`` is that question. A friend can send their five-card score back: whoever opens that
+  link lands on ``score_back``.
   Days stored before these steps existed read as 0.
 - Each stored count also writes one ``daily_funnel_count`` line to the private
   server log with that campaign row's running totals for the Pacific day. It

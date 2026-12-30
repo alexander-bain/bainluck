@@ -29,6 +29,7 @@ import { adOpenerAnswer, adOpenerFrom, askedOpenerFrom, fetchAdOpener, keepAdOpe
 import { hasTwoAnswers } from "@/lib/guess/engine";
 import { loadFriendAnswers } from "@/lib/guess/friendAnswers";
 import { alreadyAnsweredSearch, friendQuestionFrom, type FriendQuestion } from "@/lib/guess/oneQuestion";
+import { friendScoreFrom } from "@/lib/guess/scoreBack";
 import { hasShortQuestion } from "@/lib/guess/shortQuestion";
 import {
   CARD_ONE_TEST,
@@ -48,6 +49,7 @@ import DailyGame from "./DailyGame";
 import { FriendCard } from "./FriendCard";
 import GameLoading from "./GameLoading";
 import { AlreadyAnswered } from "./OneQuestion";
+import { TwoScores } from "./ScoreBack";
 import usePacificDay from "@/hooks/usePacificGuessDay";
 
 const EDITION_TIMEOUT_MS = 8000;
@@ -71,6 +73,8 @@ interface ResolvedEdition {
   keptAnswer?: FriendQuestion | null;
   /** Both answers to a card, when this visitor had given theirs before a friend's link arrived. */
   alreadyAnswered?: { card: PackCard; mine: number; theirs: number } | null;
+  /** What a friend got on that day's first five cards. */
+  friendScore?: number | null;
   initialGroupError: string | null;
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
@@ -211,6 +215,7 @@ export default function GuessPage({
           : null;
       // The same for an ad's question that a friend sent. Without it, theirs is an ordinary first visit.
       const theirs = askedOpener && openerCard && !effectiveGroup ? askedOpener.pick : null;
+      const friendScore = effectiveGroup ? null : friendScoreFrom(params, resp.pack);
       const answeredMidGame = theirs !== null && openerAnswer !== null && loadGame(resp.pack) !== null;
       const sameCards =
         !savedGame?.packChanged &&
@@ -225,7 +230,7 @@ export default function GuessPage({
                 ? `/guess?group=${encodeURIComponent(restoredGroup)}${window.location.hash}`
                 : `/guess?group=${encodeURIComponent(restoredGroup)}&day=${encodeURIComponent(resp.pack.id)}${window.location.hash}`,
             );
-          } else if (isToday && rawDay && asked === null) {
+          } else if (isToday && rawDay && asked === null && friendScore === null) {
             const nextParams = new URLSearchParams(params);
             nextParams.delete("day");
             const nextQuery = nextParams.toString();
@@ -263,6 +268,7 @@ export default function GuessPage({
             : answeredMidGame && openerCard && openerAnswer !== null && theirs !== null
               ? { card: openerCard, mine: openerAnswer, theirs }
               : null,
+        friendScore,
         initialGroupError: groupErr,
         earlierDayNotice: earlierNotice,
         expiredDayNotice: null,
@@ -399,6 +405,13 @@ export default function GuessPage({
           card={edition.alreadyAnswered.card}
           mine={edition.alreadyAnswered.mine}
           theirs={edition.alreadyAnswered.theirs}
+        />
+      )}
+      {edition && typeof edition.friendScore === "number" && (
+        <TwoScores
+          pack={edition.pack}
+          theirs={edition.friendScore}
+          isToday={edition.isToday && !previousEdition}
         />
       )}
       {edition?.friendCard ? (
