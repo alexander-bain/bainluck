@@ -29,7 +29,8 @@
  */
 
 import { isKidSafeText, kidSafeImageUrl } from "@/lib/play/kidSafe";
-import { renderedPercent } from "@/lib/renderedPercent";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { renderedDuelPercents, renderedPercent } from "@/lib/renderedPercent";
 import type { FormVocabularyPart, VisualFormContract } from "@/lib/discover/visualForms";
 
 export const NFL_PLAYOFFS_LOOK_SHEET_SLATE_ID = "nfl-playoffs-look-sheet-2026-11";
@@ -88,17 +89,52 @@ export function resolveNflKidSafeArt(
   return art.url;
 }
 
-export function formatPct(probability: number | null | undefined): string {
-  const pct = renderedPercent(probability);
-  if (pct === null) return "Not listed";
-  return `${pct}%`;
+/** Whole percents that the server sends with a row, by the name of the chance they belong to. */
+export interface ServedPercents {
+  rendered_percents?: Record<string, number>;
+}
+
+export interface ShownPercent {
+  /** For a bar width or a cut-off, never for print. */
+  pct: number;
+  /** What the reader sees. An open chance never reads 0% or 100%. */
+  text: string;
+}
+
+/** The served percent of one chance of a row (#14071:). Without one, the shared rounding. */
+export function shownPercent<Row extends object>(
+  row: Row,
+  field: Extract<keyof Row, string>,
+): ShownPercent {
+  const probability = row[field] as number | null | undefined;
+  const pct = (row as ServedPercents).rendered_percents?.[field] ?? renderedPercent(probability);
+  if (probability == null || pct === null) return { pct: 0, text: "Not listed" };
+  return { pct, text: formatProbabilityPercent(probability, { rendered: pct }) };
+}
+
+/** Two sides of one game or prop, rounded together so that they add up to 100%. */
+export function shownPair<Row extends object>(
+  row: Row,
+  left: Extract<keyof Row, string>,
+  right: Extract<keyof Row, string>,
+): [ShownPercent, ShownPercent] {
+  const served = (row as ServedPercents).rendered_percents;
+  if (served?.[left] != null && served?.[right] != null) {
+    return [shownPercent(row, left), shownPercent(row, right)];
+  }
+  const [leftPct, rightPct] = renderedDuelPercents(row[left] as number, row[right] as number);
+  const together: Row = {
+    ...row,
+    rendered_percents: { [left]: leftPct ?? 0, [right]: rightPct ?? 0 },
+  };
+  return [shownPercent(together, left), shownPercent(together, right)];
 }
 
 // ============================================================================
 // Section 1: Make Playoffs % beside Win Super Bowl % (12 Clubs in the Hunt)
 // ============================================================================
 
-export interface NflPlayoffSuperBowlClub {
+export interface NflPlayoffSuperBowlClub extends ServedPercents {
   club_key: string;
   team: string;
   abbreviation: string;
@@ -347,7 +383,7 @@ export const NFL_PLAYOFFS_TO_SUPER_BOWL_CLUBS: NflPlayoffSuperBowlClub[] = [
 // Section 2: AFC & NFC Conference Championship Conversion Paths
 // ============================================================================
 
-export interface NflConferencePathEntry {
+export interface NflConferencePathEntry extends ServedPercents {
   club_key: string;
   team: string;
   abbreviation: string;
@@ -489,7 +525,7 @@ export const NFL_CONFERENCE_PATH_ENTRIES: NflConferencePathEntry[] = [
 // Section 3: Division Races by Distribution Shape (Open Battles vs Near-Locks)
 // ============================================================================
 
-export interface NflDivisionCandidate {
+export interface NflDivisionCandidate extends ServedPercents {
   team: string;
   abbreviation: string;
   probability: number;
@@ -604,7 +640,7 @@ export const NFL_DIVISION_RACES_BY_SHAPE: NflDivisionRaceSpec[] = [
 // Section 4: NFL MVP & Offensive Player of the Year (Headshots + Paired Numbers)
 // ============================================================================
 
-export interface NflAwardCandidate {
+export interface NflAwardCandidate extends ServedPercents {
   player_key: string;
   player: string;
   team_abbr: string;
@@ -755,7 +791,7 @@ export const NFL_OPOY_CANDIDATES: NflAwardCandidate[] = [
 // Section 5: This Week's Games That Move the Playoff Picture Most
 // ============================================================================
 
-export interface NflSwingGameSpec {
+export interface NflSwingGameSpec extends ServedPercents {
   event_id: number;
   kickoff_label: string;
   stakes_tag: string;
@@ -853,7 +889,7 @@ export const NFL_SWING_GAMES_THIS_WEEK: NflSwingGameSpec[] = [
 // Section 6: The "Too Many Props" Section (Real NFL Game #14780578 — 671 Markets)
 // ============================================================================
 
-export interface NflStarScriptBenchmark {
+export interface NflStarScriptBenchmark extends ServedPercents {
   player: string;
   team_abbr: "CIN" | "PIT";
   role: string;
@@ -864,7 +900,7 @@ export interface NflStarScriptBenchmark {
   secondary_probability: number;
 }
 
-export interface NflCoinFlipProp {
+export interface NflCoinFlipProp extends ServedPercents {
   label: string;
   sublabel: string;
   left_side: string;
@@ -873,7 +909,7 @@ export interface NflCoinFlipProp {
   right_probability: number;
 }
 
-export interface NflFirstTdCandidate {
+export interface NflFirstTdCandidate extends ServedPercents {
   player: string;
   team_abbr: "CIN" | "PIT";
   probability: number;
@@ -892,10 +928,12 @@ export interface NflPlayerMilestoneLadder {
   team_abbr: "CIN" | "PIT" | "GAME";
   stat_label: string;
   headshot?: NflArtAsset;
-  milestones: Array<{
-    threshold_label: string;
-    probability: number;
-  }>;
+  milestones: Array<
+    ServedPercents & {
+      threshold_label: string;
+      probability: number;
+    }
+  >;
 }
 
 export const STEELERS_BENGALS_PROP_BOARD = {

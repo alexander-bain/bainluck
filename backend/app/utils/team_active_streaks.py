@@ -37,6 +37,7 @@ from app.utils.roundup_containers import (
     compose_roundup_feed_item,
     validate_roundup_definition,
 )
+from app.utils.roundup_page_percent import game_side_percent, percent_text
 
 __all__ = [
     "CANDIDATE_TEAM_ACTIVE_STREAKS_PATH",
@@ -83,6 +84,7 @@ class StreakEntry:
     streak_kind: str
     streak_length: int
     survival_probability: float
+    survival_percent: int
     commence_time: str
     card: Mapping[str, Any]
 
@@ -311,6 +313,7 @@ def select_team_active_streaks(
             continue
         hp_f, ap_f = probs
         team_win_prob = hp_f if side == "home" else ap_f
+        win_pct = game_side_percent(team_win_prob, ap_f if side == "home" else hp_f)
         # For a winning streak ("W"), survival = team wins next game; for losing ("L"), survival = 1 - win
         survival = team_win_prob if target_kind == "W" else (1.0 - team_win_prob)
         league_label = _clean_copy_or_none(_LEAGUE_BADGE.get(sp, sp.upper()))
@@ -326,6 +329,7 @@ def select_team_active_streaks(
                 streak_kind=sk,
                 streak_length=slen,
                 survival_probability=survival,
+                survival_percent=win_pct if target_kind == "W" else 100 - win_pct,
                 commence_time=str(ev.get("commence_time") or ""),
                 card=dict(ev),
             )
@@ -365,9 +369,9 @@ def select_team_active_streaks(
     shown = repaired_streaks
     lead = shown[0]
     next_target = lead.streak_length + 1
-    lead_pct = int(round(lead.survival_probability * 100))
+    lead_pct = percent_text(lead.survival_probability, lead.survival_percent)
     most_vulnerable = min(shown, key=lambda c: (c.survival_probability, c.streak_length))
-    vuln_pct = int(round(most_vulnerable.survival_probability * 100))
+    vuln_pct = percent_text(most_vulnerable.survival_probability, most_vulnerable.survival_percent)
     lead_short = short_team_name(lead.team, lead.sport)
     vuln_short = short_team_name(most_vulnerable.team, most_vulnerable.sport)
     count_w = number_word(len(shown), capitalize=True)
@@ -377,22 +381,22 @@ def select_team_active_streaks(
         card_title = _assert_clean_copy(f"{count_w}{league_scope} winning streaks on the line")
         if most_vulnerable.event_id != lead.event_id:
             context_line = _assert_clean_copy(
-                f"The {lead_short} have won {lead.streak_length} straight and are {lead_pct}% "
-                f"to make it {next_target}. The {vuln_short} are the shakiest at {vuln_pct}%."
+                f"The {lead_short} have won {lead.streak_length} straight and are {lead_pct} "
+                f"to make it {next_target}. The {vuln_short} are the shakiest at {vuln_pct}."
             )
         else:
             runner = shown[1]
             runner_short = short_team_name(runner.team, runner.sport)
-            runner_pct = int(round(runner.survival_probability * 100))
+            runner_pct = percent_text(runner.survival_probability, runner.survival_percent)
             context_line = _assert_clean_copy(
-                f"The {lead_short} have won {lead.streak_length} straight and are {lead_pct}% "
-                f"to make it {next_target}. The {runner_short} are at {runner_pct}%."
+                f"The {lead_short} have won {lead.streak_length} straight and are {lead_pct} "
+                f"to make it {next_target}. The {runner_short} are at {runner_pct}."
             )
     else:
         card_title = _assert_clean_copy(f"{count_w}{league_scope} losing streaks on the line")
         context_line = _assert_clean_copy(
-            f"The {lead_short} have lost {lead.streak_length} straight and are {lead_pct}% "
-            f"to drop another. The {vuln_short} are at {vuln_pct}%."
+            f"The {lead_short} have lost {lead.streak_length} straight and are {lead_pct} "
+            f"to drop another. The {vuln_short} are at {vuln_pct}."
         )
     footer = _assert_clean_copy("Each team's next game.")
 
@@ -409,7 +413,7 @@ def select_team_active_streaks(
                 f"{short_matchup_phrase(c.opponent_phrase, c.sport)}"
             ),
             "probability": round(c.survival_probability, 4),
-            "rendered_percent": int(round(c.survival_probability * 100)),
+            "rendered_percent": c.survival_percent,
             "destination": event_destination(c.event_id),
         }
         for c in shown
