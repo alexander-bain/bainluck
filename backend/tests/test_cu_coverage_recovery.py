@@ -5,7 +5,7 @@ import json
 from collections import Counter
 from contextlib import asynccontextmanager
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +14,30 @@ import pytest
 from openai import APITimeoutError
 from sqlalchemy.exc import DBAPIError
 
+from app.services.llm_models import LEGACY_MODEL, MODELS, REPLACEMENT_MODEL, resolve_model
 from scripts.cu_coverage import budget, frozen, store, worker
+
+MODEL_VARIABLE = f"LLM_MODEL_{worker.TASK.upper()}"
+LAST_SERVED_DAY = MODELS[LEGACY_MODEL].shutdown - timedelta(days=1)
+
+
+@pytest.fixture(autouse=True)
+def approved_launch(monkeypatch):
+    """The one-off was approved on one model at one pair of rates. That model is no
+    longer any task's default (#11042) and stops being served on its shutdown date, so
+    the worker runs only where the task's variable names it, on a day before that date.
+    Both are fixed here; with the real clock these tests went red on the shutdown date."""
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.setenv(MODEL_VARIABLE, LEGACY_MODEL)
+    clock = SimpleNamespace(day=LAST_SERVED_DAY - timedelta(days=30))
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.combine(clock.day, time(12), tzinfo=tz)
+
+    monkeypatch.setattr(worker, "datetime", Clock)
+    return clock
 
 
 def test_paid_run_limits():
@@ -78,7 +101,7 @@ def journal(monkeypatch):
 
 
 def _today():
-    return datetime.now(timezone.utc).date().isoformat()
+    return worker.datetime.now(timezone.utc).date().isoformat()
 
 
 async def test_recover_567_and_retry_settlement_without_buying_twice(
@@ -607,6 +630,46 @@ async def test_leave_out_is_new_after_a_commit_retry_only_in_the_same_launch(jou
             reason="PostgreSQL lock timed out",
             launch_id=launch_id,
         ) == ("PostgreSQL lock timed out", is_new)
+
+
+def test_the_worker_still_names_the_model_and_rates_it_was_approved_on():
+    assert (worker.MODEL, worker.RATES) == (LEGACY_MODEL, (0.15, 0.60))
+
+
+async def test_without_the_variable_the_worker_stops_before_it_buys_anything(
+    journal, market_block, monkeypatch
+):
+    """The registry's default is no longer the approved model: nothing is asked, booked or written."""
+    monkeypatch.delenv(MODEL_VARIABLE)
+    assert resolve_model(worker.TASK) == REPLACEMENT_MODEL != worker.MODEL
+    with pytest.raises(worker.PilotStopped, match="differ from the approved plan"):
+        worker.preflight({})
+
+    report = await market_block.run(1, 2)
+
+    assert market_block.calls == Counter()
+    assert [(f["id"], f["error"], f["reason"]) for f in report["failures"]] == [
+        (market_id, "PilotStopped", "the resolved CU model differs from the pinned model") for market_id in (1, 2)
+    ]
+    assert report["completed"] == [] and report["counts"] == {} and report["next_index"] == 0
+    assert report["actual_usd"] == report["held_usd"] == report["retained_usd"] == 0.0
+    assert report["in_flight"] == report["uncertain"] == 0
+    assert journal.undo == {}
+
+
+async def test_the_approved_model_is_asked_through_its_last_day_and_never_after(
+    journal, market_block, approved_launch
+):
+    """On the shutdown date the variable means the replacement, which the plan never approved."""
+    approved_launch.day = LAST_SERVED_DAY
+    report = await market_block.run(1)
+    assert market_block.calls == {1: 1} and report["counts"] == {"written": 1}
+
+    approved_launch.day = LAST_SERVED_DAY + timedelta(days=1)
+    report = await market_block.run(2)
+    assert market_block.calls == {1: 1}
+    assert [(f["id"], f["error"]) for f in report["failures"]] == [(2, "PilotStopped")]
+    assert 2 not in journal.undo
 
 
 @pytest.mark.parametrize("timeouts", [1, 2])

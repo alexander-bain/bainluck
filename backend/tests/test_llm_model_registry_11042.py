@@ -6,9 +6,10 @@ pin the three rules in ``app.services.llm_models``:
 
 * the call sites cannot name a model or a token limit themselves. The model
   literal guard scans both ``backend/app`` and ``backend/scripts`` recursively;
-* with no config var set, every task keeps the model it called before — merging
-  changes no production request — and the replacement gets a reasoning-model
-  request shape when it is selected;
+* with no config var set, every task asks its registered default. Since 2026-12-30
+  that is the replacement for every task without a Claude entry (owner-directed),
+  in a reasoning-model request shape; the old model is nobody's default and stays
+  recorded so a config var can put a task back on it until its shutdown date;
 * an unknown model refuses and a response with no usage has an unknown cost,
   which stops the CU v2 batch instead of counting as free.
 
@@ -267,11 +268,14 @@ def test_the_static_guard_bites_on_a_hard_coded_call(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------
 
 
-def test_with_no_config_every_task_keeps_todays_model_and_request_shape():
+def test_with_no_config_every_task_asks_its_registered_default_in_that_models_shape():
     for task in TASKS:
         expected_model = default_model_for_task(task)
         spec = MODELS[expected_model]
-        expected = {"model": expected_model, "max_tokens": 50}
+        limit = (
+            {"max_completion_tokens": 50, "reasoning_effort": "none"} if spec.reasoning else {"max_tokens": 50}
+        )
+        expected = {"model": expected_model, **limit}
         if spec.supports_sampling:
             expected["temperature"] = 0
         if spec.effort is not None:
@@ -324,10 +328,59 @@ def test_an_unrecorded_model_or_task_refuses(monkeypatch):
 
 
 def test_a_shut_down_model_is_never_requested_on_or_after_its_date(monkeypatch):
-    assert resolve_model("classify", today=date(2027, 1, 13)) == LEGACY_MODEL
+    eve = date(2027, 1, 13)
+    assert resolve_model("classify", today=eve) == REPLACEMENT_MODEL  # no longer anyone's default
+    monkeypatch.setenv("LLM_MODEL_CLASSIFY", LEGACY_MODEL)  # the rollback, for one task
+    assert resolve_model("classify", today=eve) == LEGACY_MODEL
+    assert resolve_model("hooks", today=eve) == REPLACEMENT_MODEL
+    assert resolve_model("classify", today=SHUTDOWN) == REPLACEMENT_MODEL  # a pin does not survive the date
+    monkeypatch.delenv("LLM_MODEL_CLASSIFY")
+    monkeypatch.setenv("LLM_MODEL", LEGACY_MODEL)  # the rollback, for every task of that family
+    assert resolve_model("classify", today=eve) == LEGACY_MODEL
     assert resolve_model("classify", today=SHUTDOWN) == REPLACEMENT_MODEL
-    monkeypatch.setenv("LLM_MODEL", LEGACY_MODEL)  # an explicit pin does not survive it either
-    assert resolve_model("classify", today=SHUTDOWN) == REPLACEMENT_MODEL
+
+
+def test_the_old_model_is_nobodys_default_and_is_still_there_to_roll_back_to(monkeypatch):
+    """Owner-directed, 2026-12-30: no task asks for the retiring model unless a variable
+    says so. It stays recorded, with its date and its replacement, so that variable works
+    until the date and stops meaning the old model on it."""
+    assert LEGACY_MODEL not in {default_model_for_task(task) for task in TASKS}
+    others = sorted(t for t in TASKS if MODELS[default_model_for_task(t)].provider != "anthropic")
+    assert len(others) == len(TASKS) - 5
+    for day in (BEFORE_SHUTDOWN, date(2027, 1, 13), SHUTDOWN, date(2027, 6, 1)):
+        for task in others:
+            assert default_model_for_task(task) == REPLACEMENT_MODEL
+            assert chat_request_kwargs(task, max_output_tokens=50, temperature=0.2, today=day) == {
+                "model": REPLACEMENT_MODEL,
+                "max_completion_tokens": 50,
+                "reasoning_effort": "none",
+                "temperature": 0.2,
+            }
+    legacy = MODELS[LEGACY_MODEL]
+    assert (legacy.shutdown, legacy.replacement) == (SHUTDOWN, REPLACEMENT_MODEL)
+    assert (legacy.input_per_m, legacy.output_per_m) == (0.15, 0.60)
+    assert MODELS[REPLACEMENT_MODEL].shutdown is None
+    # The rollback, one task at a time, takes the old request shape with it.
+    monkeypatch.setenv("LLM_MODEL_HOOKS", LEGACY_MODEL)
+    assert chat_request_kwargs("hooks", max_output_tokens=50, temperature=0.2, today=BEFORE_SHUTDOWN) == {
+        "model": LEGACY_MODEL,
+        "max_tokens": 50,
+        "temperature": 0.2,
+    }
+    assert resolve_model("classify", today=BEFORE_SHUTDOWN) == REPLACEMENT_MODEL
+    # On and after the date the same variable asks the replacement, in its shape.
+    for day in (SHUTDOWN, date(2027, 6, 1)):
+        assert chat_request_kwargs("hooks", max_output_tokens=50, temperature=0.2, today=day)["model"] == (
+            REPLACEMENT_MODEL
+        )
+
+
+def test_the_rollback_for_every_task_leaves_the_claude_tasks_alone(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL", LEGACY_MODEL)
+    for task in TASKS:
+        default = default_model_for_task(task)
+        expected = default if MODELS[default].provider == "anthropic" else LEGACY_MODEL
+        assert resolve_model(task, today=BEFORE_SHUTDOWN) == expected, task
 
 
 def test_on_the_shutdown_day_every_task_has_a_live_model_with_a_price():
@@ -443,9 +496,20 @@ class _RecordingClient:
         self.chat = type("Chat", (), {"completions": _Completions()})()
 
 
-@pytest.mark.parametrize("day,expected", [(BEFORE_SHUTDOWN, LEGACY_MODEL), (SHUTDOWN, REPLACEMENT_MODEL)])
-def test_five_scripts_follow_the_registry_and_book_their_own_tasks(monkeypatch, day, expected):
+@pytest.mark.parametrize(
+    "day,pinned,expected",
+    [
+        (BEFORE_SHUTDOWN, None, REPLACEMENT_MODEL),
+        (BEFORE_SHUTDOWN, LEGACY_MODEL, LEGACY_MODEL),
+        (SHUTDOWN, LEGACY_MODEL, REPLACEMENT_MODEL),
+        (SHUTDOWN, None, REPLACEMENT_MODEL),
+    ],
+)
+def test_five_scripts_follow_the_registry_and_book_their_own_tasks(monkeypatch, day, pinned, expected):
     from types import SimpleNamespace
+
+    if pinned:
+        monkeypatch.setenv("LLM_MODEL", pinned)
 
     from app.services import llm, llm_request
     from scripts import (
@@ -579,7 +643,19 @@ def _profiles(write_session):
     return out
 
 
-async def test_cu_v2_default_records_the_legacy_model_and_its_cost(monkeypatch):
+async def test_cu_v2_default_records_the_replacement_and_its_cost(monkeypatch):
+    client, write_session = _install(monkeypatch, usage=_Usage(900, 260))
+    stats = await enrich_cu_v2_profiles(limit=1)
+    call = client.calls[0]
+    assert call["model"] == REPLACEMENT_MODEL and call["max_completion_tokens"] == 500
+    assert call["reasoning_effort"] == "none" and "max_tokens" not in call
+    assert [p["model"] for p in _profiles(write_session)] == [REPLACEMENT_MODEL]
+    assert stats["estimated_cost_usd"] == pytest.approx((900 * 0.10 + 260 * 0.50) / 1e6)
+    assert stats["cost_unknown_responses"] == 0
+
+
+async def test_cu_v2_pinned_back_records_the_legacy_model_and_its_cost(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL_CU_V2", LEGACY_MODEL)
     client, write_session = _install(monkeypatch, usage=_Usage(900, 260))
     stats = await enrich_cu_v2_profiles(limit=1)
     assert client.calls[0]["model"] == LEGACY_MODEL and client.calls[0]["max_tokens"] == 500
@@ -643,7 +719,7 @@ async def test_cu_v2_a_malformed_answer_with_known_usage_is_still_paid_for(monke
     client, _ = _install(monkeypatch, usage=_Usage(900, 260), rows=1, contents=[_MALFORMED])
     stats = await enrich_cu_v2_profiles(limit=1)
     assert len(client.calls) == 1 and stats["errors"] == 1
-    assert stats["estimated_cost_usd"] == pytest.approx((900 * 0.15 + 260 * 0.60) / 1e6)
+    assert stats["estimated_cost_usd"] == pytest.approx((900 * 0.10 + 260 * 0.50) / 1e6)
     assert (stats["input_tokens"], stats["output_tokens"]) == (900, 260)
 
 

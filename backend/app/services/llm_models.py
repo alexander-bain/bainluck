@@ -12,10 +12,11 @@ Three rules, each enforced by ``tests/test_llm_model_registry_11042.py``:
    ``temperature=`` itself, and no model id appears as a string literal anywhere
    else in ``backend/app`` or ``backend/scripts`` Python sources.
 2. **Selection is task-scoped and attended.** ``LLM_MODEL_<TASK>`` overrides one
-   task, ``LLM_MODEL`` overrides all, and with neither set the task keeps today's
-   model. Merging this module changes NO production request: the replacement is
-   enabled by a config var after the frozen-input comparison and a bounded canary
-   (#11042 slice 5), and undone with ``heroku config:unset``.
+   task, ``LLM_MODEL`` overrides all, and with neither set a task asks its
+   registered default. Since 2026-12-30 (owner-directed) that default is the
+   replacement for every task without a Claude entry; until the old model's
+   shutdown date, ``LLM_MODEL_<TASK>`` or ``LLM_MODEL`` set to the old id puts a
+   task, or all of them, back on it, and ``heroku config:unset`` undoes that.
 3. **Unknown fails closed.** A configured model with no recorded request shape or
    price raises ``UnsupportedModelError`` — every call site already turns an
    exception into its existing deterministic/no-copy fallback — and a response
@@ -208,7 +209,10 @@ TASKS: dict[str, str] = {
     "enrich_ground_truth": "enrich saved ground-truth records for matching review",
 }
 
-#: Tasks whose default model differs from ``LEGACY_MODEL`` (e.g., Anthropic tasks).
+#: Tasks whose default model is not ``REPLACEMENT_MODEL`` (the Anthropic tasks). Every
+#: other task asks the replacement by default: the owner retired ``LEGACY_MODEL`` as a
+#: default on 2026-12-30, ahead of its 2027-01-14 shutdown. It stays in ``MODELS`` so
+#: ``LLM_MODEL_<TASK>`` can put one task back on it until that date.
 _TASK_DEFAULT_MODEL: dict[str, str] = {
     "fun_scout_sets": CLAUDE_SONNET_MODEL,
     "guess_daily_writer": STRONGEST_MODEL,
@@ -222,7 +226,7 @@ def default_model_for_task(task: str) -> str:
     """Return the default model registered for ``task``."""
     if task not in TASKS:
         raise UnsupportedModelError(f"unregistered LLM task {task!r}")
-    return _TASK_DEFAULT_MODEL.get(task, LEGACY_MODEL)
+    return _TASK_DEFAULT_MODEL.get(task, REPLACEMENT_MODEL)
 
 #: Pre-registry per-family override, still honoured so an existing deployment
 #: setting keeps its meaning. Neither production app sets it (2026-10-14 read).

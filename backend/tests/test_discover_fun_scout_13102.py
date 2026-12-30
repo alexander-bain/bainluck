@@ -111,14 +111,15 @@ class TestClaudeModelRegistryAndKeys:
         assert MODELS[CLAUDE_OPUS_MODEL].input_per_m == 4.0
         assert MODELS[CLAUDE_OPUS_MODEL].output_per_m == 20.0
 
-        # A fixed day: the old text model is retired by date (#11042).
+        # A fixed day before the old text model's shutdown date. Since 2026-12-30 the
+        # tag task's default is the replacement on every day (#11042).
         day = FROZEN_NOW.date()
-        assert resolve_model("fun_scout_tag", today=day) == LEGACY_MODEL
+        assert resolve_model("fun_scout_tag", today=day) == REPLACEMENT_MODEL
         assert resolve_model("fun_scout_sets", today=day) == CLAUDE_SONNET_MODEL
 
-        # Global OpenAI migration override must NOT break Anthropic task
-        monkeypatch.setenv("LLM_MODEL", REPLACEMENT_MODEL)
-        assert resolve_model("fun_scout_tag", today=day) == REPLACEMENT_MODEL
+        # The rollback for the other family's tasks must NOT break the Anthropic task
+        monkeypatch.setenv("LLM_MODEL", LEGACY_MODEL)
+        assert resolve_model("fun_scout_tag", today=day) == LEGACY_MODEL
         assert resolve_model("fun_scout_sets", today=day) == CLAUDE_SONNET_MODEL
 
         # Task-scoped override switches cleanly to Opus
