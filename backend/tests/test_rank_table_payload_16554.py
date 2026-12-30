@@ -10,6 +10,7 @@ import json
 import os
 import random
 from datetime import UTC, datetime, timedelta
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ import pytest
 from app.models.models import FuturesMarket, FuturesOutcome
 from app.routes import futures
 from app.utils import rank_table_payload as mapper
+from app.utils.discover_comparison_inputs import DEADLINES
 from app.utils.discover_podium import build_podium_cards
 
 NOW = datetime(2097, 3, 1, 10, 0, tzinfo=UTC)
@@ -202,6 +204,118 @@ def test_a_table_is_good_until_its_oldest_reading_is_a_day_old_or_a_market_close
     assert _build(markets)["good_until"] == (NOW + timedelta(hours=1)).isoformat()
 
 
+#: Ember Coast leads #2 and #3 and is not among the four rows: 5, 60 and 60 is 125 in all.
+LEFT_OUT = (
+    (0.4, 0.25, 0.15, 0.15, 0.05),
+    (0.1, 0.1, 0.1, 0.1, 0.6),
+    (0.1, 0.1, 0.1, 0.1, 0.6),
+)
+#: The same with a #3 list that leaves it 95 in all, which can be true.
+POSSIBLE = (*LEFT_OUT[:2], (0.1, 0.1, 0.1, 0.4, 0.3))
+FIVE = [*SONGS[:4], "Ember Coast"]
+
+
+@pytest.mark.parametrize("source", ["polymarket", "kalshi"])
+def test_nobody_outside_the_table_has_more_than_one_place(source):
+    for order in permutations(range(5)):
+        for prices, possible in ((LEFT_OUT, False), (POSSIBLE, True)):
+            markets = _markets(
+                [[column[i] for i in order] for column in prices],
+                [FIVE[i] for i in order],
+                source,
+            )
+            podium = _podium(markets)
+            built = _build(markets, podium)
+            seated = "Ember Coast" in [row["name"] for row in podium["rows"]]
+            assert seated == possible
+            if possible:
+                assert built["kind"] == "rank_table"
+                assert built["most_outside"] == 0
+            else:
+                assert built["reason"] == "total"
+
+
+def test_the_website_gets_the_number_of_a_seventh_name():
+    """Six rows fit. The seventh name leads #2 and #3 with 95 in all, which can be true."""
+    names = [f"Name {i}" for i in range(7)]
+    prices = [
+        (0.25, 0.2, 0.15, 0.14, 0.12, 0.09, 0.05),
+        (0.1, 0.1, 0.1, 0.1, 0.1, 0.05, 0.45),
+        (0.1, 0.1, 0.1, 0.1, 0.1, 0.05, 0.45),
+    ]
+    markets = _markets(prices, names, "kalshi")
+    podium = _podium(markets)
+    built = _build(markets, podium)
+    assert [row["name"] for row in built["rows"]] == names[:6]
+    assert built["most_outside"] == pytest.approx(0.95)
+    # Nobody bids on it for #1. The page has no chance for that, so there is none to add.
+    markets["101"]["outcomes"][6].update(current_yes_bid=0.0, current_yes_ask=0.05)
+    assert _build(markets, podium)["most_outside"] == pytest.approx(0.9)
+
+
+@pytest.mark.parametrize(
+    ("name", "changes", "reason"),
+    [
+        # Another person for each place, as far as the lists say.
+        ("Other", ({}, {}, {}), None),
+        ("Ember Coast", ({}, {"artist": "Ada"}, {"artist": "Bo"}), None),
+        ("Ember Coast", ({}, {"entity_id": 7}, {"entity_id": 8}), None),
+        (
+            "Ember Coast",
+            ({}, {"artist": "Ada", "entity_id": 7}, {"artist": "Ada", "entity_id": 8}),
+            None,
+        ),
+        # Two lists agree about Ada, who has 60 and 60. The first is about Bo.
+        (
+            "Ember Coast",
+            ({"artist": "Bo"}, {"artist": "Ada"}, {"artist": "ada"}),
+            "total",
+        ),
+        (
+            "Ember Coast",
+            ({"entity_id": 8}, {"entity_id": 7}, {"entity_id": 7}),
+            "total",
+        ),
+        # One person, also when a list says less, or writes the name in another way.
+        ("Ember Coast", ({}, {"artist": "Ada"}, {}), "total"),
+        ("Ember Coast", ({}, {"entity_id": 7}, {"entity_id": 7}), "total"),
+        ("Ember Coast", ({}, {}, {"name": " ember  COAST"}), "total"),
+        (
+            "Ember Coast",
+            ({}, {"entity_id": 7}, {"entity_id": 7, "name": "The Ember Coast"}),
+            "total",
+        ),
+    ],
+)
+def test_who_is_one_contender_outside_the_table(name, changes, reason):
+    markets = _markets(LEFT_OUT, [*FIVE[:4], name])
+    podium = _podium(_markets(LEFT_OUT, FIVE))
+    for market, change in zip(markets.values(), changes, strict=True):
+        market["outcomes"][4].update(change)
+    assert _build(markets, podium).get("reason") == reason
+
+
+@pytest.mark.parametrize("name", DEADLINES)
+@pytest.mark.parametrize("where", ["market", "answer"])
+def test_a_sent_table_ends_when_a_new_one_would(name, where):
+    """The first close decides, whatever it is called and whoever has it."""
+    closes = NOW + timedelta(minutes=15)
+    for place in (1, 2, 3):
+        markets = _markets(POSSIBLE, FIVE)
+        podium = _podium(markets)
+        if name == "resolution_date":  # one end for the whole table
+            for market in markets.values():
+                market[name] = closes
+        else:
+            row = markets[str(100 + place)]
+            (row if where == "market" else row["outcomes"][4])[name] = closes
+        until = datetime.fromisoformat(_build(markets, podium)["good_until"])
+        assert until == closes
+        just_before = until - timedelta(microseconds=1)
+        assert _build(markets, podium, just_before)["kind"] == "rank_table"
+        assert _build(markets, podium, until)["reason"] == "decided"
+
+
 def _leg(markets, place=2, answer=1):
     return markets[str(100 + place)]["outcomes"][answer]
 
@@ -384,12 +498,14 @@ def _cases() -> list[dict]:
                 continue
             rows[0][spot] = edge
             highest[spot] = max(row[spot] for row in rows)
+        # Somebody who was left out, on the edge of 102 over all places, or just over it.
+        outside = round(1.02 + rng.choice([0, 0.0001]), 6) if twist == 6 else 0.0
         try:
-            mapper._check(rows, highest)
+            mapper._check(rows, highest, outside)
             gap = None
         except mapper._Gap as found:
             gap = str(found)
-        cases.append({"rows": rows, "highest": highest, "gap": gap})
+        cases.append({"rows": rows, "highest": highest, "outside": outside, "gap": gap})
     return cases
 
 
@@ -405,3 +521,4 @@ def test_the_website_reads_the_same_cases():
     assert json.loads(CASES.read_text(encoding="utf-8")) == made
     reasons = {case["gap"] for case in made["cases"]}
     assert reasons == {None, "chance", "decided", "favorite", "total"}
+    assert {case["gap"] for case in made["cases"] if case["outside"]} == {None, "total"}

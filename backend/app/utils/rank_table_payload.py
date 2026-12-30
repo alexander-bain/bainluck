@@ -15,12 +15,14 @@ Nothing calls this yet, and the switch is off. The rules repeat ``rankBoardGap``
 from __future__ import annotations
 
 import os
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 from app.utils.discover_comparison_inputs import (
+    DEADLINES,
     Record,
     identifier,
     instant,
@@ -28,6 +30,7 @@ from app.utils.discover_comparison_inputs import (
     live,
     probability,
 )
+from app.utils.discover_podium import _OTHER
 from app.utils.graded_card import rendered_percent
 from app.utils.outcome_display import mark_kalshi_ask_ceilings, normalize_display_probs
 
@@ -121,7 +124,53 @@ def _page(market: Record, now: datetime) -> tuple[dict[str, _Chance], datetime]:
     return chances, min(at for at in stamps if at is not None)
 
 
-def _check(rows: Sequence[Sequence[_Chance]], highest: Sequence[_Chance]) -> None:
+def _most_outside(
+    fields: Sequence[Record],
+    pages: Sequence[Mapping[str, _Chance]],
+    shown: set[tuple[int, str]],
+) -> float:
+    """The most that one contender who is not in the table has over all places together.
+
+    An answer like "Other" can be somebody else for each place, so it is nobody here. The
+    same name with another artist or entity is another contender.
+    """
+    totals: defaultdict[tuple[str, ...], float] = defaultdict(float)
+    known: defaultdict[tuple[str, ...], set[tuple[str, str]]] = defaultdict(set)
+    for place, (field, page) in enumerate(zip(fields, pages, strict=True)):
+        for leg in field["outcomes"]:
+            answer, name = identifier(leg), key(leg.get("name"))
+            if (place, answer) in shown or answer not in page or name in _OTHER:
+                continue
+            entity, artist = (
+                None if leg.get(kind) is None else key(str(leg[kind]))
+                for kind in ("entity_id", "artist")
+            )
+            groups = [("name", name)]
+            if artist is not None:
+                groups.append(("artist", name, artist))
+                known["name", name].add(("artist", artist))
+            if entity is not None:
+                for group in groups:
+                    known[group].add(("entity", entity))
+                groups.append(("entity", entity))
+            for group in groups:
+                totals[group] += page[answer].probability
+    return max(
+        (
+            total
+            for group, total in totals.items()
+            # Two artists, or two entities, are two contenders.
+            if len({kind for kind, _ in known[group]}) == len(known[group])
+        ),
+        default=0.0,
+    )
+
+
+def _check(
+    rows: Sequence[Sequence[_Chance]],
+    highest: Sequence[_Chance],
+    most_outside: float = 0.0,
+) -> None:
     """The rules of ``rankBoardGap`` that are about the numbers, in its order."""
     everything = [chance.probability for row in [*rows, highest] for chance in row]
     if any(chance.probability <= 0 for chance in highest):
@@ -139,6 +188,7 @@ def _check(rows: Sequence[Sequence[_Chance]], highest: Sequence[_Chance]) -> Non
     if outside[0]:
         raise _Gap("favorite")
     totals = [sum(chance.probability for chance in row) for row in rows]
+    totals.append(most_outside)
     totals += [
         sum(chance.probability for chance in place) + (top.probability if out else 0)
         for place, top, out in zip(places, highest, outside, strict=True)
@@ -178,18 +228,20 @@ def build_rank_table(
             raise _Gap("contenders")
 
         pages, read = zip(*(_page(field, now) for field in fields), strict=True)
-        rows = []
+        rows, shown = [], set()
         for row in people:
             answers = [str(answer) for answer in row.get("outcome_ids") or ()]
             if len(answers) != len(pages) or any(
                 answer not in page for answer, page in zip(answers, pages, strict=True)
             ):
                 raise _Gap("chance")
+            shown.update(enumerate(answers))
             rows.append(
                 [page[answer] for answer, page in zip(answers, pages, strict=True)]
             )
         highest = [max(page.values()) for page in pages]
-        _check(rows, highest)
+        most_outside = _most_outside(fields, pages, shown)
+        _check(rows, highest, most_outside)
     except _Gap as gap:
         return {
             "kind": "ranked_fallback",
@@ -200,9 +252,8 @@ def build_rank_table(
     closes = [
         at
         for field in fields
-        for at in map(
-            instant, (field.get("resolution_date"), field.get("expiration_time"))
-        )
+        for row in (field, *field["outcomes"])
+        for at in (instant(row.get(name)) for name in DEADLINES)
         if at
     ]
     return {
@@ -221,6 +272,8 @@ def build_rank_table(
             }
             for person, chances in zip(people, rows, strict=True)
         ],
+        # The website can't see who was left out, so it gets their number.
+        "most_outside": most_outside,
         # A page that stays open, or one from a cache, drops the table at this time.
         "good_until": min(min(read) + MAX_AGE, *closes).isoformat(),
     }

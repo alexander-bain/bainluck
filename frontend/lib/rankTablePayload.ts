@@ -23,6 +23,8 @@ export interface RankTablePayload {
   period: string;
   places: { place: number; market_id: string; highest: SentChance }[];
   rows: { name: string; detail: string | null; art_key: string | null; chances: SentChance[] }[];
+  /** The most that one contender who is not in `rows` has over all places together. */
+  most_outside: number;
   /** From this time on a chance may be a day old, or a market closed, and the table is dropped. */
   good_until: string;
 }
@@ -53,10 +55,13 @@ export function rankBoardFromPayload(
 ): RankBoard | null {
   // A time that can't be read is not a time in the future.
   if (payload?.kind !== "rank_table" || !(Date.parse(payload.good_until) > now)) return null;
-  const { title, subject, period, places, rows } = payload;
+  const { title, subject, period, places, rows, most_outside } = payload;
+  // Without it nobody knows if somebody was left out who can't have what the lists say.
+  if (!Number.isFinite(most_outside)) return null;
   return {
     title,
     subject,
+    mostOutside: most_outside,
     places: places.map(({ place, market_id, highest }) => ({
       place,
       period,

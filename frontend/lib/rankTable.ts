@@ -52,6 +52,8 @@ export interface RankBoard {
   subject: string;
   places: RankPlace[];
   rows: RankRow[];
+  /** The most that one contender who is not in the table has over all places together. */
+  mostOutside?: number;
 }
 
 export interface RankTable {
@@ -123,7 +125,7 @@ export function rankBoardGap(board: RankBoard): RankBoardGap | null {
   // A place goes to one contender, and a contender takes one place. Somebody outside the table who
   // leads a place has a part of it too.
   const inOnePlace = columns.map(({ outside }, i) => total(chances.map((row) => row[i])) + (outside ? highest[i] : 0));
-  if ([...inOnePlace, ...chances.map(total)].some((sum) => sum > MOST_IN_TOTAL)) return "total";
+  if ([...inOnePlace, ...chances.map(total), board.mostOutside ?? 0].some((sum) => sum > MOST_IN_TOTAL)) return "total";
   return null;
 }
 
