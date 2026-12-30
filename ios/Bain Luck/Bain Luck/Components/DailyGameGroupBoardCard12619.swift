@@ -172,7 +172,11 @@ struct DailyGameGroupBoardCard12619: View {
             }
 
             if let onJoinFriendInput {
-                joinFriendBoardSection(onJoin: onJoinFriendInput)
+                DailyGameJoinFriendBoardSection12619(
+                    vm: vm,
+                    onJoin: onJoinFriendInput,
+                    isDisabled: isSubmittingAutoScore || isChallengeBusy || vm.isSubmitting || isPackChanged
+                )
             }
         }
         .padding(14)
@@ -500,6 +504,103 @@ struct DailyGameGroupBoardCard12619: View {
         .buttonStyle(.borderedProminent)
         .tint(DS.blueReadable)
         .disabled(isJoiningFriend || isSubmittingAutoScore || isChallengeBusy || vm.isSubmitting || isPackChanged)
+        .accessibilityIdentifier("dailyGame12619.groupBoard.joinSubmit")
+    }
+}
+
+/// Reusable `"Join a friend's board"` input + submit row shared between
+/// `DailyGameGroupBoardCard12619` and the solo/1-person finished screen so players
+/// can always paste a current group code or earlier board link (`#16981`).
+struct DailyGameJoinFriendBoardSection12619: View {
+    @ObservedObject var vm: DailyGameGroupBoardViewModel12619
+    let onJoin: (String) async -> String?
+    let isDisabled: Bool
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var friendInputText: String = ""
+    @State private var joinError: String?
+    @State private var isJoiningFriend: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+
+            Text(DailyGameCopy12619.boardJoinHeading)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    joinFriendField
+                    joinFriendSubmitButton(fillWidth: true)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    joinFriendField
+                    joinFriendSubmitButton(fillWidth: false)
+                }
+            }
+
+            if let joinError {
+                Text(joinError)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dailyGame12619.groupBoard.joinError")
+            }
+        }
+        .padding(.top, 2)
+        .onChange(of: vm.recoveryGeneration) { _, _ in
+            joinError = nil
+        }
+    }
+
+    private var joinFriendField: some View {
+        TextField(DailyGameCopy12619.boardJoinPlaceholder, text: $friendInputText)
+            .font(.subheadline)
+            .foregroundStyle(DS.textPrimary)
+            .textFieldStyle(.plain)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(DS.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(DS.border, lineWidth: 1)
+            )
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            #endif
+            .autocorrectionDisabled()
+            .accessibilityIdentifier("dailyGame12619.groupBoard.joinInput")
+    }
+
+    private func joinFriendSubmitButton(fillWidth: Bool) -> some View {
+        Button {
+            let trimmed = friendInputText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                joinError = DailyGameCopy12619.boardJoinInvalidError
+                return
+            }
+            joinError = nil
+            Task {
+                isJoiningFriend = true
+                defer { isJoiningFriend = false }
+                if let errorMessage = await onJoin(trimmed) {
+                    joinError = errorMessage
+                } else {
+                    friendInputText = ""
+                }
+            }
+        } label: {
+            Text(DailyGameCopy12619.boardJoinCTA)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: fillWidth ? .infinity : nil)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(DS.blueReadable)
+        .disabled(isJoiningFriend || isDisabled)
         .accessibilityIdentifier("dailyGame12619.groupBoard.joinSubmit")
     }
 }
