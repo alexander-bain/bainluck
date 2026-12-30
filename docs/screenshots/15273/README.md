@@ -72,3 +72,17 @@ Server change in both PRs was documentation only; no native contract change.
 | `useDailyGame` | 16/10 | 0/0 |
 
 Website only; no native change.
+
+## #16968 (PR #16920 `3f7536d9f7`)
+- Surprise-card share action, alternate choice, and friend comparison flow (controls only, redacted):
+  - [`16968-surprise-share-375x553.png`](16968-surprise-share-375x553.png)
+  - [`16968-surprise-share-scrolled-375x553.png`](16968-surprise-share-scrolled-375x553.png)
+  - [`16968-surprise-share-390x844.png`](16968-surprise-share-390x844.png)
+
+### Call 381 Counts (measured on `origin/master` `07d94716a9`, matches/files; Coordinator verdict `#8210641221` also recorded `GuessPageClient` 62/28 on `#16920`'s branch head)
+| Token | Website (matches/files) | Backend tests (files) |
+| --- | ---: | ---: |
+| `GuessPageClient` | 60/27 | - |
+| `useDailyGame` | 16/10 | - |
+| `FiveCardResult` | 2/2 | - |
+| `guess_funnel` | - | 4 |
