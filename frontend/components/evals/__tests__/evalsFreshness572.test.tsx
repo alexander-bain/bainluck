@@ -119,7 +119,7 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
       expect(top.el.textContent).toContain("40 of 40");
       expect(lib.el.textContent).toContain("114");
       expect(lib.el.textContent).toContain("11");
-      expect(lib.el.textContent).toContain("9 unregistered");
+      expect(lib.el.textContent).toContain("10 unregistered");
 
       // Separate run-result (Nov 3) vs inventory (Dec 22) citations.
       const recLine = lib.el.querySelector('[data-testid="evals-library-recorded"]');
@@ -136,7 +136,7 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
       const summaryFigures = Array.from(
         lib.el.querySelectorAll('[data-testid="evals-library-inventory-source"] ~ p [data-evals-figure]')
       );
-      expect(summaryFigures.map((n) => n.getAttribute("data-value"))).toEqual(["114", "11", "100", "9"]);
+      expect(summaryFigures.map((n) => n.getAttribute("data-value"))).toEqual(["114", "11", "100", "10"]);
       for (const fig of summaryFigures.slice(0, 3)) {
         expect(fig.getAttribute("data-truth")).toBe("reviewed");
         expect(fig.getAttribute("data-as-of")).toBe("2026-12-22");
@@ -144,17 +144,17 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
           "/blob/f265e6290c/backend/scripts/evals/eval_registry.json"
         );
       }
-      expect(summaryFigures[3].getAttribute("data-value")).toBe("9");
+      expect(summaryFigures[3].getAttribute("data-value")).toBe("10");
       expect(summaryFigures[3].getAttribute("data-truth")).toBe("reviewed");
       expect(summaryFigures[3].getAttribute("data-as-of")).toBe("2026-12-30");
       expect(summaryFigures[3].getAttribute("data-source")).toContain(
-        "/tree/63b85050ac/backend/scripts/evals"
+        "/tree/ae8ec70d14/backend/scripts/evals"
       );
-      const unregLink = lib.el.querySelector('a[data-unregistered-sha="63b85050ac"]');
+      const unregLink = lib.el.querySelector('a[data-unregistered-sha="ae8ec70d14"]');
       expect(unregLink).not.toBeNull();
-      expect(unregLink?.getAttribute("href")).toContain("/tree/63b85050ac/backend/scripts/evals");
+      expect(unregLink?.getAttribute("href")).toContain("/tree/ae8ec70d14/backend/scripts/evals");
       expect(unregLink?.parentElement?.textContent).toContain("Dec 30");
-      expect(unregLink?.parentElement?.textContent).toContain("63b85050ac");
+      expect(unregLink?.parentElement?.textContent).toContain("ae8ec70d14");
 
       const row = lib.el.querySelector('[data-family="guess_card_quality"]');
       expect(row).not.toBeNull();
@@ -193,7 +193,7 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
         ?.breakdown?.items.find((i) => i.label === "Test library inventory");
       expect(invItem).toBeDefined();
       expect(invItem?.value).toBe("114 registered in 11 families");
-      expect(invItem?.note).toContain("9 unregistered (Dec 30)");
+      expect(invItem?.note).toContain("10 unregistered (Dec 30)");
       expect(invItem?.note).toContain("53 without a recorded run");
     } finally {
       top.unmount();

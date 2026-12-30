@@ -368,6 +368,28 @@ async def test_zero_sealed_leakage_sql_and_tamper_fail_closed_and_cli(pg_env):
         assert sealed["digest_verified"] is True
         assert SEALED_SENTINEL in json.dumps(sealed["sealed_payload"])
 
+        # Offline Slice 2 verifier accepts exported DB bundle with zero secrets.
+        verifier_cli = BACKEND_DIR / "scripts" / "evals" / "verify_trial_manifest.py"
+        v_proc = subprocess.run(
+            [sys.executable, str(verifier_cli), "--input", "-"],
+            input=json.dumps(sealed),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert v_proc.returncode == 0, v_proc.stderr
+        assert json.loads(v_proc.stdout)["ok"] is True
+        assert SEALED_SENTINEL not in v_proc.stdout
+        # Historical backfill fails --require-live with exit code 5.
+        v_live = subprocess.run(
+            [sys.executable, str(verifier_cli), "--input", "-", "--require-live"],
+            input=json.dumps(sealed),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert v_live.returncode == 5
+
         # CLI --verify-only prints digest_verified=true and NO sealed sentinel.
         proc = subprocess.run(
             [
