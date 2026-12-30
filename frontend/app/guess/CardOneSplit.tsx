@@ -60,6 +60,9 @@ export default function CardOneSplit({
   short?: boolean;
 }) {
   const [topRoom, bottomRoom] = clover ? ["pb-10 pt-2", "pb-2 pt-10"] : ["pb-7 pt-3", "pb-3 pt-7"];
+  // A short name with its full words under it is taller. On a short phone the emoji gives up the room,
+  // so the last of those words still shows above the privacy banner.
+  const fullWordsUnder = short && card.kind === "versus";
   const upSince = useRef(Date.now());
   return (
     <div className="relative grid overflow-hidden rounded-3xl" data-testid="card-one-split">
@@ -72,11 +75,14 @@ export default function CardOneSplit({
             if (Math.abs(Date.now() - upSince.current) >= FIRST_MOMENT_MS) onAnswer(half.place);
           }}
           data-testid={`tap-${half.place}`}
-          className={`flex w-full flex-col items-center justify-center gap-1 px-5 text-center text-white active:brightness-90 ${
+          className={`flex w-full flex-col items-center justify-center gap-1 ${fullWordsUnder ? "[@media(max-height:599px)]:gap-0.5 " : ""}px-5 text-center text-white active:brightness-90 ${
             i === 0 ? topRoom : bottomRoom
           } ${card.kind === "side" ? HALF_HEIGHT_UNDER_A_QUESTION : HALF_HEIGHT} ${HALVES[i % HALVES.length]}`}
         >
-          <span className={`leading-none ${clover || half.small ? "text-4xl" : "text-5xl"}`} aria-hidden="true">
+          <span
+            className={`leading-none ${clover || half.small ? "text-4xl" : "text-5xl"}${fullWordsUnder ? " [@media(max-height:599px)]:text-[1.5rem]" : ""}`}
+            aria-hidden="true"
+          >
             {half.emoji}
           </span>
           <span className="text-xl font-black leading-tight text-balance">{half.words}</span>

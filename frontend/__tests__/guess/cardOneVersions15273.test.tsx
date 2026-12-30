@@ -439,6 +439,8 @@ describe("#15273: four versions of an ad visitor's card 1", () => {
         PIE.options.forEach((option, place) => {
           expect(find(`tap-${place}`)?.textContent).toBe(`${option.emoji}${option.short}${option.label}`);
           expect(find(`tap-${place}`)?.getAttribute("aria-label")).toBe(`${option.short}. ${option.label}`);
+          // On a short phone a half's emoji shrinks, so its full words end above the privacy banner.
+          if (split) expect(find(`tap-${place}`)?.firstElementChild?.className).toContain("[@media(max-height:599px)]:text-[1.5rem]");
         });
         await act(async () => root?.unmount());
         root = null;
