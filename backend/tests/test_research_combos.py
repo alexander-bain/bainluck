@@ -911,3 +911,32 @@ def test_competition_exposure_cannot_swallow_a_nickname_bridge():
         subjects = subject_components(ordered)
         assert subjects["full"] == subjects["bridge"] == subjects["short"]
         assert len({subjects[key] for key in ("full", "other", "cup", "partial")}) == 4
+
+
+@pytest.mark.parametrize("league", ["NBA", "NFL", "MLB", "NHL"])
+def test_recognized_league_does_not_alias_the_competing_clubs(league):
+    from tools.research_loop.atomize import _make_alias_subject_id
+    from tools.research_loop.split_guard import subject_components
+
+    clubs = ("Maple Harbor Falcons", "Valley Owls")
+    rows = [
+        (club, _make_alias_subject_id(f"Will {club} win the {league} title?"), club, None)
+        for club in clubs
+    ]
+    assert all(row[1] == league.lower() for row in rows)
+    for ordered in (rows, rows[::-1]):
+        assert len(set(subject_components(ordered).values())) == 2
+
+
+def test_recognized_club_alias_still_joins_primary_names():
+    from tools.research_loop.atomize import _make_alias_subject_id
+    from tools.research_loop.split_guard import subject_components
+
+    alias = _make_alias_subject_id("Will Man Utd win the River Cup?")
+    assert alias == "manchester_united"
+    subjects = subject_components([
+        ("full", None, "Manchester United", None),
+        ("short", alias, "Man Utd", None),
+        ("rival", alias, "Valley Owls", None),
+    ])
+    assert subjects["full"] == subjects["short"] != subjects["rival"]

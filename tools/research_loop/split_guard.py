@@ -9,6 +9,7 @@ import unicodedata
 from collections.abc import Iterable
 
 from .contract_keys import contract_keys
+from .subject_aliases import PATTERN_BY_ALIAS
 
 QUESTION_START_RE = re.compile(
     r"^(?:will|does|do|is|can|has|are|would|have|could|should|might|may)\s+(?:the\s+)?", re.IGNORECASE
@@ -43,21 +44,26 @@ def subject_keys(value: str | None) -> set[str]:
 def _identity_keys(alias: str | None, primary: str | None) -> set[str]:
     """Separate a generated title phrase from the named primary subject.
 
-    The atomizer's ent_ fallback can name a competition instead of its
-    contender. Only join it to a known primary when the spellings agree
-    or one is a whole-word, multiword short form of the other. Keep all
-    title clues in subject_keys for conservative exposure checks.
+    Both the canonical patterns and the ent_ fallback can find a league or
+    opponent first. A recognized alias must match the primary itself. For a
+    generated phrase, allow a multiword short form at a word boundary.
+    Exposure checks still use every clue through subject_keys.
     """
     names = subject_keys(primary) - {"unknown"}
+    if not names:
+        return subject_keys(alias) - {"unknown"}
     phrase = unicodedata.normalize("NFKC", alias or "").casefold().strip()
-    if not names or not phrase.startswith("ent_"):
+    name = unicodedata.normalize("NFKC", primary or "").casefold().strip()
+    if not phrase.startswith("ent_"):
+        pattern = PATTERN_BY_ALIAS.get(phrase)
+        if pattern and not pattern.fullmatch(name.replace("_", " ")):
+            return names
         return (names | subject_keys(alias)) - {"unknown"}
 
     phrase = phrase[4:].replace("_", " ")
     if subject_key(phrase) in names:
         return names
     phrase = QUESTION_START_RE.sub("", phrase, count=1)
-    name = unicodedata.normalize("NFKC", primary or "").casefold().strip()
     name_words = re.findall(r"[^\W_]+", name.removeprefix("ent_"))
     alias_words = re.findall(r"[^\W_]+", phrase)
     short, long = sorted((name_words, alias_words), key=len)
