@@ -14,7 +14,7 @@ import { rankBoardFromPayload, type RankPayload, type RankTablePayload } from "@
 type Pair = [number, number];
 const FILE = JSON.parse(
   readFileSync(join(__dirname, "../../backend/tests/fixtures/rank_table_16554.json"), "utf8"),
-) as { payload: RankTablePayload; cases: { rows: Pair[][]; highest: Pair[]; outside: number; gap: string | null }[] };
+) as { payload: RankTablePayload; cases: { rows: Pair[][]; highest: Pair[]; outside: number; everybody: number[]; gap: string | null }[] };
 
 const PAYLOAD = FILE.payload;
 const UNTIL = Date.parse(PAYLOAD.good_until);
@@ -65,12 +65,12 @@ test("every number in the table is the whole percent that was sent, under its ow
 });
 
 test("the server and the website decide the same about every case", () => {
-  const decide = ({ rows, highest, outside }: (typeof FILE.cases)[number]) => {
+  const decide = ({ rows, highest, outside, everybody }: (typeof FILE.cases)[number]) => {
     const chance = ([probability, rendered_percent]: Pair) => ({ probability, rendered_percent });
     const payload: RankTablePayload = {
       ...PAYLOAD,
       most_outside: outside,
-      places: highest.map((top, i) => ({ place: i + 1, market_id: `${i + 1}`, highest: chance(top) })),
+      places: highest.map((top, i) => ({ place: i + 1, market_id: `${i + 1}`, highest: chance(top), total: everybody[i] })),
       rows: rows.map((row, i) => ({ name: `Song ${i}`, detail: null, art_key: null, chances: row.map(chance) })),
     };
     const gap = rankBoardGap(rankBoardFromPayload(payload, NOW)!);
@@ -85,6 +85,16 @@ test("somebody who is not in the table can't have more than one place either", (
   // Leads #2 and #3 with 60% each and has 5% for #1: 125% in all. With 30% for #3 it is 95%.
   expect(isTable(html({ ...PAYLOAD, most_outside: 1.25 }))).toBe(false);
   expect(isTable(html({ ...PAYLOAD, most_outside: 0.95 }))).toBe(true);
+});
+
+test("a place whose whole list is over 102% gives no table, however little the rows have", () => {
+  const withTotal = (total: number) => {
+    const payload = structuredClone(PAYLOAD);
+    payload.places[1].total = total;
+    return payload;
+  };
+  expect(isTable(html(withTotal(1.64)))).toBe(false);
+  expect(isTable(html(withTotal(1)))).toBe(true);
 });
 
 test("a table that is kept open or cached is dropped when its readings are too old", () => {
@@ -108,6 +118,7 @@ describe("a payload that lost something on the way", () => {
     "the highest chance of a place": (p) => { p.places[2].highest = null as never; },
     "the place #2": (p) => { p.places.splice(1, 1); },
     "the favorite": (p) => { p.rows.shift(); },
+    "the total of a place": (p) => { delete (p.places[2] as Partial<RankTablePayload["places"][number]>).total; },
     "what somebody outside the table has": (p) => { delete (p as Partial<RankTablePayload>).most_outside; },
   };
   test.each(Object.entries(cases))("%s", (_name, change) => {

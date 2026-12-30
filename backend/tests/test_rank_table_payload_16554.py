@@ -253,6 +253,41 @@ def test_the_website_gets_the_number_of_a_seventh_name():
     assert _build(markets, podium)["most_outside"] == pytest.approx(0.9)
 
 
+@pytest.mark.parametrize("source", ["polymarket", "kalshi"])
+@pytest.mark.parametrize(
+    ("last_four", "total"),
+    [
+        # The page leaves this list at 164, and only 60 of it is in the six rows.
+        ((0.29, 0.27, 0.25, 0.23), None),
+        # The page shares 100 over these two lists.
+        ((0.28, 0.26, 0.24, 0.22), 1.0),
+        ((0.13, 0.11, 0.09, 0.07), 1.0),
+    ],
+)
+def test_a_place_is_checked_before_the_rows_are_cut(source, last_four, total):
+    first = (0.15, 0.14, 0.13, 0.12, 0.11, 0.1, 0.07, 0.07, 0.06, 0.05)
+    lists = (first, (*[0.1] * 6, *last_four), (0.1,) * 10)
+    names = [f"Name {letter}" for letter in "ABCDEFGHIJ"]
+    for rest in permutations(range(6, 10)):
+        order = (*rest[:2], *range(6), *rest[2:])
+        markets = _markets(
+            [[column[i] for i in order] for column in lists],
+            [names[i] for i in order],
+            source,
+        )
+        built = _build(markets)
+        if total is None:
+            assert (built["kind"], built["market_id"]) == ("ranked_fallback", "101")
+            assert built["reason"] == "total"
+            continue
+        assert [row["name"] for row in built["rows"]] == names[:6]
+        assert built["places"][1]["total"] == pytest.approx(total)
+        page = _page(markets["102"])
+        assert built["places"][1]["total"] == pytest.approx(
+            sum(chance for chance, _ in page.values())
+        )
+
+
 @pytest.mark.parametrize(
     ("name", "changes", "reason"),
     [
@@ -500,12 +535,24 @@ def _cases() -> list[dict]:
             highest[spot] = max(row[spot] for row in rows)
         # Somebody who was left out, on the edge of 102 over all places, or just over it.
         outside = round(1.02 + rng.choice([0, 0.0001]), 6) if twist == 6 else 0.0
+        # The same edge for everybody's chances of one place, more than the rows show.
+        everybody = [0.0] * width
+        if twist == 7:
+            everybody[spot] = round(1.02 + rng.choice([0, 0.0001]), 6)
         try:
-            mapper._check(rows, highest, outside)
+            mapper._check(rows, highest, outside, everybody)
             gap = None
         except mapper._Gap as found:
             gap = str(found)
-        cases.append({"rows": rows, "highest": highest, "outside": outside, "gap": gap})
+        cases.append(
+            {
+                "rows": rows,
+                "highest": highest,
+                "outside": outside,
+                "everybody": everybody,
+                "gap": gap,
+            }
+        )
     return cases
 
 
@@ -521,4 +568,10 @@ def test_the_website_reads_the_same_cases():
     assert json.loads(CASES.read_text(encoding="utf-8")) == made
     reasons = {case["gap"] for case in made["cases"]}
     assert reasons == {None, "chance", "decided", "favorite", "total"}
-    assert {case["gap"] for case in made["cases"] if case["outside"]} == {None, "total"}
+    for more in ("outside", "everybody"):
+        gaps = {
+            c["gap"]
+            for c in made["cases"]
+            if any([c[more]] if more == "outside" else c[more])
+        }
+        assert gaps == {None, "total"}

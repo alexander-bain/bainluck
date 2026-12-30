@@ -14,6 +14,7 @@ Nothing calls this yet, and the switch is off. The rules repeat ``rankBoardGap``
 
 from __future__ import annotations
 
+import math
 import os
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -169,7 +170,8 @@ def _most_outside(
 def _check(
     rows: Sequence[Sequence[_Chance]],
     highest: Sequence[_Chance],
-    most_outside: float = 0.0,
+    most_outside: float,
+    everybody: Sequence[float],
 ) -> None:
     """The rules of ``rankBoardGap`` that are about the numbers, in its order."""
     everything = [chance.probability for row in [*rows, highest] for chance in row]
@@ -189,6 +191,8 @@ def _check(
         raise _Gap("favorite")
     totals = [sum(chance.probability for chance in row) for row in rows]
     totals.append(most_outside)
+    # The rows are six at most. A place's whole list can be impossible while they add up.
+    totals += everybody
     totals += [
         sum(chance.probability for chance in place) + (top.probability if out else 0)
         for place, top, out in zip(places, highest, outside, strict=True)
@@ -241,7 +245,10 @@ def build_rank_table(
             )
         highest = [max(page.values()) for page in pages]
         most_outside = _most_outside(fields, pages, shown)
-        _check(rows, highest, most_outside)
+        everybody = [
+            math.fsum(chance.probability for chance in page.values()) for page in pages
+        ]
+        _check(rows, highest, most_outside, everybody)
     except _Gap as gap:
         return {
             "kind": "ranked_fallback",
@@ -260,8 +267,15 @@ def build_rank_table(
         "kind": "rank_table",
         **words._asdict(),
         "places": [
-            {"place": place, "market_id": market_id, "highest": top.sent()}
-            for place, market_id, top in zip(columns, ids, highest, strict=True)
+            {
+                "place": place,
+                "market_id": market_id,
+                "highest": top.sent(),
+                "total": total,
+            }
+            for place, market_id, top, total in zip(
+                columns, ids, highest, everybody, strict=True
+            )
         ],
         "rows": [
             {
@@ -272,7 +286,7 @@ def build_rank_table(
             }
             for person, chances in zip(people, rows, strict=True)
         ],
-        # The website can't see who was left out, so it gets their number.
+        # The website can't see who was left out, so it gets this and each place's total.
         "most_outside": most_outside,
         # A page that stays open, or one from a cache, drops the table at this time.
         "good_until": min(min(read) + MAX_AGE, *closes).isoformat(),

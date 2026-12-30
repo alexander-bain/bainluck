@@ -34,6 +34,8 @@ export interface RankPlace {
    * row's own. When two are level, it is the one whose page reads higher.
    */
   highest: RankChance | null;
+  /** Everybody's chances of this place together, also of those who are not in the table. */
+  total?: number;
 }
 
 export interface RankRow {
@@ -125,7 +127,9 @@ export function rankBoardGap(board: RankBoard): RankBoardGap | null {
   // A place goes to one contender, and a contender takes one place. Somebody outside the table who
   // leads a place has a part of it too.
   const inOnePlace = columns.map(({ outside }, i) => total(chances.map((row) => row[i])) + (outside ? highest[i] : 0));
-  if ([...inOnePlace, ...chances.map(total), board.mostOutside ?? 0].some((sum) => sum > MOST_IN_TOTAL)) return "total";
+  // The rows are only a part of the list, so a sender that knows the rest sends its totals too.
+  const sent = [board.mostOutside ?? 0, ...places.map((place) => place.total ?? 0)];
+  if ([...inOnePlace, ...chances.map(total), ...sent].some((sum) => sum > MOST_IN_TOTAL)) return "total";
   return null;
 }
 
