@@ -47,6 +47,19 @@ def observation_stamp(value: Any) -> str | None:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def single_source_observation(mark: Any) -> str | None:
+    """Only a single priced input can date an individual member outcome."""
+    if not isinstance(mark, Mapping) or mark.get("state") != "single":
+        return None
+    sources = mark.get("sources")
+    if not isinstance(sources, list) or len(sources) != 1:
+        return None
+    source = sources[0]
+    if not isinstance(source, Mapping) or _probability(source.get("probability")) is None:
+        return None
+    return observation_stamp(source.get("observed_at"))
+
+
 def no_source_mark(reason: str) -> dict:
     return {"state": "none", "sources": [], "reason": reason}
 

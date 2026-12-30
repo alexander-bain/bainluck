@@ -33,6 +33,15 @@ from tests.test_guess_daily_writer_14482 import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_hand_picked_first_cards(monkeypatch):
+    """These tests write whatever day it is now, which may have a hand-picked first card.
+
+    Its two markets would be read from a database that has only the editions table.
+    """
+    monkeypatch.setattr(guess_tasks, "load_daily_lead_questions", lambda: {})
+
+
 class _SyncAsyncSession:
     def __init__(self, session):
         self._session = session

@@ -17,7 +17,7 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete as sa_delete, func, select, update as sa_update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies.auth import get_current_user
@@ -38,7 +38,17 @@ from app.utils.guess_daily import (
     load_five_card_days,
     today_pt,
 )
-from app.utils.guess_served_cards import with_bank_card_markets
+from app.utils.guess_calls_recap import (
+    DEFAULT_LIMIT as RECAP_DEFAULT_LIMIT,
+    DEFAULT_LOOKBACK_DAYS as RECAP_LOOKBACK_DAYS,
+    MAX_LIMIT as RECAP_MAX_LIMIT,
+    build_calls_recap,
+)
+from app.utils.guess_served_cards import (
+    bank_card_number,
+    bank_card_targets,
+    with_bank_card_markets,
+)
 
 router = APIRouter(prefix="/api/guess/me", tags=["guess"])
 logger = logging.getLogger(__name__)
@@ -1087,3 +1097,97 @@ async def get_my_guess_game_detail(
         raise HTTPException(status_code=404, detail="Game not found")
     answers_map = await _load_game_answers(db, user_id=uid, game_ids=[int(game.id)])
     return {"game": _serialize_game(game, answers_map.get(int(game.id), []))}
+
+
+@router.get("/calls-recap", status_code=200)
+async def get_my_calls_recap(
+    limit: int = Query(default=RECAP_DEFAULT_LIMIT, ge=1, le=RECAP_MAX_LIMIT),
+    days: int = Query(default=RECAP_LOOKBACK_DAYS, ge=1, le=30),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return signed-in player's recent calls that meaningfully moved or settled."""
+    uid = int(current_user.id)
+    now_utc = datetime.now(timezone.utc)
+    # Pad SQL day_pt floor by +1 day for PT/UTC offset; build_calls_recap enforces exact UTC cutoff.
+    cutoff_day = today_pt() - timedelta(days=days + 1)
+    try:
+        answers = list(
+            (
+                await db.scalars(
+                    select(GuessUserAnswer)
+                    .where(
+                        GuessUserAnswer.user_id == uid,
+                        GuessUserAnswer.day_pt >= cutoff_day,
+                    )
+                    .order_by(GuessUserAnswer.answered_at.desc(), GuessUserAnswer.id.desc())
+                )
+            ).all()
+        )
+    except (OperationalError, ProgrammingError) as exc:
+        err_text = str(exc)
+        if "guess_user_answers" in err_text:
+            return {
+                "available": False,
+                "generated_at": now_utc.isoformat(),
+                "lookback_days": days,
+                "min_swing_pp": 5,
+                "checked_count": 0,
+                "withheld_count": 0,
+                "settled_count": 0,
+                "moved_count": 0,
+                "items": [],
+            }
+        raise
+
+    if not answers:
+        return build_calls_recap([], {}, {}, {}, now=now_utc, limit=limit, lookback_days=days)
+
+    bank_nums = {
+        n
+        for ans in answers
+        if (n := bank_card_number(ans.card_id)) is not None
+    }
+    bank_targets = await bank_card_targets(db, bank_nums) if bank_nums else {}
+
+    market_ids: set[int] = set()
+    for ans in answers:
+        n = bank_card_number(ans.card_id)
+        if n is not None and n in bank_targets:
+            mid, _oid = bank_targets[n]
+        else:
+            mid = ans.market_id
+            if n is not None and mid == n:
+                mid = None
+        if mid is not None and int(mid) > 0:
+            market_ids.add(int(mid))
+
+    markets_by_id: dict[int, FuturesMarket] = {}
+    outcomes_by_id: dict[int, FuturesOutcome] = {}
+    if market_ids:
+        markets = list(
+            (
+                await db.scalars(
+                    select(FuturesMarket).where(FuturesMarket.id.in_(sorted(market_ids)))
+                )
+            ).all()
+        )
+        markets_by_id = {int(m.id): m for m in markets}
+        outcomes = list(
+            (
+                await db.scalars(
+                    select(FuturesOutcome).where(FuturesOutcome.market_id.in_(sorted(market_ids)))
+                )
+            ).all()
+        )
+        outcomes_by_id = {int(o.id): o for o in outcomes}
+
+    return build_calls_recap(
+        answers,
+        markets_by_id,
+        outcomes_by_id,
+        bank_targets,
+        now=now_utc,
+        limit=limit,
+        lookback_days=days,
+    )

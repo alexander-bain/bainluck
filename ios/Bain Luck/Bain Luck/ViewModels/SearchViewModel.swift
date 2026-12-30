@@ -164,7 +164,8 @@ final class SearchViewModel: ObservableObject {
 
         loading = true
         do {
-            let response = try await searchFetch(trimmed, sport)
+            // In a task of its own: a pull's task ends when the page redraws under it (#16703).
+            let response = try await Task { try await searchFetch(trimmed, sport) }.value
             // Stale-response guard (L2-198): only the latest search generation may
             // publish. A slower older query, a cleared field, or a surface the
             // user has navigated away from (all bump/invalidate the generation)

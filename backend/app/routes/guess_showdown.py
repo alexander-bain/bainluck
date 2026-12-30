@@ -38,10 +38,14 @@ from app.utils.guess_rodeo_bank import (
 from app.utils.guess_rodeo_rules import (
     RODEO_MAX_PER_TOPIC,
     RODEO_TOPICS,
-    resolve_card_cluster,
     spread_deal,
 )
-from app.utils.showdown_card_memory import clean_card_ids, split_by_memory
+from app.utils.guess_story_clusters import story_cluster
+from app.utils.showdown_card_memory import (
+    RECENT_CLUSTER_CARDS,
+    clean_card_ids,
+    split_by_memory,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -210,14 +214,13 @@ def _snapshot_card(card: Mapping[str, Any]) -> dict[str, Any]:
         emoji = str(tags.get("emoji") or "").strip()
     if not emoji:
         emoji = _TOPIC_EMOJIS.get(str(card.get("topic") or ""), "🎯")
-    cluster = str(card.get("cluster") or resolve_card_cluster(card, card_id=int(card["card_id"]))).strip()
     return {
         "id": str(card["id"]),
         "card_id": int(card["card_id"]),
         "prompt": str(card["prompt"]),
         "sub": str(card.get("sub") or ""),
         "topic": str(card["topic"]),
-        "cluster": cluster,
+        "cluster": story_cluster(card, card_id=int(card["card_id"])),
         "emoji": emoji,
         "answer": int(card["answer"]),
     }
@@ -227,8 +230,9 @@ def _select_round_cards(
     served_cards: Sequence[Mapping[str, Any]],
     *,
     histories: Sequence[Sequence[int]] = (),
+    recent_clusters: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
-    """Ten cards nobody in ``histories`` has seen, then the longest-unseen (#16428)."""
+    """Prefer fresh stories, then unseen cards, then the longest-unseen (#16428)."""
     eligible = [
         c
         for c in served_cards
@@ -241,7 +245,7 @@ def _select_round_cards(
 
     _SYSTEM_RNG.shuffle(eligible)
     fresh, fallback = split_by_memory(
-        eligible, histories, need=SHOWDOWN_CARDS_PER_ROUND
+        eligible, histories, need=SHOWDOWN_CARDS_PER_ROUND, recent_clusters=recent_clusters
     )
     from app.utils.live_taste_model import (
         is_live_taste_scoring_enabled,
@@ -265,6 +269,23 @@ def _select_round_cards(
     chosen = spread_deal(fresh, fallback)[:SHOWDOWN_CARDS_PER_ROUND]
 
     return [_snapshot_card(c) for c in chosen]
+
+
+async def _deal_round(
+    db: AsyncSession,
+    now: datetime,
+    histories: Sequence[Sequence[int]],
+    chain_clusters: Sequence[str] = (),
+) -> list[dict[str, Any]]:
+    recent_ids = {cid for history in histories for cid in history[-RECENT_CLUSTER_CARDS:]}
+    served = await load_served_rodeo_cards(
+        db, now_utc=now, limit=SHOWDOWN_BANK_CARDS, showdown_recent_ids=recent_ids
+    )
+    return _select_round_cards(
+        served["cards"],
+        histories=histories,
+        recent_clusters=[*chain_clusters, *served.get("recent_clusters", ())],
+    )
 
 
 def _draw_luck_guesses() -> list[int]:
@@ -439,8 +460,8 @@ async def _find_rematch_code(db: AsyncSession, round_id: int) -> Optional[str]:
     )
 
 
-async def _chain_card_ids(db: AsyncSession, round_id: int) -> list[int]:
-    """Cards dealt in this round and the rounds it is a rematch of, oldest first."""
+async def _chain_memory(db: AsyncSession, round_id: int) -> tuple[list[int], list[str]]:
+    """Keep old IDs and recent stories even when cards have left the bank."""
     chain = (
         select(
             GuessShowdownRound.id.label("id"),
@@ -463,7 +484,10 @@ async def _chain_card_ids(db: AsyncSession, round_id: int) -> list[int]:
             .order_by(chain.c.back.desc())
         )
     ).all()
-    return [int(c["card_id"]) for cards in rounds for c in cards if "card_id" in c]
+    dealt = [c for cards in rounds for c in cards if "card_id" in c]
+    return [int(c["card_id"]) for c in dealt], [
+        story_cluster(c, card_id=int(c["card_id"])) for c in dealt[-RECENT_CLUSTER_CARDS:]
+    ]
 
 
 def _seen_key(round_id: int) -> str:
@@ -581,12 +605,8 @@ async def create_showdown_round(
         )
 
     try:
-        served = await load_served_rodeo_cards(
-            db, now_utc=now, limit=SHOWDOWN_BANK_CARDS
-        )
-        cards_json = _select_round_cards(
-            served["cards"],
-            histories=[clean_card_ids(payload.seen_card_ids if payload else None)],
+        cards_json = await _deal_round(
+            db, now, [clean_card_ids(payload.seen_card_ids if payload else None)]
         )
     except RodeoBankUnavailableError:
         return _no_store_json(
@@ -913,16 +933,14 @@ async def create_showdown_rematch(
             headers=dict(exc.headers or {}),
         )
 
+    chain_ids, chain_clusters = await _chain_memory(db, int(round_row.id))
     histories = [
-        await _chain_card_ids(db, int(round_row.id)),
+        chain_ids,
         clean_card_ids(payload.seen_card_ids if payload else None),
         *await _kept_seen_cards(int(round_row.id)),
     ]
     try:
-        served = await load_served_rodeo_cards(
-            db, now_utc=now, limit=SHOWDOWN_BANK_CARDS
-        )
-        cards_json = _select_round_cards(served["cards"], histories=histories)
+        cards_json = await _deal_round(db, now, histories, chain_clusters)
     except RodeoBankUnavailableError:
         return _no_store_json(
             503, {"detail": "Showdown card bank is temporarily unavailable."}

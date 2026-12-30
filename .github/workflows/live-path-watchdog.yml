@@ -1484,6 +1484,10 @@ jobs:
       id: db_15676_call389_why_not_card_pg
       if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label call389_15676 --junit /tmp/call389_15676-junit.xml --log /tmp/call389_15676.txt --expected 1 -- tests/integration/test_guess_why_not_card_pg_call389.py -v -rs -p no:cacheprovider
+    - name: "#14071 a league row carries its own page's percent, unbid tail included (real Postgres)"
+      id: db_14071_league_rows_unbid_tail_pg
+      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      run: bash ../.github/scripts/run-pg-junit-gate.sh --label league_unbid_tail_14071 --junit /tmp/league_unbid_tail_14071-junit.xml --log /tmp/league_unbid_tail_14071.txt --expected 2 -- tests/integration/test_league_rows_unbid_tail_14071_pg.py -v -rs -p no:cacheprovider
     - id: db_004a_55a_shared_tail_retry_once_plugin_3
       name: "#55-A shared tail 3 \u2014 provision the pinned retry-once plugin"
       if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
@@ -2108,6 +2112,10 @@ jobs:
       name: '#177-A a phone registers its pins and push tokens without an account (real Postgres)'
       if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-pg-junit-gate.sh --label pushdevices177a --junit /tmp/pushdevices177a-junit.xml --log /tmp/pushdevices177a.txt --expected 13 -- tests/integration/test_push_devices_177a_pg.py -v -rs -p no:cacheprovider
+    - id: db_16355_research_trial_manifests
+      name: '#16355 write-once immutable research_trial_manifests (real Postgres)'
+      if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
+      run: bash ../.github/scripts/run-pg-junit-gate.sh --label trialmanifests16355 --junit /tmp/trialmanifests16355-junit.xml --log /tmp/trialmanifests16355.txt --expected 3 -- tests/integration/test_research_trial_manifests_16355_pg.py -v -rs -p no:cacheprovider
     - id: db_301_10556_durable_activitykit_reservations_r
       name: '#10556 durable ActivityKit reservations (real Postgres)'
       if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}

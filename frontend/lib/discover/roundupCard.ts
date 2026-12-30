@@ -237,8 +237,11 @@ export function buildRoundupCardModel(
       subtitle: text(contract.subtitle) || null,
       explanation: admitDiscoverCollectionExplanation(
         contract.caption,
-        mergeLiveItemsIntoExplanationRows(served, opts?.liveItems),
+        mergeLiveItemsIntoExplanationRows(
+          served, opts?.liveItems, contract.caption?.order?.readings !== undefined,
+        ),
         {
+          displayed: served,
           nowMs: opts?.explanationNowMs ?? nowMs,
           enabled: opts?.explanationEnabled,
         },

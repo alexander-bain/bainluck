@@ -24,7 +24,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
 from app.utils.container_presentation import MEMBER_MARKET, market_destination
 from app.utils.futures_liveness import leg_is_graded
-from app.utils.source_mark import quote_source_mark
+from app.utils.source_mark import observation_stamp, quote_source_mark, single_source_observation
 from app.utils.tonights_games import _parse_dt
 
 
@@ -221,7 +221,23 @@ def _extract_market_outcomes(
             except (TypeError, ValueError):
                 movement = None
 
-        obs = _iso_utc(raw.get("observed_at") or raw.get("last_updated")) or market_observed
+        # Preserve the display clock for legacy bars, but a revision cannot
+        # date a member price. Only carry its own single-source observation.
+        stamp = observation_stamp(raw.get("observed_at"))
+        mark = raw.get("source_mark")
+        if mark is not None:
+            proved = single_source_observation(mark)
+            if (
+                not proved
+                or (raw.get("observed_at") is not None and stamp != proved)
+                or mark.get("outcome_id", oid) != oid
+                or mark.get("market_id", market.get("id")) != market.get("id")
+                or mark["sources"][0].get("key") != source
+                or mark["sources"][0].get("probability") != round(prob, 6)
+            ):
+                proved = None
+            stamp = proved
+        obs = stamp or _iso_utc(raw.get("last_updated")) or market_observed
         seen_outcome_ids.add(oid)
         seen_names.add(norm_name)
         priced.append(
@@ -231,9 +247,9 @@ def _extract_market_outcomes(
                 probability=prob,
                 movement=movement,
                 observed_at=obs,
-                # The legacy display clock can come from a row or market update.
-                # Only the venue and its price are bound to this input.
-                source_mark=quote_source_mark([{"key": source, "probability": prob}]),
+                source_mark=quote_source_mark([
+                    {"key": source, "probability": prob, "observed_at": stamp},
+                ]),
             )
         )
 
@@ -284,6 +300,7 @@ def _build_section_market_card(
             "name": o.name,
             "probability": o.probability,
             "source_mark": o.source_mark,
+            "observed_at": single_source_observation(o.source_mark),
             "american_odds": None,
             "rank": idx + 1,
             "movement": o.movement,
@@ -684,6 +701,7 @@ async def _load_markets_from_db(
                     "name": repaired_name,
                     "probability": o.current_probability,
                     "movement": o.probability_change_24h,
+                    "observed_at": observation_stamp(getattr(o, "dated_trade_observed_at", None)),
                     "last_updated": o.last_updated.isoformat() if o.last_updated else None,
                     "is_winner": getattr(o, "is_winner", None),
                     "resolution_source": getattr(o, "resolution_source", None),
