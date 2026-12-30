@@ -13,8 +13,6 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,6 +20,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 
 @compiles(JSONB, "sqlite")
@@ -34,7 +33,6 @@ from app.models.models import (
     RankingGrade,
     ResearchTrialManifest,
 )
-from app.routes import admin_trial_manifests as route_mod
 from app.routes import admin_utils
 from app.services import get_db
 from app.services.trial_manifests import audit_trial_manifest_benchmark
@@ -77,7 +75,11 @@ class _AsyncAdapter:
 
 
 def _make_sqlite_session() -> tuple[Session, object]:
-    engine = create_engine("sqlite://")
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
     ResearchTrialManifest.__table__.create(engine)
     RankingGrade.__table__.create(engine)
     DurableStateSnapshot.__table__.create(engine)
@@ -218,13 +220,13 @@ async def test_audit_joined_benchmark_classic_arena_16490_and_zero_pii():
         keys = ["k-blind", "k-arena-pre", "k-arena-later", "k-missing-fs", "k-untracked", "k-pending"]
         _seed_manifest(s, trial_key="rtm-live-mix", batch_id="batch-mix", item_keys=keys)
 
-        # Classic grade for k-blind (valid post-seal first_shown <= answered_at).
+        # Classic grade for k-blind (valid post-seal first_shown <= answered_at, matching user:77).
         s.add(
             RankingGrade(
                 id=1,
                 slate_id="batch-mix",
                 surface="label_private_draft",
-                grader=GRADER_EMAIL,
+                grader="user:77",
                 expert=True,
                 position=1,
                 item_key="k-blind",
@@ -286,11 +288,13 @@ async def test_audit_joined_benchmark_classic_arena_16490_and_zero_pii():
             "label-drafts-first-shown:77:batch-mix",
             "private-drafts-first-shown/v1",
             {
+                "tracked_from_import": True,
+                "arena_tracked_from_import": False,
                 "items": {
                     "k-blind": (SEAL_TS + timedelta(minutes=10)).isoformat(),
                     "k-untracked": (SEAL_TS + timedelta(minutes=15)).isoformat(),
                     "k-pending": (SEAL_TS + timedelta(minutes=20)).isoformat(),
-                }
+                },
             },
         )
         # Arena profile contains:
@@ -344,7 +348,7 @@ async def test_audit_joined_benchmark_classic_arena_16490_and_zero_pii():
         assert SEALED_SECRET not in rendered
         assert GRADER_EMAIL not in rendered
         assert "user:77" not in rendered
-        assert anonymize_grader_id("rtm-live-mix", GRADER_EMAIL) in audit["items"]["k-blind"]["anonymized_grader_hashes"]
+        assert anonymize_grader_id("rtm-live-mix", "user:77") in audit["items"]["k-blind"]["anonymized_grader_hashes"]
 
         # Incomplete trial refuses sealed items for read-only callers, allows full admin.
         with pytest.raises(PermissionError):
@@ -390,6 +394,11 @@ async def test_audit_joined_benchmark_classic_arena_16490_and_zero_pii():
         bad_counts["counts"]["blind_verified"] = 99
         assert verify_manifest_bundle(bad_counts).exit_code == EXIT_COVERAGE_ERROR
 
+        # Tampered complete flag -> EXIT_COVERAGE_ERROR.
+        bad_complete = json.loads(json.dumps(audit))
+        bad_complete["complete"] = True
+        assert verify_manifest_bundle(bad_complete).exit_code == EXIT_COVERAGE_ERROR
+
         # Injected raw PII key -> EXIT_MALFORMED.
         with_pii = json.loads(json.dumps(audit))
         with_pii["items"]["k-blind"]["email"] = GRADER_EMAIL
@@ -412,59 +421,296 @@ async def test_historical_backfill_never_earns_blind_credit():
         )
         audit = await audit_trial_manifest_benchmark(_AsyncAdapter(s), "rtm-hist-only")
         assert audit["provenance_mode"] == PROVENANCE_HISTORICAL
+        assert audit["complete"] is False
         assert audit["blind_credit_eligible"] == 0
         assert audit["counts"]["historical_backfill"] == 1
         assert audit["counts"]["blind_verified"] == 0
         assert verify_manifest_bundle(audit).exit_code == EXIT_OK
         assert verify_manifest_bundle(audit, require_live_provenance=True).exit_code == EXIT_TEMPORAL_ERROR
+        with pytest.raises(PermissionError):
+            await audit_trial_manifest_benchmark(
+                _AsyncAdapter(s),
+                "rtm-hist-only",
+                include_sealed_items=True,
+                allow_incomplete_sealed=False,
+            )
     finally:
         s.close()
 
 
-def test_benchmark_route_auth_and_readonly_incomplete_withholding(monkeypatch):
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset_seconds", [-1, 0])
+async def test_unanswered_pre_seal_arena_view_stays_incomplete_and_withheld(
+    monkeypatch, offset_seconds
+):
     monkeypatch.setenv("ADMIN_TOKEN", ADMIN_KEY)
     monkeypatch.setenv("ADMIN_READONLY_TOKEN", READONLY_KEY)
-    app.dependency_overrides[get_db] = lambda: AsyncMock()
-
-    async def _fake_audit(_db, trial_key, *, include_sealed_items=False, allow_incomplete_sealed=False):
-        if include_sealed_items and not allow_incomplete_sealed:
-            raise PermissionError("withheld")
-        return {
-            "schema_version": BENCHMARK_AUDIT_SCHEMA_VERSION,
-            "trial_key": trial_key,
-            "sealed_forecasts_withheld": not include_sealed_items,
-            "counts": {
-                "blind_verified": 1,
-                "pre_seal_contaminated": 0,
-                "unverified_missing_first_shown": 0,
-                "historical_backfill": 0,
-                "pending_unanswered": 1,
-            },
-        }
-
-    monkeypatch.setattr(route_mod, "audit_trial_manifest_benchmark", _fake_audit)
+    s, _eng = _make_sqlite_session()
     try:
+        _seed_manifest(
+            s,
+            trial_key="rtm-unans-contam",
+            batch_id="batch-unans",
+            item_keys=["u-1"],
+        )
+        _add_snapshot(
+            s,
+            "taste-arena-profile:101",
+            "taste-arena-profile/v1",
+            {
+                "served_duels": {
+                    "d-1": {
+                        "offered_at": (SEAL_TS + timedelta(seconds=offset_seconds)).isoformat(),
+                        "card_a": {"draft_batch_id": "batch-unans", "draft_item_key": "u-1"},
+                    }
+                }
+            },
+        )
+        s.commit()
+
+        app.dependency_overrides[get_db] = lambda: _AsyncAdapter(s)
         client = TestClient(app)
-        url = "/api/admin/ranking/evals/manifests/rtm-live-mix/benchmark"
+        url = "/api/admin/ranking/evals/manifests/rtm-unans-contam/benchmark"
+
+        r_default = client.get(url, headers={"Authorization": f"Bearer {READONLY_KEY}"})
+        assert r_default.status_code == 200
+        body = r_default.json()
+        assert body["items"]["u-1"]["status"] == "pre_seal_contaminated"
+        assert body["complete"] is False
+        assert body["sealed_forecasts_withheld"] is True
+        assert SEALED_SECRET not in json.dumps(body)
+        assert verify_manifest_bundle(body).exit_code == EXIT_OK
+
+        r_ro_sealed = client.get(
+            url + "?include_sealed_items=true",
+            headers={"Authorization": f"Bearer {READONLY_KEY}"},
+        )
+        assert r_ro_sealed.status_code == 403
+        assert SEALED_SECRET not in r_ro_sealed.text
+
+        r_adm_sealed = client.get(
+            url + "?include_sealed_items=true",
+            headers={"Authorization": f"Bearer {ADMIN_KEY}"},
+        )
+        assert r_adm_sealed.status_code == 200
+        assert r_adm_sealed.json()["items"]["u-1"]["sealed_item"]["arm"] == SEALED_SECRET
+    finally:
+        app.dependency_overrides.clear()
+        s.close()
+
+
+@pytest.mark.asyncio
+async def test_cross_grader_pooling_and_full_arena_history_earn_zero_blind_credit():
+    s, _eng = _make_sqlite_session()
+    try:
+        _seed_manifest(
+            s,
+            trial_key="rtm-grader-iso",
+            batch_id="batch-iso",
+            item_keys=["x-cross", "x-full-hist"],
+        )
+        # x-cross: Grader A (user:11) viewed at +1s, Grader B (user:22) answered at +2s.
+        _add_snapshot(
+            s,
+            "label-drafts-first-shown:11:batch-iso",
+            "private-drafts-first-shown/v1",
+            {
+                "tracked_from_import": True,
+                "arena_tracked_from_import": True,
+                "items": {"x-cross": (SEAL_TS + timedelta(seconds=1)).isoformat()},
+            },
+        )
+        s.add(
+            RankingGrade(
+                id=10,
+                slate_id="batch-iso",
+                surface="label_private_draft",
+                grader="user:22",
+                expert=True,
+                position=1,
+                item_key="x-cross",
+                grade="interesting",
+                graded_at=SEAL_TS + timedelta(seconds=2),
+            )
+        )
+        # x-full-hist: Classic timeline for user:33 with arena_tracked_from_import=False
+        # and a full 2,000-entry Arena offer history (history_whole=False).
+        _add_snapshot(
+            s,
+            "label-drafts-first-shown:33:batch-iso",
+            "private-drafts-first-shown/v1",
+            {
+                "tracked_from_import": True,
+                "arena_tracked_from_import": False,
+                "items": {"x-full-hist": (SEAL_TS + timedelta(seconds=1)).isoformat()},
+            },
+        )
+        _add_snapshot(
+            s,
+            "taste-arena-profile:33",
+            "taste-arena-profile/v1",
+            {
+                "offered_draft_keys": [f"other-batch:item-{i}" for i in range(2000)],
+                "served_duels": {},
+            },
+        )
+        s.add(
+            RankingGrade(
+                id=11,
+                slate_id="batch-iso",
+                surface="label_private_draft",
+                grader="user:33",
+                expert=True,
+                position=2,
+                item_key="x-full-hist",
+                grade="interesting",
+                graded_at=SEAL_TS + timedelta(seconds=5),
+            )
+        )
+        s.commit()
+
+        audit = await audit_trial_manifest_benchmark(_AsyncAdapter(s), "rtm-grader-iso")
+        assert audit["complete"] is True
+        assert audit["blind_credit_eligible"] == 0
+        assert audit["counts"]["unverified_missing_first_shown"] == 2
+        assert audit["items"]["x-cross"]["status"] == "unverified_missing_first_shown"
+        assert audit["items"]["x-cross"]["grader_timeline_verified"] is False
+        assert audit["items"]["x-full-hist"]["status"] == "unverified_missing_first_shown"
+        assert audit["items"]["x-full-hist"]["untracked_arena_deal"] is True
+        assert verify_manifest_bundle(audit).exit_code == EXIT_OK
+    finally:
+        s.close()
+
+
+def test_benchmark_route_real_service_auth_and_withholding(monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", ADMIN_KEY)
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", READONLY_KEY)
+    s, _eng = _make_sqlite_session()
+    try:
+        _seed_manifest(
+            s,
+            trial_key="rtm-route-real",
+            batch_id="batch-route",
+            item_keys=["r-blind", "r-pending"],
+        )
+        _add_snapshot(
+            s,
+            "label-drafts-first-shown:55:batch-route",
+            "private-drafts-first-shown/v1",
+            {
+                "tracked_from_import": True,
+                "arena_tracked_from_import": True,
+                "items": {"r-blind": (SEAL_TS + timedelta(seconds=5)).isoformat()},
+            },
+        )
+        s.add(
+            RankingGrade(
+                id=21,
+                slate_id="batch-route",
+                surface="label_private_draft",
+                grader="user:55",
+                expert=True,
+                position=1,
+                item_key="r-blind",
+                grade="interesting",
+                graded_at=SEAL_TS + timedelta(seconds=10),
+            )
+        )
+        s.commit()
+
+        app.dependency_overrides[get_db] = lambda: _AsyncAdapter(s)
+        client = TestClient(app)
+        url = "/api/admin/ranking/evals/manifests/rtm-route-real/benchmark"
+
         # Anonymous rejected 403.
         assert client.get(url).status_code == 403
         # Readonly token allowed for unsealed benchmark audit.
         r_ro = client.get(url, headers={"Authorization": f"Bearer {READONLY_KEY}"})
         assert r_ro.status_code == 200
         assert r_ro.headers["cache-control"] == "private, no-store"
-        assert r_ro.json()["sealed_forecasts_withheld"] is True
+        ro_body = r_ro.json()
+        assert ro_body["sealed_forecasts_withheld"] is True
+        assert ro_body["complete"] is False
+        assert ro_body["blind_credit_eligible"] == 1
+        assert SEALED_SECRET not in json.dumps(ro_body)
+        assert "user:55" not in json.dumps(ro_body)
         # Readonly token rejected 403 when asking for sealed items on incomplete trial.
         r_ro_sealed = client.get(
             url + "?include_sealed_items=true",
             headers={"Authorization": f"Bearer {READONLY_KEY}"},
         )
         assert r_ro_sealed.status_code == 403
-        # Full ADMIN_TOKEN allowed.
+        # Full ADMIN_TOKEN allowed even while incomplete.
         r_adm = client.get(
             url + "?include_sealed_items=true",
             headers={"Authorization": f"Bearer {ADMIN_KEY}"},
         )
         assert r_adm.status_code == 200
         assert r_adm.json()["sealed_forecasts_withheld"] is False
+        assert r_adm.json()["items"]["r-blind"]["sealed_item"]["arm"] == SEALED_SECRET
+
+        # Once all items are answered, readonly token MAY read sealed items.
+        s.add(
+            RankingGrade(
+                id=22,
+                slate_id="batch-route",
+                surface="label_private_draft",
+                grader="user:55",
+                expert=True,
+                position=2,
+                item_key="r-pending",
+                grade="neither",
+                graded_at=SEAL_TS + timedelta(seconds=20),
+            )
+        )
+        s.commit()
+        r_ro_complete = client.get(
+            url + "?include_sealed_items=true",
+            headers={"Authorization": f"Bearer {READONLY_KEY}"},
+        )
+        assert r_ro_complete.status_code == 200
+        assert r_ro_complete.json()["complete"] is True
+        assert r_ro_complete.json()["sealed_forecasts_withheld"] is False
     finally:
         app.dependency_overrides.clear()
+        s.close()
+
+
+def test_inherited_16956_split_timestamp_and_map_conflict_rejected():
+    sealed = validate_trial_manifest_input(
+        trial_key="rtm-inherit-check",
+        batch_id="batch-inh",
+        snapshot_id="snap-inh",
+        item_count=1,
+        sealed_payload={"items": {"a": {"item_key": "a", "arm": "x"}}},
+        public_metadata={},
+        created_by="unit_test",
+    )
+    bundle = {
+        "schema_version": sealed.schema_version,
+        "trial_key": sealed.trial_key,
+        "batch_id": sealed.batch_id,
+        "snapshot_id": sealed.snapshot_id,
+        "item_count": sealed.item_count,
+        "is_historical_backfill": False,
+        "frozen_at": SEAL_TS.isoformat(),
+        "historical_frozen_at": None,
+        "manifest_sha256": sealed.manifest_sha256,
+        "public_metadata": sealed.public_metadata,
+        "sealed_payload": sealed.sealed_payload,
+        "observations": [
+            {"item_key": "a", "first_offered_at": (SEAL_TS + timedelta(seconds=2)).isoformat()},
+            {"item_key": "a", "first_graded_at": (SEAL_TS + timedelta(seconds=1)).isoformat()},
+        ],
+    }
+    assert verify_manifest_bundle(bundle).exit_code == EXIT_TEMPORAL_ERROR
+
+    map_conflict = dict(bundle)
+    map_conflict["observations"] = {
+        "wrong-key": {
+            "item_key": "a",
+            "first_offered_at": (SEAL_TS + timedelta(seconds=2)).isoformat(),
+            "first_graded_at": (SEAL_TS + timedelta(seconds=3)).isoformat(),
+        }
+    }
+    assert verify_manifest_bundle(map_conflict).exit_code == EXIT_COVERAGE_ERROR

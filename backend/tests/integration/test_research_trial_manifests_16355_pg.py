@@ -409,7 +409,7 @@ async def test_zero_sealed_leakage_sql_and_tamper_fail_closed_and_cli(pg_env):
                 RankingGrade(
                     slate_id="harbor-batch-12",
                     surface="label_private_draft",
-                    grader="private-pg-grader@example.com",
+                    grader="user:99",
                     expert=True,
                     position=1,
                     item_key="h-0",
@@ -423,7 +423,11 @@ async def test_zero_sealed_leakage_sql_and_tamper_fail_closed_and_cli(pg_env):
                     schema_version="private-drafts-first-shown/v1",
                     generation=1,
                     generated_at=sealed_dt + _td(seconds=10),
-                    payload={"items": {"h-0": (sealed_dt + _td(seconds=5)).isoformat()}},
+                    payload={
+                        "tracked_from_import": True,
+                        "arena_tracked_from_import": True,
+                        "items": {"h-0": (sealed_dt + _td(seconds=5)).isoformat()},
+                    },
                     checksum="1" * 64,
                     complete=True,
                     source="pg_gate",
@@ -463,7 +467,7 @@ async def test_zero_sealed_leakage_sql_and_tamper_fail_closed_and_cli(pg_env):
             }
             assert joined["blind_credit_eligible"] == 1
             assert SEALED_SENTINEL not in json.dumps(joined)
-            assert "private-pg-grader@example.com" not in json.dumps(joined)
+            assert "user:99" not in json.dumps(joined)
 
         j_proc = subprocess.run(
             [sys.executable, str(verifier_cli), "--input", "-", "--require-live"],
@@ -481,7 +485,7 @@ async def test_zero_sealed_leakage_sql_and_tamper_fail_closed_and_cli(pg_env):
             await s.execute(
                 text(
                     "DELETE FROM ranking_grades "
-                    "WHERE slate_id = 'harbor-batch-12' AND grader = 'private-pg-grader@example.com'"
+                    "WHERE slate_id = 'harbor-batch-12' AND grader = 'user:99'"
                 )
             )
             await s.execute(

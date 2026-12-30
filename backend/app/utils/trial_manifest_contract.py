@@ -473,6 +473,7 @@ def classify_benchmark_item(
     earliest_first_shown_at: datetime | None,
     answered_at: datetime | None,
     untracked_arena_deal: bool = False,
+    grader_timeline_verified: bool = True,
 ) -> str:
     """Deterministically classify one sealed manifest item for blind-credit audits.
 
@@ -490,6 +491,7 @@ def classify_benchmark_item(
         return "pending_unanswered"
     if (
         untracked_arena_deal
+        or not grader_timeline_verified
         or earliest_first_shown_at is None
         or earliest_first_shown_at > answered_at
     ):

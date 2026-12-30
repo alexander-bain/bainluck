@@ -453,12 +453,26 @@ def verify_joined_benchmark_bundle(
                 is_historical_backfill=is_historical,
             )
         untracked = bool(entry.get("untracked_arena_deal", False))
+        raw_gtv = entry.get("grader_timeline_verified", True)
+        if not isinstance(raw_gtv, bool):
+            return _fail(
+                EXIT_MALFORMED,
+                [f"items[{map_key!r}]: grader_timeline_verified must be a boolean."],
+                fmt=fmt,
+                trial_key=trial_key,
+                manifest_sha256=stored_sha,
+                sealed_at=sealed_iso,
+                item_count=raw_count,
+                is_historical_backfill=is_historical,
+                checked_observations=len(items),
+            )
         expected_status = classify_benchmark_item(
             is_historical_backfill=is_historical,
             sealed_at=sealed_dt,
             earliest_first_shown_at=shown_dt,
             answered_at=ans_dt,
             untracked_arena_deal=untracked,
+            grader_timeline_verified=raw_gtv,
         )
         claimed_status = entry.get("status")
         if claimed_status != expected_status:
@@ -485,6 +499,25 @@ def verify_joined_benchmark_bundle(
             [
                 f"Aggregate counts mismatch: claimed={dict(claimed_counts) if isinstance(claimed_counts, Mapping) else claimed_counts!r} "
                 f"vs recomputed={recomputed_counts!r}."
+            ],
+            fmt=fmt,
+            trial_key=trial_key,
+            manifest_sha256=stored_sha,
+            sealed_at=sealed_iso,
+            item_count=raw_count,
+            is_historical_backfill=is_historical,
+            checked_observations=len(items),
+        )
+
+    expected_complete = all(
+        entry.get("answered_at") is not None for entry in items.values()
+    )
+    if bundle.get("complete") is not expected_complete:
+        return _fail(
+            EXIT_COVERAGE_ERROR,
+            [
+                f"complete ({bundle.get('complete')!r}) must equal {expected_complete} "
+                "(answer coverage across all items)."
             ],
             fmt=fmt,
             trial_key=trial_key,

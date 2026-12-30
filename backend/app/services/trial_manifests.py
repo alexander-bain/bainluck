@@ -370,11 +370,20 @@ async def audit_trial_manifest_benchmark(
     manifest_keys = sorted(str(k) for k in sealed_items_raw.keys())
     manifest_key_set = set(manifest_keys)
 
-    # Per-item accumulators (never storing raw grader identifiers).
+    # Per-item and per-grader accumulators (never storing raw grader identifiers in output).
     earliest_shown: dict[str, datetime | None] = {k: None for k in manifest_keys}
     earliest_answered: dict[str, datetime | None] = {k: None for k in manifest_keys}
-    arena_timed_keys: set[str] = set()
-    arena_dealt_keys: set[str] = set()
+    shown_by_item_grader: dict[str, dict[str, datetime | None]] = {
+        k: {} for k in manifest_keys
+    }
+    answered_by_item_grader: dict[str, dict[str, datetime | None]] = {
+        k: {} for k in manifest_keys
+    }
+    arena_timed_by_grader: dict[str, set[str]] = {}
+    arena_dealt_by_grader: dict[str, set[str]] = {}
+    arena_history_whole_by_grader: dict[str, bool] = {}
+    classic_tracked_from_import_by_grader: dict[str, bool] = {}
+    arena_tracked_from_import_by_grader: dict[str, bool] = {}
     classic_counts: dict[str, int] = {k: 0 for k in manifest_keys}
     arena_counts: dict[str, int] = {k: 0 for k in manifest_keys}
     grader_hashes: dict[str, set[str]] = {k: set() for k in manifest_keys}
@@ -403,10 +412,15 @@ async def audit_trial_manifest_benchmark(
             ans_dt = parse_utc_datetime(served_card.get("first_answered_at"))
         if ans_dt is None:
             ans_dt = parse_utc_datetime(graded_at)
+        grader_id = str(raw_grader).strip() if raw_grader is not None else ""
         earliest_answered[ikey] = _min_dt(earliest_answered[ikey], ans_dt)
+        if ans_dt is not None:
+            answered_by_item_grader[ikey][grader_id] = _min_dt(
+                answered_by_item_grader[ikey].get(grader_id), ans_dt
+            )
         classic_counts[ikey] += 1
-        if raw_grader is not None and str(raw_grader).strip():
-            grader_hashes[ikey].add(anonymize_grader_id(trial_key, str(raw_grader)))
+        if grader_id:
+            grader_hashes[ikey].add(anonymize_grader_id(trial_key, grader_id))
 
     # 2. Arena grades (taste_arena_duel)
     arena_rows = (
@@ -426,9 +440,9 @@ async def audit_trial_manifest_benchmark(
             ans_dt = parse_utc_datetime(graded_at)
         raw_user = served_card.get("user_id")
         grader_token = (
-            str(raw_grader).strip()
-            if raw_grader is not None and str(raw_grader).strip()
-            else (f"user:{raw_user}" if raw_user is not None else "")
+            f"user:{raw_user}"
+            if raw_user is not None
+            else (str(raw_grader).strip() if raw_grader is not None else "")
         )
         for side in ("a", "b"):
             if str(served_card.get(f"draft_batch_{side}") or "").strip() != batch_id:
@@ -437,29 +451,53 @@ async def audit_trial_manifest_benchmark(
             if ikey not in manifest_key_set:
                 continue
             earliest_answered[ikey] = _min_dt(earliest_answered[ikey], ans_dt)
+            if ans_dt is not None:
+                answered_by_item_grader[ikey][grader_token] = _min_dt(
+                    answered_by_item_grader[ikey].get(grader_token), ans_dt
+                )
             arena_counts[ikey] += 1
             if grader_token:
                 grader_hashes[ikey].add(anonymize_grader_id(trial_key, grader_token))
 
     # 3. Classic & Arena first-shown timestamps (label-drafts-first-shown:%:{batch_id})
+    fs_prefix = "label-drafts-first-shown:"
+    fs_suffix = f":{batch_id}"
     first_shown_snaps = (
         await db.execute(
             select(DurableStateSnapshot.identity, DurableStateSnapshot.payload).where(
-                DurableStateSnapshot.identity.like(f"label-drafts-first-shown:%:{batch_id}")
+                DurableStateSnapshot.identity.like(f"{fs_prefix}%{fs_suffix}")
             )
         )
     ).all()
-    for _ident, payload in first_shown_snaps:
+    for ident, payload in first_shown_snaps:
         if not isinstance(payload, Mapping):
             continue
+        ident_str = str(ident or "")
+        uid_part = (
+            ident_str[len(fs_prefix) : -len(fs_suffix)]
+            if ident_str.startswith(fs_prefix) and ident_str.endswith(fs_suffix)
+            else ""
+        )
+        grader_id = f"user:{uid_part}" if uid_part else ""
+        if grader_id:
+            # Match private_card_drafts._load_first_shown: untracked unless explicitly True.
+            classic_tracked_from_import_by_grader[grader_id] = (
+                payload.get("tracked_from_import") is True
+            )
+            arena_tracked_from_import_by_grader[grader_id] = (
+                payload.get("arena_tracked_from_import") is True
+            )
         items_map = payload.get("items")
         if isinstance(items_map, Mapping):
             for ikey_raw, ts_raw in items_map.items():
                 ikey = str(ikey_raw)
                 if ikey in manifest_key_set:
-                    earliest_shown[ikey] = _min_dt(
-                        earliest_shown[ikey], parse_utc_datetime(ts_raw)
-                    )
+                    parsed = parse_utc_datetime(ts_raw)
+                    earliest_shown[ikey] = _min_dt(earliest_shown[ikey], parsed)
+                    if grader_id and parsed is not None:
+                        shown_by_item_grader[ikey][grader_id] = _min_dt(
+                            shown_by_item_grader[ikey].get(grader_id), parsed
+                        )
         arena_timed = payload.get("arena_timed")
         if isinstance(arena_timed, Mapping):
             for ikey_raw, ts_raw in arena_timed.items():
@@ -467,48 +505,104 @@ async def audit_trial_manifest_benchmark(
                 if ikey in manifest_key_set:
                     parsed = parse_utc_datetime(ts_raw)
                     if parsed is not None:
-                        arena_timed_keys.add(ikey)
                         earliest_shown[ikey] = _min_dt(earliest_shown[ikey], parsed)
+                        if grader_id:
+                            arena_timed_by_grader.setdefault(grader_id, set()).add(ikey)
+                            shown_by_item_grader[ikey][grader_id] = _min_dt(
+                                shown_by_item_grader[ikey].get(grader_id), parsed
+                            )
         elif isinstance(arena_timed, (list, tuple, set)):
             for ikey_raw in arena_timed:
                 ikey = str(ikey_raw)
-                if ikey in manifest_key_set:
-                    arena_timed_keys.add(ikey)
+                if ikey in manifest_key_set and grader_id:
+                    arena_timed_by_grader.setdefault(grader_id, set()).add(ikey)
 
     # 4. Arena profile dealt history & offer timestamps (taste-arena-profile:%)
     # Catches unanswered pre-seal Arena offers (#16490) even before grading.
+    profile_prefix = "taste-arena-profile:"
     arena_profiles = (
         await db.execute(
             select(DurableStateSnapshot.identity, DurableStateSnapshot.payload).where(
-                DurableStateSnapshot.identity.like("taste-arena-profile:%")
+                DurableStateSnapshot.identity.like(f"{profile_prefix}%")
             )
         )
     ).all()
-    for _ident, payload in arena_profiles:
+    for ident, payload in arena_profiles:
         if not isinstance(payload, Mapping):
             continue
-        dealt_set, _history_whole = arena_svc.dealt_draft_keys(dict(payload), batch_id)
+        ident_str = str(ident or "")
+        uid_part = (
+            ident_str[len(profile_prefix) :]
+            if ident_str.startswith(profile_prefix)
+            else ""
+        )
+        grader_id = f"user:{uid_part}" if uid_part else ""
+        dealt_set, history_whole = arena_svc.dealt_draft_keys(dict(payload), batch_id)
+        if grader_id:
+            arena_history_whole_by_grader[grader_id] = history_whole
         for ikey in dealt_set:
-            if ikey in manifest_key_set:
-                arena_dealt_keys.add(ikey)
+            if ikey in manifest_key_set and grader_id:
+                arena_dealt_by_grader.setdefault(grader_id, set()).add(ikey)
         offer_times = _extract_arena_offer_times(payload, batch_id, manifest_key_set)
         for ikey, offer_dt in offer_times.items():
-            arena_timed_keys.add(ikey)
             earliest_shown[ikey] = _min_dt(earliest_shown[ikey], offer_dt)
+            if grader_id:
+                arena_timed_by_grader.setdefault(grader_id, set()).add(ikey)
+                shown_by_item_grader[ikey][grader_id] = _min_dt(
+                    shown_by_item_grader[ikey].get(grader_id), offer_dt
+                )
 
     # 5. Deterministic classification & aggregate counts.
     counts: dict[str, int] = {status: 0 for status in BENCHMARK_STATUSES}
     audit_items_temp: list[dict[str, Any]] = []
+    answered_item_count = 0
     for ikey in manifest_keys:
         shown_dt = earliest_shown[ikey]
         ans_dt = earliest_answered[ikey]
-        untracked_arena = (ikey in arena_dealt_keys) and (ikey not in arena_timed_keys)
+        if ans_dt is not None:
+            answered_item_count += 1
+        grader_answers = answered_by_item_grader[ikey]
+        untracked_arena = False
+        grader_timeline_verified = False
+        if grader_answers:
+            all_graders_ok = True
+            for g_id, g_ans_dt in grader_answers.items():
+                if not g_id or g_ans_dt is None:
+                    all_graders_ok = False
+                    continue
+                g_untracked_arena = (ikey not in arena_timed_by_grader.get(g_id, set())) and (
+                    ikey in arena_dealt_by_grader.get(g_id, set())
+                    or (
+                        g_id in arena_history_whole_by_grader
+                        and not arena_history_whole_by_grader[g_id]
+                        and not arena_tracked_from_import_by_grader.get(g_id, False)
+                    )
+                )
+                if g_untracked_arena:
+                    untracked_arena = True
+                    all_graders_ok = False
+                    continue
+                if not classic_tracked_from_import_by_grader.get(g_id, False):
+                    all_graders_ok = False
+                    continue
+                g_shown_dt = shown_by_item_grader[ikey].get(g_id)
+                if g_shown_dt is None or not (sealed_dt < g_shown_dt <= g_ans_dt):
+                    all_graders_ok = False
+            grader_timeline_verified = all_graders_ok
+        else:
+            # No answer yet; still record if any grader has an untimed Arena deal.
+            for g_id, dealt_keys in arena_dealt_by_grader.items():
+                if ikey in dealt_keys and ikey not in arena_timed_by_grader.get(g_id, set()):
+                    untracked_arena = True
+                    break
+
         status = classify_benchmark_item(
             is_historical_backfill=is_historical,
             sealed_at=sealed_dt,
             earliest_first_shown_at=shown_dt,
             answered_at=ans_dt,
             untracked_arena_deal=untracked_arena,
+            grader_timeline_verified=grader_timeline_verified,
         )
         counts[status] += 1
         audit_items_temp.append(
@@ -518,13 +612,16 @@ async def audit_trial_manifest_benchmark(
                 "earliest_first_shown_at": shown_dt.isoformat() if shown_dt else None,
                 "answered_at": ans_dt.isoformat() if ans_dt else None,
                 "untracked_arena_deal": untracked_arena,
+                "grader_timeline_verified": grader_timeline_verified,
                 "classic_grade_count": classic_counts[ikey],
                 "arena_grade_count": arena_counts[ikey],
                 "anonymized_grader_hashes": sorted(grader_hashes[ikey]),
             }
         )
 
-    complete = counts["pending_unanswered"] == 0
+    # Completion measures actual answer coverage across all items independently
+    # of classification (so unanswered contaminated/historical trials stay incomplete).
+    complete = answered_item_count == len(manifest_keys)
     if include_sealed_items and not complete and not allow_incomplete_sealed:
         raise PermissionError(
             "Sealed forecasts are withheld on active/incomplete trials for read-only callers."
