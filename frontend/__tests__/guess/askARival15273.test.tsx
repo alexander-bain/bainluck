@@ -11,10 +11,11 @@ jest.mock("@/hooks", () => ({
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import { askedOpenerFrom, openerShareUrl } from "@/lib/guess/adOpener";
 import { resetDailyFunnelAttributionForTests } from "@/lib/guess/dailyFunnelAttribution";
+import { fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { buildGuessShareImageUrl, buildGuessShareMetadata, openerNameFromLink } from "@/lib/guess/sharePreview";
 import type { GamePack, VersusCard } from "@/lib/guess/types";
-import { OPENER_SEND_TEST, resetVersionsForTests } from "@/lib/guess/versions";
+import { OPENER_SEND_TEST, resetVersionsForTests, SURPRISE_SEND_TEST } from "@/lib/guess/versions";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -171,6 +172,35 @@ describe("#15273: sending an ad's question to the other side, and the friend who
     // The card a surprise sends is another test's step.
     expect(bodies("/api/guess/versions/step").flatMap((sent) => sent.steps)).not.toContain("question_share");
     expect(steps()).toContain("question_share:boston_ad");
+  });
+
+  it.each([
+    ["the ad's question, then a card", true],
+    ["a card alone", false],
+  ])("counts each test's own send when one page sends %s", async (_, sendsOpener) => {
+    jest.spyOn(Math, "random").mockReturnValue(0.9);
+    await open(AD);
+    await click("tap-1");
+    if (sendsOpener) {
+      await click("send-row-button");
+      await settle(() => find("send-row-button")?.textContent === "Sent");
+    }
+    await click("ad-opener-play");
+    await settle(() => find("card") !== null);
+    // Card 1 missed by enough to surprise.
+    await click(`tap-${1 - fullGuess(PACK.cards[0])}`);
+    if (find("lock-button")) await click("lock-button");
+    await click("send-row-button");
+    await settle(() => bodies("/api/guess/versions/step").some((sent) => sent.steps.includes("question_share")));
+    const sends = bodies("/api/guess/versions/step").flatMap((sent) =>
+      sent.steps.filter((step: string) => step.endsWith("_share")).map((step: string) => `${sent.test}:${step}`),
+    );
+    expect(sends.sort()).toEqual([
+      `${SURPRISE_SEND_TEST}:question_share`,
+      ...(sendsOpener ? [`${OPENER_SEND_TEST}:rival_share`] : []),
+    ]);
+    // The page's own funnel counts one send, however many there were.
+    expect(steps().filter((step) => step.startsWith("question_share"))).toHaveLength(1);
   });
 
   it("leaves the other half with the one button", async () => {

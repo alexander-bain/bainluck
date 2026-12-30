@@ -191,7 +191,12 @@ export function recordDailyFunnelStep(
 ): boolean {
   const roundKey = (options.roundKey || "daily").trim() || "daily";
   const dedupKey = `${roundKey}:${step}`;
-  if (firedSteps.has(dedupKey)) return false;
+  if (firedSteps.has(dedupKey)) {
+    // One page can send an ad's question and then a card. The funnel counts that page once, and each
+    // of the two tests still counts its own first send.
+    if (step === "question_share" && inMemoryUtm) countVersionStep(options.versionStep ?? step, roundKey, inMemoryUtm);
+    return false;
+  }
 
   const utm =
     options.search !== undefined
